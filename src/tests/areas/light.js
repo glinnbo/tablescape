@@ -165,6 +165,41 @@ module.exports = (area) => {
     }
   });
 
+  // bug hunt MP5 (30 Nov 2026)
+  area.quick('moths round a steady light keep the map moving', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const moths0 = !!m.light.moths;
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: 10 * k, y: 6 * k, bright: 20, dim: 40, flicker: false });
+    t.handle('light.update', { mapId: own, darkness: 0.7, moths: false });
+    await t.settle(); await t.sleep(600);
+    const still = await t.g('Play.view().hasAnimation()');
+    t.handle('light.update', { mapId: own, darkness: 0.7, moths: true });
+    await t.settle(); await t.sleep(300);
+    const lamps = await t.g('Play.view().mothLights().length');
+    t.ok(lamps >= 1, 'the light has moths round it', lamps);
+    t.eq([still, await t.g('Play.view().hasAnimation()')], [false, true], 'animation without moths, and with them');
+    t.handle('light.update', { mapId: own, darkness: 0, moths: moths0 });
+    await clean(t);
+  });
+
+  // bug hunt MP3 and FX2 (30 Nov 2026)
+  area.quick('a painted line that only crosses the table is drawn on the TV; a big box has its dots all over it', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const tr = await t.g(`Play.view().tableRectInMap()`);
+    const cx = tr.x + tr.w / 2; const cy = tr.y + tr.h / 2;
+    // one stroke of mist from far left of the table to far right of it: no point of it is anywhere near the table
+    t.handle('fx.stroke', { mapId: own, id: 'mp3-line', preset: 'mist', sid: 's1', r: 1.5 * k, pts: [tr.x - 40 * k, cy, tr.x + tr.w + 40 * k, cy] });
+    await t.until(async () => { const q = await t.t(`window.__table.probeMap('atmo', ${cx}, ${cy})`); return q && q[3] > 0; }, 6000, 'the mist on the TV where the line crosses the table');
+    t.handle('fx.remove', { mapId: own, id: 'mp3-line' });
+    // FX2: a box of 30 by 20 squares
+    t.handle('fx.shape', { mapId: own, id: 'fx2-box', preset: 'lava', sid: 's1', shape: 'rect', x: 0, y: 0, w: 30 * k, h: 20 * k });
+    const dots = (M(t).fx.find((f) => f.id === 'fx2-box').strokes || []).filter((s) => s.nm).map((s) => s.pts[1] / k);
+    t.ok(dots.length > 300 && dots.length <= 400, 'a few hundred dots', dots.length);
+    t.ok(Math.min(...dots) < 2 && Math.max(...dots) > 18, 'from its top row to its bottom row', [Math.min(...dots), Math.max(...dots)]);
+    t.handle('fx.remove', { mapId: own, id: 'fx2-box' });
+    await t.settle();
+  });
+
   area.quick('Sway moves the map picture where it is painted, and nothing else (Beta 3.1)', async (t) => {
     const m = await clean(t); const k = m.grid.size;
     t.handle('fx.stroke', { mapId: own, id: 'sway-test', preset: 'sway', sid: 's1', r: 2 * k, pts: [6 * k, 6 * k, 10 * k, 6.5 * k, 14 * k, 6 * k] });
@@ -217,6 +252,42 @@ module.exports = (area) => {
     await t.cmd('light.update', { mapId: own, darkness: 1 });
     await t.until(async () => (await dark(t, 24 * k, 14 * k)) >= 250, 15000, 'pitch black far from the light');
     t.ok(await dark(t, 10 * k, 8 * k) < 150, 'the torch still cuts through', await dark(t, 10 * k, 8 * k));
+  }, { ms: 60000 });
+
+  // 29 Nov 2026 (Glinn's yes): where lights overlap, the strongest counts. That was worked out by reading a canvas back
+  // and walking every pixel, twice in every frame; now the graphics card does it (fx.js maxLights)
+  area.deep('lights that overlap in the dark are worked out by the graphics card, and the TV shows the same as the old way gave', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    for (const [x, color] of [[10, '#ff4040'], [13, '#40a0ff']]) {
+      const r = await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: x * k, y: 8 * k, r: 4 * k });
+      await t.cmd('fx.update', { mapId: own, id: r.id, flicker: false, color });
+    }
+    await t.cmd('light.update', { mapId: own, darkness: 0.8 });
+    await t.until(async () => (await dark(t, 24 * k, 14 * k)) > 120, 15000, 'the darkness on the TV');
+    const P = [[10, 8], [11.5, 8], [13, 8], [11.5, 10], [8, 8], [15, 9], [11.5, 6.5], [24, 14]];
+    const sample = async () => {
+      await t.t('window.__table.treeProbe(null)'); await t.sleep(250); // (a picture drawn anew)
+      const out = [];
+      for (const [x, y] of P) for (const layer of ['light', 'glow']) { const c = await t.t(`window.__table.probeMap(${JSON.stringify(layer)}, ${x * k}, ${y * k})`); out.push([Math.round((c[0] * c[3]) / 255), Math.round((c[1] * c[3]) / 255), Math.round((c[2] * c[3]) / 255), c[3]]); }
+      return out;
+    };
+    try {
+      await t.t('FX.maxWay(null)');
+      const i0 = await t.t('FX.maxInfo()');
+      const card = await sample();
+      const i1 = await t.t('FX.maxInfo()');
+      await t.t(`FX.maxWay('cpu')`);
+      const old = await sample();
+      const i2 = await t.t('FX.maxInfo()');
+      t.ok(i2.cpu > i1.cpu, 'the old way ran when asked for', [i1, i2]);
+      t.ok(old[0][3] < old[old.length - 2][3] - 60, 'lit at the torch, dark far from it', [old[0], old[old.length - 2]]);
+      t.ok(old[3][3] > 8 && old[1][3] > 8, 'the lights throw their colour', [old[1], old[3]]);
+      if (!i1.card) { t.note('no graphics card for it here: the old way is used, and only that was checked'); return; }
+      t.ok(i1.gl > i0.gl && i1.cpu === i0.cpu, 'the graphics card worked them out, nothing was read back', [i0, i1]);
+      const worst = Math.max(...card.map((c, i) => Math.max(...c.map((v, j) => Math.abs(v - old[i][j])))));
+      t.ok(worst <= 3, 'the same picture both ways, at eight places, the darkness and the colour (the biggest difference of 255)', { worst, card, old });
+      t.note(`the biggest difference between the two ways: ${worst} of 255`);
+    } finally { await t.t('FX.maxWay(null)'); }
   }, { ms: 60000 });
 
   // Beta 3.68 (Glinn: a wall torch beside a door lit the whole far side through the thin wall line): a light on a wall
@@ -1420,8 +1491,8 @@ module.exports = (area) => {
     t.eq(F(torch).color, torch0.color, 'the torch was not asked and keeps its own');
     t.handle('history.undo', { mapId: own });
     t.eq(cols(), own0, 'one Undo: all six as they were');
-    t.eq((await t.cmd('fx.many', { mapId: own, cmd: 'fx.remove', ids, patch: {} })).ok, false, 'anything but a change of looks is refused');
-    t.eq(t.store.map(own).fx.length, 7, 'and nothing was removed');
+    t.eq((await t.cmd('fx.many', { mapId: own, cmd: 'fx.add', ids, patch: {} })).ok, false, 'a command it does not know is refused (XA7, second half: fx.remove it knows, for several picked on the map)');
+    t.eq(t.store.map(own).fx.length, 7, 'and nothing changed');
     // while a slider moves: the small way (WE1), for a look and for a light's reach; not for what needs the whole state
     await t.sleep(400);
     const soft = (cmd, patch) => t.handle('fx.many', { mapId: own, cmd, ids, patch, coalesce: 'xa7', soft: true });
@@ -1448,5 +1519,70 @@ module.exports = (area) => {
     t.handle('fx.lightSet', { mapId: own, id: ids[0], color: '#ff8a2a' }); await t.settle();
     await t.until(() => t.g(`!document.querySelector('#pop .layer-all .swatch.on')`), 3000, 'they differ now: no swatch marked');
     await t.g(`Play.closePop()`);
+  });
+
+  // XA7, second half (1 Dec 2026; Glinn: a box picks lights and placed effects, painted areas only by Shift-click)
+  area.quick('XA7: Effects → Select: Shift-click picks several lights, Shift and a box picks those in it; the card says how many, the panel changes all of them, a drag moves them together, Delete removes them, each as one undo step', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const X = 14; // (right of the panel)
+    const add = (x, y, preset = 'candle', b = 5) => t.handle('fx.add', { mapId: own, kind: 'light', preset, x: (x + X) * k, y: y * k, bright: b, dim: b * 2 }).selected;
+    const at = (x, y) => t.scr((x + X) * k, y * k);
+    const row = [add(3, 4), add(5, 4), add(7, 4), add(9, 4)];
+    const far = [add(4, 9), add(6, 9)]; const torch = add(14, 9, 'torch', 20);
+    await t.settle();
+    const F = (id) => t.store.map(own).fx.find((x) => x.id === id);
+    const r1 = (v) => Math.round(v * 10) / 10;
+    await t.g(`Play.closePop(); Play.setTool('fx'); Play.openPop('fx')`);
+    await t.sleep(300);
+    await t.clickSel('#pop .fx-groups .tile[data-g="lights"]'); await t.sleep(300);
+    await t.clickSel('#pop .os-tabs2 .tile[data-v="fxt-select"]'); await t.sleep(300);
+    t.ok(await t.g('Play.ui.fxSel'), 'Effects → Lights → Select');
+    const picked = () => t.g('[Play.ui.selFx, Play.ui.selFxs.slice().sort()]');
+    let a = await at(3, 4); await t.click(a.x, a.y);
+    t.eq(await picked(), [row[0], []], 'a click picks one');
+    a = await at(5, 4); await t.click(a.x, a.y, 'left', ['shift']);
+    t.eq(await picked(), [null, [row[0], row[1]].sort()], 'Shift-click: a second one');
+    t.eq(await t.g(`document.querySelector('#token-card.on .card-title').textContent`), '2 lights', 'the card says how many');
+    // Shift and a box round the other two of the row (from empty map)
+    await t.drag(await at(10, 5.5), await at(6, 3.2), 8, ['shift']); // (from below: the card stands above them)
+    t.eq(await picked(), [null, row.slice().sort()], 'Shift and a box: the two in it join');
+    t.eq(await t.count('.sv-handle.on'), 4, 'all four marked on the map');
+    a = await at(5, 4); await t.click(a.x, a.y, 'left', ['shift']);
+    t.eq((await picked())[1].length, 3, 'Shift-click on a picked one lets it go');
+    a = await at(5, 4); await t.click(a.x, a.y, 'left', ['shift']);
+    t.eq((await picked())[1].length, 4, 'and again: picked again');
+    // the panel: what the four share, for all four
+    await t.until(() => t.g(`(() => { const e = document.querySelector('#pop .layer-all-head'); return e && e.textContent; })()`), 3000, 'the Effects panel with "All 4"');
+    t.eq(await t.g(`document.querySelector('#pop .layer-all-head').textContent`), 'All 4', 'the panel: All 4');
+    await t.clickSel('#pop .layer-all .swatch[data-v="#5cff74"]');
+    await t.until(() => row.every((id) => F(id).color === '#5cff74'), 3000, 'one colour for the four');
+    t.ok(far.every((id) => F(id).color !== '#5cff74') && F(torch).color !== '#5cff74', 'the others keep their own');
+    await t.shot(t.gm(), 'xa7-several-picked');
+    // a drag on one of them moves all four by the same step, as one undo step
+    const before = row.map((id) => [r1(F(id).x / k), r1(F(id).y / k)]);
+    await t.drag(await at(5, 4), await at(5, 6), 8);
+    const moved = row.map((id) => [r1(F(id).x / k), r1(F(id).y / k)]);
+    t.eq(moved, before.map(([x, y]) => [x, r1(y + 2)]), 'all four two squares down');
+    // (one undo step: one Undo puts all four back, one Redo moves them again; the map's undo list may be full here)
+    t.handle('history.undo', { mapId: own });
+    t.eq(row.map((id) => [r1(F(id).x / k), r1(F(id).y / k)]), before, 'one Undo: all four where they were');
+    t.handle('history.redo', { mapId: own });
+    t.eq(row.map((id) => [r1(F(id).x / k), r1(F(id).y / k)]), moved, 'one Redo: moved again');
+    await t.settle();
+    t.eq([r1(F(far[0]).y / k), r1(F(torch).y / k)], [9, 9], 'the others stay');
+    // Delete: the four go; one Undo brings them back
+    await t.key('Delete');
+    await t.until(() => row.every((id) => !F(id)), 3000, 'Delete: the four removed');
+    t.ok(far.every((id) => F(id)) && F(torch), 'the rest stays');
+    t.eq(await picked(), [null, []], 'nothing picked any more');
+    t.handle('history.undo', { mapId: own });
+    t.ok(row.every((id) => F(id)), 'one Undo: all four back');
+    // a click beside lets go of all
+    await t.g(`Play.ui.fxSel = true`);
+    await t.drag(await at(2, 5), await at(10, 7), 8, ['shift']);
+    t.eq((await picked())[1].length, 4, 'picked again with a box');
+    a = await at(12, 2); await t.click(a.x, a.y);
+    t.eq(await picked(), [null, []], 'a click on empty map lets go of all');
+    await t.g(`Play.ui.fxSel = false; Play.closePop(); Play.setTool('select')`);
   });
 };

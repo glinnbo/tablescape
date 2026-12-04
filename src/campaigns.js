@@ -11,7 +11,7 @@ const { emptyMap, normalize, newId, History, defaultOs } = require('./mapstate')
 
 const backups = require('./backups');
 const BAD = Symbol('unreadable'); // readJson's answer for a file that is there but can't be read
-const RUNTIME_KEYS = new Set(['url', 'missing', 'broken']); // 'broken' (Beta 1): a map file that could not be read, never written over
+const RUNTIME_KEYS = new Set(['url', 'missing', 'broken', 'absent']); // 'broken' (Beta 1): a map file that could not be read, never written over
 
 function readJson(file, fallback = null) {
   try { return JSON.parse(fs.readFileSync(file, 'utf8')); } catch { return fallback; }
@@ -26,7 +26,8 @@ function writeJson(file, data) {
   fs.renameSync(tmp, file);
 }
 function safeName(name) {
-  return String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'Campaign';
+  // (bug hunt SV8, 30 Nov 2026: no dots at its start either. A folder that starts with a dot is not listed: ".hack" was made and never seen again)
+  return String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').replace(/[. ]+$/, '').slice(0, 80) || 'Campaign';
 }
 const clampName = (s, fallback) => String(s || '').trim().slice(0, 120) || fallback;
 
@@ -62,11 +63,19 @@ class CampaignStore {
     const out = [];
     let entries = [];
     try { entries = fs.readdirSync(this.dir, { withFileTypes: true }); } catch {}
+    const ids = new Set();
     for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith('.')) continue;
       const dir = path.join(this.dir, e.name);
       const file = path.join(dir, 'campaign.json');
       const meta = readJson(file);
+      // (bug hunt SV5, 30 Nov 2026) a campaign folder copied by hand: two folders with one id, and every action on
+      // "the copy" found the first. The later folder becomes a campaign of its own (not the open one: that is the original)
+      if (meta && meta.id && ids.has(meta.id) && !(this.cur && this.cur.dir === dir)) {
+        meta.id = newId('c');
+        try { writeJson(file, meta); } catch { continue; } // (it cannot be written now: not listed, rather than listed under another one's id)
+      }
+      if (meta && meta.id) ids.add(meta.id);
       if (meta && meta.id) out.push({ dir, meta });
       else if (fs.existsSync(file)) out.push({ dir, broken: true }); // Beta 1: damaged, shown so its backups can be reached
     }
@@ -143,14 +152,33 @@ class CampaignStore {
     const referenced = new Set([...meta.chapters.flatMap((c) => c.maps), ...meta.atlas.maps.map((x) => x.id)]);
     const mapDir = path.join(dir, 'maps');
     fs.mkdirSync(mapDir, { recursive: true });
+    // (bug hunt SV1, 30 Nov 2026) In a folder that is being synced (OneDrive), the campaign file and the map files
+    // arrive one by one. A map file the campaign file does not name yet was cleared away as "deleted", and a map the
+    // campaign file names whose file had not come yet was dropped from its chapter, so the next save forgot it and the
+    // open after that cleared its file away when it came. Now: only a file older than the campaign file is cleared away
+    // (a save writes the maps first and the campaign file last, so a deleted map's file is always older), and a named
+    // map without a file stays in its chapter as "not there": never written, whole again once its file has come.
+    let metaAt = Infinity;
+    try { metaAt = fs.statSync(path.join(dir, 'campaign.json')).mtimeMs; } catch { /* (it was read a moment ago) */ }
     for (const f of fs.readdirSync(mapDir)) {
       if (!f.endsWith('.json')) continue;
       const mapId = f.slice(0, -5);
-      if (!referenced.has(mapId)) { try { fs.unlinkSync(path.join(mapDir, f)); } catch {} continue; } // purge deleted maps
+      if (!referenced.has(mapId)) { // a deleted map's file goes; one that came ahead of its campaign file waits
+        try { if (fs.statSync(path.join(mapDir, f)).mtimeMs <= metaAt) fs.unlinkSync(path.join(mapDir, f)); } catch {}
+        continue;
+      }
       const raw = readJson(path.join(mapDir, f), BAD);
       const m = normalize(raw === BAD ? null : raw);
       if (raw === BAD) m.broken = true; // Beta 1: unreadable; shown as such, and never written over (flush)
       m.id = mapId;
+      hydrateMap(m);
+      maps.set(mapId, m);
+    }
+    for (const mapId of referenced) {
+      if (maps.has(mapId) || typeof mapId !== 'string' || !mapId) continue;
+      const m = normalize(null);
+      m.broken = true; m.absent = true; // (shown as "its file is not there", and never written: flush)
+      m.id = mapId; m.name = 'Missing map';
       hydrateMap(m);
       maps.set(mapId, m);
     }
@@ -225,7 +253,7 @@ class CampaignStore {
   resetMap(id) {
     const m = this.map(id);
     if (!m || !m.broken) return false;
-    delete m.broken;
+    delete m.broken; delete m.absent;
     this.touch(id);
     return true;
   }

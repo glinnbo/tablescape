@@ -91,10 +91,14 @@ const LightsSetup = (() => {
       const inRoom = (e) => { const r = room.getBoundingClientRect(); return e.clientX >= r.left && e.clientX <= r.right && e.clientY >= r.top && e.clientY <= r.bottom; };
       const toXY = (e) => { const r = room.getBoundingClientRect(); return { x: Math.min(0.98, Math.max(0.02, (e.clientX - r.left) / r.width)), y: Math.min(0.97, Math.max(0.03, (e.clientY - r.top) / r.height)) }; };
       // press and drag (the thing follows the pointer); a press without moving is a click
+      // (bug hunt PH8, 30 Nov 2026: the plan is drawn anew every 0.7 s, and a press that was down just then lost its lamp:
+      // about one click in six did nothing. It waits while a press is down.)
+      let pressed = false;
       function drag(node, onEnd, onClick) {
         node.addEventListener('pointerdown', (e) => {
           if (e.button !== 0) return;
           e.preventDefault();
+          pressed = true;
           node.setPointerCapture(e.pointerId);
           const sx = e.clientX; const sy = e.clientY; let moved = false;
           node.onpointermove = (ev) => {
@@ -109,7 +113,7 @@ const LightsSetup = (() => {
             if (!node.onpointermove) return;
             node.onpointermove = null; node.onpointerup = null; node.onpointercancel = null; node.onlostpointercapture = null;
             node.classList.remove('dragging'); node.style.transform = '';
-            dragging = false;
+            dragging = false; pressed = false;
             if (!ok) return;
             if (moved) onEnd(ev); else if (onClick) onClick(ev);
           };
@@ -119,7 +123,7 @@ const LightsSetup = (() => {
         });
       }
       function render(v, nsel) {
-        if (dragging) return;
+        if (dragging || pressed) return;
         if (nsel !== undefined) sel = nsel;
         const plan = v.plan || { rot: 0, dm: { x: 0.5, y: 0.8 } };
         const tv = h('div', { class: 'lp-tv', style: `--tv:${(v.tv && v.tv.rgb) || '#1b2230'}` },

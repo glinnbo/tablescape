@@ -83,7 +83,7 @@
       if (m.id === 'earthquake') shake(0.3, 3.1);
       if (m.id === 'roar') shake(0.38, 2.2);
       if (m.id === 'explosion') shake(0.16, 0.8);
-      if (m.id === 'rockfall') shake(0.1, 0.7, ROCK_HIT);
+      if (m.id === 'rockfall') shake(0.2, 0.9, ROCK_HIT); // (29 Nov 2026: a harder jolt)
       if (m.id === 'dread') filters.push(`saturate(${(1 - 0.5 * k).toFixed(3)}) brightness(${(1 - 0.1 * k).toFixed(3)})`);
       if (m.id === 'madness') filters.push(`hue-rotate(${(Math.sin(age * 0.9 + m.seed) * 28 * k).toFixed(1)}deg) saturate(${(1 + 0.3 * k).toFixed(3)})`);
       if (m.id === 'timestop') { filters.push(`grayscale(${(0.85 * k).toFixed(3)}) contrast(${(1 + 0.06 * k).toFixed(3)})`); if (!m.stop) freeze = m.t0; }
@@ -157,6 +157,21 @@
     let e = pics.get(src);
     if (!e) { e = new Image(); e.decoding = 'async'; e.src = new URL(src, document.baseURI).href; pics.set(src, e); }
     return e.complete && e.naturalWidth ? e : null;
+  }
+  // (Glinn, 29 Nov 2026) every picture an effect draws, loaded and decoded when the TV starts. They used to be asked
+  // for by the first picture of the first effect that wanted them: Frost, Dread and Madness began without their
+  // frame, a rockfall with grey lumps, and the frame's decoding (1600 x 1322) fell into the effect's first moments.
+  const PICS = ['moments/dread.webp', 'moments/frost.webp', 'moments/frost-haze.webp', 'moments/madness.webp', 'tiles/rock-small.webp', 'tiles/deep_water-small.webp', 'looks/blood/blood-spray.webp', ...Array.from({ length: 10 }, (_, i) => `looks/blood/blood-${i}.webp`), 'looks/rock1.webp', 'looks/rock2.webp', 'looks/rock3.webp', 'looks/rock4.webp'];
+  const pre = { asked: 0, ready: 0 };
+  function preload() {
+    if (pre.asked) return;
+    for (const src of PICS) {
+      pic(src); pre.asked++;
+      const e = pics.get(src);
+      const done = () => { pre.ready++; };
+      const go = () => { if (e.naturalWidth && e.decode) e.decode().then(done, done); else done(); };
+      if (e.complete) go(); else { e.addEventListener('load', go, { once: true }); e.addEventListener('error', done, { once: true }); }
+    }
   }
   // a soft cloud, ragged at its edge and uneven inside (white; four of them)
   const clouds = [];
@@ -466,7 +481,9 @@
           const R = Math.min(spotR(P, 4, 2.5, 9), spotR(P, 1.5, 1.2, 4) + age * 1.4);
           const a = hs(s + i * 2.3) * TAU + age * sw;
           const d = Math.sqrt(hs(s + i * 5.1)) * R;
-          x = p.x + Math.cos(a) * d + wx * age; y = p.y + Math.sin(a) * d + wy * age;
+          // (bug hunt TV3, 30 Nov 2026; Glinn: "drift a little, then hold". It drifted on without end: 36 inches after five minutes)
+          const drift = 6 * (1 - Math.exp(-age / 6)); // seconds of drift: about 0.7 inch in the end
+          x = p.x + Math.cos(a) * d + wx * drift; y = p.y + Math.sin(a) * d + wy * drift;
           r = R * (0.35 + hs(i * 3.3) * 0.35);
         } else {
           const depth = Math.min(min * 0.3, 0.6 + (age / P.slow) * 0.8);
@@ -744,30 +761,57 @@
       });
     },
     // stones fall (their shadows first), land with a burst of dust and a crack, and lie there a while
+    // (29 Nov 2026, Glinn: "the rock ones are very bad". It was nine small grey lumps and a puff: it read as smoke.
+    // Now the app's boulder pictures, more of them and bigger. Each one comes down (large and faint at first, its
+    // shadow closing under it), lands with a ring of dust and a spray of chips, and stays. Over the whole table
+    // they come down all over it, one after another; at a spot they make a pile.)
     rockfall(ctx, P) {
       const { age, k, s, cx, cy } = P;
-      const R = spotR(P, 1.6, 1.2, 4);
-      crack(ctx, cx, cy, hs(s + 2) * TAU, R * 1.6, s + 5, ease((age - ROCK_HIT) / 0.5), 0.07, k);
+      const wide = !P.p;
+      const R = wide ? P.min * 0.42 : spotR(P, 2, 1.5, 5);
+      const n = wide ? 24 : 14; const FALL = 0.45;
+      crack(ctx, cx, cy, hs(s + 2) * TAU, (wide ? spotR(P, 3, 2, 8) : R) * 1.6, s + 5, ease((age - ROCK_HIT) / 0.5), 0.07, k);
       const rocks = [];
-      for (let i = 0; i < 9; i++) {
-        const a = hs(s + i * 2.9) * TAU; const d = i ? R * (0.3 + hs(s + i * 4.3) * 1) : 0;
-        rocks.push({ x: cx + Math.cos(a) * d, y: cy + Math.sin(a) * d, r: R * (i ? 0.14 + hs(s + i * 7.7) * 0.18 : 0.42), land: ROCK_HIT - 0.4 + hs(s + i * 6.1) * 0.4 + (i ? 0.05 : 0), i });
+      for (let i = 0; i < n; i++) {
+        const a = hs(s + i * 2.9) * TAU; const d = i ? R * Math.sqrt(0.05 + 0.95 * hs(s + i * 4.3)) : 0;
+        const r = (wide ? P.min * 0.028 : R * 0.13) * (i ? 0.7 + hs(s + i * 7.7) * 1.5 : 3);
+        const land = i ? (wide ? ROCK_HIT - 0.3 + hs(s + i * 6.1) * 1.5 : ROCK_HIT - 0.4 + hs(s + i * 6.1) * 0.55) : ROCK_HIT;
+        rocks.push({ x: cx + Math.cos(a) * d * (wide ? P.W / P.min : 1), y: cy + Math.sin(a) * d * (wide ? P.H / P.min : 1), r, land, i });
       }
-      for (const q of rocks) if (age < q.land) { const u = clamp(age / q.land, 0, 1); shade(ctx, q.x, q.y, q.r * (2.2 - 1.2 * u), 0.55 * u * u * k); }
+      rocks.sort((p, q) => p.r - q.r); // (the big ones lie on top)
+      const rock = (q, r, alpha) => {
+        const im = pic(`looks/rock${1 + (q.i % 4)}.webp`);
+        if (!im) { stone(ctx, q.x, q.y, r, hs(q.i * 3.7) * TAU, q.i + s, alpha); return; }
+        const img = tint(im, `rock${1 + (q.i % 4)}`, '#7c6a55', 0.3); // (warmer: the pictures are a cold blue-grey)
+        const w = r * 2.5; const h = w * ((img.naturalHeight || img.height) / (img.naturalWidth || img.width));
+        ctx.globalAlpha = Math.min(1, alpha);
+        ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(hs(q.i * 3.7) * TAU); ctx.drawImage(img, -w / 2, -h / 2, w, h); ctx.restore();
+      };
+      // on their way down: the shadow closes, the stone comes into sight above it
       for (const q of rocks) {
-        const a = age - q.land;
-        if (a < 0) continue;
-        shade(ctx, q.x, q.y, q.r, 0.4 * k);
-        stone(ctx, q.x, q.y, q.r, hs(q.i * 3.7) * TAU, q.i + s, k);
+        const u = (age - (q.land - FALL)) / FALL;
+        if (u <= 0 || u >= 1) continue;
+        shade(ctx, q.x, q.y, q.r * (2.4 - 1.4 * u), 0.6 * u * u * k);
+        rock(q, q.r * (1 + 1.3 * (1 - u) ** 2), (0.15 + 0.85 * u * u) * k);
       }
-      for (const q of rocks) { // the dust over them
+      for (const q of rocks) {
+        if (age < q.land) continue;
+        shade(ctx, q.x, q.y, q.r * 1.05, 0.5 * k);
+        rock(q, q.r, k);
+      }
+      for (const q of rocks) { // where each one lands: chips fly off, a ring of dust rolls out
         const a = age - q.land;
         if (a < 0) continue;
-        for (let j = 0; j < 4; j++) {
-          const u = a / (1.3 + hs(q.i * 13 + j) * 0.9);
+        const v = a / 0.55;
+        if (v < 1) for (let j = 0; j < 5; j++) {
+          const an = hs(s + q.i * 5.3 + j * 2.1) * TAU; const d = q.r * (0.9 + ease(v) * (2.2 + hs(q.i + j * 7) * 2.4));
+          stone(ctx, q.x + Math.cos(an) * d, q.y + Math.sin(an) * d, q.r * (0.1 + hs(q.i * 3 + j) * 0.12), an * 3 + v * 4, q.i + j, (1 - v * v) * k);
+        }
+        for (let j = 0; j < 7; j++) {
+          const u = a / (1.2 + hs(q.i * 13 + j) * 1.1);
           if (u > 1) continue;
-          const an = hs(s + q.i * 17 + j * 3.1) * TAU; const d = ease(u) * q.r * 3;
-          cloud(ctx, q.x + Math.cos(an) * d, q.y + Math.sin(an) * d, q.r * (1.4 + ease(u) * 3), (1 - u) * 0.5 * k, an, 'rgb(168,156,138)', q.i + j);
+          const an = (j / 7) * TAU + hs(s + q.i * 17) * TAU; const d = q.r * (0.5 + ease(u) * 3.4);
+          cloud(ctx, q.x + Math.cos(an) * d, q.y + Math.sin(an) * d, q.r * (1.2 + ease(u) * 2.6), (1 - u) ** 1.3 * 0.5 * k, an, 'rgb(172,160,142)', q.i + j);
         }
       }
     },
@@ -824,7 +868,7 @@
     },
   };
 
-  const api = { LIST, BY, FADE_OUT, level, alive, screen, draw, setQuality };
+  const api = { LIST, BY, FADE_OUT, level, alive, screen, draw, setQuality, preload, preloaded: () => ({ ...pre }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Moments = api;
 })(typeof window !== 'undefined' ? window : globalThis);

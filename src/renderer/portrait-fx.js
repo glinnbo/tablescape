@@ -163,10 +163,19 @@ window.PortraitFx = (() => {
   function load(url) {
     return new Promise((res, rej) => { const im = new Image(); im.onload = () => res(im); im.onerror = rej; im.src = url; });
   }
-  async function url(src, fx, o = {}) {
-    if (!active(fx)) return src;
+  // (bug hunt TV4, 30 Nov 2026: two askers at the same moment share one making. Both sides of the table asked at once,
+  // both composed and encoded the picture, and the first one's result was never freed)
+  const making = new Map();
+  function url(src, fx, o = {}) {
+    if (!active(fx)) return Promise.resolve(src);
     const key = keyOf(src, fx, o.opaque);
-    if (cache.has(key)) { const v = cache.get(key); cache.delete(key); cache.set(key, v); return v; }
+    if (cache.has(key)) { const v = cache.get(key); cache.delete(key); cache.set(key, v); return Promise.resolve(v); }
+    if (making.has(key)) return making.get(key);
+    const p = make(src, fx, o, key).finally(() => making.delete(key));
+    making.set(key, p);
+    return p;
+  }
+  async function make(src, fx, o, key) {
     const img = await load(src);
     const c = await compose(img, fx, { ...o, seed: o.seed || src });
     const blob = await new Promise((res) => c.toBlob(res, 'image/webp', 0.95));

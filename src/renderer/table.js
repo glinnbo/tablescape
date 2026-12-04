@@ -64,6 +64,8 @@ const Table = (() => {
       window.ts.ambFrame({ w, h: hh, data: out });
     });
     SceneView.onResync = apply;
+    // (29 Nov 2026) the pictures of the screen effects, before the first effect wants them
+    { const go = () => Moments.preload(); if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 3000 }); else setTimeout(go, 1500); }
     window.ts.state().then(apply);
     measureFps();
     // the benchmark (bench.js) asks what the TV shows
@@ -90,6 +92,114 @@ const Table = (() => {
     return v;
   }
 
+  // ---- a map change (Glinn, 29 Nov 2026): the cover closes, the new map loads, the cover opens on a map that is ready ----
+  // It used to open as soon as the map picture's file had arrived (not decoded, its assets, fog and living layer
+  // still on their way), and Ink loaded the new map while it swept in: on a slower PC both the cover and the first
+  // moments of the new map stuttered.
+  const MAP_WAIT = 8000; // the longest the table stays covered for a map that does not get ready (a file that never loads)
+  const CALM_MAX = 1500; // after that, the longest it waits for the TV to draw evenly again
+  const changeStats = { runs: 0, ms: 0, ready: null, calm: null, loadedCovered: null, timedOut: 0, settled: null, open: null }; // settled: the state was applied before the cover opened; open: the TV's pictures while it opened
+  // a few pictures of the TV in a row without a long gap: what was loaded has been drawn and is with the graphics card
+  function calm(max = CALM_MAX, need = 3, limit = 45) {
+    const t0 = performance.now(); let last = t0; let good = 0; let n = 0;
+    return new Promise((resolve) => {
+      const tick = (now) => {
+        const gap = now - last; last = now; n++;
+        if (n > 1) good = gap <= limit ? good + 1 : 0;
+        if (good >= need || now - t0 >= max) resolve({ ms: Math.round(now - t0), frames: n, even: good >= need });
+        else requestAnimationFrame(tick);
+      };
+      requestAnimationFrame(tick);
+    });
+  }
+  // The map being prepared is made ready all the way while it waits (SceneView.warm), a moment after it was set up and
+  // never while a cover moves: then nothing heavy is left for the change itself.
+  let warmT = 0;
+  const coverIdle = () => !covering && Ink.debug().phase === 'idle' && (!Look || Look.debug().phase === 'idle');
+  function warmSoon(id) {
+    clearTimeout(warmT);
+    const go = () => {
+      const x = views.get(id);
+      if (!x || id === liveId) return;
+      if (!coverIdle()) { warmT = setTimeout(go, 1200); return; }
+      x.view.warm().then((r) => { prepStats.warmed = (prepStats.warmed || 0) + 1; prepStats.warm = { id, ...r }; });
+    };
+    warmT = setTimeout(go, 500);
+  }
+  // how evenly the TV draws while the cover opens (the first 450 ms): for the self-test and for whoever measures next
+  function watchOpen() {
+    const o = { frames: 0, maxGap: 0, over50: 0, done: false }; changeStats.open = o;
+    const t0 = performance.now(); let last = t0;
+    const tick = (now) => { const gap = now - last; last = now; if (o.frames++) { if (gap > o.maxGap) o.maxGap = Math.round(gap * 10) / 10; if (gap > 50) o.over50++; } if (now - t0 < 450) requestAnimationFrame(tick); else o.done = true; };
+    requestAnimationFrame(tick);
+  }
+  // The cover is shared: a battlemap and the world map may change under it at the same moment, and Options → Try
+  // runs it too. It opens when the last of them is done.
+  const holds = new Map();
+  function closeCover(look, kind, name) { holds.set(look, (holds.get(look) || 0) + 1); return look.cover(kind, name); }
+  function openCover(look) { const n = (holds.get(look) || 1) - 1; if (n > 0) { holds.set(look, n); return; } holds.delete(look); look.reveal(); }
+  const lookOf = (kind) => (kind === 'ink' ? Ink : (Look || (Look = Looks.makeCover(stage))));
+  // the views that are neither wanted on the table nor being prepared go (under a cover: at once, nobody sees it)
+  function dropOthers(keepId) {
+    for (const [id, x] of views) {
+      if (id === keepId) continue;
+      x.layer.classList.add('instant'); x.layer.classList.remove('shown', 'fading', 'warm');
+      if (!last.prep || last.prep.id !== id) { x.view.destroy(); x.layer.remove(); views.delete(id); } else x.view.setPlaying(false);
+    }
+  }
+  // States that arrive while the table is covered are taken in here: the map that opens is the newest one.
+  async function coverChange(look, kind) {
+    covering = true; changeStats.runs++; changeStats.loadedCovered = null; changeStats.settled = false;
+    const t0 = performance.now();
+    try {
+      await closeCover(look, kind, last.live ? last.live.name : '');
+      for (let turn = 0; turn < 5; turn++) {
+        const want = last.live;
+        // covered: the old map goes before the new one loads (the TV does not hold both, its memory is free for the new one)
+        dropOthers(want ? want.id : null);
+        if (!want) break; // (the map was taken off the table meanwhile)
+        if (changeStats.loadedCovered === null) changeStats.loadedCovered = look.debug().phase === 'covered';
+        const v = ensureView(want, last.view, true);
+        v.view.setPlaying(true);
+        stage.appendChild(v.layer); // on top
+        v.layer.classList.add('instant', 'shown'); // (under the cover: drawn, so its pictures reach the graphics card now)
+        const r = await v.view.whenReady(MAP_WAIT);
+        changeStats.ready = r; if (!r.ok) changeStats.timedOut++;
+        if (!last.live || last.live.id !== want.id) continue; // (another map was sent meanwhile: that one, under the same cover)
+        atlasNow(last, true); // (Beta 3.12: a world map leaves under the same cover)
+        // (29 Nov 2026, evening: the newest state is applied here, under the closed cover: the new map's sharpness, its turn
+        // order, the map being prepared, what is dropped. It used to be applied the moment the cover began to open.)
+        finishApply(last); changeStats.settled = true;
+        changeStats.calm = await calm();
+        if (last.live && last.live.id === want.id) break;
+        changeStats.settled = false;
+      }
+      if (!changeStats.settled) finishApply(last);
+      for (const x of views.values()) x.layer.classList.remove('instant'); // (pictures have passed since the swap: nothing fades)
+    } finally {
+      covering = false;
+      changeStats.ms = Math.round(performance.now() - t0);
+      watchOpen();
+      openCover(look); // (nothing else happens now: the opening has the TV to itself)
+    }
+  }
+
+  // (bug hunt TV2, 30 Nov 2026) every map still shown except the one to keep goes: once the new one has faded in over
+  // it, or (soft) fading out itself where nothing comes in its place. Only the map that was live before was sent away,
+  // so a second change while the first was still loading left the first map under the new one for good, still playing.
+  function fadeOthers(keep, soft = false) {
+    for (const [oid, old] of views) {
+      if (oid === keep || !old.layer.classList.contains('shown')) continue;
+      if (soft) { old.layer.classList.add('fading'); old.layer.classList.remove('shown'); }
+      setTimeout(() => {
+        old.layer.classList.remove('fading');
+        if (oid === liveId || views.get(oid) !== old) return; // (it came back meanwhile, or is gone)
+        old.layer.classList.remove('shown');
+        if (last.prep && last.prep.id === oid) { old.view.setPlaying(false); return; }
+        old.view.destroy(); old.layer.remove(); views.delete(oid);
+      }, FADE_MS + 50);
+    }
+  }
   async function apply(s) {
     last = s; prepStats.states++;
     applyStyles(s.styles); // (Prototype 10: first: a map change and Talk below are drawn in them; before, they used the style picked before)
@@ -98,61 +208,39 @@ const Table = (() => {
       if (s.live.id !== liveId) {
         const prevId = liveId;
         liveId = s.live.id;
+        if (covering) return finishApply(s); // (a change is running under its cover: it takes this map when it gets there)
         // ink: two brush strokes sweep in from both long sides, the maps change underneath, the ink drips away
-        // (4.4: or smoke, parchment, embers: table-looks.js)
+        // (4.4: or smoke, parchment, embers and the others: table-looks.js)
         const kind = s.transition || 'ink';
-        const ink = kind !== 'fade' && prevId && views.has(prevId) && !s.blackout;
-        const look = kind === 'ink' ? Ink : (Look || (Look = Looks.makeCover(stage)));
-        const covered = ink ? look.cover(kind, s.live.name) : null;
-        // smoke, parchment, embers: the new map is loaded once the table is covered (loading it would stall them)
-        if (ink && kind !== 'ink') {
-          waitCover = s.live.id;
-          await covered;
-          waitCover = null;
-          if (liveId !== s.live.id) return;
-          const old = views.get(prevId); if (old) old.view.setPlaying(false); // hidden now: it rests
-        }
+        if (kind !== 'fade' && prevId && views.has(prevId) && !s.blackout) { coverChange(lookOf(kind), kind); return; }
+        // a plain fade (chosen, the first map, or under a blackout): the new map is made ready unseen, then fades in
         const v = ensureView(s.live, s.view, true);
         v.view.setPlaying(true);
         stage.appendChild(v.layer); // on top
-        await v.view.ready();
-        if (liveId !== s.live.id) return; // superseded while loading
-        if (ink) {
-          await covered;
-          if (liveId !== s.live.id) return;
-          for (const [id, x] of views) {
-            if (id === liveId) continue;
-            x.layer.classList.add('instant'); x.layer.classList.remove('shown');
-            if (!last.prep || last.prep.id !== id) { x.view.destroy(); x.layer.remove(); views.delete(id); } else x.view.setPlaying(false);
-          }
-          v.layer.classList.add('instant', 'shown');
-          requestAnimationFrame(() => requestAnimationFrame(() => { for (const x of views.values()) x.layer.classList.remove('instant'); }));
-          atlasNow(last, true); // (Beta 3.12: a world map leaves under the same cover)
-          look.reveal();
-          return finishApply(last); // the newest state: more may have arrived while the ink covered the table
-        }
+        if (!v.layer.classList.contains('shown')) v.layer.classList.add('warm'); // (drawn, all but unseen: its pictures reach the graphics card before it fades in; bug hunt TV2: not a map that is on the TV already, it blinked)
+        const r = await v.view.whenReady(MAP_WAIT);
+        changeStats.runs++; changeStats.ready = r; changeStats.loadedCovered = null; changeStats.settled = false; if (!r.ok) changeStats.timedOut++;
+        if (liveId === s.live.id && !covering) { finishApply(last); changeStats.settled = true; changeStats.calm = await calm(); } // (29 Nov 2026, evening: the state is applied before the fade, not as it begins)
+        v.layer.classList.remove('warm');
+        if (liveId !== s.live.id || covering) return; // superseded while loading
+        watchOpen();
         requestAnimationFrame(() => v.layer.classList.add('shown'));
-        if (prevId && views.has(prevId)) {
-          const old = views.get(prevId);
-          setTimeout(() => {
-            old.layer.classList.remove('shown');
-            if (prevId !== liveId && (!last.prep || last.prep.id !== prevId)) { old.view.destroy(); old.layer.remove(); views.delete(prevId); }
-            else old.view.setPlaying(false);
-          }, FADE_MS + 50);
-        }
-      } else if (waitCover !== s.live.id) { // (while smoke or parchment covers the table, the new map waits)
+        fadeOthers(s.live.id);
+        return; // (the state was applied before the fade)
+      } else if (views.has(s.live.id) || !covering) { // (while a cover closes, the new map waits: it is loaded once the table is covered)
         ensureView(s.live, s.view, true);
       }
     } else if (liveId) {
       const oldId = liveId;
       const old = views.get(oldId);
       liveId = null;
-      if (old) {
+      if (!covering) fadeOthers(oldId, true); // (TV2: a map still shown under the one that was on its way)
+      if (old && !covering) {
         old.layer.classList.add('fading');
         old.layer.classList.remove('shown');
         setTimeout(() => {
           old.layer.classList.remove('fading');
-          if (liveId === oldId) return;
+          if (liveId === oldId || views.get(oldId) !== old) return;
           if (last.prep && last.prep.id === oldId) { old.view.setPlaying(false); return; }
           old.view.destroy(); old.layer.remove(); views.delete(oldId);
         }, FADE_MS + 50);
@@ -195,17 +283,14 @@ const Table = (() => {
       if (want) setTimeout(() => { if (atlasId === want && !atlasBusy) rest(true); }, 700); // (once it has faded in)
       return;
     }
-    const look = kind === 'ink' ? Ink : (Look || (Look = Looks.makeCover(stage)));
-    const ph = look.debug().phase;
-    const mine = ph !== 'covering' && ph !== 'covered'; // (a battlemap changing at the same moment runs the cover, and clears it)
+    const look = lookOf(kind);
     atlasBusy = true;
     try {
-      await look.cover(kind, want ? s.atlas.map.name : (s.live ? s.live.name : ''));
+      await closeCover(look, kind, want ? s.atlas.map.name : (s.live ? s.live.name : '')); // (a battlemap changing at the same moment shares the cover: it opens when both are done)
       atlasNow(last, true);
       if (atlasId) { await atlas.ready(4000); rest(true); }
-      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
-    } finally { atlasBusy = false; }
-    if (mine) look.reveal();
+      await calm(); // (the world map, or the battlemap that rested under it, is drawn and with the graphics card)
+    } finally { atlasBusy = false; openCover(look); }
     if (atlasWant(last) !== atlasId) applyAtlas(last); // (changed again meanwhile)
   }
 
@@ -217,7 +302,7 @@ const Table = (() => {
     else if (s.prep) {
       const v = ensureView(s.prep, s.view, false);
       prepStats.prepSet++;
-      if (s.prep.id !== liveId) { v.view.setPlaying(false); v.layer.classList.remove('shown'); }
+      if (s.prep.id !== liveId) { v.view.setPlaying(false); v.layer.classList.remove('shown'); warmSoon(s.prep.id); }
     }
 
     // ---- drop views that are neither live nor prep ----
@@ -235,6 +320,10 @@ const Table = (() => {
     for (const v of views.values()) v.view.setDark(darkNow);
     black.classList.toggle('one-side', s.seats === 'one');
     setBlackLook(s.blackoutLook || null);
+    { // (bug hunt TV6, 30 Nov 2026: a video as the blackout's picture plays while the table is black, and stops once the black has faded)
+      const v = black.querySelector('video');
+      if (v && s.blackout) { if (v.paused) v.play().catch(() => {}); } else if (v && !v.paused) setTimeout(() => { if (!black.classList.contains('on')) v.pause(); }, 1500);
+    }
     const k = Math.min(innerWidth / s.view.world.w, innerHeight / s.view.world.h);
     timer.set(s.timer || null, { on: true, volume: s.sfx ? s.sfx.volume : 0.7 }, { seats: s.seats, tin: s.view.ppi * k, hud: s.hud || 1 });
     overlays.set(s, s.view);
@@ -375,7 +464,7 @@ const Table = (() => {
 
   let atlasId = null; let atlasBusy = false; let resting = false; // Beta 3.12: the world map on the TV, its change running, the battlemap resting under it
   let Look = null; // 4.4: smoke, parchment, embers (table-looks.js)
-  let waitCover = null; // the map waiting for the table to be covered
+  let covering = false; // a map change is running under its cover (coverChange)
   // ---- the ink that sweeps over the table while the map changes ----
   const Ink = (() => {
     let el = null; let phase = 'idle'; let coverP = null; let timer = 0;
@@ -401,7 +490,22 @@ const Table = (() => {
       // two strokes, each a little over half the table; a solid fill makes sure nothing shows while the maps swap
       const w = innerWidth; const hgt = Math.round(innerHeight * 0.82);
       const seed = 1 + Math.floor(Math.random() * 1e6);
-      ensure().innerHTML = '<div class="mi-fill"></div>' + ['near', 'far'].map((side, i) => `<div class="mi-band ${side}" style="height:${hgt}px">${drips(w, hgt, seed + i * 31)}${TableOverlays.inkBand(w, hgt, seed + i * 7, { sweep: 0.55, unit: 0.06 })}</div>`).join('');
+      // (29 Nov 2026, Glinn picked "Ink: brush front") The sweep had a ruler-straight front (a clip that moved), and the
+      // browser painted it anew for every frame: half the frames of the other covers. Now a window with a ragged
+      // brush front (.mi-win) slides across while what is in it (.mi-in) slides back by as much: the ink stands still
+      // on the TV and comes into sight behind the brush, and both movements are the graphics card's.
+      const front = (salt) => {
+        let a = (seed + salt) >>> 0 || 1; const R = () => { a = (a * 1664525 + 1013904223) >>> 0; return a / 4294967296; };
+        const n = 52; const pts = ['0 0']; let v = R();
+        for (let i = 0; i <= n; i++) {
+          v = v * 0.5 + R() * 0.5;
+          const reach = R() < 0.2 ? 0.55 + R() * 0.45 : R() < 0.12 ? R() * 0.15 : v * 0.7; // bristles that run ahead, dry gaps that lag
+          pts.push(`calc(100% - ${(16 * (1 - reach)).toFixed(2)}vh) ${((i / n) * 100).toFixed(2)}%`);
+        }
+        pts.push('0 100%');
+        return `polygon(${pts.join(', ')})`;
+      };
+      ensure().innerHTML = '<div class="mi-fill"></div>' + ['near', 'far'].map((side, i) => `<div class="mi-band ${side}" style="height:${hgt}px"><div class="mi-win" style="clip-path:${front(i * 977 + 13)}"><div class="mi-in">${drips(w, hgt, seed + i * 31)}${TableOverlays.inkBand(w, hgt, seed + i * 7, { sweep: 0.55, unit: 0.06 })}</div></div></div>`).join('');
     }
     // resolves once the table is fully covered
     function cover() {
@@ -410,8 +514,15 @@ const Table = (() => {
       build();
       phase = 'covering';
       stats.runs++;
-      el.className = 'on in';
-      coverP = new Promise((resolve) => { timer = setTimeout(() => { phase = 'covered'; stats.covers++; el.classList.add('full'); resolve(); }, 700); });
+      // (29 Nov 2026) the strokes are laid out and painted first, still unseen ('prep': the window stands off the TV, as
+      // at the start of the sweep), and sweep in from the picture after next: the sweep used to stand still for its first moments
+      el.className = 'on prep';
+      coverP = new Promise((resolve) => {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+          el.className = 'on in';
+          timer = setTimeout(() => { phase = 'covered'; stats.covers++; el.classList.add('full'); resolve(); }, 750);
+        }));
+      });
       return coverP;
     }
     function reveal() {
@@ -431,7 +542,7 @@ const Table = (() => {
     const d = document.body.dataset;
     const want = { vMap: g('map').variant || '', vTalk: g('talk').variant || '', vInit: g('init').variant || '', vRound: g('round').variant || '', lookInit: g('init').base, lookRound: g('round').base };
     for (const k in want) if (d[k] !== want[k]) d[k] = want[k];
-    if (st && Object.values(st).some((x) => x && ['meadow', 'stone', 'necro', 'forest'].includes(x.base))) Looks.preload(); // (Prototype 9: the grass and leaves the meadow draws, ready before the first map change)
+    if (st) Looks.warm(Object.values(st).map((x) => x && x.base)); // (Prototype 9: what the style draws with, ready before the first map change; 29 Nov 2026: for every style, and decoded)
     if (!parchSet && (want.lookInit === 'parchment' || want.lookRound === 'parchment')) { parchSet = true; document.body.style.setProperty('--parch', `url(${Looks.parchment(1024, 256)})`); }
   }
   let peekT = 0;
@@ -451,16 +562,16 @@ const Table = (() => {
     if (e.what === 'talk') { overlays.tryTalk(e.look, e.size); return; }
     if (e.what === 'init') { overlays.tryInit(); return; } // (Prototype 7) a sample turn order, unless the real one is there
     const v = liveId && views.get(liveId);
-    if (!v || waitCover) return;
+    if (!v || covering) return;
     if (e.what === 'round') { v.view.announceRound(last && last.live && last.live.round ? last.live.round.n : 1); return; }
     if (e.look === 'fade') {
       v.layer.classList.remove('shown');
       setTimeout(() => { if (views.get(liveId) === v) v.layer.classList.add('shown'); }, FADE_MS + 150);
       return;
     }
-    const look = e.look === 'ink' ? Ink : (Look || (Look = Looks.makeCover(stage)));
+    const look = lookOf(e.look);
     if (look.debug().phase !== 'idle') return;
-    look.cover(e.look, last && last.live ? last.live.name : '').then(() => setTimeout(() => look.reveal(), e.look === 'ink' ? 150 : 350));
+    closeCover(look, e.look, last && last.live ? last.live.name : '').then(() => setTimeout(() => openCover(look), e.look === 'ink' ? 150 : 350));
   }
   // ---- one-off events: lightning on demand (its thunder comes from the sound window) ----
   function onEvent(e) {
@@ -587,7 +698,7 @@ const Table = (() => {
       world: lv ? { w: lv.view.W, h: lv.view.H } : null,
       light: lv && lv.view.map ? { ...Vision.lightNow(lv.view.map.light), drawn: lv.view.stats.darkness, mood: lv.view.map.light.mood || null } : null,
       gridUnder: lv ? lv.view.cv.grid.el.nextElementSibling === lv.view.mapA2 : null,
-      mapInk: Ink.debug(), mapLook: Look ? Look.debug() : null, liveMap: liveId, liveMoves: lv ? lv.view.stats.liveMoves || 0 : 0, viewLive: !!(lv && lv.view.live), // 4.4
+      mapInk: Ink.debug(), mapLook: Look ? Look.debug() : null, mapChange: { ...changeStats, covering }, liveMap: liveId, liveMoves: lv ? lv.view.stats.liveMoves || 0 : 0, viewLive: !!(lv && lv.view.live), // 4.4
       fps,
       hitches,
       heavy: heaviest(),
@@ -596,6 +707,7 @@ const Table = (() => {
       picture: { filter: document.getElementById('table-root').style.filter, svg: (() => { const f = document.querySelector('#tv-picture .lin feFuncR'); return f ? { slope: Number(f.getAttribute('slope')), intercept: Number(f.getAttribute('intercept')) } : null; })() },
       testPicture: testEl.classList.contains('on') ? (testEl.dataset.kind === 'reference' ? 'reference' : testEl.querySelectorAll('.tp-row > div').length) : 0,
       refLoaded: (() => { const i = testEl.querySelector('.tp-ref'); return i ? i.complete && i.naturalWidth > 0 : null; })(),
+      momentPics: Moments.preloaded(), looks: Looks.debug(),
       moments: lv ? { drawn: lv.view.stats.moments || [], transform: lv.view.root.style.transform, filter: lv.view.root.style.filter, frozen: !!lv.view.freezeAt, cover: coverage('moment') } : null,
     };
   }

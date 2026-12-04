@@ -92,6 +92,43 @@ module.exports = (area) => {
     t.ok(['one square per push', 'Pace Movement', 'Sight, darkvision and light', 'only the player whose turn it is moves'].every((s) => tips.includes(s)), 'Player phones: its "?" says it now', tips);
   });
 
+  // bug hunt PA11 (30 Nov 2026): "{ sep: true }" is nothing the menu knows
+  area.quick('every menu line is a thing the menu knows: no unknown separators in the screens\' code', async (t) => {
+    const fs = require('fs'); const path = require('path');
+    const dir = path.join(__dirname, '..', '..', 'renderer');
+    const bad = fs.readdirSync(dir).filter((f) => f.endsWith('.js') && /\{\s*sep:\s*true\s*\}/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    t.eq(bad, [], 'files that still write { sep: true }');
+  });
+
+  // bug hunt PA1 (30 Nov 2026): every open panel jumped to the top left corner and stayed there
+  area.quick('an open panel is where it was after a visit to the Campaign page', async (t) => {
+    await t.g(`Play.TB.openPanel('dice')`);
+    await t.until(async () => (await t.panels()).some((p) => p.id === 'dice'), 3000, 'Dice open');
+    const head = await t.rect('.fp[data-id="dice"] .fp-head');
+    await t.drag({ x: head.x + 40, y: head.cy }, { x: head.x + 40 - 220, y: head.cy + 160 });
+    await t.sleep(300);
+    const where = () => t.g(`(() => { const p = document.querySelector('.fp[data-id="dice"]'); return p ? [p.style.left, p.style.top] : null; })()`);
+    const before = await where();
+    t.ok(parseFloat(before[0]) > 50 && parseFloat(before[1]) > 50, 'the panel is somewhere in the middle', before);
+    t.handle('campaign.page');
+    await t.until(() => t.g(`document.body.dataset.screen === 'campaign'`), 4000, 'the Campaign page');
+    await t.sleep(500);
+    t.handle('campaign.play');
+    await t.until(() => t.state.screen === 'play', 4000, 'back on the maps');
+    await t.sleep(500);
+    t.eq(await where(), before, 'the panel after the visit');
+    await t.g(`Play.Floats.hide('dice')`);
+  });
+
+  // bug hunt PA3 (30 Nov 2026): while a snapshot's small picture is taken the panels are hidden; a click then fell through to the map
+  area.quick('while a snapshot\'s picture is taken the map takes no clicks', async (t) => {
+    const pe = () => t.g(`getComputedStyle(document.getElementById('viewport')).pointerEvents`);
+    const was = await pe();
+    await t.g(`document.body.classList.add('capturing'); 1`);
+    try { t.eq(await pe(), 'none', 'the map while the picture is taken'); } finally { await t.g(`document.body.classList.remove('capturing'); 1`); }
+    t.eq(await pe(), was, 'and afterwards as before');
+  });
+
   area.quick('several panels stay open side by side', async (t) => {
     for (const id of ['init', 'timer', 'dice']) await t.g(`Play.TB.openPanel(${JSON.stringify(id)})`);
     await t.sleep(400);

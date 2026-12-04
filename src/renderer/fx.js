@@ -859,6 +859,7 @@ const FX = (() => {
   // pattern each call uploads the tile again, 2 to 4 times per painted area and frame: what froze the GM screen once.)
   // Safe because the tiles never change once made, and every caller sets it as the fill right before filling.
   const pats = new WeakMap(); // tile -> WeakMap(context -> pattern)
+  const darkPats = new WeakMap(); // tile -> WeakMap(context -> the two patterns of Magical darkness)
   function patternAt(g, tile, m, tileIn, ox, oy, rot = 0, sx = 1) {
     let byG = pats.get(tile); if (!byG) { byG = new WeakMap(); pats.set(tile, byG); }
     let pat = byG.get(g); if (!pat) { pat = g.createPattern(tile, 'repeat'); byG.set(g, pat); }
@@ -1576,8 +1577,13 @@ const FX = (() => {
         g.fillRect(B.x, B.y, B.w, B.h);
         g.globalCompositeOperation = 'source-atop';
         const tn = tinted(noiseTile(), swirl);
+        // (bug hunt FX5, 30 Nov 2026: the two patterns are made once per tile and canvas and only turned from frame to
+        // frame, as patternAt does. They were two new ones per area and frame.)
+        let byG = darkPats.get(tn); if (!byG) { byG = new WeakMap(); darkPats.set(tn, byG); }
+        let two = byG.get(g); if (!two) { two = [g.createPattern(tn, 'repeat'), g.createPattern(tn, 'repeat')]; byG.set(g, two); }
+        let pi = 0;
         for (const [k, dir, a] of [[2.6, 1, 0.42], [1.4, -1.6, 0.28]]) {
-          const pat = g.createPattern(tn, 'repeat');
+          const pat = two[pi++];
           const sk = (m.a * k) / tn.width;
           pat.setTransform(new DOMMatrix().translateSelf(m.e + ctr.x * m.a, m.f + ctr.y * m.a).rotateSelf((t * 3 * dir) % 360).scaleSelf(sk, sk));
           g.globalAlpha = a;
@@ -1980,18 +1986,57 @@ const FX = (() => {
   // and turned into alpha. Only when some lights overlap; apart they look exactly as before.
   const MAX_RES = 0.42;
   const MX = {};
-  function maxCanvas(key, W, H) {
+  function maxCanvas(key, W, H, cpu) {
     let o = MX[key];
     if (!o) {
       const c = document.createElement('canvas'); const out = document.createElement('canvas');
-      o = MX[key] = { c, g: c.getContext('2d', { willReadFrequently: true }), out, og: out.getContext('2d') };
+      o = MX[key] = { c, g: c.getContext('2d', cpu ? { willReadFrequently: true } : undefined), out, og: out.getContext('2d') };
     }
     if (o.c.width !== W || o.c.height !== H) { o.c.width = o.out.width = W; o.c.height = o.out.height = H; }
     return o;
   }
+  // (29 Nov 2026, Glinn said yes to "rework the light drawing that reads pixels back every frame") Turning the greys
+  // into alpha was done in JavaScript: the small canvas was read back (getImageData), every pixel walked, and the
+  // result put into a second canvas, twice in every frame of a map whose lights overlap (their dimming, their colour).
+  // Measured on the TV: 1.83 of the 2.07 ms a frame of such a map cost (7.1 of 8.1 ms with the processor slowed four
+  // times), and it grows with the TV's pixels: about four times that on a 4K TV. Now the graphics card does it: the
+  // small canvas goes to it as a texture and a few lines of shader write the same numbers. One small WebGL canvas for
+  // the window, used for both. Where the graphics card cannot be had (or only a slow imitation of one), the old way.
+  const maxStats = { gl: 0, cpu: 0 };
+  let MG = null; let mgTries = 0; let maxForce = null; // maxForce: 'cpu' | null (the self-test compares the two ways)
+  function maxGL() {
+    if (maxForce === 'cpu') return null;
+    if (MG && !MG.gl.isContextLost()) return MG;
+    if (MG === false || mgTries >= 3) return null;
+    mgTries++;
+    try {
+      const cv = document.createElement('canvas');
+      const gl = cv.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false, failIfMajorPerformanceCaveat: true });
+      if (!gl) { MG = false; return null; }
+      const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); if (!gl.getShaderParameter(x, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(x) || 'shader'); return x; };
+      const prog = gl.createProgram();
+      gl.attachShader(prog, sh(gl.VERTEX_SHADER, 'attribute vec2 p; varying vec2 uv; void main() { uv = p * 0.5 + 0.5; gl_Position = vec4(p, 0.0, 1.0); }'));
+      // colour: the picture's own colours (they are the premultiplied ones) with the brightest of them as alpha;
+      // else: black with the grey as alpha. The same as the loop below wrote.
+      gl.attachShader(prog, sh(gl.FRAGMENT_SHADER, 'precision mediump float; varying vec2 uv; uniform sampler2D t; uniform float colour; void main() { vec3 c = texture2D(t, uv).rgb; float m = max(c.r, max(c.g, c.b)); gl_FragColor = colour > 0.5 ? vec4(c, m) : vec4(0.0, 0.0, 0.0, c.r); }'));
+      gl.linkProgram(prog);
+      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(prog) || 'program');
+      gl.useProgram(prog);
+      const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
+      const at = gl.getAttribLocation(prog, 'p'); gl.enableVertexAttribArray(at); gl.vertexAttribPointer(at, 2, gl.FLOAT, false, 0, 0);
+      const tex = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, tex);
+      for (const [k, v] of [[gl.TEXTURE_MIN_FILTER, gl.NEAREST], [gl.TEXTURE_MAG_FILTER, gl.NEAREST], [gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE], [gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE]]) gl.texParameteri(gl.TEXTURE_2D, k, v);
+      gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, true);
+      gl.disable(gl.BLEND);
+      cv.addEventListener('webglcontextlost', (e) => { e.preventDefault(); MG = null; });
+      MG = { cv, gl, uColour: gl.getUniformLocation(prog, 'colour') };
+      return MG;
+    } catch (err) { console.warn(`lights by the graphics card: ${err && err.message ? err.message : err}`); MG = false; return null; }
+  }
   function maxLights(key, ctx, w, hgt, lights, paint, colour) {
     const W = Math.max(1, Math.round(w * MAX_RES)); const H = Math.max(1, Math.round(hgt * MAX_RES));
-    const o = maxCanvas(key, W, H); const g = o.g;
+    const G = maxGL();
+    const o = maxCanvas(G ? key : `${key}-cpu`, W, H, !G); const g = o.g;
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.globalCompositeOperation = 'source-over';
     g.fillStyle = '#000';
@@ -2001,6 +2046,20 @@ const FX = (() => {
     g.globalCompositeOperation = 'lighten';
     for (const L of lights) paint(g, L);
     g.globalCompositeOperation = 'source-over';
+    if (G) {
+      try {
+        const gl = G.gl;
+        if (G.cv.width !== W || G.cv.height !== H) { G.cv.width = W; G.cv.height = H; }
+        gl.viewport(0, 0, W, H);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, o.c);
+        gl.uniform1f(G.uColour, colour ? 1 : 0);
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        maxStats.gl++;
+        return G.cv; // (drawn into the layer right away by the one who asked: the next use may overwrite it)
+      } catch (err) { console.warn(`lights by the graphics card: ${err && err.message ? err.message : err}`); MG = false; }
+    }
+    maxStats.cpu++;
+    g.setTransform(1, 0, 0, 1, 0, 0);
     const id = g.getImageData(0, 0, W, H); const d = id.data;
     if (colour) {
       for (let i = 0; i < d.length; i += 4) {
@@ -3061,7 +3120,11 @@ const FX = (() => {
   //   bg: { el, x, y, w, h, turn, key } the map picture and where it lies (map units), k: one grid square (map units)
   const swaySrc = new Map();
   // Q3 (open point): a map switched: the picture copies of effects that are not on it go (they stayed for the session)
-  function forget(keep) { for (const id of [...swaySrc.keys()]) if (!keep.has(id)) swaySrc.delete(id); }
+  function idleOut(map, max) { if (map.size <= max) return; const old = performance.now() - 2000; for (const [k, v] of [...map]) { if (map.size <= max) break; if ((v.at || 0) < old) map.delete(k); } }
+  function forget(keep) {
+    for (const id of [...swaySrc.keys()]) if (!keep.has(id)) swaySrc.delete(id);
+    for (const id of [...bloodCache.keys()]) if (!keep.has(id)) bloodCache.delete(id); // (bug hunt FX6, 30 Nov 2026: a layer-sized picture per blood area was kept for good)
+  }
   function sway(ctx, fx, t, k, bg) {
     const el = bg && bg.el;
     if (!el || !(fx.strokes || []).length) return;
@@ -3080,7 +3143,8 @@ const FX = (() => {
     // 1. the picture under the area (a still picture is kept until the view or the area changes)
     const key = `${bg.key}|${m.a.toFixed(5)},${m.e.toFixed(2)},${m.f.toFixed(2)}|${P.x},${P.y},${P.w},${P.h}|${bg.x},${bg.y},${bg.w},${bg.h},${bg.turn || 0}`;
     let e = swaySrc.get(fx.id);
-    if (!e) { e = { key: '', c: document.createElement('canvas') }; swaySrc.set(fx.id, e); if (swaySrc.size > 40) swaySrc.delete(swaySrc.keys().next().value); }
+    if (!e) { e = { key: '', c: document.createElement('canvas') }; swaySrc.set(fx.id, e); }
+    e.at = performance.now(); idleOut(swaySrc, 40); // (bug hunt FX8, 30 Nov 2026: past its number, only one not drawn for two seconds goes. The oldest went, though it was drawn in the same frame: with more than 40 on a map each was rebuilt every frame)
     const src = e.c;
     if (video || e.key !== key) {
       if (src.width !== P.w || src.height !== P.h) { src.width = P.w; src.height = P.h; }
@@ -3145,5 +3209,6 @@ const FX = (() => {
     areaOf, // (Beta 3.63: how big a painted area really is)
     hits, edge, scratchSet, forget, _webShapes: (fx) => webShapes(fx, seedOf(fx.id)), _orbSpider: orbSpider, /* (for the self-test, XA8) */ swayOf: (id) => swaySrc.get(id) || null, // (swayOf: for the self-test, WI7) // (Beta 3.64: a click in an area picks it; its outline; the playing picture's own scratch canvases)
     layerAlpha, // (second-birds: the Birds layer fades in and out like the others)
+    maxInfo: () => ({ ...maxStats, card: !!MG, forced: maxForce }), maxWay: (way) => { maxForce = way === 'cpu' ? 'cpu' : null; }, // (how overlapping lights are worked out, and the self-test's switch)
     setQuality, emitter, waveOf, ventLevel, region, regionLights, anchor, sway, roof, lightMask, windowIcon, darkness, glow, weather, flashes, strike, weatherOn, spell, ghost, envelope, seedOf, sprite, rgba, mix, skinOf, flowTurn };
 })();

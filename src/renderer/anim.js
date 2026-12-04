@@ -112,6 +112,9 @@ const AnimCache = (() => {
       if (again && again.tier >= en.tier && again.ready) { free(en); return again; }
       if (again) { again.old = true; if (!again.users) free(again); }
       entries.set(path, en);
+      // (bug hunt MP9, 30 Nov 2026: a sheet nobody takes (the map was left while it loaded) is let go after a minute. It had
+      // no user and no timer, so it stayed, up to 32 MB each, until the memory limit pushed it out)
+      en.freeTimer = setTimeout(() => { if (!en.users && entries.get(path) === en) free(en); }, 60000);
       return en;
     })().finally(() => loading.delete(k));
     loading.set(k, p);

@@ -142,6 +142,9 @@ const Creatures = (() => {
     sampleCache.set(fx.id, { sig, st: fx.strokes, S });
     return S;
   }
+  let bubTint = null;
+  let workBig = { s: 0, at: 0 }; // (FX7: the biggest work canvas a whirlpool asked for lately)
+  function idleOut(map, max) { if (map.size <= max) return; const old = performance.now() - 2000; for (const [k, v] of [...map]) { if (map.size <= max) break; if ((v.at || 0) < old) map.delete(k); } }
   function bubbling(ctx, fx, t, o) {
     const { dot, sprite, mix, rgba, regionMask, regionBox } = F();
     const kind = POOLS[fx.variant] ? fx.variant : 'mud';
@@ -153,10 +156,15 @@ const Creatures = (() => {
       if (B) {
         const mask = regionMask(ctx, fx, 0.4);
         ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = Math.min(0.92, (I - 1) * 1.15);
-        const tc = document.createElement('canvas'); // (rare: only above 100 %)
-        tc.width = B.w; tc.height = B.h; const tg = tc.getContext('2d');
+        // (bug hunt FX4, 30 Nov 2026: one kept canvas that only grows. It was a new one every frame: not rare at all,
+        // the Effects tile of the Bubbling pool always plays above 100 %)
+        const tc = bubTint || (bubTint = document.createElement('canvas'));
+        if (tc.width < B.w || tc.height < B.h) { tc.width = Math.max(tc.width, B.w); tc.height = Math.max(tc.height, B.h); }
+        const tg = tc.getContext('2d');
+        tg.setTransform(1, 0, 0, 1, 0, 0); tg.globalCompositeOperation = 'source-over'; tg.globalAlpha = 1;
+        tg.clearRect(0, 0, B.w, B.h);
         tg.fillStyle = body; tg.fillRect(0, 0, B.w, B.h); tg.globalCompositeOperation = 'destination-in'; tg.drawImage(mask, B.x, B.y, B.w, B.h, 0, 0, B.w, B.h);
-        ctx.drawImage(tc, B.x, B.y); ctx.restore();
+        ctx.drawImage(tc, 0, 0, B.w, B.h, B.x, B.y, B.w, B.h); ctx.restore();
       }
     }
     const A = Math.min(1, I);
@@ -462,7 +470,11 @@ const Creatures = (() => {
     const S = Math.max(8, Math.ceil(Rd * 2 + 4));
     const w0 = work || (work = document.createElement('canvas'));
     // (Q3: it grows as needed and shrinks again once it is far too big: a whirlpool seen close up left a huge one behind)
-    if (w0.width < S || w0.height < S || (w0.width > 2 * S && w0.width > 1024)) { w0.width = S; w0.height = S; }
+    // (bug hunt FX7, 30 Nov 2026: it shrinks only when the biggest whirlpool has not asked for 1.5 s. A big and a small
+    // one in view made it grow and shrink in the same frame, every frame)
+    const nowW = performance.now();
+    if (S >= workBig.s || nowW - workBig.at > 1500) workBig = { s: S, at: nowW };
+    if (w0.width < S || w0.height < S || (w0.width > 2 * workBig.s && w0.width > 1024)) { const z = Math.max(S, workBig.s); w0.width = z; w0.height = z; }
     const g0 = w0.getContext('2d');
     const o = S / 2; // the middle of the work canvases
     const blit = (alpha) => { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = Math.min(1, alpha); ctx.drawImage(w0, 0, 0, S, S, cx - o, cy - o, S, S); ctx.restore(); };
@@ -570,7 +582,8 @@ const Creatures = (() => {
     if (P.w <= 4 || P.h <= 4) return;
     const key = `${bg.key}|${m.a.toFixed(5)},${m.e.toFixed(2)},${m.f.toFixed(2)}|${P.x},${P.y},${P.w},${P.h}|${bg.x},${bg.y},${bg.w},${bg.h},${bg.turn || 0}`;
     let e = swirlSrc.get(fx.id);
-    if (!e) { e = { key: '', c: document.createElement('canvas') }; swirlSrc.set(fx.id, e); if (swirlSrc.size > 20) swirlSrc.delete(swirlSrc.keys().next().value); }
+    if (!e) { e = { key: '', c: document.createElement('canvas') }; swirlSrc.set(fx.id, e); }
+    e.at = performance.now(); idleOut(swirlSrc, 20); // (bug hunt FX8)
     const src = e.c;
     if (video || e.key !== key) {
       if (src.width !== P.w || src.height !== P.h) { src.width = P.w; src.height = P.h; }
@@ -792,6 +805,7 @@ const Creatures = (() => {
   const mips = new Map();
   function mip(key, im, px) {
     let L = mips.get(key);
+    if (L && L[0] === im) { mips.delete(key); mips.set(key, L); } // (bug hunt FX1, 30 Nov 2026: the least recently used goes past 64. A colour dragged through hundreds of shades left a set of copies per shade until the app was closed)
     if (!L || L[0] !== im) {
       L = [im];
       let src = im; let w = im.naturalWidth || im.width; let hh = im.naturalHeight || im.height;
@@ -801,7 +815,8 @@ const Creatures = (() => {
         const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, w, hh);
         L.push(c); src = c;
       }
-      mips.set(key, L);
+      mips.delete(key); mips.set(key, L);
+      while (mips.size > 64) mips.delete(mips.keys().next().value);
     }
     let best = L[0];
     for (const c of L) { if ((c.naturalHeight || c.height) >= px * 1.3) best = c; else break; }
@@ -1462,7 +1477,7 @@ const Creatures = (() => {
   const WET = new Map();
   // the picture as seen through water: a little blurred, less contrast, tinted toward the water (made once)
   function wet(n, tintK, dark, blurPx, hex) {
-    const key = `${n}|wet|${tintK}|${dark}|${blurPx}|${hex || ''}`; let c = WET.get(key); if (c) return c;
+    const key = `${n}|wet|${tintK}|${dark}|${blurPx}|${hex || ''}`; let c = WET.get(key); if (c) { WET.delete(key); WET.set(key, c); return c; } // (FX1: the least recently used goes past 48)
     let im = img(n); if (!im) return null;
     if (hex) im = tinted(n, im, hex);
     const w = im.naturalWidth || im.width; const hh = im.naturalHeight || im.height; const pad = Math.ceil(blurPx * 3);
@@ -1471,7 +1486,7 @@ const Creatures = (() => {
     g.filter = `blur(${blurPx}px) saturate(${1 - tintK * 0.8}) contrast(${1 - tintK * 0.5}) brightness(${1 - dark})`;
     g.drawImage(im, pad, pad); g.filter = 'none';
     g.globalCompositeOperation = 'source-atop'; g.globalAlpha = tintK; g.fillStyle = '#2c5c66'; g.fillRect(0, 0, c.width, c.height);
-    WET.set(key, c); return c;
+    WET.set(key, c); while (WET.size > 48) WET.delete(WET.keys().next().value); return c;
   }
   const lows = new Map();
   function lowRes(c, w) {
@@ -1929,7 +1944,8 @@ const Creatures = (() => {
     const m = ctx.getTransform();
     const key = `${bg.key}|${m.a.toFixed(5)},${m.e.toFixed(2)},${m.f.toFixed(2)}|${P.x},${P.y},${P.w},${P.h}|${bg.x},${bg.y},${bg.w},${bg.h},${bg.turn || 0}`;
     let e = turnSrc.get(id);
-    if (!e) { e = { key: '', c: document.createElement('canvas') }; turnSrc.set(id, e); if (turnSrc.size > 30) turnSrc.delete(turnSrc.keys().next().value); }
+    if (!e) { e = { key: '', c: document.createElement('canvas') }; turnSrc.set(id, e); }
+    e.at = performance.now(); idleOut(turnSrc, 30); // (bug hunt FX8: see fx.js, swaySrc)
     if (video || e.key !== key) {
       const src = e.c; if (src.width !== P.w || src.height !== P.h) { src.width = P.w; src.height = P.h; }
       const g = src.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, P.w, P.h);

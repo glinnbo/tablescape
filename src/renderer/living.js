@@ -388,6 +388,7 @@ void main() {
         letGo();
         this.onChange();
       }, (err) => {
+        if (this.want !== s.key) return; // (MP7: an older request that failed late says nothing about the one that is wanted now)
         console.error(err); this.state = `failed: ${err && err.message}`;
         if (s.make) setTimeout(() => { if (this.want === s.key) this.want = ''; }, 3000); // (a video not playing yet: try again)
       });

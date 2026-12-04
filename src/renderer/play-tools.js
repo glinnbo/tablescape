@@ -775,14 +775,14 @@ const PlayTools = (() => {
         const leadMenu = (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 6, [
           ...others.map((x) => ({ icon: x.id === m.to ? 'check' : 'map-2', checked: x.id === m.to, label: x.name, action: () => upd({ to: x.id }) })),
           ...(others.length ? [] : [{ icon: 'info-circle', label: 'No other map in the atlas yet', disabled: true }]),
-          ...(m.to ? [{ sep: true }, { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
+          ...(m.to ? ['-', { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
         const hoMenu = async (e) => {
           const r = e.currentTarget.getBoundingClientRect();
           let list = []; try { list = (await ts.library('list')).filter((x) => x.cat === 'handouts'); } catch {}
           openMenu(r.left, r.bottom + 6, [
-            ...list.slice(0, 60).map((x) => ({ icon: m.ho && m.ho.path === x.path ? 'check' : 'script', checked: !!(m.ho && m.ho.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
+            ...list.map((x) => ({ icon: m.ho && m.ho.path === x.path ? 'check' : 'script', checked: !!(m.ho && m.ho.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
             ...(list.length ? [] : [{ icon: 'info-circle', label: 'No handouts in the library yet', disabled: true }]),
-            ...(m.ho ? [{ sep: true }, { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]);
+            ...(m.ho ? ['-', { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]);
         };
         const out = [h('span', { class: 'card-title ellipsis' }, iconEl('flag'), m.title),
           ib('pencil', 'Rename', async () => { const n = await askText('Name the place', m.title, { ok: 'Save' }); if (n) upd({ title: n }); }),
@@ -977,7 +977,7 @@ const PlayTools = (() => {
         }
         if (hos.length > 1) {
           add('handouts', 'green', 'hud-handout', iconEl('script'), h('span', { class: 'grow ellipsis', 'data-tip': hos.map((x) => x.name).join(', ') }, `${hos.length} handouts`),
-            ib('layout-board', 'Handout table', 'Open the Handout table', () => ctx.openPanel('handouts')),
+            ib('script', 'Handouts', 'Open Handouts', () => ctx.openPanel('handouts')),
             ib('x', 'Put them all away', 'Put all handouts away', () => cmd('handout.hide')));
         } else if (s.handout) {
           add('handouts', 'green', 'hud-handout', iconEl('script'), h('span', { class: 'grow ellipsis' }, s.handout.name),

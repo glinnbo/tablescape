@@ -53,6 +53,57 @@ module.exports = (area) => {
     t.handle('map.remove', { id: d.id }); t.handle('map.remove', { id: a.id });
   });
 
+  // bug hunt SV8 and MA10 (30 Nov 2026)
+  area.quick('a campaign whose name starts with dots is listed; a new campaign does not take the open one\'s conversation along', async (t) => {
+    const home = t.store.cur.meta.id;
+    const made = [];
+    try {
+      const id = t.store.create('...and then there were none (test)');
+      made.push(id);
+      t.ok(!!t.store.findDir(id), 'its folder is found', id);
+      t.ok(t.store.list().some((c) => c.id === id && /^and then there were none/.test(path.basename(c.folder))), 'and listed, its folder named without the dots', t.store.list().map((c) => path.basename(c.folder)));
+      // MA10
+      t.handle('talk.toggle', { path: t.lib('portraits')[0].path });
+      t.ok(!!t.state.talk, 'a conversation in the open campaign');
+      const r = await t.cmd('campaign.create', { name: 'Fresh start (test)' });
+      t.ok(r && r.ok !== false && t.store.cur && t.store.cur.meta.id !== home, 'the new campaign is open', r);
+      made.push(t.store.cur.meta.id);
+      t.ok(!t.state.talk && !(t.state.handouts || []).length && !t.state.timer, 'nothing of the other campaign came along', { talk: t.state.talk, handouts: t.state.handouts, timer: t.state.timer });
+      t.eq(t.store.allMapIds().length, 1, 'it has its first map, and only that');
+    } finally {
+      await t.openDemo();
+      for (const id of made) { const dir = id !== t.store.cur.meta.id && t.store.findDir(id); if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+      await t.g('Home.refresh()').catch(() => {});
+    }
+  });
+
+  // bug hunt SV4 and SV5 (30 Nov 2026)
+  area.quick('shared as an adventure the campaign leaves its turn order at home; a campaign folder copied by hand is a campaign of its own', async (t) => {
+    const Transfer = require('../../transfer');
+    const live = t.store.map(t.state.liveMapId) || t.store.map(t.state.editMapId);
+    t.handle('init.start', { mapId: live.id, list: [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }] });
+    try {
+      t.store.flush();
+      const meta = JSON.parse(fs.readFileSync(path.join(t.store.cur.dir, 'campaign.json'), 'utf8'));
+      t.ok(meta.init && meta.init.entries && meta.init.entries.length === 2, 'the fight is kept in the campaign file', Object.keys(meta));
+      const read = (P) => JSON.parse(P.json.find((j) => j.name === 'campaign/campaign.json').data);
+      t.eq('init' in read(Transfer.plan(t.store.cur.dir, { kind: 'adventure' })), false, 'as an adventure: the turn order goes along');
+      t.ok(read(Transfer.plan(t.store.cur.dir, { kind: 'adventure' })).chapters.length >= 1, 'the adventure has its chapters');
+      t.eq('init' in read(Transfer.plan(t.store.cur.dir, { kind: 'full' })), true, 'the whole campaign keeps it');
+    } finally { t.handle('init.end', {}); }
+    // a folder copied in the Explorer
+    const id = t.store.create('Twin (test)');
+    const dir = t.store.findDir(id); const copy = `${dir} - Copy`;
+    fs.cpSync(dir, copy, { recursive: true });
+    try {
+      const twins = t.store.list().filter((c) => c.name === 'Twin (test)');
+      t.eq(twins.length, 2, 'both folders are listed');
+      t.ok(twins[0].id !== twins[1].id, 'each with an id of its own', twins.map((c) => c.id));
+      t.eq(twins.map((c) => t.store.findDir(c.id)).sort(), [dir, copy].sort(), 'and each id finds its own folder');
+      t.eq(t.store.findDir(id), dir, 'the first folder keeps its id');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(copy, { recursive: true, force: true }); await t.g('Home.refresh()').catch(() => {}); }
+  });
+
   area.quick('a chapter can be added, renamed and removed', async (t) => {
     const n0 = t.store.cur.meta.chapters.length;
     const r = t.handle('chapter.add', { name: 'Act two' });

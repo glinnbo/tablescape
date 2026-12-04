@@ -1,8 +1,8 @@
 {
   "name": "tablescape",
   "productName": "Tablescape",
-  "version": "3.70.0",
-  "releaseLabel": "Beta 3.70",
+  "version": "3.71.0",
+  "releaseLabel": "Beta 3.71",
   "description": "Local tabletop player for TV and projector tables",
   "main": "src/main.js",
   "author": "glinnbo",

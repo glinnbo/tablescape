@@ -57,7 +57,9 @@ module.exports = (area) => {
 
   area.quick('a world map goes on the TV with the table\'s map change, the battlemap rests under it; off again, it is as it was', async (t) => {
     await t.send(battle);
-    const runs0 = (await t.tvDebug()).mapInk.runs;
+    // (the map change of this table, whichever style it has: a new Tablescape starts with Embers)
+    const runs = async () => { const d = await t.tvDebug(); return d.mapInk.runs + ((d.mapLook && d.mapLook.runs) || 0); };
+    const runs0 = await runs();
     const r = t.handle('table.send', { id: world }); // (Send to table works for it too)
     t.ok(r && r.ok, 'on the table', r);
     t.eq(t.state.liveMapId, battle, 'the battlemap stays the map on the table underneath');
@@ -65,13 +67,13 @@ module.exports = (area) => {
     t.eq(t.state.atlasEdit, world, 'the Map table works on the world map');
     const a = await shownOn(t, world);
     t.ok(a.surface && a.surface.w > 500, 'its picture is painted', a.surface);
-    t.eq((await t.tvDebug()).mapInk.runs, runs0 + 1, 'the map change ran once (ink, the style of this table)');
+    t.eq(await runs(), runs0 + 1, 'the map change ran once (in the style of this table)');
     await t.until(async () => (await tvA(t)).resting, 4000, 'the battlemap to rest');
     t.eq(await t.t(`getComputedStyle(document.getElementById('table-stage')).visibility`), 'hidden', 'nothing of the battlemap is drawn');
     t.eq(A(t).maps.find((x) => x.id === world).found, true, 'a map on the table is a map the party has found');
     t.handle('atlas.hide', {});
     await t.until(async () => { const x = await tvA(t); return x && !x.on && !x.busy && !x.resting; }, 8000, 'the map to leave the TV');
-    t.eq((await t.tvDebug()).mapInk.runs, runs0 + 2, 'it left with the map change too');
+    t.eq(await runs(), runs0 + 2, 'it left with the map change too');
     t.eq(await t.t(`getComputedStyle(document.getElementById('table-stage')).visibility`), 'visible', 'the battlemap is drawn again');
     t.eq(t.state.liveMapId, battle, 'which is still on the table');
     // a battlemap sent to the table takes the world map off it

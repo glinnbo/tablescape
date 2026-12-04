@@ -162,6 +162,60 @@ module.exports = (area) => {
     t.eq(await read(), before, 'the same holes and ground after folding');
   }, { ms: 60000 });
 
+  // bug hunt MP2 (30 Nov 2026; Glinn: the side it came from)
+  area.quick('a token standing exactly on a wall sees the side its step came from, not both', async (t) => {
+    const V = require('../../renderer/vision');
+    const id = await t.newMap('MP2 (test)', { blank: true });
+    try {
+      const k = t.store.map(id).grid.size;
+      t.handle('fog.enabled', { mapId: id, enabled: false });
+      // a room of eight squares with a wall from corner to corner: it runs through the middles of its squares
+      t.handle('wall.add', { mapId: id, segs: [[0, 0, 8 * k, 0], [8 * k, 0, 8 * k, 8 * k], [8 * k, 8 * k, 0, 8 * k], [0, 8 * k, 0, 0], [0, 0, 8 * k, 8 * k]] });
+      t.handle('vision.update', { mapId: id, on: true });
+      const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: 2.5 * k, y: 3.5 * k, size: 1 }).selected;
+      t.handle('fx.add', { mapId: id, kind: 'light', preset: 'party', x: 2.5 * k, y: 3.5 * k, bright: 20, dim: 40 });
+      t.handle('fx.update', { mapId: id, id: t.store.map(id).fx.find((f) => f.preset === 'party').id, attachTo: tok });
+      const sees = () => { const s = V.sights(structuredClone(t.store.map(id)))[0]; return { area: Math.round(V.area(s.pts) / (k * k)), lower: V.inPoly(s.pts, 1 * k, 6 * k), upper: V.inPoly(s.pts, 6 * k, 1 * k) }; };
+      t.eq(sees(), { area: 32, lower: true, upper: false }, 'below the wall: its half of the room');
+      t.handle('layer.update', { mapId: id, id: tok, x: 2.5 * k, y: 2.5 * k, final: true });
+      const L = t.store.map(id).layers.find((l) => l.id === tok);
+      t.eq([L.px / k, L.py / k], [2.5, 3.5], 'the token knows where its step began');
+      t.eq(sees(), { area: 32, lower: true, upper: false }, 'stepped onto the wall from below: still the lower half only');
+      t.handle('layer.update', { mapId: id, id: tok, x: 3.5 * k, y: 2.5 * k, final: true });
+      t.eq(sees(), { area: 32, lower: false, upper: true }, 'on, above the wall: the upper half');
+      t.handle('layer.update', { mapId: id, id: tok, x: 3.5 * k, y: 3.5 * k, final: true });
+      t.eq(sees(), { area: 32, lower: false, upper: true }, 'onto the wall from above: the upper half only');
+    } finally { t.handle('map.remove', { id }); await t.settle(); }
+  });
+
+  // bug hunt MP1 (30 Nov 2026)
+  area.quick('on a dark map the party sees by its own light only while it is lit, and by a bullseye lantern only in its cone', async (t) => {
+    const V = require('../../renderer/vision');
+    const id = await t.newMap('MP1 (test)', { blank: true });
+    try {
+      t.handle('light.update', { mapId: id, darkness: 0.9 });
+      const k = t.store.map(id).grid.size;
+      t.handle('fx.add', { mapId: id, kind: 'light', preset: 'party', x: 12 * k, y: 8 * k, bright: 20, dim: 40 });
+      const map = () => structuredClone(t.store.map(id));
+      const mine = (m) => { const s = V.sights(m); return s.length === 1 ? (s[0].lit || []) : null; };
+      const lit = map();
+      t.eq((mine(lit) || []).length, 1, 'lit: one area of light, its own');
+      const full = V.area(mine(lit)[0]);
+      t.ok(full > 10, 'and it has a size', full);
+      const out = map(); out.fx.find((f) => f.preset === 'party').lit = false;
+      t.eq(mine(out), [], 'put out: nothing is lit for the party to see');
+      const cone = map(); Object.assign(cone.fx.find((f) => f.preset === 'party'), { cone: 60, angle: 0 });
+      const a = mine(cone)[0]; const eye = V.eyes(cone)[0];
+      t.ok(V.area(a) > full * 0.12 && V.area(a) < full * 0.3, 'a lantern of 60 degrees: about a fifth of the full circle', [V.area(a) / full]);
+      t.ok(V.inPoly(a, eye.x + eye.D * 0.6, eye.y) && !V.inPoly(a, eye.x - eye.D * 0.6, eye.y) && !V.inPoly(a, eye.x, eye.y + eye.D * 0.6), 'ahead of it is lit; behind it and beside it is not');
+      // carried: it points the way its token faces
+      const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: 12.5 * k, y: 8.5 * k, size: 1 }).selected;
+      const held = map(); Object.assign(held.fx.find((f) => f.preset === 'party'), { cone: 60, angle: 0, attachTo: tok }); held.layers.find((l) => l.id === tok).rotation = 90;
+      const b = mine(held)[0]; const e2 = V.eyes(held)[0];
+      t.ok(V.inPoly(b, e2.x, e2.y + e2.D * 0.6) && !V.inPoly(b, e2.x + e2.D * 0.6, e2.y), 'carried by a token turned a quarter: the cone turns with it');
+    } finally { t.handle('map.remove', { id }); await t.settle(); }
+  });
+
   // Speed 5 (Open Point WE6, first half): player steps keep the fog small
   area.quick('WE6: on a dark map one player\'s step records only what changed: the other tokens, standing still and seeing the same, add nothing; after the GM covers something they record again', async (t) => {
     const MS = require('../../mapstate'); const V = require('../../renderer/vision');

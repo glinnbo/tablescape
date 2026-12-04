@@ -142,7 +142,9 @@ module.exports = (area) => {
     fs.mkdirSync(dir, { recursive: true });
     const file = path.join(dir, 'Test flagstones.webp');
     fs.copyFileSync(L.resolveRef({ rel: 'Tiles/Tablescape/Slate.webp' }), file);
-    let it = t.lib('tiles').find((x) => x.path === file);
+    // (30 Nov 2026: a file put there from outside is seen when the watcher tells, a moment later. This check used to look in
+    // the same instant, and only passed because every save of the campaign made the app forget its list: bug hunt SV6)
+    let it = await t.until(() => t.lib('tiles').find((x) => x.path === file), 5000, 'the new tile in the list');
     t.ok(it && !it.builtin && it.squares == null, 'listed under Tiles, its squares not known yet', it);
     L.setTileSquares(file, 5);
     it = t.lib('tiles').find((x) => x.path === file);
@@ -1838,4 +1840,89 @@ module.exports = (area) => {
     await clear(t);
     if (live0 && live0 !== own) await t.send(live0);
   }, { ms: 300000 });
+
+  // bug hunt DR1 and DR2 (30 Nov 2026). (It makes its own drawn map, and comes last: the checks above count on theirs being the first.)
+  area.quick('a drawing that holds only an erasure asks for no picture again and again; a box erase and the door in it are one undo step', async (t) => {
+    t.gm().webContents.focus();
+    await t.clickSel('.map-tile.add-tile');
+    const had = new Set(t.store.allMapIds());
+    await t.menuPick('Oldschool map');
+    const id = await t.until(() => t.store.allMapIds().find((x) => !had.has(x)), 6000, 'the new drawn map');
+    await t.until(() => t.state.editMapId === id, 6000, 'it opens');
+    const m = () => t.store.map(id); const kk = m().grid.size;
+    try {
+      // DR1
+      t.handle('os.add', { mapId: id, item: { kind: 'cut', shape: 'rect', pts: [[3 * kk, 3 * kk], [5 * kk, 5 * kk]] } });
+      await t.sleep(1500);
+      t.eq([m().os.items.map((x) => x.kind), !!m().bg], [['cut'], false], 'only an erasure in it, and no picture');
+      const s0 = await t.g('Play.patchStats.states');
+      await t.sleep(3000);
+      const n = (await t.g('Play.patchStats.states')) - s0;
+      t.ok(n <= 1, 'full states to the GM screen in three quiet seconds', n);
+      // DR2
+      t.handle('os.clear', { mapId: id });
+      t.handle('os.add', { mapId: id, item: { kind: 'area', shape: 'rect', pts: [[16 * kk, 6 * kk], [22 * kk, 12 * kk]], tile: { rel: 'Tiles/Tablescape/Old cobblestone.webp' }, edge: 'walls', mat: 'stone_wall', level: 0 } });
+      t.handle('os.door', { mapId: id, x1: 22 * kk, y1: 8 * kk, x2: 22 * kk, y2: 9 * kk, door: 1 });
+      await t.until(() => m().os.doors.length === 1 && m().bg && m().bg.os, 90000, 'the room with its door, and its picture');
+      await t.sleep(600);
+      const h0 = t.store.history(id).undo.length;
+      await tool(t, 'erase');
+      const a = await t.scr(15 * kk, 5 * kk); const b = await t.scr(23 * kk, 13 * kk); // (to the right of the Draw panel)
+      await t.drag(a, b, 10);
+      await t.until(() => !m().os.doors.length && !m().os.items.some((x) => x.kind === 'area'), 5000, 'the room and its door erased');
+      t.eq(t.store.history(id).undo.length - h0, 1, 'undo steps for the erase');
+      t.handle('history.undo', { mapId: id });
+      t.ok(m().os.doors.length === 1 && m().os.items.some((x) => x.kind === 'area'), 'one Undo brings back the room and its door', { doors: m().os.doors.length, items: m().os.items.map((x) => x.kind) });
+    } finally {
+      t.handle('map.remove', { id });
+      await t.settle();
+    }
+  }, { ms: 150000 });
+
+  // Speed 3, WC1 (1 Dec 2026)
+  area.deep('WC1: the GM screen loads the sharp tiles near what it shows, and only where it shows more dots than the picture under them; with no drawn map open for a while Draw lets go of what it keeps, and the same drawing then gives the same picture', async (t) => {
+    await t.g('Oldschool.noSharp = false');
+    await clear(t);
+    const viewOn = (x, y, s) => t.g(`(() => { const v = Play.view(); v.setCamera({ s: ${s} }); const r = v.root.getBoundingClientRect(); const q = v.mapToScreen(${x}, ${y}); v.panBy(r.left + r.width / 2 - q.x, r.top + r.height / 2 - q.y); return v.sharpBox; })()`);
+    const tiles = () => t.g(`(() => { const v = Play.view(); return { n: document.querySelectorAll('#viewport .sv-sharp img').length, box: v.sharpBox, pos: [...(v.sharpTiles || new Map()).keys()] }; })()`);
+    try {
+      const items = []; for (let c = 0; c < 8; c++) items.push(room(2 + c * 9, 2, 8 + c * 9, 8), room(2 + c * 9, 30, 8 + c * 9, 36));
+      t.handle('os.add', { mapId: own, items });
+      await t.settle();
+      const m = await baked(t, 180000);
+      const all = m.bg.sharp.tiles.length; const ts = m.bg.sharp.ts * m.grid.size; const ox = m.grid.ox || 0; const oy = m.grid.oy || 0;
+      const inBox = (b) => (pos) => { const [c, r] = pos.split(',').map(Number); const x = ox + c * ts; const y = oy + r * ts; return x < b.x + b.w && x + ts > b.x && y < b.y + b.h && y + ts > b.y; };
+      // zoomed in on the first room: only the tiles near it
+      const box = await viewOn(5 * k, 5 * k, 3);
+      t.ok(box && box.w < 60 * k, 'zoomed in, the part that loads its tiles is smaller than the drawing', box);
+      const z = await t.until(async () => { const x = await tiles(); return x.n > 0 && x.n < all && x; }, 15000, 'only the tiles near the view');
+      t.ok(z.pos.every(inBox(z.box)), 'every tile loaded lies in that part', z);
+      // panned to the far corner: its tiles come, the first room's go
+      await viewOn(74 * k, 33 * k, 3);
+      const far = await t.until(async () => { const x = await tiles(); return x.n > 0 && !x.pos.includes(z.pos[0]) && x; }, 15000, 'the far tiles, the first room\'s let go');
+      t.ok(far.pos.every(inBox(far.box)), 'every tile loaded lies near the far corner', far);
+      // fitted: what the screen shows decides (fewer dots than the picture has: no tiles at all)
+      await t.g('Play.view().fit(); 1');
+      const fitted = await t.g(`(() => { const v = Play.view(); return { dots: v.ppi * v.v.zoom * v.cam.s * devicePixelRatio, base: 1 / v.map.bg.scale, n: document.querySelectorAll('#viewport .sv-sharp img').length }; })()`);
+      t.ok(fitted.dots > fitted.base * 1.05 ? fitted.n > 0 : fitted.n === 0, 'fitted: tiles only where the screen shows more dots than the picture has', fitted);
+      // the rest: another map for a moment, then back; the next picture of the same drawing is the same, dot for dot
+      const sum = (file) => require('crypto').createHash('sha1').update(fs.readFileSync(file)).digest('hex');
+      const before = sum(m.bg.path);
+      const r0 = await t.g('Oldschool.rested');
+      await t.g('Oldschool.restAfter = 800; 1');
+      const other = await t.newMap('WC1 other (test)', { blank: true });
+      await t.until(async () => (await t.g('Oldschool.rested')) > r0, 8000, 'Draw to rest');
+      t.handle('edit.open', { id: own });
+      await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(own)}`), 8000, 'the drawn map open again');
+      t.handle('map.remove', { id: other });
+      t.handle('os.add', { mapId: own, items: [room(80, 2, 84, 6)] });
+      await t.settle(); await baked(t, 180000);
+      t.handle('history.undo', { mapId: own });
+      await t.settle(); const m3 = await baked(t, 180000);
+      t.ok(m3.bg.os === m.bg.os, 'the same drawing again', [m.bg.os, m3.bg.os]);
+      t.eq(sum(m3.bg.path), before, 'its picture after the rest, the same as before it');
+    } finally {
+      await t.g('Oldschool.restAfter = 60000; Oldschool.noSharp = true; Play.view().fit(); 1');
+    }
+  }, { ms: 600000 });
 };

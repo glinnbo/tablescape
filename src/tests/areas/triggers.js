@@ -8,6 +8,29 @@ module.exports = (area) => {
   area.before(async (K) => { await K.openDemo(); own = await K.newMap('Triggers (test)', { tv: true }); K.handle('fog.enabled', { mapId: own, enabled: false }); await K.settle(); });
   const M = (t) => t.store.map(own);
 
+  // Glinn, 29 Nov 2026: the step that put a handout on the phones puts it into the Party bag; its second click takes it out
+  area.quick('a handout step "Into the bag" puts it into the Party bag; a second click takes it out again', async (t) => {
+    const ho = t.lib('handouts')[0].path;
+    t.store.cur.meta.partyBag = [];
+    const mapId = t.state.editMapId;
+    const id = t.handle('trigger.add', { mapId, name: 'Found it (test)' }).selected;
+    t.handle('trigger.update', { mapId, id, steps: [{ kind: 'handout', path: ho, to: 'phones' }] });
+    await t.settle();
+    const bag = () => (t.store.cur.meta.partyBag || []).map((x) => [x.name, x.to]);
+    await t.cmd('trigger.run', { mapId, id });
+    await t.until(() => bag().length === 1, 3000, 'the handout in the bag');
+    t.eq([bag(), (t.state.handouts || []).length], [[[require('path').parse(ho).name, 'all']], 0], 'the party has it; nothing lies on the table for it');
+    const r2 = await t.cmd('trigger.run', { mapId, id });
+    t.ok(r2 && r2.back, 'the second click takes it back', r2);
+    t.eq(bag(), [], 'it is out of the bag again');
+    // in the bag already (by hand): the trigger leaves it there, and its second click too
+    t.handle('handout.bag', { path: ho });
+    await t.cmd('trigger.run', { mapId, id, again: false });
+    await t.cmd('trigger.run', { mapId, id });
+    t.eq(bag().length, 1, 'a thing that was in the bag before stays in it');
+    t.handle('trigger.remove', { mapId, id }); t.store.cur.meta.partyBag = [];
+  });
+
   area.quick('a trigger runs its steps in order, waits included; Undo on the message takes it all back', async (t) => {
     const k = M(t).grid.size;
     t.handle('wall.add', { mapId: own, segs: [[10 * k, 4 * k, 10 * k, 5 * k]], door: 1 });
@@ -52,6 +75,97 @@ module.exports = (area) => {
     t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'lights', group: 'Hall torches', on: 'toggle' }] });
     await t.cmd('trigger.run', { mapId: own, id, again: false });
     t.eq(lit(), [true, true], 'Switch: out → on');
+  });
+
+  // bug hunt SV7 and MA9 (30 Nov 2026)
+  area.quick('a trigger\'s mark and its reveal area turn with the map; Undo of a trigger that started a fight ends the fight in the campaign file too', async (t) => {
+    const k = M(t).grid.size;
+    const id = t.handle('trigger.add', { mapId: own, name: 'Turned along' }).selected;
+    t.handle('trigger.update', { mapId: own, id, at: { x: 10 * k, y: 0 }, steps: [{ kind: 'reveal', rings: [[10 * k, 0, 12 * k, 0, 12 * k, 2 * k]], name: 'Cellar' }] });
+    const rot0 = (M(t).bg && M(t).bg.rotation) || 0;
+    const zero = { x: 0, y: 0 };
+    try {
+      t.ok(!!M(t).bg, 'the map has a picture to turn');
+      t.handle('bg.turn', { mapId: own, to: rot0 + 90, mode: 'all', pivot: zero, center: zero });
+      const tr = M(t).triggers.find((x) => x.id === id);
+      t.near(tr.at.x, 0, 0.01, 'a quarter turn round the corner: its mark, x'); t.near(tr.at.y, 10 * k, 0.01, 'its mark, y');
+      const ring = tr.steps[0].rings[0];
+      t.near(ring[0], 0, 0.01, 'its reveal area, the first corner x'); t.near(ring[1], 10 * k, 0.01, 'the first corner y');
+      t.near(ring[4], -2 * k, 0.01, 'the third corner x'); t.near(ring[5], 12 * k, 0.01, 'the third corner y');
+    } finally {
+      t.handle('bg.turn', { mapId: own, to: rot0, mode: 'all', pivot: zero, center: zero });
+    }
+    // MA9
+    const fs = require('fs'); const path = require('path');
+    const file = () => JSON.parse(fs.readFileSync(path.join(t.store.cur.dir, 'campaign.json'), 'utf8'));
+    const gob = t.handle('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: 20.5 * k, y: 12.5 * k, size: 1 }).selected;
+    t.handle('init.end', {});
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'fight', ids: [gob] }] });
+    const r = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(r.ok && t.state.init && t.state.init.running, 'the trigger starts a fight', r);
+    t.store.flush();
+    t.ok(!!(file().init && file().init.running), 'the campaign file knows the fight');
+    const u = await t.cmd(r.undo.type, r.undo.payload);
+    t.ok(u.ok && !(t.state.init && t.state.init.running), 'Undo: no fight on the screen', u);
+    t.store.flush();
+    t.ok(!(file().init && file().init.running), 'and none in the campaign file', file().init);
+    t.handle('init.end', {});
+    t.handle('layer.remove', { mapId: own, id: gob });
+    t.handle('trigger.remove', { mapId: own, id });
+  });
+
+  // bug hunt PA2 (30 Nov 2026): main takes a trigger back when it is run again, so a double click ran it and undid it at once
+  area.quick('a double click on Run runs the trigger once', async (t) => {
+    const k = M(t).grid.size;
+    t.handle('wall.add', { mapId: own, segs: [[18 * k, 9 * k, 18 * k, 10 * k]], door: 1 });
+    const door = M(t).walls.filter((w) => w.door).pop();
+    const id = t.handle('trigger.add', { mapId: own, name: 'Twice clicked' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'doors', ids: [door.id], open: true }] });
+    await t.settle();
+    await t.g(`Play.closePop(); Play.setTool('select'); Play.TB.openPanel('triggers')`);
+    const sel = `.fp[data-id="triggers"] .tg-card[data-id="${id}"] .tg-run`;
+    await t.until(() => t.g(`!!document.querySelector(${JSON.stringify(sel)})`), 3000, 'its Run button');
+    await t.g(`(() => { const b = document.querySelector(${JSON.stringify(sel)}); b.click(); b.click(); })()`);
+    await t.until(() => M(t).walls.find((w) => w.id === door.id).open, 3000, 'the door to open');
+    await t.sleep(900);
+    t.ok(M(t).walls.find((w) => w.id === door.id).open, 'the door is still open: it ran once and was not taken back');
+    // a click later on takes it back, as before
+    await t.until(() => t.g(`!!document.querySelector(${JSON.stringify(`${sel}.on`)})`), 3000, 'Take back on its card');
+    await t.g(`document.querySelector(${JSON.stringify(sel)}).click()`);
+    await t.until(() => !M(t).walls.find((w) => w.id === door.id).open, 3000, 'a later click takes it back');
+    t.handle('trigger.remove', { mapId: own, id });
+    await t.g(`Play.Floats.hide('triggers')`);
+  });
+
+  // bug hunt SV3 and MA2 (30 Nov 2026)
+  area.quick('Undo brings a removed trigger back, and takes a storm back; a trigger taken back while it waits goes no further', async (t) => {
+    const k = M(t).grid.size;
+    const gob = t.handle('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: 14.5 * k, y: 9.5 * k, size: 1 }).selected;
+    t.handle('layer.update', { mapId: own, id: gob, hidden: true });
+    t.handle('wall.add', { mapId: own, segs: [[16 * k, 9 * k, 16 * k, 10 * k]], door: 1 });
+    const door = M(t).walls.filter((w) => w.door).pop();
+    const id = t.handle('trigger.add', { mapId: own, name: 'Late guests' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'doors', ids: [door.id], open: true }, { kind: 'wait', s: 1 }, { kind: 'tokens', ids: [gob], hidden: false }] });
+    // SV3: triggers and the wind are part of an undo step
+    t.handle('trigger.remove', { mapId: own, id });
+    t.ok(!(M(t).triggers || []).some((x) => x.id === id), 'the trigger is removed');
+    t.handle('history.undo', { mapId: own });
+    const tr = (M(t).triggers || []).find((x) => x.id === id);
+    t.ok(!!tr && tr.steps.length === 3, 'Undo brings it back, with its steps', tr);
+    const storm0 = !!M(t).wind.storm;
+    t.handle('wind.storm', { mapId: own });
+    t.eq(!!M(t).wind.storm, !storm0, 'a storm in the trees');
+    t.handle('history.undo', { mapId: own });
+    t.eq(!!M(t).wind.storm, storm0, 'Undo takes the storm back');
+    // MA2: taken back while it waits
+    const r = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(r.ok && M(t).walls.find((w) => w.id === door.id).open, 'it runs: the door opens, then it waits', r);
+    const b = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(b.ok && b.back, 'clicked again while it waits: taken back', b);
+    t.ok(!M(t).walls.find((w) => w.id === door.id).open, 'the door is shut again');
+    await t.sleep(1700);
+    t.ok(M(t).layers.find((l) => l.id === gob).hidden, 'after the wait the goblin is still hidden: the rest did not run');
+    t.handle('trigger.remove', { mapId: own, id });
   });
 
   // (Glinn: a trigger's portrait came in with hard edges and too quick) as a click in the Conversation brings it in: its

@@ -255,7 +255,7 @@ const drawnPic = (ref) => !!ref && /(^|[\\/])drawn[\\/][^\\/]+$/.test(String(ref
 const insideLib = (abs) => { const r = path.relative(library.root, abs); return r && !r.startsWith('..') && !path.isAbsolute(r) ? r.split(path.sep).join('/') : null; };
 
 // meta keys that belong to one table's sessions, not to the adventure
-const PERSONAL = ['party', 'pcStats', 'faces', 'away', 'characters', 'notes', 'lastSession', 'session', 'foes'];
+const PERSONAL = ['party', 'pcStats', 'faces', 'away', 'characters', 'notes', 'lastSession', 'session', 'foes', 'partyBag', 'handoutShare', 'init']; // (bug hunt SV4, 30 Nov 2026: the turn order, kept in the campaign since 3.67: this table's fight, with its names and hit points) // (the Party bag: what this party found; an adventure goes out as prepared)
 
 // What would go into the file: { name, kind, chapter, maps, files, bytes, missing, json, extra, lib }
 function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
@@ -423,7 +423,7 @@ function freeRel(rel) {
   const parts = rel.split('/'); const base = parts.pop(); const p = path.parse(base);
   for (let i = 2; ; i++) { const r = [...parts, `${p.name} (${i})${p.ext}`].join('/'); if (!fs.existsSync(target(r))) return r; }
 }
-const safeName = (name) => String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/[. ]+$/, '').slice(0, 80) || 'Campaign';
+const safeName = (name) => String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').replace(/[. ]+$/, '').slice(0, 80) || 'Campaign'; // (SV8: as in campaigns.js)
 
 // import a file into the library and the campaigns: { ok, id, name, files, reused, renamed }
 async function importFrom(file, campaignsDir, { progress = () => {}, cancelled = () => false } = {}) {
@@ -462,7 +462,8 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
     const mapEs = Z.entries.filter((e) => /^campaign\/maps\/[^/]+\.json$/.test(e.name));
     let mapTexts = await Promise.all(mapEs.map(async (e) => ({ id: e.name.slice(14, -5), text: (await readEntry(Z, e)).toString('utf8') })));
     const ids = new Map(mapTexts.map((x) => [x.id, newId('m')]));
-    const swap = (s) => { for (const [a, b] of ids) s = s.split(`"${a}"`).join(`"${b}"`); return s; };
+    // (bug hunt SV10, 30 Nov 2026: one pass over each text. It was one pass per map id, with the app held still: maps × maps)
+    const swap = (s) => s.replace(/"([^"\\]{1,80})"/g, (q, id) => (ids.has(id) ? `"${ids.get(id)}"` : q));
     metaText = swap(metaText);
     mapTexts = mapTexts.map((x) => ({ id: ids.get(x.id), text: swap(x.text) }));
     const point = (o) => eachRef(o, (ref) => { if (typeof ref.rel !== 'string') { delete ref.path; return; } /* L1 (open point): a file named by its place on someone else's PC points nowhere here */ if (library.isBuiltin(ref.rel)) { ref.path = library.resolveRef(ref); return; } if (renames.has(ref.rel)) ref.rel = renames.get(ref.rel); const t = target(ref.rel); if (t) ref.path = t; else { delete ref.rel; delete ref.path; } }); // (an unsafe name points nowhere)

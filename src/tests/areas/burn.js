@@ -42,6 +42,19 @@ module.exports = (area) => {
     t.ok(!after.handout, 'nothing left on the TV', after.handout);
   });
 
+  // 29 Nov 2026: the picture is decoded before the fire starts (a fire that decoded it in its first frame came late);
+  // it must stay unseen until then
+  area.deep('a handout is never seen whole before its fire: unseen while it is loaded and decoded, then it burns in', async (t) => {
+    await away(t);
+    await t.t(`(() => { const H = { early: 0, frames: 0, burnt: false, stop: false }; window.__ho = H; const tick = () => { const i = document.querySelector('.tv-handout .ho-one img'); if (i) { H.frames++; const f = i.closest('.ho-one'); if (f.classList.contains('burning')) H.burnt = true; else if (!H.burnt && getComputedStyle(i).visibility !== 'hidden') H.early++; } if (!H.stop) requestAnimationFrame(tick); }; requestAnimationFrame(tick); return 1; })()`);
+    t.handle('handout.show', { path: A });
+    await t.until(async () => { const x = await onTv(t); return x.length === 1 && !x[0].burning && x[0].seen; }, 15000, 'the handout to lie there');
+    const h = await t.t('(() => { window.__ho.stop = true; return window.__ho; })()');
+    t.ok(h.burnt && h.frames > 3, 'it burnt in', h);
+    t.eq(h.early, 0, 'pictures of the TV that showed the handout before its fire');
+    await away(t);
+  });
+
   area.quick('the fire has the colour of the table style: green for Jungle', async (t) => {
     await away(t);
     const was = t.settings.tableStyle;

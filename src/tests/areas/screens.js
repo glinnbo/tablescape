@@ -195,4 +195,26 @@ module.exports = (area) => {
     t.ok(t.state.moments.filter((m) => m.id === 'earthquake').pop().x == null, 'over the whole table');
     await t.cmd('moment.stop', {});
   });
+
+  // 29 Nov 2026 (Glinn): an effect used to ask for its pictures with its first picture and began without them
+  area.deep('the screen effects\' pictures are loaded and decoded once the TV has started, before any effect wants them; the break screen with a picture comes in with its picture', async (t) => {
+    const p = await t.until(async () => { const x = (await t.tvDebug()).momentPics; return x && x.asked >= 17 && x.ready === x.asked && x; }, 10000, 'the effects\' pictures on the TV');
+    t.eq(p.ready, p.asked, 'every one of them');
+    const drawn = await t.t(`(() => { const c = document.createElement('canvas'); c.width = 320; c.height = 180; const g = c.getContext('2d'); g.setTransform(8, 0, 0, 8, 0, 0); Moments.draw(g, 40, 22.5, [{ key: 'k', id: 'frost', seed: 3, x: null, y: null, t0: Date.now() - 2500, dur: null, stop: null }], Date.now(), null, { sq: 1 }); const d = g.getImageData(0, 0, 320, 180).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 8) n++; return n; })()`);
+    t.ok(drawn > 2000, 'Frost draws its frame at its very first picture', drawn);
+    // the break screen: with a picture of its own it is switched on only when that picture can be shown
+    const pic = t.lib('maps').find((x) => x.kind === 'image').path;
+    try {
+      t.handle('screens.set', { which: 'brk', patch: { bg: 'picture', pic: { path: pic } } });
+      await t.settle();
+      await t.t(`(() => { window.__brk = null; const b = document.querySelector('.tv-break'); new MutationObserver(() => { if (b.classList.contains('on') && !window.__brk) { const i = b.querySelector('.brk-pic img'); window.__brk = { pic: !!i, there: !!i && i.complete && i.naturalWidth > 0 }; } }).observe(b, { attributes: true, attributeFilter: ['class'] }); return 1; })()`);
+      await t.cmd('break.start', { minutes: 5 });
+      const b = await t.until(() => t.t('window.__brk'), 6000, 'the break screen');
+      t.ok(b.pic && b.there, 'the break screen came in with its picture loaded', b);
+    } finally {
+      await t.cmd('break.end', {});
+      t.handle('screens.set', { which: 'brk', patch: { bg: 'map', pic: null } });
+      await t.settle();
+    }
+  });
 };

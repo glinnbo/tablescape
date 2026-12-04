@@ -144,7 +144,7 @@ function create(o) {
 
   // where a step would land, and whether it may: { to, ok, error }
   function target(map, tok, dir) {
-    const d = DIRS[dir];
+    const d = Object.hasOwn(DIRS, dir) ? DIRS[dir] : null; // (bug hunt PH1, 30 Nov 2026: "constructor" was a way too, and led to no place at all)
     if (!d) return { ok: false, error: 'Which way?' };
     const g = map.grid; const s = g.size || 1;
     const cells = tok.size || 1;
@@ -213,7 +213,11 @@ function create(o) {
       if (!party().includes(name)) return { ok: false, error: 'That character is not in the party' };
       const other = holderOf(name, dev);
       if (other && o.connected(other)) return { ok: false, error: `${name} is already on ${other.named ? other.name : 'another phone'}` };
-      if (other) { delete other.char; M(other).handed = null; } // (a phone that left: its character is free, UI audit VE8)
+      if (other) { // (a phone that left: its character is free, UI audit VE8)
+        delete other.char; M(other).handed = null;
+        // (bug hunt, 30 Nov 2026; Glinn: a word on the GM screen. The phone that takes a character over also sees what the Party bag holds for that character alone)
+        if (o.say) o.say(`${dev.name || 'A phone'} is ${name} now. ${other.name || 'Another phone'} held ${name} before: Player phones can change it back.`);
+      }
       if (dev.char && dev.char !== name) M(dev).handed = null;
       dev.char = name;
       o.save();

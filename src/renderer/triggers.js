@@ -37,7 +37,20 @@ const Triggers = (() => {
     const isOn = (id) => !!(S() && (S().trigOn || []).includes(id)); // (XA2: it ran and can be taken back: the next click does that)
 
     // ---------- running one ----------
-    async function run(id, mapId) {
+    // (bug hunt PA2, 30 Nov 2026) a second click on the same button, mark or slot while its run is on its way, or
+    // within 0.4 s of the first, is the same click: main takes a trigger back when it is run again, so a double click
+    // ran it and undid it. (from: where the click was. A click somewhere else is a click of its own.)
+    const runAt = new Map(); const running = new Set();
+    async function run(id, mapId, from = 'card') {
+      const key = `${from}|${id}`; const now = performance.now();
+      if (running.has(key) || now - (runAt.get(key) ?? -1e9) < 400) return { ok: false, twice: true };
+      runAt.set(key, now); running.add(key);
+      try { return await runNow(id, mapId); } finally { running.delete(key); }
+    }
+    // (bug hunt PA10, 30 Nov 2026; Glinn: no cut, the menu scrolls. Only the first 80 handouts and 120 sounds were
+    // offered, in the library's order: ambience and music first, so in a big library no sound effect could be picked)
+    const sfxFirst = (list) => { const fx = (x) => (/(^|[\\/])sfx([\\/]|$)/i.test(String(x.rel || x.path || '')) ? 0 : 1); return list.map((x, i) => [x, i]).sort((a, b) => fx(a[0]) - fx(b[0]) || a[1] - b[1]).map((q) => q[0]); };
+    async function runNow(id, mapId) {
       const m = mapId || (S() && S().editMapId);
       // (Glinn: a portrait from a trigger came in with hard edges and too quick) whether each portrait has its own
       // transparent edges, found out as a click in the Conversation finds out: one without gets the soft oval edge
@@ -49,6 +62,7 @@ const Triggers = (() => {
       if (r && r.ok && r.back) toast(r.label); // (XA2: clicked again: taken back)
       else if (r && r.ok) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) });
       else if (r && r.error) toast(r.error, { kind: 'error' });
+      else if (r && r.ok === false && !tt) toast('This trigger is gone', { kind: 'error', ms: 2600 }); // (PA7: it did nothing, without a word)
       return r;
     }
 
@@ -61,7 +75,7 @@ const Triggers = (() => {
     function sub(s) {
       switch (s.kind) {
         case 'talk': return s.cast.length ? `${s.cast.map((c) => c.name || nameOfPath(c.path)).join(', ')}${s.mode === 'add' ? ' · added' : ''}` : 'nobody yet';
-        case 'handout': return s.path ? `${s.name || nameOfPath(s.path)} · ${s.to === 'phones' ? 'to the phones' : 'to the table'}` : 'none picked yet';
+        case 'handout': return s.path ? `${s.name || nameOfPath(s.path)} · ${s.to === 'phones' ? 'into the party bag' : 'to the table'}` : 'none picked yet';
         case 'snap': { const x = snapOf(s.snap); return x ? x.name : 'none picked yet'; }
         case 'mood': { const d = FXDATA.MOODS.find((x) => x.id === s.mood); return d ? d.label : s.mood; }
         case 'weather': return s.name;
@@ -105,8 +119,8 @@ const Triggers = (() => {
           seg([['replace', 'Replace'], ['add', 'Add to them']], () => s.mode, (v) => setStep(t, i, { mode: v })));
           break;
         case 'handout': loadLib();
-          add(pick(s.path ? (s.name || nameOfPath(s.path)) : 'Pick a handout', lib.list.filter((x) => x.cat === 'handouts').slice(0, 80).map((x) => ({ icon: 'script', label: x.name, action: () => takeLook(t, i, { path: x.path, name: x.name, lay: null }) }))),
-            seg([['table', 'To the table'], ['phones', 'To the phones']], () => s.to, (v) => setStep(t, i, { to: v })),
+          add(pick(s.path ? (s.name || nameOfPath(s.path)) : 'Pick a handout', lib.list.filter((x) => x.cat === 'handouts').map((x) => ({ icon: 'script', label: x.name, action: () => takeLook(t, i, { path: x.path, name: x.name, lay: null }) }))),
+            seg([['table', 'To the table'], ['phones', 'Into the bag']], () => s.to, (v) => setStep(t, i, { to: v })),
             s.path && s.to !== 'phones' ? h('div', { class: 'row' }, h('button', { class: 'btn small', 'data-tip': 'Its place, size and turn on the table right now', onclick: () => takeLook(t, i).then(() => toast('The trigger shows it so from now on')) }, iconEl('pin'), 'Take how it lies now')) : null);
           break;
         case 'snap': add(pick(snapOf(s.snap) ? snapOf(s.snap).name : 'Pick a snapshot', ((map() && map().snaps) || []).map((x) => ({ icon: 'camera', label: x.name, action: () => setStep(t, i, { snap: x.id, name: x.name }) })))); break;
@@ -119,7 +133,7 @@ const Triggers = (() => {
             groupsOf().length ? null : h('p', { class: 'hint' }, 'No groups yet: pick a light, then Group in its panel.'));
           break;
         case 'room': add(pick(s.name || 'Pick a scene', ((S().lights && S().lights.scenes) || []).map((x) => ({ icon: 'home', label: x.name, action: () => setStep(t, i, { scene: x.id, name: x.name }) })))); break;
-        case 'sound': loadLib(); add(pick(s.path ? (s.name || nameOfPath(s.path)) : 'Pick a sound', lib.list.filter((x) => x.cat === 'sounds').slice(0, 120).map((x) => ({ icon: 'volume', label: x.name, action: () => setStep(t, i, { path: x.path, name: x.name }) })))); break;
+        case 'sound': loadLib(); add(pick(s.path ? (s.name || nameOfPath(s.path)) : 'Pick a sound', sfxFirst(lib.list.filter((x) => x.cat === 'sounds')).map((x) => ({ icon: 'volume', label: x.name, action: () => setStep(t, i, { path: x.path, name: x.name }) })))); break;
         case 'music': add(seg([[true, 'On'], [false, 'Off']], () => s.on, (v) => setStep(t, i, { on: v }))); break;
         case 'spotify': add(pick(s.name || 'Pick a mood', ((S().spotify && S().spotify.moods) || []).map((x) => ({ icon: 'brand-spotify', label: x.name || x.id, action: () => setStep(t, i, { mood: x.id, name: x.name || x.id }) })))); break;
         case 'doors': case 'tokens': case 'fight': case 'reveal': {
@@ -226,7 +240,7 @@ const Triggers = (() => {
       return [
         h('div', { class: 'row tg-head' }, h('button', { class: 'btn small ghost', onclick: () => { ui.trigEdit = null; ui.trigPick = null; ctx.refresh(); } }, iconEl('arrow-left'), 'All'),
           h('button', { class: 'tg-name grow', 'data-tip': 'Rename', onclick: async () => { const n = await askText('Rename', t.name, { ok: 'Rename' }); if (n) cmd('trigger.update', { id: t.id, name: n }); } }, h('span', { class: 'ellipsis' }, t.name), iconEl('pencil')),
-          h('button', { class: 'btn small primary', onclick: () => run(t.id) }, iconEl('player-play'), 'Run')),
+          h('button', { class: 'btn small primary', onclick: () => run(t.id, null, 'head') }, iconEl('player-play'), 'Run')),
         steps,
         h('button', { class: 'btn wide tg-add', onclick: (e) => addStep(e, trig(t.id)) }, iconEl('plus'), 'Add step', iconEl('chevron-right')),
       ];
@@ -268,7 +282,7 @@ const Triggers = (() => {
       const mv = (ev) => { if (Math.hypot(ev.clientX - sx, ev.clientY - sy) > 5) moved = true; if (!moved) return; const r = el.parentNode.getBoundingClientRect(); el.style.left = `${ev.clientX - r.left}px`; el.style.top = `${ev.clientY - r.top}px`; };
       const up = (ev) => {
         window.removeEventListener('pointermove', mv); window.removeEventListener('pointerup', up);
-        if (moved) { const q = v.toMap(ev.clientX, ev.clientY); cmd('trigger.update', { id, at: { x: q.x, y: q.y } }); } else run(id);
+        if (moved) { const q = v.toMap(ev.clientX, ev.clientY); cmd('trigger.update', { id, at: { x: q.x, y: q.y } }); } else run(id, null, 'mark');
       };
       window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up);
     }

@@ -2,7 +2,8 @@
 // Runs the self-test and fails (exit 1) if a check fails.
 //   npm test                    the quick level: about 3 minutes
 //   npm run test:deep           quick and deep
-//   node scripts/run-tests.js [--deep] [--only=fog,tokens] [--match=text] [--jobs=3]
+//   node scripts/run-tests.js [--deep] [--only=fog,tokens] [--match=text] [--jobs=3] [--volume=20]
+// --volume: how loud the app is while it is tested, in percent (20 by itself: Glinn sits beside the speakers)
 // The app is started once per area, each with its own empty data folder, so the areas cannot disturb one another.
 // Pictures of failed checks and report.json end up in ./selftest-out
 'use strict';
@@ -12,6 +13,7 @@ const path = require('path');
 
 const root = path.join(__dirname, '..');
 const { AREAS } = require('../src/tests');
+const VOLUME = (() => { const a = process.argv.slice(2).find((x) => x.startsWith('--volume=')); const v = a ? Number(a.slice(9)) : 20; return Number.isFinite(v) ? Math.min(100, Math.max(0, v)) / 100 : 0.2; })();
 const arg = (k) => { const a = process.argv.slice(2).find((x) => x === `--${k}` || x.startsWith(`--${k}=`)); return a ? (a.includes('=') ? a.slice(a.indexOf('=') + 1) : true) : null; };
 const level = arg('deep') ? 'deep' : 'quick';
 const only = arg('only') ? String(arg('only')).split(',') : null;
@@ -45,7 +47,7 @@ function runArea(name, i) {
   return new Promise((done) => {
     const dir = path.join(out, name);
     fs.rmSync(dir, { recursive: true, force: true });
-    const env = { ...process.env, TS_TEST_DIR: dir, TS_TEST_AREA: name, TS_TEST_LEVEL: level, TS_REMOTE_IP: '127.0.0.1', TS_REMOTE_PORT: String(47800 + i) };
+    const env = { ...process.env, TS_TEST_DIR: dir, TS_TEST_AREA: name, TS_TEST_LEVEL: level, TS_REMOTE_IP: '127.0.0.1', TS_REMOTE_PORT: String(47800 + i), TS_TEST_VOLUME: String(VOLUME) };
     if (match) env.TS_TEST_MATCH = String(match);
     delete env.TS_SCRIPT;
     const cmd = ownScreen ? 'xvfb-run' : app;

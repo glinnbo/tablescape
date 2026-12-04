@@ -1,5 +1,5 @@
 'use strict';
-const { contextBridge, ipcRenderer, webUtils } = require('electron');
+const { contextBridge, ipcRenderer, webUtils, webFrame } = require('electron');
 
 const q = new URLSearchParams(location.search).get('role');
 const role = q === 'table' || q === 'sound' ? q : 'gm';
@@ -10,8 +10,13 @@ const on = (channel) => (cb) => {
   return () => ipcRenderer.removeListener(channel, fn);
 };
 
+// (Glinn, 30 Nov 2026: the self-test plays at 20 %. scripts/run-tests.js says how loud (TS_TEST_VOLUME, 0 to 1); what
+// leaves the app is turned down by it, the app's own volumes stay what they are. Outside the self-test: 1)
+const testVolume = (() => { try { if (!process.env.TS_TEST_DIR) return 1; const v = Number(process.env.TS_TEST_VOLUME); return Number.isFinite(v) && v >= 0 && v < 1 ? v : 1; } catch { return 1; } })();
+
 contextBridge.exposeInMainWorld('ts', {
   role,
+  testVolume,
   init: () => ipcRenderer.invoke('init'),
   state: () => ipcRenderer.invoke('state'),
   cmd: (type, payload) => ipcRenderer.invoke('cmd', { type, payload }),
@@ -47,6 +52,8 @@ contextBridge.exposeInMainWorld('ts', {
   // 4.11.1: the room lights ask the table for a small picture of itself
   onAmbSample: on('amb:sample'),
   ambFrame: (f) => ipcRenderer.send('amb:frame', f),
+  // (WC1, 1 Dec 2026) pictures no longer shown are let go now, not some time later (a map that went away)
+  freeMemory: () => { try { webFrame.clearCache(); } catch { /* */ } },
   // how big and how often the picture of the TV comes (the big preview wants more)
   previewSize: (o) => ipcRenderer.send('preview:size', o),
   onEvent: on('event'),

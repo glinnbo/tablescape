@@ -214,6 +214,110 @@ module.exports = (area) => {
     await t.g(`Play.Hot.setShape(${JSON.stringify(shape0)})`);
   });
 
+  // Glinn, 1 Dec 2026: the hotbar can be fixed in the bottom strip, left or right of the maps, so it does not lie on the map
+  area.deep('the hotbar can be fixed in the bottom strip, left or right of the maps, by its menu or by dragging it there; dragged out it floats again; a thin strip has small slots; its keys still work', async (t) => {
+    const where = () => t.g(`(() => { const hb = document.getElementById('hotbar'); const ro = document.getElementById('roster'); const kids = [...ro.children].map((e) => (e === hb ? 'hotbar' : e.className.split(' ')[0])); const r = hb.getBoundingClientRect(); const rr = ro.getBoundingClientRect(); const st = ro.querySelector('.roster-strip').getBoundingClientRect();
+      return { dock: Play.Hot.dock(), inStrip: hb.parentElement === ro, kids, inside: r.top >= rr.top - 1 && r.bottom <= rr.bottom + 1 && r.left >= rr.left - 1 && r.right <= rr.right + 1, stripW: Math.round(st.width), left: Math.round(r.left), stripLeft: Math.round(st.left), stripRight: Math.round(st.right), right: Math.round(r.right), shape: hb.dataset.shape, slot: Math.round(hb.querySelector('.hb-slot').getBoundingClientRect().width), names: [...hb.querySelectorAll('.hb-name')].filter((e) => e.offsetWidth > 0).length, fold: !!hb.querySelector('.hb-fold') && hb.querySelector('.hb-fold').offsetWidth > 0 }; })()`);
+    await t.g(`localStorage.removeItem('hotbarPos'); Play.Hot.setShape('10x1'); Play.Hot.setDock(null); Play.Hot.setPage(0); 1`);
+    await set(t, [null, { kind: 'panel', ref: 'dice', label: 'Dice', icon: 'dice' }]);
+    await t.sleep(300);
+    const w0 = await where();
+    t.ok(w0.dock === null && !w0.inStrip, 'at first it floats over the map', w0);
+    // by its menu
+    await t.rightClickSel('#hotbar .hb-grip');
+    const menu = await t.until(() => t.menu(), 3000, 'the hotbar\'s menu');
+    t.ok(menu.some((x) => /^Floating/.test(x)) && menu.some((x) => /Fixed at the bottom left/.test(x)) && menu.some((x) => /Fixed at the bottom right/.test(x)), 'Floating, Fixed at the bottom left, Fixed at the bottom right', menu);
+    await t.menuPick('Fixed at the bottom right');
+    const r = await t.until(async () => { const x = await where(); return x.inStrip && x; }, 3000, 'the hotbar in the strip');
+    t.eq([r.dock, r.kids], ['right', ['chapter-btn', 'roster-strip', 'hotbar', 'icon-btn']], 'right of the maps, before the strip\'s own fold');
+    t.ok(r.inside && r.left >= r.stripRight - 1 && r.stripW < w0.stripW - 300 && r.stripW >= 140, 'it is part of the strip; the maps keep the room that is left', r);
+    t.ok(!r.fold && r.slot === 56 && r.names >= 1, 'its slots as big as before, with their names; no fold of its own', r);
+    t.eq(await t.g(`localStorage.getItem('hotbarDock')`), 'right', 'remembered');
+    // the strip is drawn anew (the thumbnails hidden): it stays, with small slots
+    await t.g(`document.querySelector('#roster .roster-toggle').click()`); await t.sleep(400);
+    const thin = await where();
+    t.ok(thin.inStrip && thin.inside && thin.slot === 34 && thin.names === 0, 'thumbnails hidden: it stays in the thin strip, small slots without names', thin);
+    await t.g(`document.querySelector('#roster .roster-toggle').click()`); await t.sleep(400);
+    t.ok((await where()).slot === 56, 'thumbnails back: the slots as before');
+    // its keys and slots work as ever
+    t.gm().webContents.focus();
+    await t.key('2');
+    await t.until(async () => (await t.panels()).some((p) => p.id === 'dice'), 3000, 'key 2 to open Dice from the fixed hotbar');
+    await t.g(`Play.Floats.hide('dice')`);
+    // left, by the menu; a shape other than a row is not offered while it is fixed
+    await t.rightClickSel('#hotbar .hb-grip');
+    const menu2 = await t.until(() => t.menu(), 3000, 'the menu again');
+    t.ok(!menu2.some((x) => /5 × 2/.test(x)), 'fixed: no shapes in the menu (it is a row)', menu2);
+    await t.menuPick('Fixed at the bottom left');
+    const l = await t.until(async () => { const x = await where(); return x.dock === 'left' && x; }, 3000, 'the hotbar at the left');
+    t.eq(l.kids, ['chapter-btn', 'hotbar', 'roster-strip', 'icon-btn'], 'left of the maps, after the chapter');
+    t.ok(l.inside && l.right <= l.stripLeft + 1, 'the maps begin where it ends', l);
+    // dragged up and out of the strip it floats again; dropped on the strip's right half it is fixed at the right
+    const g = await t.rect('#hotbar .hb-grip');
+    await t.drag({ x: g.cx, y: g.cy }, { x: g.cx + 60, y: g.cy - 260 });
+    const out = await t.until(async () => { const x = await where(); return !x.inStrip && x; }, 3000, 'the hotbar out of the strip');
+    t.eq([out.dock, await t.g(`localStorage.getItem('hotbarDock')`)], [null, null], 'it floats again, and that is remembered');
+    const g2 = await t.rect('#hotbar .hb-grip'); const ro = await t.rect('#roster');
+    await t.drag({ x: g2.cx, y: g2.cy }, { x: ro.x + ro.w * 0.8, y: ro.y + ro.h / 2 });
+    const back = await t.until(async () => { const x = await where(); return x.inStrip && x; }, 3000, 'dropped on the strip it is fixed');
+    t.eq(back.dock, 'right', 'on the strip\'s right half: fixed at the right');
+    t.eq(await t.g(`[document.getElementById('roster').classList.contains('hb-drop-left'), document.getElementById('roster').classList.contains('hb-drop-right')]`), [false, false], 'the mark of where it would land is gone');
+    // (bug hunt PA4, 30 Nov 2026) pulled out with a quick hand, three big steps: the bar comes along, is let go and keeps its place
+    const g3 = await t.rect('#hotbar .hb-grip'); const to3 = { x: Math.round(g3.cx - 400), y: Math.round(g3.cy - 420) };
+    await t.drag({ x: g3.cx, y: g3.cy }, to3, 3);
+    await t.until(async () => { const x = await where(); return !x.inStrip && x; }, 3000, 'the hotbar pulled out quickly');
+    const quick = await t.g(`(() => { const hb = document.getElementById('hotbar'); const g = hb.querySelector('.hb-grip').getBoundingClientRect(); return { moving: hb.classList.contains('moving'), dx: Math.round(g.left + g.width / 2 - ${to3.x}), dy: Math.round(g.top + g.height / 2 - ${to3.y}), kept: !!localStorage.getItem('hotbarPos') }; })()`);
+    t.ok(!quick.moving && Math.abs(quick.dx) < 30 && Math.abs(quick.dy) < 45 && quick.kept, 'a quick hand: the bar is under the pointer, let go, and its place is kept', quick);
+    await t.g(`Play.Hot.setDock('right'); 1`);
+    await t.until(async () => { const x = await where(); return x.inStrip && x; }, 3000, 'fixed again');
+    // a double-click on the grip: floating, at its usual place
+    await t.g(`document.querySelector('#hotbar .hb-grip').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+    const home = await t.until(async () => { const x = await where(); return !x.inStrip && x; }, 3000, 'a double-click to free it');
+    t.eq(home.dock, null, 'floating again');
+    await set(t, []);
+  });
+
+  // bug hunt PA7 and PA8 (30 Nov 2026)
+  area.quick('a slot of a trigger that is gone shows as missing; a touchpad swipe over the bar turns one page, a wheel notch one too', async (t) => {
+    await t.g(`localStorage.removeItem('hotbarPos'); Play.Hot.setDock(null); Play.Hot.setPage(0); 1`);
+    await set(t, [{ kind: 'trigger', ref: { mapId: t.state.editMapId, id: 'no-such-trigger' }, label: 'Gone trigger', icon: 'bolt' }]);
+    await t.until(() => t.g(`document.querySelector('#hotbar .hb-slot').classList.contains('missing')`), 3000, 'the slot marked as missing');
+    // the wheel
+    const wheel = (dy, n) => t.g(`(() => { const bar = document.querySelector('#hotbar .hb-bar'); for (let i = 0; i < ${n}; i++) bar.dispatchEvent(new WheelEvent('wheel', { deltaY: ${dy}, bubbles: true, cancelable: true })); return Play.Hot.page(); })()`);
+    t.eq(await wheel(8, 40), 1, 'forty small steps of a swipe: one page on');
+    await t.sleep(400);
+    t.eq(await wheel(100, 1), 2, 'one notch of a wheel: one page on');
+    await t.sleep(400);
+    t.eq(await wheel(-100, 1), 1, 'one notch back: one page back');
+    await t.g(`Play.Hot.setPage(0); 1`);
+    await set(t, []);
+  });
+
+  // bug hunt PA5 (30 Nov 2026): VK6 for the slots themselves
+  area.quick('a hurried click on a slot that became a tiny drag still uses the slot; a real drag back onto itself does not', async (t) => {
+    await t.g(`localStorage.removeItem('hotbarPos'); Play.Hot.setDock(null); Play.Hot.setPage(0); Play.Floats.hide('dice'); 1`);
+    await set(t, [{ kind: 'panel', ref: 'dice', label: 'Dice', icon: 'dice' }]);
+    await t.sleep(300);
+    // the events a drag of the slot makes: it starts, is dropped (on itself or nowhere) and ends dx, dy away
+    const drag = (dx, dy, onItself) => t.g(`(() => { const el = document.querySelector('#hotbar .hb-slot'); const r = el.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+      const dt = new DataTransfer();
+      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: y }));
+      if (${onItself}) el.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x + ${dx}, clientY: y + ${dy} }));
+      el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x + ${dx}, clientY: y + ${dy} })); return 1; })()`);
+    const open = async () => (await t.panels()).some((p) => p.id === 'dice');
+    await drag(5, 3, true);
+    await t.until(open, 3000, 'a tiny drag onto itself to open Dice');
+    await t.g(`Play.Floats.hide('dice')`); await t.sleep(200);
+    await drag(6, -4, false);
+    await t.until(open, 3000, 'a tiny drag let go beside the slot to open Dice');
+    t.ok(!!saved(t)[0], 'and the slot is still on the bar', saved(t)[0]);
+    await t.g(`Play.Floats.hide('dice')`); await t.sleep(200);
+    await drag(70, 0, true);
+    await t.sleep(500);
+    t.eq(await open(), false, 'a real drag, 70 px, dropped back on its own slot: nothing is used');
+    await set(t, []);
+  });
+
   area.deep('a slot saved under an old name shows today\'s name', async (t) => {
     await set(t, [{ kind: 'panel', ref: 'moments', label: 'Moments', icon: 'flare' }, { kind: 'panel', ref: 'chars', label: 'Characters', icon: 'id-badge-2' }]);
     const names = await t.g(`[...document.querySelectorAll('.hb-slot')].slice(0, 2).map((e) => e.textContent.replace(/^[0-9]/, '').trim())`);

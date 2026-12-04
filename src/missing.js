@@ -16,7 +16,7 @@ function refs(store) {
   for (const id of store.allMapIds()) {
     const m = c.maps.get(id);
     if (!m) continue;
-    if (m.bg && (m.bg.path || m.bg.rel)) out.push({ ref: m.bg, mapId: m.id, where: `${m.name}: background`, hydrate: true });
+    if (m.bg && (m.bg.path || m.bg.rel) && !(m.os && m.bg.os)) out.push({ ref: m.bg, mapId: m.id, where: `${m.name}: background`, hydrate: true }); // (DR3: not the picture of a drawing: that is made again, there is nothing to find)
     for (const l of m.layers) if (l.path || l.rel) out.push({ ref: l, mapId: m.id, where: `${m.name}: ${l.name || ROLE[l.role] || 'file'}${l.role && ROLE[l.role] ? ` (${ROLE[l.role]})` : ''}`, hydrate: true });
     for (const s of m.snaps || []) { // what a snapshot brings back
       const D = s.data || {};
@@ -31,6 +31,7 @@ function refs(store) {
     for (const k of ['tokens', 'portraits', 'handouts', 'other']) for (const r of (ch.ready && ch.ready[k]) || []) if (r.path || r.rel) out.push({ ref: r, where: `${ch.name}: Ready (${{ tokens: 'Tokens', handouts: 'Handouts', portraits: 'Portraits' }[k] || 'other things'})`, list: true });
   }
   for (const t of c.meta.tray || []) if (t.path || t.rel) out.push({ ref: t, where: 'Tonight tray', list: true });
+  for (const b of c.meta.partyBag || []) if (b.path || b.rel) out.push({ ref: b, where: 'Party bag', list: true }); // (the handouts the party has)
   return out;
 }
 const keyOf = (ref) => ref.rel || ref.path;
@@ -99,6 +100,7 @@ function forget(store, keys) {
     }
   }
   if (c.meta.tray) { const keep = c.meta.tray.filter((r) => !((r.path || r.rel) && gone(r))); n += c.meta.tray.length - keep.length; c.meta.tray = keep; }
+  if (Array.isArray(c.meta.partyBag)) { const keep = c.meta.partyBag.filter((r) => !((r.path || r.rel) && gone(r))); n += c.meta.partyBag.length - keep.length; c.meta.partyBag = keep; } // (the Party bag)
   if (n) store.touch();
   return { ok: true, count: n };
 }

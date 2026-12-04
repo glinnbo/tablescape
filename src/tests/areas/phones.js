@@ -1,11 +1,12 @@
 // Phones: the DM's remote and the players' phones, asked over the network the way a real phone does
 'use strict';
 const path = require('path');
+const fs = require('fs');
 
 module.exports = (area) => {
   area.title('Phones');
   let ph = null; let A = null; let B = null; let D = null; let sa = null; let sb = null;
-  let mapId = null; let tMira = null; let s = 1; let cx = 0; let cy = 0; let HO = null;
+  let mapId = null; let tMira = null; let s = 1; let cx = 0; let cy = 0; let HO = null; let HO2 = null;
   area.before(async (K) => {
     await K.openDemo();
     mapId = await K.newMap('Phones (test)', { tv: true });
@@ -26,7 +27,7 @@ module.exports = (area) => {
     D = await ph.pair(K.settings.remote.key, 'st-dm', 'DM phone');
     sa = ph.stream(A.token); sb = ph.stream(B.token);
     await K.until(() => sa.last && sb.last, 5000, 'the phones to get their first state');
-    HO = K.pic('handouts');
+    HO = K.pic('handouts'); HO2 = path.join(path.dirname(HO), `Hers alone${path.extname(HO)}`); // (a second handout, for the Party bag as a list)
   });
 
   const mira = (t) => t.store.map(mapId).layers.find((l) => l.id === tMira);
@@ -77,33 +78,104 @@ module.exports = (area) => {
     const n2 = await step('n');
     t.ok(!n2.ok, 'the wall stops the second step north', n2);
     t.eq(at(t), [p0[0] + 1, p0[1] - 1], 'where the token stands in front of the wall');
+    // (bug hunt PH1, 30 Nov 2026) a hand-made step in a way that is none took the token off the map for good
+    for (const dir of ['constructor', 'toString', '__proto__']) {
+      await t.sleep(400);
+      const odd = await ph.run(A.token, 'move', { dir });
+      t.ok(!odd.ok, `a step "${dir}" is refused`, odd);
+    }
+    await t.sleep(300);
+    t.ok(Number.isFinite(mira(t).x) && Number.isFinite(mira(t).y), 'the token still has its place', [mira(t).x, mira(t).y]);
+    t.eq(at(t), [p0[0] + 1, p0[1] - 1], 'and stands where it stood');
+    const mx = mira(t).x;
+    t.handle('layer.update', { mapId, id: tMira, x: NaN, y: undefined, noHistory: true });
+    t.eq(mira(t).x, mx, 'a place that is no number is not taken, whoever sends it');
   });
 
-  area.quick('a handout marked for everyone reaches every player\'s phone at once, with its picture, without lying on the table', async (t) => {
+  // (Glinn, 29 Nov 2026: what the phones show is the Party bag; "marked for everyone" is "the party has it")
+  // bug hunt MA6 (30 Nov 2026): the pictures were noted for the first device of a round only (a player's phone here)
+  area.quick('the DM\'s phone can fetch the portraits its own state names, though the players\' phones connected first; a second later too', async (t) => {
+    const sd = ph.stream(D.token);
+    try {
+      t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }] });
+      const urls = await t.until(() => { const u = [...new Set(JSON.stringify(sd.last || {}).match(/\/api\/face\/[A-Za-z0-9_-]{8,40}/g) || [])]; return u.length && u; }, 6000, 'portraits in the DM phone\'s state');
+      for (const wait of [0, 1700]) {
+        await t.sleep(wait);
+        const got = [];
+        for (const u of urls) got.push((await ph.get(`${u}?t=${encodeURIComponent(D.token)}`)).status);
+        t.ok(got.every((s) => s === 200), `the DM's phone gets every one of them (${wait} ms later)`, got);
+      }
+      const none = await ph.get(urls[0]);
+      t.eq(none.status, 404, 'without a pass: nothing');
+    } finally { t.handle('init.end', {}); sd.close(); }
+  });
+
+  // bug hunt, the phones question (30 Nov 2026; Glinn: a word on the GM screen)
+  area.quick('a phone that takes over a character another phone held: the GM is told', async (t) => {
+    // Phone A holds Mira. It is given to a phone that is not connected, as if that phone had gone to sleep with her
+    const devs = t.settings.remote.devices;
+    const a = devs.find((d) => d.char === 'Mira');
+    t.ok(!!a, 'a phone holds Mira');
+    const mine = devs.find((d) => d.token === A.token); const mine0 = mine ? mine.char : undefined; // (as the phones were, for afterwards)
+    const ghost = { id: 'st-ghost', name: 'Sleeping phone', role: 'player', token: 'st-ghost-token', char: 'Mira' };
+    delete a.char; devs.push(ghost);
+    await t.g(`document.querySelectorAll('.toast').forEach((x) => x.remove()); 1`);
+    try {
+      const r = await ph.run(A.token, 'pick', { name: 'Mira' });
+      t.ok(r.ok, 'the character is free for the phone that is here', r);
+      const word = await t.until(() => t.g(`(() => { const x = [...document.querySelectorAll('.toast')].find((e) => /is Mira now/.test(e.textContent)); return x ? x.textContent : null; })()`), 4000, 'the word on the GM screen');
+      t.ok(/Sleeping phone held Mira before/.test(word), 'it says who held her before', word);
+    } finally {
+      const i = devs.indexOf(ghost); if (i >= 0) devs.splice(i, 1);
+      if (mine && mine !== a) { if (mine0 === undefined) delete mine.char; else mine.char = mine0; }
+      if (a) a.char = 'Mira';
+    }
+  });
+
+  // bug hunt MA7 (30 Nov 2026)
+  area.quick('a renamed player keeps her phone and the tokens that were made hers', async (t) => {
+    const fam = t.store.map(mapId).layers.find((l) => l.role === 'token' && l.id !== tMira);
+    const dev = () => (t.settings.remote.devices || []).find((d) => d.id === A.id || d.name === 'Phone A') || {};
+    t.handle('layer.update', { mapId, id: fam.id, player: 'Mira', noHistory: true });
+    t.eq([fam.player, dev().char], ['Mira', 'Mira'], 'a token made Mira\'s, and the phone that holds Mira');
+    try {
+      const r = t.handle('char.rename', { from: 'Mira', to: 'Mirabel' });
+      t.ok(r.ok, 'renamed', r);
+      t.eq([t.store.map(mapId).layers.find((l) => l.id === fam.id).player, dev().char], ['Mirabel', 'Mirabel'], 'her token and her phone follow the new name');
+    } finally {
+      t.handle('char.rename', { from: 'Mirabel', to: 'Mira' });
+      t.handle('layer.update', { mapId, id: fam.id, player: null, noHistory: true });
+    }
+    t.eq([dev().char, (t.store.cur.meta.party || []).includes('Mira')], ['Mira', true], 'and back again');
+    await t.sleep(300);
+  });
+
+  area.quick('a handout in the Party bag reaches every player\'s phone at once, with its picture, without lying on the table', async (t) => {
     t.handle('handout.hide', {});
-    t.handle('handout.share', { path: HO, to: 'all' });
+    t.handle('handout.bag', { path: HO });
     await t.until(() => (sa.last.handouts || []).length === 1 && (sb.last.handouts || []).length === 1, 4000, 'the handout on both phones');
     t.eq(t.state.handouts.length, 0, 'handouts on the table');
     const h = sa.last.handouts[0];
     t.ok(!!h.url, 'it has a picture', h);
     // Beta 3.8: the file's name is the DM's own label, often a spoiler: nothing of it reaches the phone
     const stem = path.parse(HO).name;
-    t.eq(Object.keys(h), ['url'], 'only the picture\'s address is sent');
+    t.eq([Object.keys(h), h.mine], [['url', 'mine'], false], 'only the picture\'s address is sent, and that it is the party\'s');
     t.ok(!JSON.stringify(sa.last).includes(stem) && !h.url.includes(encodeURIComponent(stem)) && !h.url.includes(stem), `"${stem}" is nowhere in what the phone gets`, h);
     const pic = await ph.get(`${h.url}${h.url.includes('?') ? '&' : '?'}t=${encodeURIComponent(A.token)}`);
     t.eq(pic.status, 200, 'the picture loads on the phone');
     t.ok(/image|video/.test(pic.type) && pic.bytes > 1000, 'it is a picture', [pic.type, pic.bytes]);
     const none = await ph.get(h.url);
     t.ok(none.status >= 400, 'without a pass the picture is not given out', none.status);
-    t.handle('handout.share', { path: HO, to: null });
-    await t.until(() => !(sa.last.handouts || []).length && !(sb.last.handouts || []).length, 4000, 'Take it back to remove it from the phones');
+    t.handle('handout.unbag', { path: HO });
+    await t.until(() => !(sa.last.handouts || []).length && !(sb.last.handouts || []).length, 4000, 'taken out of the bag it leaves the phones');
   });
 
-  area.quick('a handout only for one player reaches only that player\'s phone', async (t) => {
+  area.quick('a thing in the Party bag that one character has reaches only that player\'s phone', async (t) => {
     await ph.run(A.token, 'pick', { name: 'Mira' });
     await ph.run(B.token, 'pick', { name: 'Thorin' });
-    t.handle('handout.share', { path: HO, to: ['Mira'] });
+    t.handle('handout.bag', { path: HO, to: 'Mira' });
     await t.until(() => (sa.last.handouts || []).length === 1, 4000, 'the handout on Mira\'s phone');
+    t.eq(sa.last.handouts[0].mine, true, 'her phone knows it is hers alone');
     await t.sleep(300);
     t.eq((sb.last.handouts || []).length, 0, 'handouts on Thorin\'s phone');
     t.handle('handout.share', { path: HO, to: null });
@@ -146,9 +218,10 @@ module.exports = (area) => {
       await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${C.token}`);
       const js = (code) => w.webContents.executeJavaScript(code);
       await t.until(() => js(`!!document.querySelector('.pl-ho')`), 8000, 'the player view on the phone');
-      t.eq(await js(`document.querySelector('.pl-ho').hidden`), true, 'no Handouts button while there are none');
-      t.handle('handout.share', { path: HO, to: 'all', send: true });
-      await t.until(() => js(`!document.querySelector('.pl-ho').hidden`), 5000, 'the Handouts button on the phone');
+      t.eq(await js(`document.querySelector('.pl-ho').hidden`), true, 'no Party bag button while the bag is empty');
+      t.handle('handout.bag', { path: HO });
+      await t.until(() => js(`!document.querySelector('.pl-ho').hidden`), 5000, 'the Party bag button on the phone');
+      t.eq(await js(`document.querySelector('.pl-ho').getAttribute('aria-label')`), 'Party bag', 'it is called Party bag');
       await js(`document.querySelector('.pl-ho').click()`);
       await t.until(() => js(`!!document.querySelector('.ho-view img, .ho-view video')`), 4000, 'the handout big on the phone');
       await t.until(() => js(`(() => { const i = document.querySelector('.ho-view img'); return !i || (i.complete && i.naturalWidth > 0); })()`), 5000, 'its picture to load');
@@ -179,9 +252,25 @@ module.exports = (area) => {
       // Beta 3.8: no name on the handout
       const words = await js(`(() => { const v = document.querySelector('.ho-view'); return { text: v.querySelector('.ho-cap').textContent.trim(), alt: v.querySelector('img').alt, label: v.getAttribute('aria-label') }; })()`);
       t.eq(words, { text: '', alt: 'Handout', label: 'Handout' }, 'the handout shows without its file name');
+      // the Party bag (Glinn, 29 Nov 2026): a second thing, this player's own: the bag opens as a list, hers is marked
+      fs.copyFileSync(HO, HO2); await t.sleep(300);
+      t.handle('party.set', { names: ['Mira', 'Thorin'] });
+      await ph.run(C.token, 'pick', { name: 'Mira' });
+      t.handle('handout.bag', { path: HO2, to: 'Mira' });
+      await t.until(() => js(`document.querySelector('.pl-ho b').textContent === '2'`), 5000, 'two things in the bag on her phone');
+      await js(`document.querySelectorAll('.ho-view').forEach((v) => (v._close ? v._close() : v.remove()))`);
+      await js(`document.querySelector('.pl-ho').click()`);
+      const sheet = await t.until(() => js(`(() => { const s = document.querySelector('.ho-list .ho-sheet'); return s && { title: s.querySelector('h2').textContent, tiles: s.querySelectorAll('.ho-tile').length, mine: [...s.querySelectorAll('.ho-mine')].map((e) => e.textContent), text: s.textContent }; })()`), 4000, 'the bag as a list');
+      t.eq([sheet.title, sheet.tiles, sheet.mine], ['Party bag', 2, ['Yours']], 'Party bag: both things, hers marked Yours');
+      t.ok(!sheet.text.includes(path.parse(HO).name) && !sheet.text.includes('Hers alone'), 'no file name on the phone', sheet.text);
+      t.handle('handout.unbag', { path: HO2 });
+      await t.until(() => js(`document.querySelectorAll('.ho-list .ho-tile').length === 1`), 4000, 'taken out of the bag it leaves the list on the phone');
       t.eq(errs, [], 'errors in the phone app');
     } finally {
-      t.handle('handout.share', { path: HO, to: null });
+      t.handle('handout.unbag', { path: HO });
+      t.handle('handout.unbag', { path: HO2 });
+      try { fs.unlinkSync(HO2); } catch { /* */ }
+      await ph.run(C.token, 'calib', { on: false }).catch(() => {}); await ph.run(C.token, 'unpick', {}).catch(() => {}); // (the page looked for its seat once it was Mira: the TV's edge dark again, and Mira free for the checks that follow)
       w.destroy();
     }
   });
@@ -189,7 +278,7 @@ module.exports = (area) => {
   // L2/L3 (open points): a handout's picture can be fetched only by the phones it is shown to, and only while it is
   // shown; a forgotten phone is shut out; a picture outside the library is never given out (L1)
   area.quick('a handout\'s picture: only for its phones, gone once taken back; a forgotten phone is shut out; nothing outside the library', async (t) => {
-    const fs = require('fs'); const os = require('os');
+    const os = require('os');
     const fetchAs = (url, tok) => ph.get(`${url}${url.includes('?') ? '&' : '?'}t=${encodeURIComponent(tok)}`);
     await ph.run(A.token, 'pick', { name: 'Mira' });
     await ph.run(B.token, 'pick', { name: 'Thorin' });
@@ -349,7 +438,9 @@ module.exports = (area) => {
     await only(t, A, 'Mira');
     const dA = devOf(t, A);
     const rows = async () => { await fresh(t); return t.g(`Play.state().players.phones.map((d) => [d.name, d.char, d.connected])`); };
-    t.ok((await rows()).some((x) => x[0] === 'Mira\'s Phone A'), 'in the GM\'s list: Mira\'s Phone A', await rows());
+    // (30 Nov 2026: it waits for the list. Read in the same instant as the pick, the list was sometimes the one from before:
+    // this failed once in a full run, and the line about Mira further down failed whenever the area was run quick)
+    await t.until(async () => (await rows()).some((x) => x[0] === 'Mira\'s Phone A'), 4000, 'Mira\'s Phone A in the GM\'s list');
     const no = await ph.run(B.token, 'pick', { name: 'Mira' });
     t.ok(!no.ok && /another phone/.test(no.error || ''), 'while Phone A is connected Phone B is turned away', no);
     try {
@@ -368,7 +459,7 @@ module.exports = (area) => {
       // Phone A leaves (a dead battery): its character goes to the next phone that picks it, at once
       sa.close();
       await t.until(async () => (await rows()).some((x) => x[0] === 'Anna' && !x[2]), 5000, 'Phone A away');
-      t.eq(sb.last.ctl.chars.find((c) => c.name === 'Mira').taken, null, 'Mira is not shown as taken');
+      await t.until(() => sb.last.ctl.chars.find((c) => c.name === 'Mira').taken == null, 4000, 'Mira no longer shown as taken on the other phone');
       const yes = await ph.run(B.token, 'pick', { name: 'Mira' });
       t.ok(yes.ok, 'Phone B takes Mira without waiting a minute', yes);
       t.eq(dA.char, undefined, 'Phone A has no character any more');

@@ -192,8 +192,12 @@ const ShowTools = (() => {
     function fillSheet() {
       if (!sheet) return;
       const { el, d } = sheet;
-      const look = looks()[d.id] || {};
-      const set = (patch) => { const next = { ...look, ...patch }; ts.settings({ momentLook: { id: d.id, look: next } }); setTimeout(fillSheet, 60); };
+      // (bug hunt TV8, 30 Nov 2026: what was just clicked is kept here until the settings have come back with it. A
+      // second click within that moment started from the old look and dropped the first)
+      const saved = looks()[d.id] || {};
+      if (sheet.pending && JSON.stringify(saved) === JSON.stringify(sheet.pending)) sheet.pending = null;
+      const look = sheet.pending || saved;
+      const set = (patch) => { const next = { ...look, ...patch }; sheet.pending = next; ts.settings({ momentLook: { id: d.id, look: next } }); setTimeout(fillSheet, 60); };
       const segRow = (label, opts, cur, key) => h('div', { class: 'ps-row' }, h('label', {}, label), h('div', { class: 'seg' }, ...opts.map(([v, t]) => h('button', { class: `seg-btn ${Math.abs((cur ?? 1) - v) < 0.01 ? 'on' : ''}`, onclick: () => set({ [key]: v }) }, h('span', {}, t)))));
       const starOn = stars().includes(d.id); const si = stars().indexOf(d.id);
       const snd = (S().settings.momentSounds || {})[d.id] || {};

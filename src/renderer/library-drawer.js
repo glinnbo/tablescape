@@ -680,7 +680,7 @@ const LibraryDrawer = (() => {
       if (preview && preview.path === it.path) { stopPreview(); return; }
       stopPreview();
       const a = new Audio(UI.pathToUrl(it.path));
-      a.volume = 0.8;
+      a.volume = 0.8 * (ts.testVolume ?? 1); // (the self-test plays quietly)
       a.play().catch(() => {});
       a.addEventListener('ended', stopPreview);
       preview = { path: it.path, audio: a, btn: btnEl };

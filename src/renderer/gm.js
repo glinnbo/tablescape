@@ -669,7 +669,7 @@ const App = (() => {
     if (previewAudio) previewAudio.pause();
     const own = set().sfxMap && set().sfxMap[skin];
     previewAudio = new Audio(own && own.url ? own.url : FXDATA.spellSound(skin));
-    previewAudio.volume = set().sfxVolume ?? 0.7;
+    previewAudio.volume = (set().sfxVolume ?? 0.7) * (ts.testVolume ?? 1); // (testVolume: the self-test plays quietly; 1 otherwise)
     previewAudio.play().catch(() => {});
   }
   function soundSection(bind) {

@@ -50,6 +50,41 @@ module.exports = (area) => {
     t.ok((await backups(t, id)).length >= list.length, 'the state before restoring was kept as a backup too');
   });
 
+  // bug hunt SV1 (30 Nov 2026): a campaign's folder that is still being synced
+  area.deep('a map whose file is not there yet stays in its chapter and is not written; once the file has come it is whole again. A map file that came ahead of the campaign file is not cleared away, a deleted map\'s old file is', async (t) => {
+    const id = t.store.cur.meta.id;
+    const mid = t.store.allMapIds()[1];
+    const name = t.store.map(mid).name;
+    t.store.flush();
+    const dir = t.store.cur.dir;
+    const named = () => JSON.parse(fs.readFileSync(path.join(dir, 'campaign.json'), 'utf8')).chapters.some((c) => c.maps.includes(mid));
+    const file = path.join(dir, 'maps', `${mid}.json`);
+    const away = path.join(dir, `${mid}.away`);
+    const late = path.join(dir, 'maps', 'm-came-ahead.json'); const old = path.join(dir, 'maps', 'm-long-deleted.json');
+    fs.copyFileSync(file, late); fs.copyFileSync(file, old);
+    const metaAt = fs.statSync(path.join(dir, 'campaign.json')).mtimeMs;
+    fs.utimesSync(late, new Date(), new Date(metaAt + 3600000));
+    fs.utimesSync(old, new Date(), new Date(metaAt - 3600000));
+    fs.renameSync(file, away);
+    try {
+      await reopen(t, id);
+      t.ok(t.store.cur.meta.chapters.some((c) => c.maps.includes(mid)), 'the map is still in its chapter');
+      t.ok(t.store.map(mid).broken === true && t.store.map(mid).absent === true, 'known as not there', t.store.map(mid).name);
+      t.eq([fs.existsSync(late), fs.existsSync(old)], [true, false], 'the file that came ahead stays, the deleted map\'s old file is gone');
+      t.handle('edit.open', { id: mid });
+      await t.until(() => t.rect('.empty-card.broken'), 5000, 'the word about it');
+      t.ok(/not there/.test(await t.text('.empty-card.broken h2')), 'it says the file is not there', await t.text('.empty-card.broken h2'));
+      t.store.touch(mid); t.store.flush();
+      t.eq([fs.existsSync(file), named()], [false, true], 'after a save: nothing written in its place, and the campaign file still names it');
+      fs.renameSync(away, file); // (the sync has caught up)
+      await reopen(t, id);
+      t.ok(!t.store.map(mid).broken && !t.store.map(mid).absent && t.store.map(mid).name === name, 'the map is whole again, with its name', t.store.map(mid).name);
+    } finally {
+      if (fs.existsSync(away)) fs.renameSync(away, file);
+      fs.rmSync(late, { force: true }); fs.rmSync(old, { force: true });
+    }
+  });
+
   area.deep('a damaged map file is shown as damaged and never written over; Start it over makes it usable again', async (t) => {
     const id = t.store.cur.meta.id;
     const mid = t.store.allMapIds()[1];
@@ -99,6 +134,7 @@ module.exports = (area) => {
     t.settings.roomLights = t.settings.roomLights || {};
     const old = { goveeKey: t.settings.roomLights.goveeKey, tradfri: t.settings.roomLights.tradfri };
     t.settings.roomLights.goveeKey = 'GOVEE-SECRET-123'; t.settings.roomLights.tradfri = { host: '192.168.1.50', identity: 'tradfri-identity-abc', psk: 'tradfri-psk-xyz' };
+    const join0 = t.settings.joinMsg; t.settings.joinMsg = 'Wi-Fi: Tavern\nPassword: dragons123'; // (bug hunt MA5: what a GM writes on the join card)
     try {
       const rep = await t.g(`window.ts.app('report.make', { note: 'self-test: secrets' })`);
       t.ok(rep && rep.file && fs.existsSync(rep.file), 'the report is written', rep);
@@ -114,12 +150,14 @@ module.exports = (area) => {
       }
       t.ok(Object.keys(files).length >= 3 && (files['settings.json'] || '').length > 100, 'the report has its files, the settings among them', Object.keys(files));
       const secrets = { 'the DM\'s code': t.settings.remote.key, 'the players\' code': t.settings.remote.playerKey, 'a player phone\'s pass': A.token, 'the DM phone\'s pass': D.token, 'the Govee key': 'GOVEE-SECRET-123', 'the IKEA identity': 'tradfri-identity-abc', 'the IKEA key': 'tradfri-psk-xyz' };
+      secrets['the join card\'s message'] = 'dragons123';
       const leaks = [];
       for (const [name, text] of Object.entries(files)) for (const [what, v] of Object.entries(secrets)) if (v && text.includes(v)) leaks.push(`${what} in ${name}`);
       t.eq(leaks, [], 'secrets found in the report');
       t.ok(files['settings.json'].includes('192.168.1.50'), 'the lamp bridge\'s address stays (it helps to find a problem)');
     } finally {
       t.settings.roomLights.goveeKey = old.goveeKey || ''; t.settings.roomLights.tradfri = old.tradfri || null;
+      if (join0 === undefined) delete t.settings.joinMsg; else t.settings.joinMsg = join0;
       t.settings.remote.devices = [];
     }
   });
@@ -141,6 +179,63 @@ module.exports = (area) => {
     t.ok(t.store.flush(), 'saving works again');
     await reopen(t, id);
     t.ok(t.store.allMapIds().some((m) => (t.store.map(m) || {}).name === name), 'and the change was kept');
+  });
+
+  // bug hunt MA1 (30 Nov 2026): "Try again" only called the quit off, and left Tablescape running without a window
+  area.quick('quitting with changes that can\'t be saved: Try again tries again and asks again while it fails; Quit anyway gives up; the quit is never called off', async (t) => {
+    const id = t.store.cur.meta.id;
+    const flush = t.store.flush;
+    const name = `Unsaved at quit ${Date.now()}`;
+    t.handle('map.add', { chapterId: t.store.cur.meta.chapters[0].id, name });
+    const busy = function () { this.lastError = Object.assign(new Error('busy'), { code: 'EBUSY' }); return false; };
+    let asked = 0; let saved = null; let open = null;
+    try {
+      // Quit anyway: asked once, the campaign stays as it is in memory
+      t.store.flush = busy;
+      saved = t.env.saveForQuit(() => { asked += 1; return 1; });
+      t.eq([asked, saved, !!t.store.cur], [1, false, true], 'Quit anyway: asked once, not saved');
+      // Try again, twice: the folder is free before the second try
+      asked = 0;
+      saved = t.env.saveForQuit(() => { asked += 1; if (asked === 2) t.store.flush = flush; return 0; });
+      open = !!t.store.cur;
+    } finally {
+      t.store.flush = flush;
+      if (!t.store.cur) { t.handle('campaign.open', { id }); t.handle('campaign.play'); } // (the quit closed it: open it again for the checks that follow)
+    }
+    t.eq([asked, saved, open], [2, true, false], 'Try again: asked twice, then saved and closed');
+    await t.until(() => t.g(`document.body.dataset.screen === 'play' && !!Play.state() && !!Play.state().map`), 8000, 'the campaign to open again');
+    t.ok(t.store.allMapIds().some((m) => (t.store.map(m) || {}).name === name), 'read from the disk again: the change is there');
+  });
+
+  // bug hunt PH2 (30 Nov 2026): any failed refresh unlinked Spotify for good
+  area.quick('Spotify stays linked when it cannot be reached; only its own word that the link was taken back ends it', async (t) => {
+    const Spotify = require('../../spotify'); const http = require('http'); const os = require('os');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-sp-'));
+    const file = path.join(dir, 'spotify.json');
+    fs.writeFileSync(file, JSON.stringify({ plain: Buffer.from(JSON.stringify({ clientId: 'test-client', refresh: 'test-refresh', access: 'old', expires: Date.now() - 1000 })).toString('base64') }));
+    const env0 = process.env.TS_SPOTIFY_ACCOUNTS;
+    let revoked = false; let asked = 0;
+    const srv = http.createServer((req, res) => { asked += 1; res.writeHead(revoked ? 400 : 503, { 'Content-Type': 'application/json' }); res.end(revoked ? JSON.stringify({ error: 'invalid_grant', error_description: 'Refresh token revoked' }) : '{}'); });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    const port = srv.address().port;
+    try {
+      const S = Spotify.create({ file, openExternal: () => {}, safeStorage: null, onChange: () => {}, log: () => {} });
+      t.eq(S.linked(), true, 'linked to begin with');
+      const dead = http.createServer(); await new Promise((r) => dead.listen(0, '127.0.0.1', r)); const closed = dead.address().port; await new Promise((r) => dead.close(r));
+      process.env.TS_SPOTIFY_ACCOUNTS = `http://127.0.0.1:${closed}`; // (nothing listens there: no network)
+      await Promise.resolve(S.refresh()).catch(() => {});
+      t.eq(S.linked(), true, 'no network: still linked');
+      process.env.TS_SPOTIFY_ACCOUNTS = `http://127.0.0.1:${port}`;
+      await Promise.all([Promise.resolve(S.refresh()).catch(() => {}), Promise.resolve(S.refresh()).catch(() => {})]);
+      t.eq([S.linked(), asked], [true, 1], 'Spotify has a bad moment (503): still linked, and two askers made one request');
+      revoked = true;
+      await Promise.resolve(S.refresh()).catch(() => {});
+      t.eq(S.linked(), false, 'Spotify says the link was taken back: unlinked');
+    } finally {
+      if (env0 === undefined) delete process.env.TS_SPOTIFY_ACCOUNTS; else process.env.TS_SPOTIFY_ACCOUNTS = env0;
+      await new Promise((r) => srv.close(r));
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   // J2 (open point): one unreadable campaign in Recently deleted doesn't break the list

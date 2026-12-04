@@ -241,6 +241,23 @@ module.exports = (area) => {
 
   // ---------- UI 4: Esc (Open Points VD) ----------
   const hstate = (t) => t.store.history(t.state.editMapId).state;
+  // bug hunt SV2 (30 Nov 2026)
+  area.quick('Erase begun beside a painted effect and then drawn over it can be undone (its first piece touched nothing)', async (t) => {
+    const mapId = t.state.editMapId; const m = () => t.store.map(mapId); const k = m().grid.size;
+    const made = t.handle('fx.stroke', { mapId, id: 'sv2-mist', preset: 'mist', sid: 's1', r: 1 * k, pts: [20 * k, 20 * k, 24 * k, 20 * k] });
+    const mist = () => JSON.stringify((m().fx || []).find((f) => f.id === 'sv2-mist') || null);
+    const before = mist();
+    t.ok(made.ok !== false && before !== 'null', 'the mist is painted', made);
+    const h0 = hist(t);
+    const a = t.handle('fx.cut', { mapId, sid: 'sv2-erase', coalesce: 'sv2-erase', r: 0.6 * k, pts: [2 * k, 2 * k, 3 * k, 2 * k], n: 0 });
+    t.eq([a.ok, hist(t) - h0], [false, 0], 'the first piece touches nothing: no step');
+    t.handle('fx.cut', { mapId, sid: 'sv2-erase', coalesce: 'sv2-erase', r: 0.6 * k, pts: [21 * k, 20 * k, 23 * k, 20 * k], n: 1 });
+    t.ok(mist() !== before, 'the next piece erases some of the mist');
+    t.eq(hist(t) - h0, 1, 'and that is an undo step');
+    t.handle('history.undo', { mapId });
+    t.eq(mist(), before, 'Undo: the mist as it was painted');
+    t.handle('fx.remove', { mapId, id: 'sv2-mist' });
+  });
   const held = async (t, a, b, n = 6) => { // press at a and move towards b, the button still down
     await t.mouse('mouseMove', a.x, a.y); await t.mouse('mouseDown', a.x, a.y);
     for (let i = 1; i <= n; i++) await t.mouse('mouseMove', a.x + ((b.x - a.x) * i) / n, a.y + ((b.y - a.y) * i) / n, 'left', { modifiers: ['leftButtonDown'] });

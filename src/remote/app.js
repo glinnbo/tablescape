@@ -472,8 +472,9 @@
     const row = h('div', { class: 'pl-row' });
     const more = h('button', { class: 'pl-more', 'aria-label': 'More', onclick: openMenu }, ic('dots'));
     const ctlEl = h('section', { class: 'ctl', hidden: true });
-    // Prototype 26: handouts the DM lets this player look at: a button with their number, a tap shows one big
-    const hoBtn = h('button', { class: 'pl-ho', hidden: true, 'aria-label': 'Handouts', onclick: () => openHandouts() }, ic('script'), h('b', {}, ''));
+    // Prototype 26: handouts the DM lets this player look at: a button with their number, a tap shows one big.
+    // (Glinn, 29 Nov 2026: it is the Party bag now: what the party has, and what this player's character has alone)
+    const hoBtn = h('button', { class: 'pl-ho', hidden: true, 'aria-label': 'Party bag', onclick: () => openHandouts() }, ic('backpack'), h('b', {}, ''));
     let hos = []; let hoKnown = null;
     // Beta 3.7: one handout big, handled like a photo in a gallery: pinch to zoom (where the fingers are), drag to
     // move, a double tap zooms in at that spot and out again; it glides on a little when let go and never leaves the
@@ -596,10 +597,10 @@
       if (!hos.length) return;
       if (hos.length === 1) { showHandout(hos[0]); return; }
       for (const old of document.querySelectorAll('.ho-list')) shut(old);
-      const sheet = h('div', { class: 'ho-list', role: 'dialog', 'aria-label': 'Handouts', onclick: (e) => { if (e.target === sheet) close(); } },
-        h('div', { class: 'ho-sheet' }, h('h2', {}, 'Handouts'),
+      const sheet = h('div', { class: 'ho-list', role: 'dialog', 'aria-label': 'Party bag', onclick: (e) => { if (e.target === sheet) close(); } },
+        h('div', { class: 'ho-sheet' }, h('h2', {}, 'Party bag'),
           h('div', { class: 'ho-grid' }, ...hos.map((x, i) => h('button', { class: 'ho-tile', 'aria-label': `Handout ${i + 1}`, dataset: { url: x.url }, onclick: () => { close(); showHandout(x); } },
-            h('img', { src: faceSrc(x.url), alt: '', draggable: false })))),
+            h('img', { src: faceSrc(x.url), alt: '', draggable: false }), x.mine ? h('span', { class: 'ho-mine' }, 'Yours') : null))),
           h('button', { class: 'pbtn', onclick: () => close() }, 'Close')));
       const close = layer(() => sheet.remove());
       sheet._close = close;
@@ -609,7 +610,7 @@
       list = Array.isArray(list) ? list : [];
       const keys = list.map((x) => x.url);
       // a new one since the last state: a word about it (not for what was there when the phone joined)
-      if (hoKnown) { if (list.some((x) => !hoKnown.has(x.url))) toast('A new handout from the DM'); }
+      if (hoKnown) { if (list.some((x) => !hoKnown.has(x.url))) toast('New in the party bag'); }
       hoKnown = new Set(keys);
       hos = list;
       hoBtn.hidden = !list.length;
@@ -729,12 +730,15 @@
       set(null);
     };
     el.addEventListener('pointerdown', (e) => {
+      if (pid != null && !el.hasPointerCapture(pid)) abort(); // (PH3: a hold whose touch is gone)
       if (pid != null || el.classList.contains('off')) return;
       e.preventDefault(); pid = e.pointerId; heldStick = api;
       try { el.setPointerCapture(pid); } catch {}
       const b = el.getBoundingClientRect(); cx = b.left + b.width / 2; cy = b.top + b.height / 2; R = b.width / 2 - knob.offsetWidth / 2 - 26; // (the knob stops short of the rim: the direction marks stay in view)
       el.classList.add('live');
-      clearInterval(keep); keep = setInterval(() => { if (cur != null) o.onAim(cur); }, 1500); // (the TV forgets an aim it hasn't heard of for a while)
+      // (bug hunt PH3, 30 Nov 2026: the screen was replaced under the thumb (moving switched off): no pointerup ever
+      // comes for a stick that is off the page. It stayed held for good, dead when it came back, its arrow on the TV)
+      clearInterval(keep); keep = setInterval(() => { if (!el.isConnected) { abort(); return; } if (cur != null) o.onAim(cur); }, 1500); // (the TV forgets an aim it hasn't heard of for a while)
       move(e);
     });
     el.addEventListener('pointermove', move);

@@ -164,6 +164,8 @@ body[data-conn="lost"] :is(.stick, .ctl-acts, .grid, .strip, .info, .pick-grid, 
 .ho-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(96px, 1fr)); gap: 10px; }
 .ho-tile { padding: 0; aspect-ratio: 1; border-radius: 12px; overflow: hidden; border: 1px solid var(--line-2); background: rgba(255, 255, 255, 0.03); }
 .ho-tile img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.ho-tile { position: relative; }
+.ho-mine { position: absolute; left: 6px; bottom: 6px; padding: 1px 8px; border-radius: 999px; font: 600 11px var(--ui); background: rgba(16, 18, 22, 0.86); border: 1px solid rgba(227, 150, 62, 0.7); color: #ffd9a8; pointer-events: none; } /* (the Party bag: this character's own) */
 @media (orientation: portrait) {
   .card { --w: min(24vw, 20vh); }
   .card.idle { --w: min(26vw, 24vh); }

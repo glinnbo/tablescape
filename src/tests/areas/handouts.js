@@ -123,17 +123,18 @@ module.exports = (area) => {
     for (const f of more) try { fs.unlinkSync(f); } catch {}
   });
 
-  // ---------- the Handout table (the big picture of the TV on the GM screen) ----------
-  const HT = '.fp[data-id="hotable"]';
+  // ---------- the small TV of the Handouts window (Glinn, 29 Nov 2026: one window; it was the Handout table) ----------
+  const HT = '.fp[data-id="handouts"]';
   const table = async (t) => {
     await t.g(`Play.TB.openPanel('handouts')`);
-    await t.until(async () => (await t.panels()).some((p) => p.id === 'handouts'), 3000, 'the Handouts panel');
-    if (!(await t.panels()).some((p) => p.id === 'hotable')) await t.clickText('.fp[data-id="handouts"] .btn', 'Handout table');
-    await t.until(() => t.rect(`${HT} .hot-stage`), 3000, 'the Handout table');
+    await t.until(async () => (await t.panels()).some((p) => p.id === 'handouts'), 3000, 'the Handouts window');
+    await t.until(() => t.rect(`${HT} .hot-stage`), 3000, 'its small TV');
   };
+  const group = async (t, v) => { await t.g(`document.querySelector('${HT} > .ho-tabs [data-v="${v}"]').click()`); await t.sleep(250); };
+  const bag = (t) => t.store.cur.meta.partyBag || [];
   const closeTable = (t) => t.g(`(() => { const b = document.querySelector('${HT} .fp-close'); if (b) b.click(); })()`);
 
-  area.quick('the Handout table shows what lies on the TV; dragging a handout there moves it on the TV while you drag', async (t) => {
+  area.quick('the small TV of the Handouts window shows what lies on the TV; dragging a handout there moves it on the TV while you drag', async (t) => {
     forget(t); await away(t); await table(t);
     t.handle('handout.show', { path: A });
     t.handle('handout.layout', { path: A, patch: { x: 0.3, y: 0.3, rot: 0, size: 0.3 } });
@@ -157,7 +158,7 @@ module.exports = (area) => {
     await away(t); await closeTable(t);
   });
 
-  area.quick('in the Handout table a corner sizes a handout and the knob turns it to any angle; the quarter buttons make it straight', async (t) => {
+  area.quick('on the small TV a corner sizes a handout and the knob turns it to any angle; the quarter buttons make it straight', async (t) => {
     forget(t); await away(t); await table(t);
     t.handle('handout.show', { path: A });
     t.handle('handout.layout', { path: A, patch: { x: 0.5, y: 0.5, rot: 0, size: 0.3 } });
@@ -244,37 +245,103 @@ module.exports = (area) => {
     await away(t); await closeTable(t);
   });
 
-  area.quick('the Handouts panel says what lies on the table; Put everything away clears it', async (t) => {
-    forget(t); await away(t);
-    await t.g(`Play.TB.openPanel('handouts')`);
-    await t.until(async () => (await t.panels()).some((p) => p.id === 'handouts'), 3000, 'the Handouts panel');
+  area.quick('the Handouts window counts what lies on the table; Clear the table clears it', async (t) => {
+    forget(t); await away(t); await table(t);
     t.handle('handout.show', { path: A });
     t.handle('handout.show', { path: B, add: true });
-    await t.until(() => t.g(`/^2 on the table/.test((document.querySelector('.fp[data-id="handouts"] .ho-none') || {}).textContent || '')`), 4000, 'the panel to count them');
-    await t.clickText('.fp[data-id="handouts"] .btn', 'Put everything away');
+    await t.until(() => t.g(`/^2 of 10/.test((document.querySelector('${HT} .hot-count') || {}).textContent || '')`), 4000, 'the window to count them');
+    await t.clickText(`${HT} .btn`, 'Clear the table');
     await t.until(() => t.state.handouts.length === 0, 3000, 'the table to be cleared');
-    await away(t);
+    await away(t); await closeTable(t);
   });
 
-  area.quick('a handout shown is noted under Shown so far and in the session log', async (t) => {
+  area.quick('a handout shown is noted under Shown today and in the session log', async (t) => {
     forget(t); await away(t);
     t.handle('handout.show', { path: A });
     await t.sleep(300);
-    t.ok((t.state.handoutSeen || []).some((x) => x.path === A), 'it is among the handouts shown so far');
+    t.ok((t.state.handoutSeen || []).some((x) => x.path === A), 'it is among the handouts shown today');
     const log = (t.store.cur.meta.notes || {}).text || '';
     t.ok(log.includes(`Handout shown: ${path.parse(A).name}`), 'the session log has a line for it', log.slice(-160));
     await away(t);
   });
 
-  area.quick('marked for everyone, a handout is ready for the phones at once, shown on the table or not', async (t) => {
+  // ---------- the Party bag (Glinn, 29 Nov 2026): the handouts the party has ----------
+  area.quick('the Party bag: a handout goes in by hand, for the party or one character; out again with Undo; the log says so', async (t) => {
     forget(t); await away(t);
-    t.handle('handout.share', { path: A, to: 'all' });
-    const share = () => Object.values(t.store.cur.meta.handoutShare || {})[0];
-    t.eq(share() && share().to, 'all', 'who may see it');
-    t.ok(!!share().sent, 'sent at once (Beta 3.7)', share());
-    t.eq(t.state.handouts.length, 0, 'nothing on the table for it');
-    t.handle('handout.share', { path: A, to: null });
-    t.ok(!Object.keys(t.store.cur.meta.handoutShare || {}).length, 'taken back', t.store.cur.meta.handoutShare);
+    t.store.cur.meta.partyBag = []; t.store.cur.meta.notes = { text: '' };
+    t.handle('party.set', { names: ['Mira', 'Thorin'] });
+    const r = t.handle('handout.bag', { path: A });
+    t.ok(r.ok && r.undo && r.undo.type === 'handout.unbag', 'into the bag, with a way back', r);
+    t.eq(bag(t).map((x) => [x.name, x.to, !!x.rel, typeof x.ch]), [[path.parse(A).name, 'all', true, 'string']], 'it is the party\'s, kept by its place in the library, with the chapter it was found in');
+    t.eq(t.state.handouts.length, 0, 'nothing is put on the table for it');
+    t.ok(String(t.store.cur.meta.notes.text).includes(`Into the party bag: ${path.parse(A).name}`), 'the session log has a line for it', t.store.cur.meta.notes.text);
+    t.eq(t.handle('handout.bag', { path: A }).same, true, 'in it already: nothing changes');
+    t.eq(bag(t).length, 1, 'still once');
+    t.handle('handout.bag', { path: A, to: 'Mira' });
+    t.eq(bag(t)[0].to, ['Mira'], 'one character has it');
+    t.handle('handout.bag', { path: A, to: 'Nobody' });
+    t.eq(bag(t)[0].to, 'all', 'a name that is not in the party: the party has it');
+    t.handle('handout.bag', { path: B, to: 'Thorin' });
+    t.eq(bag(t).map((x) => x.name), ['Old map', path.parse(A).name], 'the newest first');
+    await t.settle();
+    const st = await t.until(async () => { const x = await t.g('Play.state().partyBag'); return x && x.length === 2 && x; }, 4000, 'the bag on the GM screen');
+    t.eq(st.map((x) => [x.name, x.to, x.missing]), [['Old map', ['Thorin'], false], [path.parse(A).name, 'all', false]], 'the GM screen knows the bag');
+    const at = bag(t)[1].at; const ch = bag(t)[1].ch;
+    const out = t.handle('handout.unbag', { path: A });
+    t.eq(bag(t).map((x) => x.name), ['Old map'], 'taken out');
+    const lines = String(t.store.cur.meta.notes.text).split('\n').length;
+    t.handle(out.undo.type, out.undo.payload);
+    t.eq(bag(t).map((x) => [x.name, x.at, x.ch]), [['Old map', bag(t)[0].at, bag(t)[0].ch], [path.parse(A).name, at, ch]], 'Undo puts it back as it was, in its place');
+    t.eq(String(t.store.cur.meta.notes.text).split('\n').length, lines, 'and writes no second line');
+    // a player renamed: what is theirs stays theirs
+    t.handle('handout.bag', { path: A, to: 'Mira' });
+    t.handle('init.prepare', {});
+    const e = (t.state.init.entries || []).find((x) => x.pc && x.name === 'Mira');
+    if (e) { t.handle('init.set', { id: e.id, name: 'Mirabel' }); t.eq(bag(t).find((x) => x.name === path.parse(A).name).to, ['Mirabel'], 'a renamed player keeps their thing'); }
+    t.store.cur.meta.partyBag = []; t.handle('party.set', { names: [] });
+    await away(t);
+  });
+
+  area.quick('an old campaign: every handout marked for the phones is in the Party bag, with the same players', async (t) => {
+    forget(t); await away(t);
+    t.handle('party.set', { names: ['Mira', 'Thorin'] });
+    const L = require('../../library');
+    t.store.cur.meta.partyBag = [];
+    t.store.cur.meta.handoutShare = { [L.toRef(A).rel]: { to: 'all', sent: 1000 }, [L.toRef(B).rel]: { to: ['Mira'], sent: 2000 } };
+    t.handle('handout.hide', {}); // (anything that sends the state round: the bag is looked at)
+    await t.until(() => !('handoutShare' in t.store.cur.meta), 3000, 'the old marks to move'); await t.settle();
+    const st = await t.until(async () => { const x = await t.g('Play.state().partyBag'); return x && x.length === 2 && x[0].name === 'Old map' && x; }, 4000, 'the bag on the GM screen');
+    t.eq(st.map((x) => [x.name, x.to, x.missing]), [['Old map', ['Mira'], false], [path.parse(A).name, 'all', false]], 'both are in the bag, for the same players, the newest first');
+    t.ok(!('handoutShare' in t.store.cur.meta), 'the old marks are gone', Object.keys(t.store.cur.meta));
+    // an old remote deck or slot that still sends the old command
+    t.handle('handout.share', { path: B, to: null });
+    t.eq(bag(t).map((x) => x.name), [path.parse(A).name], 'the old "take it back" takes it out of the bag');
+    t.handle('handout.share', { path: B, to: ['Thorin'] });
+    t.eq(bag(t).find((x) => x.name === 'Old map').to, ['Thorin'], 'the old "only for" puts it in for that player');
+    t.store.cur.meta.partyBag = []; t.handle('party.set', { names: [] });
+    await away(t);
+  });
+
+  area.quick('the Party bag is kept when a handout is renamed in the library, goes into a full export with its picture, and stays out of an adventure', async (t) => {
+    forget(t); await away(t);
+    const L = require('../../library'); const Transfer = require('../../transfer');
+    const C = path.join(path.dirname(A), `Bagged${path.extname(A)}`);
+    fs.copyFileSync(A, C); await t.sleep(300);
+    t.store.cur.meta.partyBag = [];
+    t.handle('handout.bag', { path: C });
+    t.eq(bag(t).map((x) => x.rel), [L.toRef(C).rel], 'in the bag');
+    const r = await t.g(`window.ts.library('rename', { path: ${JSON.stringify(C)}, name: 'Renamed in the bag' })`);
+    t.ok(r && r.ok, 'renamed in the library', r);
+    t.eq(bag(t).map((x) => [x.rel, fs.existsSync(L.resolveRef(x))]), [[L.toRef(r.path).rel, true]], 'its entry follows the file');
+    t.store.flush();
+    const full = Transfer.plan(t.store.cur.dir, { kind: 'full' });
+    const meta = JSON.parse(full.json[0].data);
+    t.eq((meta.partyBag || []).map((x) => x.rel), [L.toRef(r.path).rel], 'a full export carries the bag');
+    t.ok(full.lib.some((x) => x.rel === L.toRef(r.path).rel), 'and the picture of what is in it', full.lib.map((x) => x.rel).filter((x) => /Handouts/.test(x)));
+    const adv = Transfer.plan(t.store.cur.dir, { kind: 'adventure' });
+    t.ok(!('partyBag' in JSON.parse(adv.json[0].data)), 'an adventure goes out as prepared: no bag');
+    t.store.cur.meta.partyBag = [];
+    try { fs.unlinkSync(r.path); } catch { /* */ }
     await away(t);
   });
 
@@ -282,7 +349,7 @@ module.exports = (area) => {
   const P = '.fp[data-id="handouts"]';
   const panel = async (t) => { await t.g(`Play.TB.openPanel('handouts')`); await t.until(async () => (await t.panels()).some((p) => p.id === 'handouts'), 3000, 'the Handouts panel'); };
 
-  area.deep('in the Handout table the turn buttons turn in quarter steps, the wheel sizes and Shift + wheel turns', async (t) => {
+  area.deep('on the small TV the turn buttons turn in quarter steps, the wheel sizes and Shift + wheel turns', async (t) => {
     forget(t); await away(t); await table(t);
     t.handle('handout.show', { path: A });
     t.handle('handout.layout', { path: A, patch: { x: 0.5, y: 0.5, rot: 20, size: 0.3 } });
@@ -316,46 +383,122 @@ module.exports = (area) => {
     await away(t); await closeTable(t);
   });
 
-  area.deep('while the Handout table is open a click on a handout adds it; a handout shown for the first time keeps the place it was tossed to', async (t) => {
+  area.deep('the shelf: a click shows a handout alone, + adds it to what lies there; a handout shown for the first time keeps the place it was tossed to', async (t) => {
     forget(t); await away(t); await table(t);
-    t.state.handoutSeen = []; // (the pages of the check before: the panel stays short, the Ready list in view)
+    t.state.handoutSeen = [];
     const ch = t.store.cur.meta.chapters.find((c) => (c.maps || []).some((m) => (m.id || m) === t.state.editMapId)) || t.store.cur.meta.chapters[0];
     t.ok(t.handle('ready.set', { chapterId: ch.id, kind: 'handouts', items: [{ path: A, name: path.parse(A).name }, { path: B, name: 'Old map' }] }).ok, 'both put on the Ready list');
-    await t.until(() => t.findText(`${P} .talk-pick .talk-name`, 'Old map'), 4000, 'both handouts ready in the panel');
-    await t.clickText(`${P} .talk-pick .talk-name`, path.parse(A).name);
+    await group(t, 'ready');
+    await t.until(() => t.findText(`${P} .ho-row .talk-pick .talk-name`, 'Old map'), 4000, 'both handouts ready on the shelf');
+    t.eq(await t.g(`document.querySelector('${P} .ho-shelf .tok-group span').textContent`), `Ready · ${ch.name}`, 'the shelf says whose Ready list it is');
+    await t.clickText(`${P} .ho-row .talk-pick .talk-name`, path.parse(A).name);
     await t.until(() => t.state.handouts.length === 1, 3000, 'the first on the table');
-    await t.clickText(`${P} .talk-pick .talk-name`, 'Old map');
-    await t.until(() => t.state.handouts.length === 2, 3000, 'the second with it (not instead of it)');
+    await t.clickText(`${P} .ho-row .talk-pick .talk-name`, 'Old map');
+    await t.until(() => t.state.handouts.length === 1 && t.state.handouts[0].path === B, 3000, 'a click shows the second alone');
+    await t.until(() => t.rect(`${P} .ho-row .talk-pick:not(.on) .ho-add`), 3000, 'the + on the one that does not lie there');
+    await t.g(`document.querySelector('${P} .ho-row .talk-pick:not(.on) .ho-add').click()`);
+    await t.until(() => t.state.handouts.length === 2, 3000, '+ adds the first to it');
     const first = { ...lay(t, B) };
     t.ok(first.v === 2, 'the second got a place of its own', { keys: Object.keys(t.settings.handoutLayout || {}), on: t.state.handouts.map((x) => x.path), B });
     await away(t);
     t.handle('handout.show', { path: B });
     t.eq(lay(t, B), first, 'shown again it lies as before');
+    // the groups: Shown today has both, All has the library's handouts with its search and From this PC
+    await group(t, 'seen');
+    await t.until(async () => (await t.g(`document.querySelectorAll('${P} .ho-row .talk-pick').length`)) === 2, 3000, 'both under Shown today');
+    await group(t, 'all');
+    await t.until(() => t.rect(`${P} .ho-all input[type="search"]`), 3000, 'the search of All');
+    t.ok(await t.findText(`${P} .ho-all .btn`, 'From this PC'), 'From this PC is there');
+    t.ok((await t.g(`document.querySelectorAll('${P} .ho-all .pl-it').length`)) >= 2, 'the library\'s handouts');
+    // (Glinn, 30 Nov 2026) All is one row as well: it scrolls sideways
+    const one = await t.g(`(() => { const g = document.querySelector('${P} .ho-all .pl-grid'); const cs = getComputedStyle(g); return { wrap: cs.flexWrap, ox: cs.overflowX, tops: [...g.querySelectorAll('.pl-it')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
+    t.ok(one.wrap === 'nowrap' && one.ox === 'auto' && new Set(one.tops).size === 1, 'All is one row that scrolls sideways', one);
+    t.eq((await t.panels()).filter((p) => ['hotable', 'handlist'].includes(p.id)).length, 0, 'no second or third window');
+    await group(t, 'ready');
     await away(t); await closeTable(t);
   });
 
-  area.deep('the phone button offers Everyone, single players and Take it back; List … opens beside the panel', async (t) => {
+  area.deep('Into the bag under the small TV, the bag button on a Shown today tile, whose it is, and ✕ with Undo; a handout dragged onto the Party bag group goes in', async (t) => {
     forget(t); await away(t); await table(t);
+    t.store.cur.meta.partyBag = []; t.state.handoutSeen = [];
     t.handle('party.set', { names: ['Mira', 'Thorin'] });
     t.handle('handout.show', { path: A });
-    await t.until(() => t.rect(`${HT} .hot-bar [aria-label="On the phones"]`), 4000, 'the phone button under the picture of the TV');
-    await t.clickSel(`${HT} .hot-bar [aria-label="On the phones"]`);
-    const menu = await t.until(() => t.menu(), 3000, 'the phone menu');
-    t.ok(menu.some((x) => /^Everyone/.test(x)), 'Everyone', menu);
-    t.ok(menu.some((x) => /Mira/.test(x)) && menu.some((x) => /Thorin/.test(x)), 'each player by name', menu);
-    await t.menuPick('Everyone');
-    await t.until(() => Object.values(t.store.cur.meta.handoutShare || {}).some((x) => x.to === 'all'), 3000, 'the handout marked for everyone');
-    await t.clickSel(`${HT} .hot-bar [aria-label="On the phones"]`);
-    const menu2 = await t.until(() => t.menu(), 3000, 'the phone menu again');
-    t.ok(menu2.some((x) => /Take it back/.test(x)), 'Take it back is offered once it is marked', menu2);
-    await t.menuPick('Take it back');
-    await t.until(() => !Object.keys(t.store.cur.meta.handoutShare || {}).length, 3000, 'the mark to go');
-    await t.clickText(`${P} .btn`, 'List');
-    const list = await t.until(async () => (await t.panels()).find((p) => p.id === 'handlist'), 3000, 'the list of all handouts');
-    t.eq(list.title, 'All handouts', 'its title');
-    const a = await t.rect(P); const b = await t.rect('.fp[data-id="handlist"]');
-    t.ok(b.x >= a.x + a.w - 2 || b.x + b.w <= a.x + 2 || b.y >= a.y + a.h - 2 || b.y + b.h <= a.y + 2, 'the list lies beside the panel, not on it', [a, b]);
+    await t.until(() => t.findText(`${HT} .hot-bar .ho-inbag`, 'Into the bag'), 4000, 'Into the bag under the small TV');
+    t.eq(await t.g(`document.querySelectorAll('${HT} .ho-phone').length`), 0, 'no phone button any more');
+    await t.clickSel(`${HT} .hot-bar .ho-inbag`);
+    await t.until(() => bag(t).length === 1 && bag(t)[0].to === 'all', 3000, 'the picked handout in the bag, for the party');
+    await t.until(() => t.findText(`${HT} .hot-bar .ho-inbag`, 'In the bag · The party'), 3000, 'the button says so');
+    await t.clickSel(`${HT} .hot-bar .ho-inbag`);
+    const menu = await t.until(() => t.menu(), 3000, 'the menu of who has it');
+    t.ok(menu.some((x) => /^The party/.test(x)) && menu.some((x) => /Mira/.test(x)) && menu.some((x) => /Thorin/.test(x)) && menu.some((x) => /Take it out of the bag/.test(x)), 'the party, each character, and out again', menu);
+    await t.menuPick('Mira');
+    await t.until(() => Array.isArray(bag(t)[0].to) && bag(t)[0].to[0] === 'Mira', 3000, 'Mira has it');
+    // the Party bag group: its tile says who has it; ✕ takes it out, Undo puts it back
+    await group(t, 'bag');
+    await t.until(() => t.findText(`${HT} .ho-row .talk-pick .ho-who`, 'Mira'), 3000, 'the tile names Mira');
+    t.eq(await t.g(`document.querySelector('${HT} .ho-shelf .tok-group span').textContent`), 'Party bag · 1', 'the shelf counts the bag');
+    await t.g(`document.querySelectorAll('.toast').forEach((x) => x.remove())`);
+    await t.g(`document.querySelector('${HT} .ho-row .talk-pick .ho-out').click()`);
+    await t.until(() => bag(t).length === 0, 3000, '✕ takes it out');
+    await t.until(() => t.g(`!![...document.querySelectorAll('.toast button')].find((b) => /Undo/.test(b.textContent))`), 3000, 'a word about it with Undo');
+    await t.g(`[...document.querySelectorAll('.toast button')].find((b) => /Undo/.test(b.textContent)).click()`);
+    await t.until(() => bag(t).length === 1 && Array.isArray(bag(t)[0].to) && bag(t)[0].to[0] === 'Mira', 3000, 'Undo puts it back, still Mira\'s');
+    // a click on a bag tile: on the table again
     await away(t);
+    await t.clickText(`${HT} .ho-row .talk-pick .talk-name`, path.parse(A).name);
+    await t.until(() => t.state.handouts.length === 1 && t.state.handouts[0].path === A, 3000, 'a click on its tile shows it again');
+    // Shown today: the bag button on a tile
+    t.handle('handout.show', { path: B, add: true });
+    await group(t, 'seen');
+    await t.until(async () => (await t.g(`document.querySelectorAll('${HT} .ho-row .talk-pick .ho-bag').length`)) === 2, 3000, 'a bag button on each Shown today tile');
+    t.eq(await t.g(`[...document.querySelectorAll('${HT} .ho-row .talk-pick')].map((e) => [e.querySelector('.talk-name').textContent, e.querySelector('.ho-bag').classList.contains('on')])`), [['Old map', false], [path.parse(A).name, true]], 'lit on the one that is in the bag');
+    await t.g(`[...document.querySelectorAll('${HT} .ho-row .talk-pick')].find((e) => e.querySelector('.talk-name').textContent === 'Old map').querySelector('.ho-bag').click()`);
+    await t.until(() => bag(t).length === 2, 3000, 'the bag button puts it in');
+    // dragged onto the Party bag group
+    t.handle('handout.unbag', { path: B });
+    const drop = await t.g(`(() => {
+      const tab = document.querySelector('${HT} > .ho-tabs [data-v="bag"]'); const dt = new DataTransfer();
+      dt.setData('application/x-ts-asset', JSON.stringify({ path: ${JSON.stringify(B)}, name: 'Old map', cat: 'handouts', kind: 'image' }));
+      const over = new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true }); tab.dispatchEvent(over);
+      tab.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true }));
+      return over.defaultPrevented;
+    })()`);
+    t.eq(drop, true, 'the Party bag group takes a handout dragged onto it');
+    await t.until(() => bag(t).length === 2, 3000, 'dropped there it is in the bag');
+    // dragged from the shelf onto the small TV: it lies where it is dropped
+    await away(t);
+    const sr = await t.rect(`${HT} .hot-stage`);
+    await t.g(`(() => {
+      const st = document.querySelector('${HT} .hot-stage'); const dt = new DataTransfer();
+      dt.setData('application/x-ts-asset', JSON.stringify({ path: ${JSON.stringify(B)}, name: 'Old map', cat: 'handouts', kind: 'image' }));
+      const o = { dataTransfer: dt, bubbles: true, cancelable: true, clientX: ${sr.x + sr.w * 0.25}, clientY: ${sr.y + sr.h * 0.7} };
+      st.dispatchEvent(new DragEvent('dragover', o)); st.dispatchEvent(new DragEvent('drop', o));
+    })()`);
+    await t.until(() => t.state.handouts.length === 1 && t.state.handouts[0].path === B, 3000, 'dropped on the small TV it lies on the table');
+    t.near(lay(t, B).x, 0.25, 0.02, 'where it was dropped (across)'); t.near(lay(t, B).y, 0.7, 0.02, 'where it was dropped (down)');
+    t.store.cur.meta.partyBag = []; t.handle('party.set', { names: [] });
+    await group(t, 'ready');
+    await away(t); await closeTable(t);
+  });
+
+  area.deep('the window\'s corner sizes it: the small TV grows, the thumbnails keep their size; its groups stand at its side', async (t) => {
+    forget(t); await away(t); await table(t);
+    const ch = t.store.cur.meta.chapters[0];
+    t.handle('ready.set', { chapterId: ch.id, kind: 'handouts', items: [{ path: A, name: path.parse(A).name }, { path: B, name: 'Old map' }] });
+    await group(t, 'ready');
+    await t.until(() => t.rect(`${HT} .ho-row .talk-pick`), 3000, 'a thumbnail');
+    const st0 = await t.rect(`${HT} .hot-stage`); const th0 = await t.rect(`${HT} .ho-row .talk-pick`);
+    const g = await t.rect(`${HT} .hot-grip`);
+    await t.drag({ x: g.x + g.w / 2, y: g.y + g.h / 2 }, { x: g.x + g.w / 2 + 120, y: g.y + g.h / 2 + 40 });
+    await t.sleep(300);
+    const st1 = await t.rect(`${HT} .hot-stage`); const th1 = await t.rect(`${HT} .ho-row .talk-pick`);
+    t.near(st1.w, st0.w + 120, 6, 'the small TV is wider by what the corner was dragged');
+    t.eq([Math.round(th1.w), Math.round(th1.h)], [Math.round(th0.w), Math.round(th0.h)], 'a thumbnail is as big as before');
+    const fp = await t.rect(HT); const tabs = await t.rect(`${HT} > .ho-tabs`);
+    t.ok(tabs.x >= fp.x + fp.w - 3 || tabs.x + tabs.w <= fp.x + 3, 'the groups stand at the window\'s side, not in it', [fp, tabs]);
+    t.eq(await t.g(`[...document.querySelectorAll('${HT} > .ho-tabs .tile span')].map((e) => e.textContent)`), ['Ready', 'Party bag', 'Shown today', 'All'], 'Ready, Party bag, Shown today, All');
+    await t.drag({ x: g.x + g.w / 2 + 120, y: g.y + g.h / 2 + 40 }, { x: g.x + g.w / 2, y: g.y + g.h / 2 });
+    await away(t); await closeTable(t);
   });
 
   area.deep('with the session log switched off, showing a handout writes no line', async (t) => {

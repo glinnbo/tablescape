@@ -3,7 +3,13 @@
 
 module.exports = (area) => {
   area.title('Conversation and the home screen');
-  area.before(async (K) => { await K.openDemo(); await K.send(); });
+  area.before(async (K) => {
+    await K.openDemo(); await K.send();
+    // (the Conversation window opens on its Ready group: the demo's portraits are ready for the chapter)
+    const ch = K.store.cur.meta.chapters[0];
+    K.handle('ready.set', { chapterId: ch.id, kind: 'portraits', items: K.lib('portraits').map((x) => ({ path: x.path, name: x.name })) });
+    await K.g(`localStorage.removeItem('talkGroup')`);
+  });
 
   const talk = async (t) => ((await t.tvDebug()).over || {}).talk;
   const faces = (t) => t.lib('portraits');
@@ -163,7 +169,10 @@ module.exports = (area) => {
     await t.until(() => t.g(`!!document.querySelector('.fp[data-id="talk"] .cs-gear')`), 3000, 'the ⚙ in the title bar');
     await t.g(`document.querySelector('.fp[data-id="talk"] .cs-gear').click()`);
     t.ok(await t.g(`!document.querySelector('.fp[data-id="talk"] .cs-gear-box').hidden`), '⚙ opens the look settings');
-    await t.g(`window.ts.settings({ talk: { names: true } })`);
+    // (a new Tablescape has Conversation on Dirty parchment, which has its own plate and no name on the band: Ink for this check)
+    const talk0 = (t.settings.looks || {}).talk || 'style';
+    await t.g(`window.ts.settings({ talk: { names: true }, looks: { talk: 'ink' } })`);
+    await t.until(() => (t.settings.looks || {}).talk === 'ink', 3000, 'Ink for Conversation');
     try {
       await t.cmd('talk.toggle', { path: p.path });
       const nm = await t.until(() => t.t(`(() => { const n = document.querySelector('.talk-layer.inkf.near .talk-speaker'); return n && !n.hidden && n.textContent; })()`), 5000, 'the name on the band');
@@ -172,7 +181,7 @@ module.exports = (area) => {
       t.ok(/linear-gradient/.test(mask) && /radial-gradient/.test(mask), 'a portrait without transparency: the oval and a fade at the top', mask);
     } finally {
       await t.cmd('talk.off', {});
-      await t.g(`window.ts.settings({ talk: { names: false } })`);
+      await t.g(`window.ts.settings({ talk: { names: false }, looks: { talk: ${JSON.stringify(talk0)} } })`);
       await t.g(`(() => { const b = document.querySelector('.fp[data-id="talk"] .cs-gear'); if (b && b.classList.contains('on')) b.click(); })()`);
     }
   });
@@ -203,6 +212,16 @@ module.exports = (area) => {
   })()`);
   // Second Builder (second-bloodied-darken): Glinn's splats and hand-made spray, blended with Darken (blood never makes
   // the picture lighter, so no shine), coming in by stages: at 30 % only the upper third, from 70 % the spray below
+  // bug hunt TV4 (30 Nov 2026): both sides of the table asked at the same moment, and the picture was made twice
+  area.quick('a portrait look asked for twice at the same moment is made once', async (t) => {
+    const r = await t.t(`(async () => { const c = document.createElement('canvas'); c.width = 120; c.height = 200; const g = c.getContext('2d'); g.fillStyle = '#d8d2c8'; g.fillRect(10, 10, 100, 180);
+      const u = c.toDataURL(); const fx = { bloodOn: true, blood: 0.5 };
+      const [a, b] = await Promise.all([PortraitFx.url(u, fx, { seed: 'twice' }), PortraitFx.url(u, fx, { seed: 'twice' })]);
+      const again = await PortraitFx.url(u, fx, { seed: 'twice' });
+      return [a === b, /^blob:/.test(a), again === a]; })()`);
+    t.eq(r, [true, true, true], 'the same picture for both askers, a made one, and kept for the next');
+  });
+
   area.quick('Bloodied: blended with Darken (never lighter), by stages: the upper third first, the spray below from 70 %', async (t) => {
     const r = await t.t(`(async () => {
       const c = document.createElement('canvas'); c.width = 300; c.height = 600;
@@ -405,35 +424,46 @@ module.exports = (area) => {
     }
   });
 
-  area.quick('Library is as tall as the chips beside it, also when they take several lines', async (t) => {
+  // Glinn, 30 Nov 2026: the groups stand at the window's side (Ready, Spoke today, All), as in Handouts and Tokens. The
+  // chips over the row and the Library window are gone; All has the folders, the search and From this PC
+  area.quick('Conversation: Ready, Spoke today and All stand at the window\'s side; one row that does not wrap; All has the search and From this PC; no second window', async (t) => {
     const W = '.fp[data-id="talk"]';
+    if (t.state.talk) await t.cmd('talk.off', {});
+    t.state.talkSeen = []; t.handle('handout.hide', {}); // (and the state goes round)
     if (!(await t.g(`!!document.querySelector('${W}')`))) { t.gm().webContents.focus(); await t.key('O'); }
-    await t.until(() => t.count(`${W} .cs-chip`).then((n) => n >= 1), 4000, 'the chips');
-    const m = () => t.g(`(() => { const l = document.querySelector('${W} .cs-chips .cs-lib').getBoundingClientRect(); const c = document.querySelector('${W} .cs-chip-list').getBoundingClientRect(); return { lib: [Math.round(l.top), Math.round(l.bottom)], chips: [Math.round(c.top), Math.round(c.bottom)], right: Math.round(l.right), box: Math.round(document.querySelector('${W} .cs-chips').getBoundingClientRect().right) }; })()`);
-    const one = await m();
-    t.eq(one.lib, one.chips, 'one line of chips: as tall', one);
-    t.ok(Math.abs(one.right - one.box) <= 1, 'on the right', one);
-    // (folders as chips: many of them wrap onto more lines)
-    await t.g(`(() => { const l = document.querySelector('${W} .cs-chip-list'); for (let k = 0; k < 14; k++) { const b = document.createElement('button'); b.className = 'cs-chip probe'; b.textContent = 'Folder ' + k; l.append(b); } return true; })()`);
-    const many = await m();
-    t.ok(many.chips[1] - many.chips[0] > 50, 'the chips take several lines', many);
-    t.eq(many.lib, many.chips, 'Library as tall as all of them', many);
-    await t.g(`document.querySelectorAll('${W} .cs-chip.probe').forEach((b) => b.remove())`);
-  });
-
-  area.quick('Beta 3.56: chips and Library over one row of portraits that does not wrap', async (t) => {
-    const W = '.fp[data-id="talk"]';
-    if (!(await t.g(`!!document.querySelector('${W}')`))) { t.gm().webContents.focus(); await t.key('O'); }
-    await t.until(() => t.count(`${W} .cs-chip`).then((n) => n >= 1), 4000, 'the chips');
+    await t.until(() => t.rect(`${W} > .cs-tabs`), 4000, 'the groups');
+    const group = async (v) => { await t.g(`document.querySelector('${W} > .cs-tabs [data-v="${v}"]').click()`); await t.sleep(250); };
+    t.eq(await t.g(`[...document.querySelectorAll('${W} > .cs-tabs .tile span')].map((e) => e.textContent)`), ['Ready', 'Spoke today', 'All'], 'Ready, Spoke today, All (the party stands on the small TV\'s edge)');
+    const fp = await t.rect(W); const tabs = await t.rect(`${W} > .cs-tabs`);
+    t.ok(tabs.x >= fp.x + fp.w - 3 || tabs.x + tabs.w <= fp.x + 3, 'at the window\'s side, not in it', [fp, tabs]);
+    t.eq([await t.count(`${W} .cs-chip`), await t.count(`${W} .cs-lib`)], [0, 0], 'no chips and no Library button any more');
+    await group('ready');
+    const ch = t.store.cur.meta.chapters[0];
     const v = await t.g(`(() => { const w = document.querySelector('${W}'); const row = w.querySelector('.cs-one'); const cs = getComputedStyle(row);
-      return { chips: [...w.querySelectorAll('.cs-chip')].map((x) => x.textContent), on: (w.querySelector('.cs-chip.on') || {}).textContent, lib: !!w.querySelector('.cs-chips .cs-lib'), wrap: cs.flexWrap, ox: cs.overflowX,
-        tops: [...row.querySelectorAll('.talk-pick')].map((x) => Math.round(x.getBoundingClientRect().top)), list: w.querySelectorAll('.btn.wide').length }; })()`);
-    t.ok(v.chips.includes('All') && v.on && v.lib && v.list === 0, 'chips, one of them on, Library beside them; no List … under the row', v);
-    t.ok(v.wrap === 'nowrap' && v.ox === 'auto' && new Set(v.tops).size <= 1, 'one row that scrolls sideways', v);
-    await t.clickSel(`${W} .cs-lib`);
-    await t.until(() => t.count('.fp[data-id="talklist"]').then((n) => n === 1), 3000, 'Library: all portraits in a window');
-    await t.clickSel(`${W} .cs-lib`);
-    await t.until(() => t.count('.fp[data-id="talklist"]').then((n) => n === 0), 3000, 'and closed again');
+      return { title: w.querySelector('.cs-strip .tok-group span').textContent, wrap: cs.flexWrap, ox: cs.overflowX, n: row.querySelectorAll('.talk-pick').length, tops: [...row.querySelectorAll('.talk-pick')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
+    t.eq(v.title, `Ready · ${ch.name}`, 'the shelf says whose Ready list it is');
+    t.ok(v.n >= 2 && v.wrap === 'nowrap' && v.ox === 'auto' && new Set(v.tops).size <= 1, 'one row that scrolls sideways', v);
+    // Spoke today: who was in a conversation this session, the newest first
+    await group('seen');
+    await t.until(() => t.findText(`${W} .cs-strip .hint`, 'Nobody has spoken yet today'), 3000, 'nobody yet: it says so');
+    const list = faces(t);
+    await t.cmd('talk.toggle', { path: list[0].path, alpha: true }); await t.cmd('talk.toggle', { path: list[1].path, alpha: true });
+    await t.until(async () => (await t.g(`[...document.querySelectorAll('${W} .cs-one .talk-pick .talk-name')].map((e) => e.textContent)`)).join('|') === [list[1].name, list[0].name].join('|'), 4000, 'both under Spoke today, the newest first');
+    await t.cmd('talk.off', {});
+    t.eq((await t.g('Play.state().talkSeen')).length, 2, 'they stay there after the conversation ended');
+    // All: the library's portraits, with the search, the Ready tick and From this PC
+    await group('all');
+    await t.until(() => t.rect(`${W} .cs-all input[type="search"]`), 3000, 'the search of All');
+    t.ok(await t.findText(`${W} .cs-all .btn`, 'From this PC'), 'From this PC is there');
+    t.ok((await t.count(`${W} .cs-all .pl-it`)) >= 2 && (await t.count(`${W} .cs-all .pl-it .pl-tick`)) >= 2, 'every portrait, each with its Ready tick');
+    t.eq(await t.g(`document.querySelector('${W} .cs-one').hidden`), true, 'the row makes room for it');
+    const one = await t.g(`(() => { const g = document.querySelector('${W} .cs-all .pl-grid'); const cs = getComputedStyle(g); return { wrap: cs.flexWrap, ox: cs.overflowX, tops: [...g.querySelectorAll('.pl-it')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
+    t.ok(one.wrap === 'nowrap' && one.ox === 'auto' && new Set(one.tops).size === 1, 'All is one row as well (Glinn, 30 Nov 2026)', one);
+    await t.g(`[...document.querySelectorAll('${W} .cs-all .pl-it')].find((e) => e.getAttribute('aria-label') === ${JSON.stringify(list[0].name)}).click()`);
+    await t.until(() => !!t.state.talk && t.state.talk.cast.some((c) => c.path === list[0].path), 3000, 'a click in All brings a portrait in');
+    await t.cmd('talk.off', {});
+    t.eq((await t.panels()).filter((p) => p.id === 'talklist').length, 0, 'no second window');
+    await group('ready');
   });
 
   area.deep('two portraits stand together; ending the talk clears the TV', async (t) => {

@@ -15,7 +15,7 @@ const Countdown = (() => {
   let local = null;
   function play(name, ...args) {
     if (window.ts && window.ts.role === 'table' && window.ts.soundEvent) { window.ts.soundEvent({ kind: 'synth', name, args }); return true; }
-    if (!local) { try { const ctx = new AudioContext({ latencyHint: 'interactive' }); local = { ctx, s: Synth.make(ctx, ctx.destination) }; } catch { return false; } }
+    if (!local) { try { const ctx = new AudioContext({ latencyHint: 'interactive' }); const tv = window.ts && typeof window.ts.testVolume === 'number' ? window.ts.testVolume : 1; let to = ctx.destination; if (tv < 1) { to = ctx.createGain(); to.gain.value = tv; to.connect(ctx.destination); } local = { ctx, s: Synth.make(ctx, to) }; } catch { return false; } }
     local.s[name](...args);
     return true;
   }

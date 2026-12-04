@@ -131,6 +131,9 @@ const FloatPanels = (() => {
     }
     function keepInside(p) {
       const r = host().getBoundingClientRect();
+      // (bug hunt PA1, 30 Nov 2026) the maps are away (the Campaign page, Home): their area measures nothing, and every
+      // open panel was pushed into its top left corner and stayed there
+      if (!(r.width > 0 && r.height > 0)) return;
       const w = p.el.offsetWidth || 300; const hh = p.el.querySelector('.fp-head').offsetHeight || 40;
       const x = clamp(parseFloat(p.el.style.left) || 0, 0, Math.max(0, r.width - w));
       const top = belowSearch(r, x, w);

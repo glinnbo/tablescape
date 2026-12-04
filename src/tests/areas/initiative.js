@@ -20,8 +20,13 @@ module.exports = (area) => {
     t.handle('init.next', {});
     t.eq(turnName(t), 'Mira', 'back to the first after the last');
     t.eq(t.L().round.n, round0 + 1, 'the round after the last turn');
-    t.handle('init.prev', {});
+    // (bug hunt MA8, 30 Nov 2026) Previous back across the start of the round takes the round back too
+    const pv = t.handle('init.prev', {});
     t.eq(turnName(t), 'Ogre', 'Previous goes back');
+    t.eq(t.L().round.n, Math.max(1, round0), 'and the round goes back with it', pv);
+    t.handle('init.next', {});
+    t.eq([turnName(t), t.L().round.n], ['Mira', Math.max(1, round0) + 1], 'Next again: the same round as before, not one more');
+    t.handle('init.prev', {});
     t.handle('init.end', {});
     t.ok(!t.state.init || !t.state.init.running, 'the fight ended');
   });

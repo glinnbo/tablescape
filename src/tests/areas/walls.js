@@ -33,6 +33,34 @@ module.exports = (area) => {
     t.eq(M(t).vision.on, true, 'line of sight is on');
   });
 
+  // bug hunt DR6 (30 Nov 2026)
+  area.quick('a wall whose corner is dragged onto its other corner is gone, not a wall of no length', async (t) => {
+    t.handle('wall.add', { mapId: own, segs: [[20 * k, 4 * k, 24 * k, 4 * k], [24 * k, 4 * k, 24 * k, 8 * k]] });
+    const [a, b] = M(t).walls.slice(-2);
+    const n0 = M(t).walls.length;
+    // the corner the two share is dragged onto the first wall's other end
+    t.handle('wall.many', { mapId: own, patches: [{ id: a.id, x2: 20 * k, y2: 4 * k }, { id: b.id, x1: 20 * k, y1: 4 * k }] });
+    t.eq(M(t).walls.length, n0 - 1, 'one wall fewer');
+    t.ok(!M(t).walls.some((w) => w.id === a.id) && M(t).walls.every((w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) > 0.01), 'no wall of no length is left');
+    t.handle('wall.remove', { mapId: own, ids: [b.id] });
+    await t.settle();
+  });
+
+  // bug hunt SV9 (30 Nov 2026)
+  area.quick('a door put into a wall that came with the picture: its pieces still belong to the picture', async (t) => {
+    t.handle('wall.add', { mapId: own, segs: [[20 * k, 2 * k, 26 * k, 2 * k]] });
+    const w = M(t).walls[M(t).walls.length - 1];
+    w.file = true; // (as a wall from a walls file is marked)
+    const n0 = M(t).walls.length;
+    const r = t.handle('wall.split', { mapId: own, id: w.id, t0: 0.4, t1: 0.6, door: 1 });
+    const parts = M(t).walls.slice(-3);
+    t.ok(r.ok !== false && M(t).walls.length === n0 + 2 && parts.filter((x) => x.door).length === 1, 'the wall is two walls and a door now', parts);
+    t.eq(parts.map((x) => !!x.file), [true, true, true], 'each piece is the picture\'s');
+    t.handle('history.undo', { mapId: own });
+    t.handle('wall.remove', { mapId: own, id: w.id });
+    await t.settle();
+  });
+
   area.quick('W opens Walls with its modes', async (t) => {
     t.gm().webContents.focus();
     await t.key('W');

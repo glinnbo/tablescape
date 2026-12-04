@@ -107,6 +107,9 @@ function resolveLibraryRoot(app, chosen) {
   return defaultLibraryRoot(app);
 }
 const defaultLibraryRoot = (app) => path.join(app.getPath('documents'), 'Tablescape Library');
+// (bug hunt MA4, 30 Nov 2026) the folder the GM chose cannot be reached (its drive is not connected): resolveLibraryRoot
+// would silently start an empty library in Documents. The start asks first (main.js).
+const chosenLost = (app, chosen) => !!chosen && typeof chosen === 'string' && path.isAbsolute(chosen) && !isPortable(app) && !fs.existsSync(path.dirname(chosen));
 const isPortable = (app) => fs.existsSync(path.join(process.env.PORTABLE_EXECUTABLE_DIR || path.dirname(app.getPath('exe')), 'portable.txt'));
 
 function ensureLibrary(root, demoDir) {
@@ -228,7 +231,7 @@ function listWatched() {
   if (listWatch) { try { listWatch.close(); } catch {} listWatch = null; listWatchRoot = null; }
   try {
     const at = ROOT;
-    const w = fs.watch(at, { recursive: true }, (ev, name) => { if (name && /^campaigns([\/]|$)/i.test(String(name))) return; listMemo = null; thereAt = 0; });
+    const w = fs.watch(at, { recursive: true }, (ev, name) => { if (name && /^campaigns([\\/]|$)/i.test(String(name))) return; listMemo = null; thereAt = 0; }); // (bug hunt SV6, 30 Nov 2026: Windows names it with a backslash, which the pattern did not know: every save of a campaign forgot the kept list)
     w.on('error', () => { try { w.close(); } catch {} if (listWatch === w) { listWatch = null; listWatchRoot = null; } listMemo = null; });
     if (w.unref) w.unref();
     listWatch = w; listWatchRoot = at; return true;
@@ -610,6 +613,32 @@ function sameFile(a, b) {
     }
   } catch { return false; } finally { if (fa != null) fs.closeSync(fa); if (fb != null) fs.closeSync(fb); }
 }
+// (bug hunt SV11, 30 Nov 2026) the same two for "Add from PC", in pieces between which the app goes on: a big video
+// that is already in the library was compared whole with the app held still
+async function sameFileSoon(a, b) {
+  let fa = null; let fb = null;
+  try {
+    const [sa, sb] = await Promise.all([fs.promises.stat(a), fs.promises.stat(b)]);
+    if (sa.size !== sb.size) return false;
+    fa = await fs.promises.open(a, 'r'); fb = await fs.promises.open(b, 'r');
+    const A = Buffer.allocUnsafe(1 << 20); const B = Buffer.allocUnsafe(1 << 20);
+    for (;;) {
+      const [x, y] = await Promise.all([fa.read(A, 0, A.length, null), fb.read(B, 0, B.length, null)]);
+      if (x.bytesRead !== y.bytesRead) return false;
+      if (x.bytesRead === 0) return true;
+      if (!A.subarray(0, x.bytesRead).equals(B.subarray(0, x.bytesRead))) return false;
+    }
+  } catch { return false; } finally { if (fa) await fa.close().catch(() => {}); if (fb) await fb.close().catch(() => {}); }
+}
+async function freeNameSoon(dir, base, src) {
+  const { name, ext } = path.parse(base);
+  for (let i = 1; i < 500; i++) {
+    const p = path.join(dir, i === 1 ? base : `${name} (${i})${ext}`);
+    if (!fs.existsSync(p)) return { path: p, same: false };
+    if (await sameFileSoon(p, src)) return { path: p, same: true };
+  }
+  return { path: path.join(dir, `${name} ${Date.now()}${ext}`), same: false };
+}
 // a name that is free in dir (or the same file already there): "Crypt.png", "Crypt (2).png" ...
 function freeName(dir, base, src) {
   const { name, ext } = path.parse(base);
@@ -635,7 +664,7 @@ async function importFilesSoonNow(files, { cat, folder } = {}) {
       const rel = folder && !/(^|[\\/])\.\.([\\/]|$)/.test(folder) ? folder : defaultFolder(cat, kind);
       const dir = path.join(ROOT, ...String(rel).split(/[\\/]+/).filter(Boolean));
       await fs.promises.mkdir(dir, { recursive: true });
-      const dest = freeName(dir, path.basename(src), src);
+      const dest = await freeNameSoon(dir, path.basename(src), src);
       if (!dest.same) await fs.promises.copyFile(src, dest.path);
       let walls = false;
       if ((kind === 'image' || kind === 'video') && !WallsImport.isVtt(src)) {
@@ -750,7 +779,7 @@ function forgetFile(rel) { if (rel) metaMoved(rel, null); }
 module.exports = {
   listDirty, listStats, sweepThumbs, there, thereForget, thereStats, resolveKept, vttWalls, vttStats,
   owns, sideOf, renameFile, moveFile, forgetFile,
-  FOLDERS, kindOf, categoryOf, resolveLibraryRoot, defaultLibraryRoot, isPortable, ensureLibrary, listLibrary, setFavourite, touchRecent, importFiles, importFilesSoon,
+  FOLDERS, kindOf, categoryOf, resolveLibraryRoot, defaultLibraryRoot, isPortable, chosenLost, ensureLibrary, listLibrary, setFavourite, touchRecent, importFiles, importFilesSoon,
   toRef, resolveRef, hydrate, media, thumbUrl, putThumb, vttImagePath, forgetRecent, treeOf, isBuiltin, tileOf, setTileSquares, lightOf,
   get root() { return ROOT; },
 };

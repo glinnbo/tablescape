@@ -133,4 +133,22 @@ module.exports = (area) => {
       for (const l of M(t).layers.filter((x) => x.role === 'asset')) t.handle('layer.remove', { mapId: own, id: l.id });
     }
   });
+
+  // 29 Nov 2026 (Glinn): a snapshot that comes in with a screen effect: the effect has its pictures from its first moment
+  area.deep('a snapshot that comes in with Frost: the effect\'s pictures are there before it starts, and it plays on the TV', async (t) => {
+    await clean(t);
+    await t.cmd('snap.save', { mapId: own, name: 'Plain' });
+    await t.cmd('light.update', { mapId: own, darkness: 0.4 });
+    const r = await t.cmd('snap.save', { mapId: own, name: 'Cold', trans: { moment: 'frost' } });
+    const id = (r && r.id) || M(t).snaps[M(t).snaps.length - 1].id;
+    t.eq((M(t).snaps.find((x) => x.id === id).trans || {}).moment, 'frost', 'the snapshot comes in with Frost');
+    await t.cmd('snap.play', { id: M(t).snaps[0].id });
+    const p = await t.until(async () => { const x = (await t.tvDebug()).momentPics; return x && x.asked > 0 && x.ready === x.asked && x; }, 10000, 'the effects\' pictures on the TV');
+    t.ok(p.ready >= 17, 'loaded and decoded ahead', p);
+    await t.cmd('snap.play', { id });
+    await t.until(() => t.state.moments.some((m) => m.id === 'frost' && !m.stop), 4000, 'Frost to start with the snapshot');
+    await t.until(async () => ((await t.tvDebug()).moments.drawn || []).includes('frost'), 5000, 'Frost on the TV');
+    t.near(M(t).light.darkness, 0.4, 0.001, 'and the snapshot\'s light is back');
+    await t.cmd('moment.stop', {});
+  });
 };

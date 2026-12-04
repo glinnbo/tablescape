@@ -12,11 +12,15 @@ const SoundEngine = (() => {
   const ctx = new AudioContext({ latencyHint: 'playback' }); // ambience and music
   const fxCtx = new AudioContext({ latencyHint: 'interactive' }); // effects, as soon as they are asked for
   const bus = (to) => { const g = to.context.createGain(); g.connect(to); return g; };
-  const master = bus(ctx.destination); // Quiet fades this to silence (and fxMaster)
+  // (the self-test plays quietly: one more step before the speakers, so every gain the app sets and the test reads
+  // stays what it is. ts.testVolume is 1 outside the self-test: nothing is put in the way then)
+  const TEST_VOL = window.ts && typeof window.ts.testVolume === 'number' ? window.ts.testVolume : 1;
+  const out = (c) => { if (TEST_VOL >= 1) return c.destination; const g = c.createGain(); g.gain.value = TEST_VOL; g.connect(c.destination); return g; };
+  const master = bus(out(ctx)); // Quiet fades this to silence (and fxMaster)
   const duck = bus(master); // dips while an effect plays
   const music = bus(duck); // ambience and the map's sounds
   const fightBus = bus(duck); // fight music
-  const fxMaster = bus(fxCtx.destination);
+  const fxMaster = bus(out(fxCtx));
   const sfxBus = bus(fxMaster);
   const synth = Synth.make(fxCtx, sfxBus);
   let musicSynth = null; // only for Test on the ambience speaker
@@ -266,7 +270,7 @@ const SoundEngine = (() => {
     return {
       state: ctx.state, fxState: fxCtx.state, ducking,
       device: outs.music.now, deviceError: outs.music.error, fxDevice: outs.fx.now, fxDeviceError: outs.fx.error,
-      gains: { master: r2(master.gain.value), fx: r2(fxMaster.gain.value), duck: r2(duck.gain.value), music: r2(music.gain.value), fight: r2(fightBus.gain.value) },
+      testVolume: TEST_VOL, gains: { master: r2(master.gain.value), fx: r2(fxMaster.gain.value), duck: r2(duck.gain.value), music: r2(music.gain.value), fight: r2(fightBus.gain.value) },
       tracks: [...tracks.values()].map((t) => t.info()),
       board: played.board.slice(), boardNow: [...board].map((it) => ({ key: it.key, loop: it.el.loop, vol: r2(it.g.gain.value) })), spells: played.spells.slice(), spellsOk: played.spellsOk.slice(), src: played.src.slice(), thunders: played.thunders, synth: { ...played.synth }, ducks: played.ducks, tests: { ...played.tests },
       errors: errors.slice(),

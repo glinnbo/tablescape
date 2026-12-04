@@ -499,4 +499,204 @@ module.exports = (area) => {
       if (live0) await t.send(live0);
     }
   }, { ms: 180000 });
+
+  // ---- 29 Nov 2026 (Glinn): a map change closes the cover, loads the new map, and opens on a map that is ready ----
+  // What the TV did during one change: when the cover was closed, when the new map's view was made, and what of the
+  // new map was there at the moment the cover began to open (or the plain fade began).
+  const WATCH = `(() => {
+    const W = { ev: [], at: null, fadeAt: null };
+    const state = () => { const L = [...document.querySelectorAll('.tv-layer')].pop(); const imgs = L ? [...L.querySelectorAll('img')] : []; const bg = L && L.querySelector('.sv-bg img'); return { imgs: imgs.length, loaded: imgs.filter((i) => i.complete && i.naturalWidth > 0).length, bg: !!bg, bgSeen: !!bg && bg.complete && bg.naturalWidth > 0 && bg.style.visibility !== 'hidden', shown: !!L && L.classList.contains('shown') }; };
+    W.mo = new MutationObserver((list) => {
+      for (const m of list) {
+        const t = m.target;
+        if (m.type === 'attributes' && (t.id === 'table-maplook' || t.id === 'table-mapink')) { W.ev.push([performance.now(), 'cover', t.className]); if (/\\bout\\b/.test(t.className) && !W.at) W.at = state(); }
+        else if (m.type === 'attributes' && t.classList.contains('tv-layer')) { if (t.classList.contains('shown') && !t.classList.contains('instant') && !W.fadeAt) { W.fadeAt = state(); W.ev.push([performance.now(), 'fade', '']); } }
+        else if (m.type === 'childList') for (const n of m.addedNodes) if (n.nodeType === 1 && n.classList.contains('tv-layer')) W.ev.push([performance.now(), 'view', '']);
+      }
+    });
+    W.mo.observe(document.body, { subtree: true, childList: true, attributes: true, attributeFilter: ['class'] });
+    window.__watch = W; return 1;
+  })()`;
+  const styleFor = async (t, kind) => {
+    const want = { tableStyle: kind === 'fade' ? 'ink' : kind, looks: { map: kind === 'fade' ? 'fade' : 'style', talk: 'style', init: 'style', round: 'style' } };
+    await t.g(`window.ts.settings(${JSON.stringify(want)})`);
+    await t.until(() => t.settings.tableStyle === want.tableStyle && (t.settings.looks || {}).map === want.looks.map, 4000, `the style ${kind}`);
+    await t.settle(); await t.sleep(300);
+  };
+  const idle = (x, id) => x.liveId === id && !x.mapChange.covering && x.shown.includes(id) && x.mapInk.phase === 'idle' && (!x.mapLook || x.mapLook.phase === 'idle');
+  // a map of the check's own with a picture, two assets and a token, not loaded on the TV (the map being edited is another)
+  const unprepared = async (t, name, home) => {
+    const id = await t.newMap(name);
+    const k = t.store.map(id).grid.size || 1;
+    for (const [i, a] of t.lib('assets').filter((x) => x.kind === 'image' && !x.tree).slice(0, 2).entries()) t.handle('layer.add', { mapId: id, path: a.path, role: 'asset', x: (6 + i * 6) * k, y: 6 * k, w: 3 * k });
+    t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: 9 * k, y: 9 * k, size: 1 });
+    await t.cmd('edit.open', { id: home });
+    await t.until(async () => !(await t.tvDebug()).views.includes(id), 8000, 'the new map to be let go by the TV');
+    return id;
+  };
+  area.deep('a map change: the cover closes, only then the new map is loaded, and it opens once the picture and every asset are there (ink, smoke, stone); a plain fade starts on a ready map', async (t) => {
+    const style0 = t.settings.tableStyle; const looks0 = t.settings.looks;
+    await t.send();
+    const home = t.state.liveMapId;
+    await t.cmd('edit.open', { id: home });
+    const A = await unprepared(t, 'Change A (test)', home); const B = await unprepared(t, 'Change B (test)', home);
+    try {
+      let n = 0;
+      for (const kind of ['ink', 'smoke', 'stone', 'fade']) {
+        const to = n++ % 2 ? B : A;
+        await styleFor(t, kind);
+        await t.until(async () => !(await t.tvDebug()).views.includes(to), 8000, 'the map not to be loaded on the TV yet');
+        const d0 = (await t.tvDebug()).mapChange;
+        await t.t(WATCH);
+        t.handle('table.send', { id: to });
+        const d = await t.until(async () => { const x = await t.tvDebug(); return x.mapChange.runs > d0.runs && idle(x, to) && x; }, 30000, `the change to the map (${kind})`);
+        const w = await t.t(`(() => { const W = window.__watch; W.mo.disconnect(); return { ev: W.ev, at: W.at, fadeAt: W.fadeAt }; })()`);
+        const at = (what, re) => { const e = w.ev.find((x) => x[1] === what && (!re || re.test(x[2]))); return e ? e[0] : null; };
+        t.ok(d.mapChange.ready && d.mapChange.ready.ok && !d.mapChange.ready.missing.length, `${kind}: the map was ready when it was shown`, d.mapChange);
+        t.eq(d.mapChange.timedOut, d0.timedOut, `${kind}: it did not give up waiting`);
+        if (kind === 'fade') {
+          t.eq(at('cover'), null, 'a plain fade runs no cover');
+          t.ok(w.fadeAt && w.fadeAt.bgSeen && w.fadeAt.imgs >= 4 && w.fadeAt.loaded === w.fadeAt.imgs, 'the fade begins on a map whose picture, assets and token are there', w.fadeAt);
+        } else {
+          const full = at('cover', /\bfull\b/); const view = at('view'); const out = at('cover', /\bout\b/);
+          t.ok(full != null && view != null && out != null, `${kind}: the cover closed, a view was made, the cover opened`, w.ev);
+          t.ok(view >= full, `${kind}: the new map is loaded only once the table is covered`, { full: Math.round(full), view: Math.round(view) });
+          t.ok(out > view, `${kind}: the cover opens after that`, { view: Math.round(view), out: Math.round(out) });
+          t.ok(w.at && w.at.shown && w.at.bgSeen && w.at.imgs >= 4 && w.at.loaded === w.at.imgs, `${kind}: when the cover begins to open, the picture, the assets and the token are there`, w.at);
+          t.eq(d.mapChange.loadedCovered, true, `${kind}: loaded under the closed cover`);
+          t.eq(await t.t(`[document.querySelector('#table-mapink') ? document.querySelector('#table-mapink').className : '', document.querySelector('#table-maplook') ? document.querySelector('#table-maplook').className : ''].join('')`), '', `${kind}: nothing of the cover is left`);
+        }
+        // (under a cover it goes the moment the table is covered; with a plain fade once it has faded out)
+        if (kind === 'fade') await t.until(async () => (await t.tvDebug()).views.every((v) => v === to || v === home), 4000, 'the map before to go once it has faded out');
+        else t.eq(d.views.filter((v) => v !== to && v !== home).length, 0, `${kind}: the map before is gone from the TV (only the new one and the one being edited are held)`, d.views);
+      }
+    } finally {
+      await t.g(`window.ts.settings(${JSON.stringify({ tableStyle: style0 || 'ink', looks: looks0 || { map: 'style', talk: 'style', init: 'style', round: 'style' } })})`);
+      t.handle('table.send', { id: home });
+      await t.until(async () => idle(await t.tvDebug(), home), 30000, 'the first map back on the TV');
+      for (const id of [A, B]) t.handle('map.remove', { id });
+    }
+  }, { ms: 180000 });
+
+  // bug hunt TV2 (30 Nov 2026): with Fade, a second map sent while the first was still loading left the map before under it for good
+  area.quick('Fade: two maps sent one right after the other leave one map on the TV', async (t) => {
+    const looks0 = JSON.parse(JSON.stringify(t.settings.looks || {}));
+    if (!t.tv() || !t.state.liveMapId) await t.send(); // (run alone: the TV is not open yet)
+    const home = t.state.liveMapId; const edit0 = t.state.editMapId;
+    const b = await t.newMap('TV2 second (test)'); const c = await t.newMap('TV2 third (test)');
+    const shown = () => t.t(`document.querySelectorAll('.tv-layer.shown').length`);
+    const layers = () => t.t(`document.querySelectorAll('.tv-layer').length`);
+    await t.g(`window.ts.settings({ looks: ${JSON.stringify({ ...looks0, map: 'fade' })} })`);
+    await t.until(() => (t.settings.looks || {}).map === 'fade', 3000, 'Fade for a new map');
+    try {
+      t.eq(await shown(), 1, 'one map on the TV to begin with');
+      t.handle('table.send', { id: b });
+      await t.sleep(45);
+      t.handle('table.send', { id: c });
+      await t.until(async () => (await t.tvDebug()).liveId === c, 5000, 'the third map to be the one on the TV');
+      await t.sleep(2600);
+      t.eq(await shown(), 1, 'maps shown on the TV after both changes');
+      t.ok((await layers()) <= 2, 'and no layer left behind (the one on the table, and perhaps one being prepared)', await layers());
+      // and the map on its way is removed while it loads: nothing is on the table then, and nothing stays on the TV
+      t.handle('table.send', { id: b });
+      await t.sleep(45);
+      t.handle('map.remove', { id: b });
+      await t.sleep(2600);
+      t.eq([t.state.liveMapId, await shown()], [null, 0], 'no map on the table, and none shown on the TV');
+    } finally {
+      await t.g(`window.ts.settings({ looks: ${JSON.stringify(looks0)} })`);
+      t.handle('table.send', { id: home });
+      await t.until(async () => (await shown()) === 1, 8000, 'the first map back on the TV');
+      t.handle('edit.open', { id: edit0 });
+      if (t.store.map(b)) t.handle('map.remove', { id: b });
+      t.handle('map.remove', { id: c });
+      await t.settle();
+    }
+  }, { ms: 60000 });
+
+  area.deep('a map picture that is broken does not hold the change up; one that never arrives keeps the table covered for 8 s at most, then the cover opens', async (t) => {
+    const fs = require('fs'); const path = require('path');
+    await t.send();
+    const home = t.state.liveMapId;
+    await t.cmd('edit.open', { id: home });
+    const style0 = t.settings.tableStyle; const looks0 = t.settings.looks;
+    await styleFor(t, 'ink');
+    const mk = (name) => t.handle('map.add', { chapterId: t.store.cur.meta.chapters[0].id, name }).id;
+    const good = t.lib('maps').find((x) => x.kind === 'image' && /\.(png|jpe?g|webp)$/i.test(x.path)).path;
+    const broken = path.join(t.dir, 'zz-broken-picture.png'); fs.writeFileSync(broken, 'this is not a picture');
+    const slow = path.join(t.dir, `zz-slow-picture${path.extname(good)}`); fs.copyFileSync(good, slow);
+    const ses = t.tv().webContents.session;
+    let open = null; const gate = new Promise((r) => { open = r; });
+    let asked = 0;
+    ses.protocol.handle('file', async (req) => { if (/zz-slow-picture/.test(req.url)) { asked++; await gate; } return ses.fetch(req, { bypassCustomProtocolHandlers: true }); });
+    const C = mk('Broken (test)'); const D = mk('Slow (test)');
+    try {
+      t.handle('bg.set', { mapId: C, path: broken }); t.handle('bg.set', { mapId: D, path: slow });
+      await t.settle();
+      // broken: its file is there but is no picture. The change does not wait for it
+      let d0 = (await t.tvDebug()).mapChange; let t0 = Date.now();
+      t.handle('table.send', { id: C });
+      let d = await t.until(async () => { const x = await t.tvDebug(); return x.mapChange.runs > d0.runs && idle(x, C) && x; }, 20000, 'the change to the map with the broken picture');
+      t.ok(Date.now() - t0 < 6000, 'it opened without waiting for a picture that cannot come', Date.now() - t0);
+      t.eq(d.mapChange.timedOut, d0.timedOut, 'a broken picture is not waited for');
+      // never arriving: the TV asks for the file and gets no answer
+      d0 = d.mapChange; t0 = Date.now();
+      t.handle('table.send', { id: D });
+      await t.until(async () => { const x = await t.tvDebug(); return x.mapChange.covering && x.mapInk.phase === 'covered'; }, 8000, 'the table to be covered');
+      await t.sleep(3000);
+      const mid = await t.tvDebug();
+      t.ok(mid.mapChange.covering && mid.mapInk.phase === 'covered' && asked >= 1, 'three seconds later it still waits under the closed cover', { phase: mid.mapInk.phase, asked });
+      d = await t.until(async () => { const x = await t.tvDebug(); return x.mapChange.runs > d0.runs && idle(x, D) && x; }, 20000, 'the cover to open all the same');
+      const took = Date.now() - t0;
+      t.ok(took > 7000 && took < 14000, 'the cover opened after about 8 s', took);
+      t.eq(d.mapChange.timedOut, d0.timedOut + 1, 'it gave up waiting, once');
+      t.ok(d.mapChange.ready && !d.mapChange.ready.ok && d.mapChange.ready.missing.includes('picture'), 'and knows what was missing', d.mapChange.ready);
+    } finally {
+      open(); await t.sleep(300);
+      ses.protocol.unhandle('file');
+      await t.g(`window.ts.settings(${JSON.stringify({ tableStyle: style0 || 'ink', looks: looks0 || { map: 'style', talk: 'style', init: 'style', round: 'style' } })})`);
+      t.handle('table.send', { id: home });
+      await t.until(async () => idle(await t.tvDebug(), home), 30000, 'the first map back on the TV');
+      for (const id of [C, D]) t.handle('map.remove', { id });
+    }
+  }, { ms: 120000 });
+
+  // ---- 29 Nov 2026, evening (Glinn: "every map transition has a small lag right before it opens again") ----
+  // The cover stood dead still while the new map was made ready, and the newest state was applied as it began to open.
+  area.deep('the opening of a map change runs free: the map being prepared is made ready while it waits, the cover goes on moving while the table is covered, and nothing is left to do when it opens', async (t) => {
+    const style0 = t.settings.tableStyle; const looks0 = t.settings.looks;
+    await t.send();
+    const home = t.state.liveMapId;
+    const other = t.store.allMapIds().find((id) => id !== home && !t.store.isAtlas(id));
+    const quiet = (id) => t.until(() => t.t(`(() => { const a = document.getElementById('table-maplook'); const b = document.getElementById('table-mapink'); const L = [...document.querySelectorAll('.tv-layer.shown')]; return (!a || !a.className) && (!b || !b.className) && L.length === 1; })()`), 30000, 'the change to be over'); // (asks little: a look at everything would itself hold the TV up)
+    try {
+      await styleFor(t, 'meadow'); // (grass and leaves: a cover that moves all the time)
+      let best = null;
+      for (let turn = 0; turn < 2 && !(best && best.fine); turn++) {
+        const to = turn % 2 ? home : other;
+        await t.cmd('edit.open', { id: to });
+        const p = await t.until(async () => { const x = (await t.tvDebug()).prep; return x.warm && x.warm.id === to && x; }, 15000, 'the map being prepared to be made ready while it waits');
+        t.ok(p.warm.ok && !p.warm.missing.length, 'made ready all the way: nothing of it is missing', p.warm);
+        const d0 = await t.tvDebug();
+        t.ok(d0.liveId !== to && d0.prepPaused.every((x) => x === true), 'and it still waits, hidden and at rest', d0.prepPaused);
+        t.handle('table.send', { id: to });
+        await t.until(() => t.t(`(() => { const a = document.getElementById('table-maplook'); return !!a && /\\bout\\b/.test(a.className); })()`), 30000, 'the cover to start opening');
+        await quiet(to);
+        await t.sleep(300);
+        const d = await t.tvDebug();
+        t.eq(d.liveId, to, 'the map on the TV');
+        t.eq(d.mapChange.settled, true, 'the state was applied under the closed cover, not as it opened');
+        t.ok(d.mapLook.idle >= 1, 'the cover went on moving while the table was covered', d.mapLook);
+        t.ok(d.mapChange.open && d.mapChange.open.done && d.mapChange.open.frames > 5, 'the TV drew on while the cover opened', d.mapChange.open);
+        const fine = d.mapLook.stall <= 90 && d.mapChange.open.maxGap <= 90 && d.mapChange.ready.ms <= 120;
+        if (!best || fine) best = { fine, stall: Math.round(d.mapLook.stall), open: d.mapChange.open.maxGap, ready: d.mapChange.ready.ms, calm: d.mapChange.calm };
+      }
+      t.note(`the cover's longest standstill ${best.stall} ms, the longest gap while it opened ${best.open} ms, the map was ready after ${best.ready} ms`);
+      t.ok(best.fine, 'the cover never stood still for long, and the opening had no long gap (in one of two tries)', best);
+    } finally {
+      await t.g(`window.ts.settings(${JSON.stringify({ tableStyle: style0 || 'ink', looks: looks0 || { map: 'style', talk: 'style', init: 'style', round: 'style' } })})`);
+      await t.cmd('edit.open', { id: home });
+      if (t.state.liveMapId !== home) { t.handle('table.send', { id: home }); await t.until(async () => idle(await t.tvDebug(), home), 30000, 'the first map back on the TV'); }
+    }
+  }, { ms: 150000 });
 };

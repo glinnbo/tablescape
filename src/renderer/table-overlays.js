@@ -157,7 +157,8 @@ const TableOverlays = (() => {
       fr.append(front, name);
       return { s, side, back, cast: el('div', 'talk-cast'), ink: el('div', 'talk-ink'), front, name, fr, nodes: new Map() };
     });
-    talkEl.append(...sides.map((x) => x.side), ...sides.map((x) => layer(x.s, 'castl', x.cast)), ...sides.map((x) => layer(x.s, 'inkl', x.ink)), ...sides.map((x) => layer(x.s, 'inkf', x.fr)));
+    const spanEl = el('div', 'talk-span'); // (Glinn, 30 Nov 2026) what runs across the whole screen, under both sides (Deep dungeon: its chains)
+    talkEl.append(spanEl, ...sides.map((x) => x.side), ...sides.map((x) => layer(x.s, 'castl', x.cast)), ...sides.map((x) => layer(x.s, 'inkl', x.ink)), ...sides.map((x) => layer(x.s, 'inkf', x.fr)));
     const handoutEl = el('div', 'tv-handout');
     const hItems = new Map(); // Prototype 26: several handouts at once; path → { el, faces: [{ f, img }], one, data }
     const breakEl = el('div', 'tv-break');
@@ -212,7 +213,7 @@ const TableOverlays = (() => {
 
     let talk = null; let talkId = null; let inkKey = '';
     let handout = null; let brk = null; let brkTimer = 0; let brkChimed = null; let brkPicUrl = null;
-    let title = null; let titleOut = 0;
+    let title = null; let titleOut = 0; let titleWait = null;
     let geom = { W: innerWidth, H: innerHeight, tin: 50 };
     let seats = 'both';
     const stats = { talkIn: 0, inkDrawn: 0, fxSet: 0 };
@@ -232,7 +233,7 @@ const TableOverlays = (() => {
           talk = null;
           for (const s of sides) for (const [path, n] of s.nodes) { leave(n); s.nodes.delete(path); }
           talkEl.classList.add('leaving');
-          setTimeout(() => { if (!talk) { talkEl.classList.remove('on', 'leaving'); for (const s of sides) { s.ink.innerHTML = ''; s.front.innerHTML = ''; s.name.textContent = ''; s.back.innerHTML = ''; } inkKey = ''; } }, 1200);
+          setTimeout(() => { if (!talk) { talkEl.classList.remove('on', 'leaving'); for (const s of sides) { s.ink.innerHTML = ''; s.front.innerHTML = ''; s.name.textContent = ''; s.back.innerHTML = ''; } inkKey = ''; } }, 1350); // (bug hunt TV5, 30 Nov 2026: the band's fade takes 1.3 s; it popped away at about a fifth)
         }
         return;
       }
@@ -303,7 +304,7 @@ const TableOverlays = (() => {
     }
     function leave(n) {
       n.wrap.classList.add('out');
-      setTimeout(() => n.wrap.remove(), 900);
+      setTimeout(() => n.wrap.remove(), 1000); // (TV5: the longest leave, Necrotic's, takes a second)
     }
     // the newest stands in front at the anchor; earlier ones step back beside it (Second Builder,
     // second-conversation-stage: worked out by talk-layout.js, which the small TV in the Conversation window uses too)
@@ -359,6 +360,8 @@ const TableOverlays = (() => {
         s.ink.style.height = `${hgt}px`;
         s.ink.classList.remove('in'); void s.ink.offsetWidth; s.ink.classList.add('in');
       }
+      spanEl.innerHTML = (Looks.talkSpan && Looks.talkSpan(look, geom.W, geom.H, seed)) || '';
+      spanEl.classList.remove('in'); void spanEl.offsetWidth; spanEl.classList.add('in');
       stats.inkDrawn++;
     }
 
@@ -377,12 +380,15 @@ const TableOverlays = (() => {
         if (!it) {
           const box = el('div', 'ho-item');
           const f = el('div', 'ho-one'); const img = el('img'); img.alt = ''; img.draggable = false;
+          img.style.visibility = 'hidden'; // (unseen until its fire shows it: it is loaded, then decoded, then it burns in)
           f.append(img); box.append(f);
           it = { path: hd.path, el: box, f, img, faces: [{ f, img }], data: hd, shown: false };
           hItems.set(hd.path, it);
           handoutEl.append(box);
           const born = it;
-          img.onload = () => { placeOne(born); if (!born.shown && !born.leaving) { born.shown = true; burnHandout(born, true); } };
+          // (29 Nov 2026: decoded first. The fire draws the picture on the graphics card; one not decoded yet was
+          // decoded in the fire's first frame, which then came late)
+          img.onload = () => { const go = () => { if (hItems.get(born.path) !== born) return; placeOne(born); if (!born.shown && !born.leaving) { born.shown = true; burnHandout(born, true); } }; if (img.decode) img.decode().then(go, go); else go(); };
           img.src = hd.url;
         }
         it.data = hd;
@@ -619,13 +625,20 @@ void main() {
     // ---------- break ----------
     function setBreak(b) {
       brk = b;
-      breakEl.classList.toggle('on', !!b);
       clearInterval(brkTimer); brkTimer = 0;
-      if (!b) return;
+      if (!b) { // (bug hunt TV6, 30 Nov 2026: a video as its picture stops once the break has faded out; it went on decoding unseen)
+        breakEl.classList.remove('on');
+        const v = brkPic.querySelector('video'); if (v) setTimeout(() => { if (!brk) v.pause(); }, 1500);
+        return;
+      }
       const look = b.look || { label: 'Break', text: '', bg: 'map', pic: null };
       breakEl.dataset.bg = look.bg;
       const url = look.bg === 'picture' && look.pic ? look.pic.url : null;
       if (url !== brkPicUrl) { brkPicUrl = url; brkPic.replaceChildren(...(url ? [media(look.pic)] : [])); }
+      { const v = brkPic.querySelector('video'); if (v && v.paused) v.play().catch(() => {}); } // (TV6: it was stopped after the break before)
+      // (its picture first, see whenShown; a break that is on already stays on)
+      if (breakEl.classList.contains('on') || !url) breakEl.classList.add('on');
+      else whenShown(brkPic.firstChild).then(() => { if (brk) breakEl.classList.add('on'); });
       for (const n of brkNotes) n.textContent = look.text || '';
       const tick = () => {
         if (!brk) return;
@@ -641,7 +654,19 @@ void main() {
     // a picture or a looping, silent video, filling the screen
     function media(pic) {
       if (pic.kind === 'video') { const v = el('video'); v.src = pic.url; v.muted = true; v.loop = true; v.autoplay = true; v.playsInline = true; v.play().catch(() => {}); return v; }
-      const i = el('img'); i.alt = ''; i.src = pic.url; if (pic.builtin) i.classList.add('fit'); return i;
+      const i = el('img'); i.alt = ''; i.decoding = 'async'; i.src = pic.url; if (pic.builtin) i.classList.add('fit'); return i;
+    }
+    // (29 Nov 2026) a screen with a picture comes in once that picture can be shown (loaded and decoded; a video: its
+    // first picture), or after `ms`: the break screen and the title used to fade in empty and the picture popped in
+    function whenShown(m, ms = 1500) {
+      return new Promise((resolve) => {
+        if (!m) { resolve(); return; }
+        let over = false; const end = () => { if (!over) { over = true; clearTimeout(t); resolve(); } };
+        const t = setTimeout(end, ms);
+        if (m.tagName === 'VIDEO') { if (m.readyState >= 2) end(); else { m.addEventListener('loadeddata', end, { once: true }); m.addEventListener('error', end, { once: true }); } return; }
+        const go = () => { if (m.naturalWidth && m.decode) m.decode().then(end, end); else end(); };
+        if (m.complete) go(); else { m.addEventListener('load', go, { once: true }); m.addEventListener('error', end, { once: true }); }
+      });
     }
 
     // ---------- the session's title ----------
@@ -663,8 +688,12 @@ void main() {
       if (picChanged) ttlBg.replaceChildren(...(t.pic ? [media(t.pic)] : []));
       titleEl.classList.toggle('has-pic', !!t.pic);
       for (const f of ttlFaces) { f.name.textContent = t.title; f.sub.textContent = t.sub || ''; f.sub.hidden = !t.sub; }
-      if (fresh) { titleEl.classList.remove('on'); void titleEl.offsetWidth; }
-      titleEl.classList.add('on');
+      if (fresh) {
+        titleEl.classList.remove('on'); void titleEl.offsetWidth;
+        titleWait = t.pic ? t.id : null; // (its picture first, see whenShown)
+        if (t.pic) whenShown(ttlBg.firstChild).then(() => { if (title && title.id === t.id && titleWait === t.id) { titleWait = null; titleEl.classList.add('on'); } });
+      }
+      if (!titleWait) titleEl.classList.add('on');
     }
 
     // ---------- initiative ribbon ----------

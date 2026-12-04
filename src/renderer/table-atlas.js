@@ -931,6 +931,17 @@ void main() {
       lookT = { ...FLAT, ...cur.look }; camT = camOf(cur.map.view);
       if (!same) { cam = { ...camT }; look = { ...lookT }; surfSig = ''; surfOk = false; labelSig = ''; drawnSig = ''; mistSig = ''; }
       root.classList.add('on');
+      // (bug hunt DR7, 30 Nov 2026: another map: what only the map before used is let go. Every picture and video of the
+      // evening was kept, and each visit started all the kept videos again: they went on decoding unseen)
+      if (!same) {
+        const used = new Set([cur.map.bg && cur.map.bg.url, ...((cur.map.layers || []).map((l) => l.url))].filter(Boolean));
+        for (const [url, m] of [...media]) {
+          if (used.has(url)) continue;
+          if (m.kind === 'video' && m.el) { try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch { /* (gone already) */ } }
+          if (m.tex && gl) { try { gl.deleteTexture(m.tex); } catch { /* (the context is gone) */ } }
+          media.delete(url);
+        }
+      }
       for (const m of media.values()) if (m.kind === 'video' && m.el && m.el.paused && m.ok) m.el.play().catch(() => {});
       start();
     }

@@ -72,6 +72,41 @@ module.exports = (area) => {
     });
   }
 
+  // bug hunt MP4 (30 Nov 2026): a chalk line drawn just before a map change stayed over every map
+  area.quick('a chalk line does not come along to another map', async (t) => {
+    const here = t.state.editMapId;
+    const other = await t.newMap('No chalk here (test)');
+    t.handle('edit.open', { id: here });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(here)}`), 4000, 'the first map open again');
+    const lines = () => t.g(`document.querySelectorAll('#viewport .sv-chalk').length`);
+    await t.g(`Play.view().chalkIn({ id: 'mp4', color: '#ffffff', w: 0.1, pts: [2, 2, 5, 4, 8, 3] }); 1`);
+    t.eq(await lines(), 1, 'a chalk line on the map');
+    t.handle('edit.open', { id: other });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(other)}`), 4000, 'the other map open');
+    t.eq(await lines(), 0, 'chalk lines on the other map');
+    t.handle('edit.open', { id: here });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(here)}`), 4000, 'back on the first map');
+    t.handle('map.remove', { id: other });
+    await t.settle();
+  });
+
+  // bug hunt GM3 (30 Nov 2026): the Draw tool stayed in hand on a map that is not drawn
+  area.quick('the Draw tool does not come along to a map that is not drawn: Select is in hand there', async (t) => {
+    const here = t.state.editMapId;
+    const other = await t.newMap('Not drawn (test)');
+    t.handle('edit.open', { id: here });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(here)}`), 4000, 'the first map open again');
+    await t.g(`Play.setTool('oldschool'); 1`);
+    t.eq(await t.tool(), 'oldschool', 'the Draw tool in hand');
+    t.handle('edit.open', { id: other });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(other)}`), 4000, 'the other map open');
+    t.eq(await t.tool(), 'select', 'Select is in hand on the map that is not drawn');
+    t.handle('edit.open', { id: here });
+    await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(here)}`), 4000, 'back on the first map');
+    t.handle('map.remove', { id: other });
+    await t.settle();
+  });
+
   area.quick('C picks the fog tool set to cover', async (t) => {
     t.gm().webContents.focus();
     await t.key('C');

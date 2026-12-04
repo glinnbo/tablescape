@@ -37,7 +37,9 @@ const PickList = (() => {
     const inside = (it, segs) => { const p = pathOf(it); return segs.every((sg, i) => p[i] === sg); };
     function drawChips(all) {
       // the folder you were in is gone: back to the top
-      if (at.length && !all.some((it) => inside(it, at))) at = [];
+      // (bug hunt PA6, 30 Nov 2026: only when there is a list to look in. An empty list, as while another group is shown or
+      // before the library has come, is no proof: the folder was forgotten at every build)
+      if (at.length && all.length && !all.some((it) => inside(it, at))) at = [];
       const here = all.filter((it) => inside(it, at));
       const counts = new Map();
       for (const it of here) { const sub = pathOf(it)[at.length]; if (sub) counts.set(sub, (counts.get(sub) || 0) + 1); }

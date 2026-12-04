@@ -318,10 +318,61 @@
   function eyes(map) {
     const idle = markersIdle(map);
     return (map.fx || []).filter((f) => f.kind === 'light' && f.preset === 'party' && !offTable(map, f) && !idleMarker(f, idle)).map((f) => {
-      const p = posOf(map, f);
-      return { id: f.id, x: p.x, y: p.y, D: ftToIn(map, Math.max(f.dim || 0, f.bright || 0)), DV: ftToIn(map, f.darkvision || 0), V: ftToIn(map, f.range || 0) };
+      const p = offWall(map, posOf(map, f), f);
+      // (bug hunt MP1, 30 Nov 2026: a party light that is put out gives no light to see by, and a bullseye lantern only
+      // its cone. The TV went dark around the party, but the fog stayed open as far as the light used to reach)
+      return { id: f.id, x: p.x, y: p.y, D: f.lit === false ? 0 : ftToIn(map, Math.max(f.dim || 0, f.bright || 0)), DV: ftToIn(map, f.darkvision || 0), V: ftToIn(map, f.range || 0), ...coneOf(map, f) };
     });
   }
+  // (bug hunt MP2, 30 Nov 2026; Glinn: "the side it came from") An eye standing exactly on the middle of a wall (a wall
+  // drawn corner to corner runs through the middles of its squares) saw both sides: a wall under the eye casts no
+  // shadow, which is right for a torch on a wall and at a door post. Such an eye now looks from a hair beside the
+  // wall, on the side its last step came from (px, py: mapstate.js). Not known, or that was on the wall too: as before.
+  function offWall(map, p, f) {
+    if (!on(map)) return p;
+    const t = f.attachTo ? (map.layers || []).find((l) => l.id === f.attachTo) : null;
+    const src = t || f;
+    if (!Number.isFinite(src.px) || !Number.isFinite(src.py)) return p;
+    const segs = blockers(map);
+    for (let i = 0; i + 3 < segs.length; i += 4) {
+      const x1 = segs[i]; const y1 = segs[i + 1]; const x2 = segs[i + 2]; const y2 = segs[i + 3];
+      if (segDist(p.x, p.y, x1, y1, x2, y2) >= 1e-3) continue;
+      const len = Math.hypot(x2 - x1, y2 - y1);
+      if (!(len > 0.01) || Math.hypot(p.x - x1, p.y - y1) < 0.01 || Math.hypot(p.x - x2, p.y - y2) < 0.01) continue; // (at its end: a door post)
+      const side = ((x2 - x1) * (src.py - y1) - (y2 - y1) * (src.px - x1)) / len; // how far beside the wall the step began
+      if (Math.abs(side) < 1e-3) continue;
+      const k = (side > 0 ? 1 : -1) * 0.002;
+      return { x: p.x - ((y2 - y1) / len) * k, y: p.y + ((x2 - x1) / len) * k };
+    }
+    return p;
+  }
+  // a bullseye lantern: how wide its cone is and which way it points (carried: the way the token faces), as the light layer draws it
+  function coneOf(map, f) {
+    if (!(f.kind === 'light' && f.cone > 0)) return null;
+    let a = f.angle ?? 0;
+    if (f.attachTo) { const t = (map.layers || []).find((l) => l.id === f.attachTo); if (t) a += t.rotation || 0; }
+    return { cone: f.cone, a };
+  }
+  // the part of an area (flat [x, y, ...]) inside a cone from (x, y): deg wide, pointing along a (degrees). Cut at the cone's two edges.
+  function coneCut(pts, x, y, a, deg) {
+    if (!(deg > 0) || deg >= 180) return pts;
+    let out = pts;
+    for (const s of [-1, 1]) {
+      const e = ((a + (s * deg) / 2) * Math.PI) / 180; const dx = Math.cos(e); const dy = Math.sin(e);
+      const side = (px, py) => -s * (dx * (py - y) - dy * (px - x)); // >= 0: on the cone's side of this edge
+      const next = [];
+      for (let i = 0, j = out.length - 2; i < out.length; j = i, i += 2) {
+        const ax = out[j]; const ay = out[j + 1]; const bx = out[i]; const by = out[i + 1];
+        const fa = side(ax, ay); const fb = side(bx, by);
+        if ((fa >= 0) !== (fb >= 0)) { const k = fa / (fa - fb); next.push(ax + (bx - ax) * k, ay + (by - ay) * k); }
+        if (fb >= 0) next.push(bx, by);
+      }
+      out = next;
+      if (out.length < 6) return [x, y, x, y, x, y];
+    }
+    return out;
+  }
+  const CONE_SOFT = 12; // degrees: the light layer lets the cone's edge fade out a little wider than the cone
   // without walls (or with line of sight off) the party sees a circle: its range, or this far
   const OPEN_FT = 30;
   // everything that gives light: lights and flames that carry their own light
@@ -329,7 +380,7 @@
     const idle = markersIdle(map);
     return (map.fx || []).filter((f) => (f.kind === 'light' || (f.kind === 'emitter' && f.bright > 0)) && f.lit !== false && (gm || !offTable(map, f)) && !idleMarker(f, idle)).map((f) => { // (Beta 3.54: not one that is put out)
       const p = posOf(map, f);
-      return { id: f.id, x: p.x, y: p.y, D: Math.max(0.05, ftToIn(map, Math.max(f.dim || 0, f.bright || 0))), back: backOf(map, f) };
+      return { id: f.id, x: p.x, y: p.y, D: Math.max(0.05, ftToIn(map, Math.max(f.dim || 0, f.bright || 0))), back: backOf(map, f), ...coneOf(map, f) };
     });
   }
   const circleCache = new Map();
@@ -352,12 +403,12 @@
     if (!isDark(map)) return { pts, lit: null };
     const box = bboxOf(pts);
     const lit = [];
-    if (eye.D > 0.05) lit.push(reach(eye.x, eye.y, eye.D));
+    if (eye.D > 0.05) lit.push(eye.cone ? coneCut(reach(eye.x, eye.y, eye.D), eye.x, eye.y, eye.a, eye.cone + CONE_SOFT) : reach(eye.x, eye.y, eye.D));
     if (eye.DV > 0) lit.push(reach(eye.x, eye.y, eye.DV));
     for (const L of lights(map, false)) {
       if (L.id === eye.id) continue;
       if (!overlap(box, [L.x - L.D, L.y - L.D, L.x + L.D, L.y + L.D])) continue;
-      lit.push(reach(L.x, L.y, L.D, L.back));
+      lit.push(L.cone ? coneCut(reach(L.x, L.y, L.D, L.back), L.x, L.y, L.a, L.cone + CONE_SOFT) : reach(L.x, L.y, L.D, L.back));
     }
     return { pts, lit };
   }

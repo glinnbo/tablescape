@@ -36,7 +36,11 @@ uniform vec2 uSeed;
 const float TAU = 6.2831853;
 
 // ---------- noise ----------
-float h1(vec2 p) { p = fract(p * vec2(123.34, 456.21)); p += dot(p, p + 45.32); return fract(p.x * p.y); }
+// (bug hunt FX3, 30 Nov 2026) The looks slide their noise along with the time (up to four hours of it), and this
+// hash multiplied those coordinates by 123 and 456: after about an hour a 32-bit number had no digits left behind the
+// point, and the fine noise turned into streaks and blocks (Earth stopped shaking, Lightning stopped flickering).
+// This one multiplies by a tenth: it has its digits for the whole four hours.
+float h1(vec2 p) { vec3 q = fract(vec3(p.xyx) * 0.1031); q += dot(q, q.yzx + 33.33); return fract((q.x + q.y) * q.z); }
 vec2 h2(vec2 p) { float n = h1(p); return vec2(n, h1(p + n + 19.19)); }
 float vn(vec2 p) { vec2 i = floor(p), f = fract(p); f = f * f * (3.0 - 2.0 * f);
   return mix(mix(h1(i), h1(i + vec2(1, 0)), f.x), mix(h1(i + vec2(0, 1)), h1(i + vec2(1, 1)), f.x), f.y); }
@@ -800,7 +804,7 @@ void main() {
     const lenSq = tpl.kind === 'circle' ? tpl.R / cell : (sp.size / 5);
     gl.uniform1f(U.uLen, lenSq);
     gl.uniform1f(U.uT, ((now - (sp.t0 || 0)) / 1000) % 14400 + 7.3); // (M4: a spell's time from its own start, wrapped every four hours: still exact to a millisecond as a 32-bit number; an hour made a long-lasting spell jump once an hour)
-    gl.uniform1f(U.uAge, env.tb);
+    gl.uniform1f(U.uAge, env.tb < 1000 ? env.tb : 1000 + ((env.tb - 1000) % (200 / 7))); // (FX3: the age too stays a small number. Only one look still reads it that late: Force's ripple, fract(age * 0.35 + …), which 200 / 7 seconds leave where it was)
     gl.uniform1f(U.uLevel, env.level);
     gl.uniform1f(U.uA, 1);
     const [c, l, d] = [rgb(sk.c), rgb(sk.l), rgb(sk.d)];

@@ -38,7 +38,7 @@ const Snapshots = (() => {
       try { if (listening) listening.pause(); } catch {}
       if (!p) return;
       listening = new Audio(UI.pathToUrl(p));
-      listening.volume = 0.8;
+      listening.volume = 0.8 * (ts.testVolume ?? 1); // (the self-test plays quietly)
       listening.play().catch(() => {});
     }
 
@@ -151,7 +151,16 @@ const Snapshots = (() => {
     }
     // play one (p: { id } | { n } | { next }, quiet: onto the map only, no transition). Leaving a snapshot the map was
     // changed since: in prep it asks first; at the table it never stops the game, it switches and offers to keep them.
+    const goBusy = new Set(); const goAt = new Map();
     async function go(p, o = {}) {
+      // (bug hunt PA2, 30 Nov 2026) a double click on Next skipped a snapshot, and played a snapshot's transition
+      // twice: the same one asked for again while it is on its way, or within 0.4 s, is the same click
+      const key = JSON.stringify([p.id || null, p.n || null, !!p.next]); const now = performance.now();
+      if (goBusy.has(key) || now - (goAt.get(key) ?? -1e9) < 400) return { ok: false, twice: true };
+      goBusy.add(key); goAt.set(key, now);
+      try { return await goNow(p, o); } finally { goBusy.delete(key); }
+    }
+    async function goNow(p, o = {}) {
       const s = S();
       const f = p.id && p.id !== 'next' ? find(p.id) : null;
       const m = f ? f.map : keysMap();
@@ -177,7 +186,13 @@ const Snapshots = (() => {
     const playBy = (p) => go(p, { silent: true });
 
     // ---------- saving ----------
+    let saving = false; // (bug hunt PA3, 30 Nov 2026: one save at a time; while its small picture is taken the map takes no clicks: styles.css, body.capturing)
     async function save() {
+      if (saving) return;
+      saving = true;
+      try { await saveNow(); } finally { saving = false; }
+    }
+    async function saveNow() {
       const s = S();
       if (!s.map) { toast('Open a map first.'); return; }
       const list = snapsOf(s.map.id);
@@ -196,7 +211,10 @@ const Snapshots = (() => {
     async function resave(s) {
       const f = find(s.id);
       if (f && f.map.id !== S().editMapId) { toast(`Open ${f.map.name} first: the snapshot takes the map as you see it`, { ms: 3200 }); return false; }
-      const thumb = await ctx.capture();
+      if (saving) return false;
+      saving = true;
+      let thumb = null;
+      try { thumb = await ctx.capture(); } finally { saving = false; }
       const r = await cmd('snap.resave', { id: s.id, thumb });
       if (r && r.ok) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) });
       return !!(r && r.ok);

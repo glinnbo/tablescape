@@ -97,8 +97,19 @@ const Characters = (() => {
     // Prototype 8: extra moves (Cunning Action, Step of the Wind …): a name and the feet it adds
     const MOVES = [['Cunning Action', null], ['Step of the Wind', null], ['Expeditious Retreat', null], ['Haste', null], ['Longstrider', 10], ['Mobile', 10]];
     function movesList(c) {
-      const list = (c.moves || []).map((x) => ({ name: x.name, ft: x.ft ?? null }));
-      const save = async (next) => { await set(name, { moves: next }); setTimeout(draw, 150); };
+      let list = (c.moves || []).map((x) => ({ name: x.name, ft: x.ft ?? null }));
+      // (bug hunt PA9, 30 Nov 2026: the card is not drawn anew under a field that is being typed in. Name changed, Tab,
+      // the feet typed: 150 ms later the card was rebuilt and the digits were gone. It waits until that field is left.)
+      const save = async (next) => {
+        const fewer = next.length !== list.length;
+        list = next;
+        await set(name, { moves: next });
+        setTimeout(() => {
+          const a = document.activeElement;
+          if (!fewer && a && a.tagName === 'INPUT' && a.closest && a.closest('.ch-mv')) { a.addEventListener('blur', () => setTimeout(draw, 150), { once: true }); return; }
+          draw();
+        }, 150);
+      };
       const rows = list.map((x, i) => {
         const nm = h('input', { type: 'text', value: x.name, maxLength: 30, spellcheck: 'false', 'aria-label': 'Name of the move' });
         nm.addEventListener('change', () => { const v = nm.value.trim(); save(v ? list.map((y, j) => (j === i ? { ...y, name: v } : y)) : list.filter((_, j) => j !== i)); });

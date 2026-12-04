@@ -916,6 +916,7 @@ body.table { background: #000; cursor: none; }
 .tv-layer { position: absolute; inset: 0; opacity: 0; transition: opacity 0.8s ease; }
 .tv-layer.shown { opacity: 1; }
 .tv-layer.instant { transition: none; }
+.tv-layer.warm { opacity: 0.004; transition: none; } /* a new map before it fades in: drawn (its pictures reach the graphics card), all but unseen */
 /* a new map under a sweep of ink: two brush strokes from both long sides, then the ink pulls back and drips */
 #table-mapink { position: fixed; inset: 0; z-index: 7; pointer-events: none; overflow: hidden; display: none; }
 #table-mapink.on { display: block; }
@@ -928,10 +929,19 @@ body.table { background: #000; cursor: none; }
 .mi-band .ink-svg .ink, .mi-drip { fill: var(--ink, #050505); }
 .mi-band .ink-svg .drop { fill: var(--ink, #050505); transform-box: fill-box; transform-origin: center; opacity: 0; }
 .mi-drip { opacity: 0; transform-box: fill-box; transform-origin: 50% 100%; }
-#table-mapink.in .mi-band { animation: mi-in 0.7s cubic-bezier(0.3, 0.6, 0.2, 1) both; }
-#table-mapink.in .mi-band.far { animation-delay: 0.05s; }
+/* (29 Nov 2026: a brush front, moved by the graphics card. .mi-win is a window with a ragged front edge (its clip-path,
+   which does not change) that slides in; .mi-in, the ink in it, slides back by as much and so stands still on the TV) */
+#table-mapink { --mi-d: calc(100vw + 16vh); }
+.mi-win { position: absolute; left: 0; top: -45%; width: calc(100% + 16vh); height: 150%; will-change: translate; }
+.mi-in { position: absolute; left: 0; right: 16vh; top: 30%; height: 66.667%; will-change: translate; }
+#table-mapink.prep .mi-win { translate: calc(-1 * var(--mi-d)) 0; }
+#table-mapink.prep .mi-in { translate: var(--mi-d) 0; }
+#table-mapink.in .mi-win { animation: mi-win 0.7s cubic-bezier(0.3, 0.6, 0.2, 1) both; }
+#table-mapink.in .mi-in { animation: mi-inn 0.7s cubic-bezier(0.3, 0.6, 0.2, 1) both; }
+#table-mapink.in .mi-band.far .mi-win, #table-mapink.in .mi-band.far .mi-in { animation-delay: 0.05s; }
+@keyframes mi-win { from { translate: calc(-1 * var(--mi-d)) 0; } to { translate: 0 0; } }
+@keyframes mi-inn { from { translate: var(--mi-d) 0; } to { translate: 0 0; } }
 #table-mapink.in .drop { animation: ink-drop 0.9s cubic-bezier(0.5, 0, 0.9, 0.6) both; }
-@keyframes mi-in { from { clip-path: inset(-40% 100% 0 0); } to { clip-path: inset(-40% 0 0 0); } }
 #table-mapink.out .mi-band.near { animation: mi-out 0.95s cubic-bezier(0.4, 0, 0.7, 0.6) both; }
 #table-mapink.out .mi-band.far { animation: mi-out-far 0.95s cubic-bezier(0.4, 0, 0.7, 0.6) both; }
 #table-mapink.out .mi-drip { animation: mi-drip 0.95s ease-in both; }
@@ -961,27 +971,35 @@ body.table { background: #000; cursor: none; }
 @keyframes pm-name { from { opacity: 0; translate: 0 1vh; } to { opacity: 1; translate: 0 0; } }
 @keyframes pm-name-out { from { opacity: 1; } to { opacity: 0; } }
 /* Prototype 9: Stone: two slabs with a broken edge grind in from the long sides, dust where they meet */
-.st-half { position: absolute; left: -2%; width: 104%; height: 56%; }
-.st-half.near { bottom: 0; }
-.st-half.far { top: 0; transform: rotate(180deg); }
-.st-slab { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0) 9%, rgba(0, 0, 0, 0) 80%, rgba(0, 0, 0, 0.35)), url("looks/stone.webp") 0 0 / 38vh; }
-.st-slab.t2 { background-image: linear-gradient(180deg, rgba(0, 0, 0, 0.55), rgba(0, 0, 0, 0) 9%, rgba(0, 0, 0, 0) 80%, rgba(0, 0, 0, 0.35)), url("looks/stone2.webp"); }
-/* Prototype 10: boulders (Glinn's rock pictures) along the broken edge, different every time */
-.st-rocks { position: absolute; left: 0; right: 0; top: 0; height: 0; }
-.st-rocks img { position: absolute; bottom: 0; width: auto; filter: brightness(0.88) drop-shadow(0 -0.6vh 1.2vh rgba(0, 0, 0, 0.55)); }
+/* (29 Nov 2026: one rock face broken in two along a new crack, table-looks.js stoneRun. The halves are pictures made once
+   and only moved here; the whole cover is a little bigger than the TV, so its jolt shows no edge) */
+.st2 { position: absolute; inset: -1.6vh -1.6vh; }
+.st2-half { position: absolute; left: 0; width: 100%; will-change: translate; }
+.st2-half canvas { display: block; width: 100%; height: 100%; }
+.st2-half.near { bottom: 0; }
+.st2-half.far { top: 0; }
 .st-glints { position: absolute; inset: 0; display: none; }
 .st-glints i { position: absolute; width: 1.4vh; height: 1.4vh; margin: -0.7vh; background: radial-gradient(circle, #fff 0 12%, rgba(255, 255, 255, 0.5) 18%, transparent 55%), linear-gradient(90deg, transparent 46%, rgba(255, 255, 255, 0.8) 50%, transparent 54%), linear-gradient(0deg, transparent 46%, rgba(255, 255, 255, 0.8) 50%, transparent 54%); opacity: 0; animation: st-glint 2.2s ease-in-out infinite; }
 @keyframes st-glint { 0%, 100% { opacity: 0; scale: 0.4; } 50% { opacity: 1; scale: 1; } }
-#table-maplook.stone.in .st-half.near { animation: st-in 0.9s cubic-bezier(0.55, 0, 0.85, 0.5) both; }
-#table-maplook.stone.in .st-half.far { animation: st-in-far 0.9s cubic-bezier(0.55, 0, 0.85, 0.5) both; }
-#table-maplook.stone.out .st-half.near { animation: st-out 1.05s cubic-bezier(0.4, 0, 0.7, 0.4) both; }
-#table-maplook.stone.out .st-half.far { animation: st-out-far 1.05s cubic-bezier(0.4, 0, 0.7, 0.4) both; }
-@keyframes st-in { 0% { translate: 0 125%; } 86% { translate: 0 0; } 91% { translate: 0 -0.7vh; } 100% { translate: 0 0; } }
-@keyframes st-in-far { 0% { translate: 0 -125%; } 86% { translate: 0 0; } 91% { translate: 0 0.7vh; } 100% { translate: 0 0; } }
-@keyframes st-out { 0% { translate: 0 0; } 12% { translate: 0.4vh -0.5vh; } 22% { translate: -0.3vh 0; } 100% { translate: 0 128%; } }
-@keyframes st-out-far { 0% { translate: 0 0; } 12% { translate: -0.4vh 0.5vh; } 22% { translate: 0.3vh 0; } 100% { translate: 0 -128%; } }
+#table-maplook.stone.in .st2-half.near { animation: st2-in 0.95s cubic-bezier(0.5, 0, 0.9, 0.35) both; }
+#table-maplook.stone.in .st2-half.far { animation: st2-in-far 0.95s cubic-bezier(0.5, 0, 0.9, 0.35) both; }
+#table-maplook.stone.in .st2 { animation: st2-jolt 0.34s linear 0.83s both; }
+#table-maplook.stone.out .st2-half.near { animation: st2-out 1.15s cubic-bezier(0.5, 0, 0.8, 0.45) both; }
+#table-maplook.stone.out .st2-half.far { animation: st2-out-far 1.15s cubic-bezier(0.5, 0, 0.8, 0.45) both; }
+/* slowly at first, fast at the end, a hard stop and a small rebound */
+@keyframes st2-in { 0% { translate: 0 104%; } 88% { translate: 0 0; animation-timing-function: ease-out; } 93% { translate: 0 0.5vh; animation-timing-function: ease-in; } 100% { translate: 0 0; } }
+@keyframes st2-in-far { 0% { translate: 0 -104%; } 88% { translate: 0 0; animation-timing-function: ease-out; } 93% { translate: 0 -0.5vh; animation-timing-function: ease-in; } 100% { translate: 0 0; } }
+@keyframes st2-jolt { 0% { translate: 0 0; } 12% { translate: 0.7vh -0.5vh; } 30% { translate: -0.6vh 0.4vh; } 48% { translate: 0.4vh 0.3vh; } 68% { translate: -0.25vh -0.2vh; } 100% { translate: 0 0; } }
+/* a shudder, then they pull apart */
+@keyframes st2-out { 0% { translate: 0 0; animation-timing-function: linear; } 7% { translate: 0.3vh 0.4vh; animation-timing-function: linear; } 14% { translate: -0.2vh 0.2vh; } 100% { translate: 0 106%; } }
+@keyframes st2-out-far { 0% { translate: 0 0; animation-timing-function: linear; } 7% { translate: -0.3vh -0.4vh; animation-timing-function: linear; } 14% { translate: 0.2vh -0.2vh; } 100% { translate: 0 -106%; } }
+/* chips of rock fly off where the halves meet */
+.st2-chips { position: absolute; inset: 0; pointer-events: none; }
+.st2-chips b { position: absolute; width: var(--s); height: var(--s); margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2); background: #6d6257; filter: brightness(var(--l)); clip-path: polygon(8% 30%, 46% 0, 100% 24%, 82% 88%, 30% 100%); opacity: 0; }
+#table-maplook.stone.in .st2-chips b { animation: st2-chip 0.85s cubic-bezier(0.1, 0.6, 0.4, 1) both; }
+@keyframes st2-chip { 0% { opacity: 0; translate: 0 0; rotate: 0deg; } 8% { opacity: 1; } 70% { opacity: 1; } 100% { opacity: 0; translate: var(--dx) var(--dy); rotate: var(--r); } }
 .st-dust { position: absolute; inset: 0; pointer-events: none; }
-.st-dust i { position: absolute; top: 50%; width: var(--s); height: var(--s); margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2); border-radius: 50%; background: radial-gradient(circle, rgba(170, 160, 145, 0.75), rgba(150, 140, 125, 0.35) 45%, rgba(140, 130, 115, 0) 70%); filter: blur(0.6vh); opacity: 0; }
+.st-dust i { position: absolute; top: 50%; width: var(--s); height: var(--s); margin: calc(var(--s) / -2) 0 0 calc(var(--s) / -2); border-radius: 50%; background: radial-gradient(circle, rgba(176, 164, 146, 0.8), rgba(150, 140, 125, 0.38) 45%, rgba(140, 130, 115, 0) 70%); filter: blur(0.6vh); opacity: 0; }
 #table-maplook.stone.in .st-dust i { animation: st-dust 1.3s ease-out both; }
 #table-maplook.stone.out .st-dust i { animation: st-dust 1.1s ease-out both; animation-delay: 0s !important; }
 @keyframes st-dust { 0% { opacity: 0; scale: 0.3; translate: 0 0; } 15% { opacity: 1; } 100% { opacity: 0; scale: 2.4; translate: var(--dx) var(--dy); } }
@@ -1020,7 +1038,7 @@ body.table { background: #000; cursor: none; }
 
 @media (prefers-reduced-motion: reduce) {
   .tv-layer { transition-duration: 0.2s; }
-  #table-mapink.in .mi-band, #table-mapink.out .mi-band { animation-duration: 0.3s; }
+  #table-mapink.in .mi-win, #table-mapink.in .mi-in, #table-mapink.out .mi-band { animation-duration: 0.3s; }
   #pop.on, #drawer.on, .toast, .os-tabs.slide .tile, .os-tabs .tile.pick { animation: none; }
   .os-fly.slide { animation: none; }
   .os-fly.out { display: none; }
@@ -1432,8 +1450,9 @@ body.gm .sv-measure-label { transform: translate(10px, -100%) scale(var(--inv, 1
 /* its own entrance: the shared one ends at translate 0 and would undo the centring */
 @keyframes brk-in { from { opacity: 0; scale: 0.92; translate: -50% calc(-50% + 2vh); } to { opacity: 1; scale: 1; translate: -50% -50%; } }
 /* Prototype 9: Talk in the regions. Stone: a rock ledge rises with dust; the portraits come out of grey stone */
-.tb-stone { position: absolute; left: -1%; right: -1%; bottom: 0; height: 100%; background: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0.45)), url("looks/stone.webp") 0 50% / 30vh; }
-.tb-stone.t2 { background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.1), rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0.45)), url("looks/stone2.webp"); }
+/* (29 Nov 2026: a strip of the one rock face; .tb-ledge carries its shadow, which a clipped element cannot have) */
+.tb-ledge { position: absolute; left: -1%; right: -1%; bottom: 0; height: 100%; filter: drop-shadow(0 -0.5vh 1.1vh rgba(0, 0, 0, 0.65)); }
+.tb-stone { position: absolute; inset: 0; background: linear-gradient(180deg, rgba(255, 244, 222, 0.12), rgba(0, 0, 0, 0) 20%, rgba(0, 0, 0, 0.5)), url("looks/rockface.webp") 50% 50% / 100% auto; }
 /* Prototype 10: a boulder at each end of the ledge */
 .tb-rock { position: absolute; bottom: -12%; height: 200%; width: auto; filter: brightness(0.9) drop-shadow(0 -0.4vh 0.8vh rgba(0, 0, 0, 0.5)); }
 .tb-rock.l { left: -3%; } .tb-rock.r { right: -3%; }
@@ -1603,8 +1622,6 @@ body[data-look-round="embers"] .rb-band b { color: #ffc070; text-shadow: 0 0 0.5
 body[data-look-round="embers"][data-v-round="witchfire"] .rb-band { filter: hue-rotate(188deg) saturate(1.2); }
 /* Prototype 9: the regions. Variants: Ice (Stone, frozen), Autumn (Meadow, dry and orange), Slums (City, rough planks) */
 /* -- a new map */
-body[data-v-map="ice"] #table-maplook .st-half { filter: grayscale(1) sepia(0.4) hue-rotate(168deg) saturate(2.6) brightness(1.45) contrast(0.9); }
-body[data-v-map="ice"] #table-maplook .st-rocks img { filter: brightness(1.05) drop-shadow(0 -0.4vh 0 rgba(255, 255, 255, 0.8)) drop-shadow(0 -0.6vh 1.2vh rgba(0, 0, 0, 0.4)); }
 body[data-v-map="ice"] #table-maplook .st-glints { display: block; }
 body[data-v-map="ice"] #table-maplook .st-dust i { background: radial-gradient(circle, rgba(230, 245, 255, 0.85), rgba(200, 230, 255, 0.35) 45%, rgba(200, 230, 255, 0) 70%); }
 body[data-v-map="slums"] #table-maplook .ct-sheet { background: url("looks/planks.webp") 0 0 / 40vh; }
@@ -1703,10 +1720,8 @@ body[data-look-round="sand"] .rb-band { background: linear-gradient(180deg, rgba
 body[data-look-init="sand"][data-v-init="ash"] .init-rib { background: linear-gradient(180deg, rgba(0, 0, 0, 0.35), rgba(0, 0, 0, 0.55)), url("looks/ashground.webp") 50% 50% / 8em; }
 body[data-look-round="sand"][data-v-round="ash"] .rb-band { background: linear-gradient(180deg, rgba(0, 0, 0, 0.3), rgba(0, 0, 0, 0.5)), url("looks/ashground.webp") 50% 50% / 7em; }
 /* Ice: real ice for the slabs, the Talk ledge, the turn order and the banner; the boulders frozen */
-body[data-v-map="ice"] #table-maplook .st-half { filter: none; }
-body[data-v-map="ice"] #table-maplook .st-slab { background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.25), rgba(0, 0, 0, 0) 9%, rgba(0, 0, 0, 0) 80%, rgba(0, 20, 40, 0.35)), url("looks/ice.webp"); }
-body[data-v-map="ice"] #table-maplook .st-rocks { filter: grayscale(1) sepia(0.4) hue-rotate(168deg) saturate(2.6) brightness(1.45) contrast(0.9); }
-body[data-v-talk="ice"] .tb-stone { filter: none; background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.25), rgba(0, 0, 0, 0) 22%, rgba(0, 20, 40, 0.4)), url("looks/ice.webp"); }
+body[data-v-map="ice"] #table-maplook .st2-chips b { background: #dff1fb; }
+body[data-v-talk="ice"] .tb-stone { filter: none; background-image: linear-gradient(180deg, rgba(255, 255, 255, 0.25), rgba(0, 0, 0, 0) 22%, rgba(0, 20, 40, 0.4)), url("looks/iceface.webp"); }
 body[data-look-init="stone"][data-v-init="ice"] .init-rib { filter: none; background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(0, 20, 40, 0.35)), url("looks/ice.webp") 40% 40% / 9em; color: #f4fbff; text-shadow: 0 0.06em 0.2em rgba(0, 20, 50, 0.9); }
 body[data-look-init="stone"][data-v-init="ice"] .rib-name.cur { color: #ffffff; }
 body[data-look-round="stone"][data-v-round="ice"] .rb-band { filter: none; background: linear-gradient(180deg, rgba(255, 255, 255, 0.2), rgba(0, 20, 40, 0.35)), url("looks/ice.webp") 50% 50% / 8em; color: #f4fbff; text-shadow: 0 0.05em 0.2em rgba(0, 20, 50, 0.9); }
@@ -2353,6 +2368,23 @@ body.dragging-hot .hb-slot.empty, body.dragging-asset .hb-slot.empty { border-co
 .hb-grip:hover { color: var(--text); background: var(--raise); }
 .hb-grip .i { width: 14px; height: 14px; }
 .hotbar.moving .hb-grip { cursor: grabbing; }
+/* the hotbar fixed in the bottom strip, left or right of the maps (Glinn, 1 Dec 2026): part of the strip, no box of its own */
+#roster > .hotbar.docked { position: static; transform: none; align-self: center; flex: none; z-index: auto; pointer-events: auto; }
+#roster > .hotbar.docked .hb-bar { background: none; border: none; box-shadow: none; border-radius: 0; padding: 0 2px 0 6px; }
+#roster > .hotbar.dock-right { border-left: 1px solid var(--line); padding-left: 6px; margin-left: -2px; }
+#roster > .hotbar.dock-left { border-right: 1px solid var(--line); padding-right: 10px; margin-right: -2px; }
+#roster > .hotbar.docked .hb-fold, #roster > .hotbar.docked .hb-tab { display: none; }
+#roster:has(> .hotbar.docked) .roster-strip { min-width: 146px; } /* (one map at least stays in sight) */
+/* with the thumbnails hidden the strip is thin: small slots, the picture and the number, no name */
+#roster.collapsed > .hotbar.docked .hb-slots { grid-template-columns: repeat(10, 34px); gap: 4px; }
+#roster.collapsed > .hotbar.docked .hb-slot { width: 34px; height: 34px; padding: 2px; }
+#roster.collapsed > .hotbar.docked .hb-name { display: none; }
+#roster.collapsed > .hotbar.docked .hb-pic { width: 26px; height: 26px; }
+#roster.collapsed > .hotbar.docked .hb-pages { flex-direction: row; }
+#roster.collapsed > .hotbar.docked .hb-pages .icon-btn { height: 20px; }
+/* dragged over the strip: the end it would be fixed at */
+#roster.hb-drop-left { box-shadow: inset 5px 0 0 var(--torch); }
+#roster.hb-drop-right { box-shadow: inset -5px 0 0 var(--torch); }
 .hotbar.moving .hb-bar { box-shadow: 0 18px 50px rgba(0, 0, 0, 0.6); }
 .hotbar.folded .hb-bar { display: none; }
 .hotbar.folded .hb-tab { display: inline-flex; }
@@ -2360,6 +2392,8 @@ body.dragging-hot .hb-slot.empty, body.dragging-asset .hb-slot.empty { border-co
 /* ---------- snapshots (2.1): the timeline, the details, the transition, the map bar ---------- */
 body.capturing #stage > :not(#viewport), body.capturing .fp-layer, body.capturing .hotbar, body.capturing #toasts, body.capturing #tooltip,
 body.capturing .snap-pop, body.capturing #menu, body.capturing .modal-back { visibility: hidden !important; }
+/* (bug hunt PA3, 30 Nov 2026: what is hidden takes no clicks, so a second click on Save fell through to the map and revealed fog or placed a token) */
+body.capturing #viewport { pointer-events: none !important; }
 .fp[data-id="snaps"] { width: min(1120px, calc(100% - 32px)); max-width: none; }
 .fp[data-id="snaps"] .fp-body { padding: 0; }
 .snap-panel { display: flex; flex-direction: column; min-width: 0; }
@@ -3144,7 +3178,7 @@ body.capturing .snap-pop, body.capturing #menu, body.capturing .modal-back { vis
 .talk-row, .tok-row { align-items: start; }
 .talk-pick, .tok-pick { min-height: 0; }
 .btn.wide.on { border-color: var(--torch); color: var(--torch); }
-.fp[data-id="talklist"], .fp[data-id="toklist"], .fp[data-id="ostiles"] { width: min(560px, calc(100vw - 120px)); } /* (Beta 3.37: the Tiles list as wide as the Tokens one) */
+.fp[data-id="toklist"], .fp[data-id="ostiles"] { width: min(560px, calc(100vw - 120px)); } /* (Beta 3.37: the Tiles list as wide as the Tokens one) */
 .pl { display: flex; flex-direction: column; gap: 8px; min-height: 0; }
 .pl-top { display: flex; align-items: center; gap: 8px; }
 .pl-top input { flex: 1; min-width: 0; }
@@ -3369,7 +3403,53 @@ button.pc-pill.cond:hover { border-color: var(--danger); }
 /* Prototype 25: the Handouts panel */
 /* Prototype 26: the Handouts panel draws the TV; the handouts on it are dragged to where they should lie */
 /* Beta 3.6: the Handout table: a big picture of the TV; handouts are dragged, sized and turned on it */
-.fp[data-id="hotable"] { width: auto; max-width: calc(100vw - 24px); }
+/* Handouts: one window (Glinn, 29 Nov 2026): the small TV, under it a shelf of thumbnails; its groups at the window's side */
+.fp[data-id="handouts"] { width: auto; max-width: calc(100vw - 24px); }
+/* groups at a floating window's side (Handouts, Conversation), as in Tokens; at its left side where the right has no room */
+.fp.folded > .fp-groups { display: none; }
+.fp > .fp-groups { top: auto; bottom: 12px; }
+.fp.tabs-left > .fp-groups { left: auto; right: 100%; align-items: flex-end; clip-path: inset(-12px 0 -24px -40px); }
+.fp.tabs-left > .fp-groups .tile { border-left: 1px solid var(--line-2); border-right: 0; border-radius: 10px 0 0 10px; box-shadow: -4px 4px 12px rgba(0, 0, 0, 0.35), inset -10px 0 9px -7px rgba(0, 0, 0, 0.6); }
+.fp.tabs-left > .fp-groups .tile.open { border-color: var(--torch); }
+/* Conversation: its shelf (Glinn, 30 Nov 2026: groups at the side; the chips and the Library window went) */
+.fp[data-id="talk"] .cs-strip .tok-group { text-transform: uppercase; letter-spacing: 0.08em; font-size: 10.5px; min-height: 18px; margin-top: 2px; }
+.fp[data-id="talk"] .talk-row.cs-one[hidden], .cs-all[hidden] { display: none; }
+.fp[data-id="talk"] .talk-row.cs-one.drop-ok { outline: 1px dashed var(--torch); outline-offset: 2px; border-radius: 8px; }
+/* (Glinn, 30 Nov 2026: All is one row as well, in Handouts and in Conversation: it scrolls sideways, the wheel too) */
+.cs-all .pl-grid, .ho-all .pl-grid { display: flex; flex-wrap: nowrap; align-items: flex-start; gap: 6px; max-height: none; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; padding: 2px 2px 6px 0; }
+.cs-all .pl-grid > .pl-it, .ho-all .pl-grid > .pl-it { flex: 0 0 84px; min-width: 0; }
+.cs-all .pl-grid > .hint, .ho-all .pl-grid > .hint { flex: 1 1 auto; }
+.cs-all .pl-name { display: block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* (a handout's name gets two lines: file names like "S12 Handout 03 - Wall Coal" differ only at their end) */
+.ho-all .pl-name, .ho-row .talk-name { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; max-width: 100%; overflow: hidden; white-space: normal; text-align: center; line-height: 1.2; overflow-wrap: anywhere; }
+.cs-all .pl-badge, .ho-all .pl-badge { left: 26px; top: 5px; bottom: auto; } /* (beside the Ready tick: under the picture it lay on a name of two lines) */
+.fp[data-id="talk"] .cs-one .talk-pick:has(.pl-tick) .talk-badge { left: 23px; top: 3px; font-size: 10px; padding: 1px 4px; } /* (beside the Ready tick, not under it) */
+.ho-tabs .tile.drop-ok { border-color: var(--torch); color: var(--torch); background: color-mix(in srgb, var(--torch) 14%, var(--panel)); }
+.ho-shelf { display: flex; flex-direction: column; gap: 5px; min-width: 0; max-width: 100%; }
+.ho-shelf .tok-group { text-transform: uppercase; letter-spacing: 0.08em; font-size: 10.5px; min-height: 18px; margin-top: 2px; }
+.ho-row { display: flex; flex-wrap: nowrap; gap: 6px; align-items: flex-start; overflow-x: auto; overflow-y: hidden; overscroll-behavior: contain; padding: 2px 2px 6px 0; border-radius: 8px; } /* (one row that scrolls sideways, as in Conversation) */
+.ho-row > .talk-pick { flex: 0 0 84px; }
+.ho-row[hidden] { display: none; }
+.ho-row.drop-ok { outline: 1px dashed var(--torch); outline-offset: 2px; }
+.ho-row .talk-thumb { aspect-ratio: 1 / 1; }
+.ho-row .talk-thumb .thumb { object-position: 50% 50%; inset: 4px; width: calc(100% - 8px); height: calc(100% - 8px); }
+.ho-empty { flex: 1 1 auto; margin: 6px 0; }
+.ho-who { display: inline-flex; align-items: center; gap: 3px; max-width: 100%; padding: 0 6px; border-radius: 999px; font: 10px/15px var(--ui); border: 1px solid var(--line-2); background: transparent; color: var(--muted); cursor: pointer; min-width: 0; }
+.ho-who span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.ho-who:hover { color: var(--text); border-color: var(--muted); }
+.ho-who.one { border-color: color-mix(in srgb, var(--torch) 70%, transparent); color: var(--text); }
+.ho-who .i { width: 10px; height: 10px; flex: none; }
+.talk-pick .ho-bag { position: absolute; right: 3px; bottom: 20px; width: 22px; height: 22px; padding: 2px; border-radius: 6px; background: rgba(16, 18, 22, 0.82); opacity: 0; }
+.talk-pick:hover .ho-bag, .talk-pick:focus-within .ho-bag, .talk-pick .ho-bag.on { opacity: 1; }
+.ho-bag.on { color: var(--torch); }
+.talk-pick.bagged .ho-add { bottom: 39px; }
+.ho-inbag.on { border-color: var(--torch); color: var(--torch); }
+.ho-all.pl { min-width: 0; }
+.ho-all[hidden] { display: none; }
+.ho-all .pl-thumb { aspect-ratio: 1 / 1; }
+.ho-all .pl-thumb .thumb { object-fit: contain; }
+.ho-all .pl-it .ho-add { position: absolute; left: 3px; bottom: 22px; width: 22px; height: 22px; padding: 2px; border-radius: 6px; background: rgba(16, 18, 22, 0.82); opacity: 0; }
+.ho-all .pl-it:hover .ho-add, .ho-all .pl-it:focus-within .ho-add { opacity: 1; }
 .hot { position: relative; }
 .hot-top { display: flex; align-items: center; gap: 8px; }
 .hot-count { font-size: 12px; font-variant-numeric: tabular-nums; }
@@ -3441,7 +3521,7 @@ button.pc-pill.cond:hover { border-color: var(--danger); }
 #table-maplook.dungeon.in .dg-dust b { animation: st-dust 1.3s ease-out both; }
 #table-maplook.dungeon.out .dg-dust b { animation: st-dust 1.1s ease-out both; animation-delay: 0s !important; }
 
-/* ---------- Deep dungeon: Portraits. An iron ledge, a portcullis along it; chains hang on the wall behind the portraits, where the shadows of bars lie ---------- */
+/* ---------- Deep dungeon: Portraits. An iron ledge, a portcullis along it; thin chains run across the whole screen behind the portraits, and the shadows of bars lie on the wall ---------- */
 .tb-dungeon { position: absolute; inset: 0; overflow: visible; }
 .tb-iron { position: absolute; left: -1%; right: -1%; top: 34%; bottom: 0; background: linear-gradient(180deg, rgba(255, 190, 120, 0.16), rgba(0, 0, 0, 0) 22%, rgba(0, 0, 0, 0.55)), url("looks/iron.webp") 0 0 / 30vh; box-shadow: 0 -0.8vh 1.8vh rgba(0, 0, 0, 0.7); }
 .tb-grate { position: absolute; left: -1%; right: -1%; top: 0; height: 74%; background: url("looks/grate.webp") 0 0 / auto 100% repeat-x; filter: brightness(0.85) drop-shadow(0 -0.5vh 1vh rgba(0, 0, 0, 0.7)); }
@@ -3496,16 +3576,16 @@ button.pc-pill.cond:hover { border-color: var(--danger); }
 @keyframes tb-grow-soft { from { transform: scaleY(0.05); } to { transform: scaleY(1); } }
 .tv-talk.look-forest .talk-ink.in .tb-forest { animation: tb-fade 0.8s ease-out both; }
 .tv-talk.look-forest.leaving .talk-ink { animation: tb-fade-out 0.8s ease-in 0.5s both; }
-/* Deep dungeon, behind the portraits: chains on the wall (table-looks.js: talkBack). A wall plate with a ring, the chain below it ends in a ring above the ledge */
-.tb-wall { position: absolute; inset: 0; }
-.tb-hang { position: absolute; bottom: 12.5vh; width: calc(var(--talk-h, 40vh) * 0.32); height: calc(var(--talk-h, 40vh) * var(--len, 0.6)); }
-.tb-hang > i { position: absolute; inset: 0; background: url("looks/chain.webp") 50% 100% / 100% auto no-repeat; transform-origin: 50% 0; filter: brightness(0.82) drop-shadow(0.5vh 0.3vh 0.5vh rgba(0, 0, 0, 0.8)); animation: tb-chain 5.5s ease-in-out infinite alternate; }
-.tb-hang::before { content: ''; position: absolute; left: 50%; top: 0; width: 40%; aspect-ratio: 1 / 1.15; translate: -50% -62%; border-radius: 12%;
-  background: radial-gradient(circle at 22% 20%, #1a1512 0 7%, transparent 8%), radial-gradient(circle at 78% 20%, #1a1512 0 7%, transparent 8%), radial-gradient(circle at 22% 80%, #1a1512 0 7%, transparent 8%), radial-gradient(circle at 78% 80%, #1a1512 0 7%, transparent 8%),
-    linear-gradient(160deg, rgba(255, 200, 140, 0.18), rgba(0, 0, 0, 0.45)), url("looks/iron.webp") 30% 60% / 30vh;
-  box-shadow: inset 0 0 0 0.25vh rgba(0, 0, 0, 0.55), 0.4vh 0.5vh 0.9vh rgba(0, 0, 0, 0.8); }
-.tb-hang::after { content: ''; position: absolute; left: 50%; top: 0; width: 19%; aspect-ratio: 1 / 1.3; translate: -50% -38%; border-radius: 50%; border: 0.8vh solid #2e2620; box-shadow: inset 0 0.15vh 0.2vh rgba(255, 190, 130, 0.25), 0 0.2vh 0.4vh rgba(0, 0, 0, 0.8); }
-@keyframes tb-chain { from { rotate: -1.4deg; } to { rotate: 1.6deg; } }
+/* Deep dungeon: thin chains across the whole screen, from one long side to the other (table-looks.js: talkSpan; Glinn, 30 Nov 2026).
+   Each chain is a picture of its own, turned into place (--a); its slow swing is a turn about its first end (--sw) */
+.talk-span { position: absolute; inset: 0; pointer-events: none; overflow: hidden; }
+.talk-span:empty { display: none; }
+.talk-span.in { animation: tb-fade 1.4s ease-out both; }
+.tv-talk.leaving .talk-span { animation: tb-fade-out 0.8s ease-in 0.3s both; }
+.tb-links { position: absolute; }
+.tb-chainx { position: absolute; overflow: visible; transform-origin: 0 50%; transform: rotate(var(--a, 0deg)); will-change: transform; filter: brightness(var(--b, 1)) drop-shadow(0 0 calc(var(--u, 1vh) * 0.5) rgba(0, 0, 0, 0.9)); animation: tb-chain-sway 5.5s ease-in-out infinite alternate; }
+/* (bug hunt TV1, 30 Nov 2026: this was a second "tb-sway": it took the Meadow grass's sway away, the last of a name wins) */
+@keyframes tb-chain-sway { from { transform: rotate(calc(var(--a, 0deg) - var(--sw, 0.2deg))); } to { transform: rotate(calc(var(--a, 0deg) + var(--sw, 0.2deg))); } }
 /* behind the portraits: the silhouettes of tall trees (drawn in table-looks.js: talkBack), the far ones paler */
 .talk-back { position: absolute; left: 0; right: 0; bottom: 0; height: calc(var(--talk-h, 40vh) * 1.45); pointer-events: none; overflow: hidden; }
 .tv-talk.look-forest .talk-back { background: linear-gradient(0deg, rgba(120, 160, 118, 0.44), rgba(104, 146, 108, 0.36) 35%, rgba(80, 120, 92, 0.2) 70%, rgba(60, 96, 74, 0));
@@ -4341,12 +4421,9 @@ body.gm[data-tool="oldschool"] #viewport { cursor: crosshair; }
 .cs-vs { display: flex; flex-direction: column; align-items: center; gap: 5px; width: 44px; }
 .cs-vs-l { font-size: 11.5px; color: var(--muted); font-weight: 600; }
 .cs-vs input[type=range] { writing-mode: vertical-lr; direction: rtl; width: 22px; height: 92px; margin: 0; accent-color: var(--torch); cursor: pointer; }
-.cs-chips { display: flex; align-items: stretch; gap: 8px; } /* (second-conversation-sliders: the chips wrap on the left, Library as tall as they are on the right) */
-.cs-chip-list { flex: 1; min-width: 0; display: flex; flex-wrap: wrap; align-items: center; align-content: flex-start; gap: 6px; }
 .cs-chip { padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line-2); background: transparent; color: var(--muted); font: 12px/1.3 var(--ui); cursor: pointer; }
 .cs-chip:hover { color: var(--text); }
 .cs-chip.on { border-color: var(--torch); color: var(--torch); background: color-mix(in srgb, var(--torch) 12%, transparent); }
-.cs-chips .cs-lib { flex: none; align-self: stretch; height: auto; min-height: 26px; }
 .fp[data-id="talk"] .talk-row.cs-one { display: flex; flex-wrap: nowrap; overflow-x: auto; overflow-y: hidden; gap: 6px; padding: 8px 8px 6px 0; }
 .cs-one .talk-pick { flex: 0 0 76px; }
 .cs-one > .hint { margin: 4px 0; white-space: normal; }
@@ -4860,7 +4937,6 @@ body.corners-sharp :is(.sv-spot.gm-ring)::after,
 body.corners-sharp :is(.sv-token.is-turn > .sv-token-pic)::before,
 body.corners-sharp :is(.sp-steps li)::before,
 body.corners-sharp :is(.dk-vol)::after,
-body.corners-sharp :is(.tb-hang)::after,
 body.corners-sharp :is(body.gm .sv-token.on-show)::before,
 body.corners-sharp :is(.mt-tv-grab.fresh .mt-tv-knob)::after,
 body.corners-sharp :is(.snd-now.on)::before { border-radius: 50% !important; }

@@ -108,29 +108,21 @@ const Toolbox = (() => {
     // small TV and in the bar under it; a portrait comes in hidden from the eye on its thumbnail)
     const tipFor = (it, i, t) => (i < 0 ? `${it.name}: click to bring in (the eye: in Hidden)` : i === t.cast.length - 1 ? `${it.name}: speaking (the big ✕ takes them off)` : `${it.name}: on the table. Click: they speak`); // (Second Builder, second-conversation-stage; second-conversation-rework: the thumbnail's own buttons)
     const readyAdd = (it) => ctx.ready.add('portraits', [{ path: it.path, name: it.name }]);
-    // Talk → List: every portrait in the library; click: in or out of the conversation, tick: ready for this chapter
-    const talkListDef = () => ({
-      id: 'talklist', title: 'Conversation', icon: 'messages',
-      tips: ['Click a portrait to bring it into the conversation; click one that stands there and it speaks. ✕ on the small TV takes it out.', 'The tick puts it on this chapter\'s Ready list, or takes it off.',
-        'The chips are the folders in Portraits: make folders like Villains or Town.', 'The party\'s pictures belong in the Party folder: their cards pick from there.'],
-      build: () => {
-        loadLib(true);
-        return PickList.build({
-          bind: c().bind,
-          items: () => lib.filter((x) => x.cat === 'portraits' && x.kind === 'image'),
-          pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Portraits', memKey: 'portraits', // (4.11: its folders, all of them)
-          shelves: [{ id: 'on', label: 'In the conversation', icon: 'messages', has: (it) => onStage(it.path) >= 0 }, { id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
-          pick: (it) => bringIn(it),
-          state: (it) => { const i = onStage(it.path); const t = S().talk; return { on: i >= 0, badge: i < 0 ? null : i === t.cast.length - 1 ? 'Speaking' : 'On', tip: tipFor(it, i, t) }; },
-          ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('portraits').some((x) => x.path === p), toggle: (it, on) => (on ? readyAdd(it) : ctx.ready.remove('portraits', it.path)) },
-          extra: (it) => h('span', { class: 'talk-extras' }, mirrorBtn(it), sizeBadge(it)), extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
-          dragCat: 'portraits',
-          empty: 'No portraits yet. Put PNG busts into the Portraits folder of your library.',
-          foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'portraits' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} portrait${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Portraits' }),
-            c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
-        });
-      },
-    });
+    // groups at a floating window's side (Handouts, Conversation), as in Tokens. They are hung on the window's own
+    // element, which is made around what build() gives (its body would cut them off). What it answers is called with
+    // every refresh: where the right has no room (the screen's edge, or the table controls with the TV's preview are
+    // there) the groups stand at the window's left side
+    // a row of thumbnails that scrolls sideways: the wheel scrolls it (not with Ctrl, not while it has nothing to scroll)
+    const sideWheel = (e) => { const el = e.currentTarget; if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX) || el.scrollWidth <= el.clientWidth) return; el.scrollLeft += e.deltaY; e.preventDefault(); };
+    function hangTabs(root, tabs) {
+      queueMicrotask(() => { const fp = root.closest('.fp'); if (!fp) return; for (const old of fp.querySelectorAll(':scope > .fp-groups')) if (old !== tabs) old.remove(); if (tabs.parentNode !== fp) fp.append(tabs); });
+      return () => {
+        const fp = root.closest('.fp'); const host = fp && fp.parentNode;
+        if (!fp || !host || !host.getBoundingClientRect) return;
+        const r = fp.getBoundingClientRect(); const tc = document.getElementById('table-ctl'); const q = tc && tc.offsetWidth ? tc.getBoundingClientRect() : null;
+        fp.classList.toggle('tabs-left', r.right + 70 > host.getBoundingClientRect().right || (!!q && r.right + 70 > q.left && r.right < q.right && r.bottom > q.top && r.bottom - 250 < q.bottom));
+      };
+    }
     // Second Builder (second-conversation-stage): Conversation is a window of its own (O, or the rail), sized from the
     // small TV's corner: the small TV (talk-stage.js), ⚙ with the look settings, then the party, this chapter's Ready
     // portraits (all of them while none are ready) and List …
@@ -141,11 +133,11 @@ const Toolbox = (() => {
       place: (r) => { let w = 600; try { w = Number(localStorage.getItem(TalkStage.KEY_W)) || 600; } catch {} return { x: Math.max(8, r.width - 212 - 24 - w - 12), y: 12 }; }, // (the window's width, talk-stage.js)
       // (Second Builder (second-conversation-rework): the tips for the drawn small TV, five portraits, no right-click)
       tips: ['Click a portrait below, or drag it onto the small TV: it comes in and speaks. The first one starts the conversation (the small TV turns green); End sits in its corner. The eye on a thumbnail brings it in Hidden.',
+        'The groups at the side: Ready (ticked for this chapter), Spoke today (who was in a conversation this session), and All with your Portraits folders, a search and From this PC. The wheel scrolls a row.',
         'The party\'s tokens sit on the small TV\'s edge: a click brings in their cut-out (set it on the character card). A greyed one has none yet.',
         'On the small TV: click a portrait and it speaks. Drag the one speaking sideways to move them all; drag one up or down to raise it; pull a top corner or Ctrl + wheel to size it. The TV follows when you let go.',
         '✕ on the small TV, the big ✕ on its thumbnail, Take out or Delete: it leaves. A click never takes anyone out. Five stand there at most.',
         'Under the small TV, for the picked portrait: Take out, Mirror, Hidden, and four sliders: Height, Size, Blood and Shade (at the top the head is black). The TV follows when you let go.',
-        'The chips pick what the row shows: this chapter\'s Ready portraits, all of them, or one of your Portraits folders. The wheel scrolls the row. Library has them all.',
         'The small TV shows the map behind blurred, the bands and the portraits: no effects, no weather.',
         '⚙: how big they stand, the blur behind them, and the speaker\'s name on the band. The band\'s look: Campaign settings → Looks.',
         'Portraits may run off the top and the sides of the TV, and over the far side\'s band; never below their own band.',
@@ -154,12 +146,18 @@ const Toolbox = (() => {
         onclick: (e) => { gearOpen = !gearOpen; e.currentTarget.classList.toggle('on', gearOpen); if (gearEl) gearEl.hidden = !gearOpen; } }, iconEl('settings')),
     });
     // Beta 3.56 (Glinn): the party's tokens on the small TV's bottom edge (a click: their cut-out comes in; greyed: none
-    // yet); chips (Ready, All, the Portraits folders) and Library beside them; the portraits in one row that scrolls sideways
-    const CHIP_KEY = 'talkChip';
-    let chip = null; try { chip = localStorage.getItem(CHIP_KEY); } catch {}
-    const setChip = (v) => { chip = v; try { localStorage.setItem(CHIP_KEY, v); } catch {} };
+    // yet); the portraits in one row that scrolls sideways.
+    // Glinn, 30 Nov 2026: the groups stand at the window's side, as in Handouts and Tokens: Ready (this chapter), Spoke
+    // today (who was in a conversation this session) and All (the Portraits folders, a search, From this PC). Before:
+    // chips over the row (Ready, All, each folder) and a Library button that opened All portraits as a second window.
+    // The party has no group: it stands on the small TV's edge.
+    const TALK_GROUPS = [
+      { value: 'ready', label: 'Ready', icon: 'checklist', tip: 'The portraits you ticked for this chapter' },
+      { value: 'seen', label: 'Spoke today', icon: 'history', tip: 'Who was in a conversation this session' },
+      { value: 'all', label: 'All', icon: 'layout-grid', tip: 'Every portrait in your library, by folder' }];
+    const GROUP_KEY = 'talkGroup';
+    let talkGroup = null; try { talkGroup = localStorage.getItem(GROUP_KEY); } catch {}
     const portraitLib = () => lib.filter((x) => x.cat === 'portraits' && x.kind === 'image');
-    const folderOf = (it) => (PickList.pathOf(it) || [])[0] || null;
     function partyRow() {
       const row = h('div', { class: 'cs-party' });
       c().bind(() => {
@@ -196,34 +194,56 @@ const Toolbox = (() => {
         c().slider({ label: 'Blur the map behind', min: 0, max: 1, step: 0.05, get: () => prefs().blur, set: (v) => UI.settingsSoon('talk.blur', { talk: { blur: v } }), fmt: (v) => (v < 0.05 ? 'Off' : `${Math.round(v * 100)}%`) }),
         c().toggle({ label: 'The speaker\'s name on the band', get: () => !!prefs().names, set: (v) => set({ names: v }) }),
         c().btn('The band\'s look …', 'sparkles', () => { if (window.App && App.openOptions) App.openOptions('looks'); }, { kind: 'small ghost' }));
-      // the chips and Library
-      const chips = h('div', { class: 'cs-chips' });
-      const libBtn = c().btn('Library', 'layout-grid', () => ctx.togglePanel(talkListDef()), { kind: 'small cs-lib', tip: 'All portraits: click one to bring it in, tick it to have it ready here' });
-      c().bind(() => libBtn.classList.toggle('on', !!ctx.panelOpen('talklist')));
+      // the shelf: one group at a time
+      const groupOf = () => (TALK_GROUPS.some((g) => g.value === talkGroup) ? talkGroup : 'ready');
+      const listOf = (g) => { const ch = ctx.ready.chapter(); return g === 'ready' ? (ch ? ctx.ready.list('portraits') : []) : g === 'seen' ? (S().talkSeen || []) : portraitLib(); };
+      // (opened afresh: the first group that has someone; H1: nothing ready yet: everything, with the tick; no dead end)
+      if (!TALK_GROUPS.some((g) => g.value === talkGroup) || (talkGroup !== 'all' && !listOf(talkGroup).length)) talkGroup = ['ready', 'seen'].find((g) => listOf(g).length) || 'all';
+      const head = h('div', { class: 'tok-group' });
       const strip = h('div', { class: 'talk-strip cs-strip' });
       const row = h('div', { class: 'talk-row cs-one' });
       row.addEventListener('wheel', (e) => { if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; row.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false }); // (the wheel scrolls the row sideways)
-      strip.append(row);
-      ctx.ready.drop(row, 'portraits');
-      c().bind(() => {
+      const setGroup = (v) => { talkGroup = v; try { localStorage.setItem(GROUP_KEY, v); } catch {} strip.dataset.sig = ''; paint(); };
+      // a portrait dropped on the open Ready shelf is ready
+      row.addEventListener('dragover', (e) => { if (groupOf() === 'ready' && [...e.dataTransfer.types].includes('application/x-ts-asset')) { e.preventDefault(); e.stopPropagation(); row.classList.add('drop-ok'); } });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-ok'));
+      row.addEventListener('drop', (e) => { row.classList.remove('drop-ok'); if (groupOf() !== 'ready') return; let a = null; try { a = JSON.parse(e.dataTransfer.getData('application/x-ts-asset') || 'null'); } catch {} if (!a || !a.path) return; e.preventDefault(); e.stopPropagation(); ctx.ready.add('portraits', [{ path: a.path, name: a.name }]); });
+      // All: the Portraits folders, a search, From this PC (the list that was the Library window)
+      const NONE = [];
+      const allEl = PickList.build({
+        bind: c().bind,
+        items: () => (groupOf() === 'all' ? portraitLib() : NONE),
+        pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Portraits', memKey: 'portraits', // (4.11: its folders, all of them)
+        shelves: [{ id: 'on', label: 'In the conversation', icon: 'messages', has: (it) => onStage(it.path) >= 0 }, { id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
+        pick: (it) => bringIn(it),
+        state: (it) => { const i = onStage(it.path); const t = S().talk; return { on: i >= 0, badge: i < 0 ? null : i === t.cast.length - 1 ? 'Speaking' : 'On', tip: tipFor(it, i, t) }; },
+        ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('portraits').some((x) => x.path === p), toggle: (it, on) => (on ? readyAdd(it) : ctx.ready.remove('portraits', it.path)) },
+        extra: (it) => h('span', { class: 'talk-extras' }, mirrorBtn(it), sizeBadge(it)), extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
+        dragCat: 'portraits',
+        empty: 'No portraits yet: From this PC … brings pictures in.',
+        foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'portraits' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} portrait${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Portraits' }),
+          c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
+      });
+      allEl.classList.add('cs-all');
+      allEl.querySelector('.pl-grid').addEventListener('wheel', sideWheel, { passive: false }); // (All is one row as well: the wheel scrolls it sideways)
+      strip.append(head, row, allEl);
+      const paint = () => {
+        const cur = groupOf();
         const ch = ctx.ready.chapter();
         const ready = ch ? ctx.ready.list('portraits') : [];
-        const all = portraitLib();
-        const folders = [...new Set(all.map(folderOf).filter(Boolean))].sort((x, y) => x.localeCompare(y));
-        const opts = [...(ch && ready.length ? [['ready', 'Ready']] : []), ['all', 'All'], ...folders.map((f) => [`f:${f}`, f])]; // (H1: the Ready chip once something is ready)
-        let cur = opts.some(([v]) => v === chip) ? chip : (ready.length ? 'ready' : 'all');
-        if (!opts.some(([v]) => v === cur)) cur = 'all';
-        if (cur === 'ready' && !ready.length) cur = 'all'; // (H1: nothing ready yet: everything, with the tick; no dead end)
-        const list = cur === 'ready' ? ready : cur === 'all' ? all : all.filter((x) => folderOf(x) === cur.slice(2));
+        const list = cur === 'all' ? NONE : listOf(cur);
         const rdy = new Set(ready.map((x) => x.path));
         const t = S().talk;
-        const sig = JSON.stringify([opts, cur, list.map((x) => [x.path, x.missing, rdy.has(x.path)]), t && t.cast.map((x) => x.path), (S().settings && S().settings.portraitSize) || {}, (S().settings && S().settings.portraitOffset) || {}, (S().settings && S().settings.portraitFx) || {}]);
+        const sig = JSON.stringify([cur, ch && ch.id, ch && ch.name, list.map((x) => [x.path, x.missing, rdy.has(x.path)]), t && t.cast.map((x) => x.path), (S().settings && S().settings.portraitSize) || {}, (S().settings && S().settings.portraitOffset) || {}, (S().settings && S().settings.portraitFx) || {}]);
         if (strip.dataset.sig === sig) return;
         strip.dataset.sig = sig;
-        chips.replaceChildren(h('div', { class: 'cs-chip-list' }, ...opts.map(([v, label]) => h('button', { class: `cs-chip ${v === cur ? 'on' : ''}`, dataset: { v }, 'data-tip': v === 'ready' ? `Ready for ${ch.name}` : v === 'all' ? 'All your portraits' : `The folder ${label}`, onclick: () => { setChip(v); strip.dataset.sig = ''; ctx.refreshPop(); } }, label))), libBtn); // (Second Builder (second-conversation-sliders): the chips in their own block, Library as tall as it)
+        allEl.hidden = cur !== 'all'; row.hidden = cur === 'all';
+        head.replaceChildren(...[h('span', { class: 'grow ellipsis' }, cur === 'ready' ? (ch ? `Ready · ${ch.name}` : 'Ready') : cur === 'seen' ? 'Spoke today' : 'All portraits'),
+          cur === 'ready' && list.length ? h('button', { class: 'tg-clear', 'data-tip': 'Empty this chapter\'s Ready list', onclick: () => ctx.ready.clear('portraits') }, 'Clear') : null].filter(Boolean));
         row.replaceChildren();
         row.classList.toggle('ready-row', cur === 'ready');
-        if (!list.length) { row.append(c().hint('No portraits yet: Library → Add from PC.')); return; }
+        if (cur === 'all') return;
+        if (!list.length) { row.append(c().hint(cur === 'ready' ? 'Nothing ready yet: tick portraits in All.' : 'Nobody has spoken yet today.')); return; }
         for (const it of list.slice(0, 200)) {
           const i = onStage(it.path);
           const use = () => (it.missing ? toast(`${it.name} is no longer in the library: ✕ takes it off the Ready list`, { ms: 3500 }) : bringIn(it));
@@ -244,8 +264,13 @@ const Toolbox = (() => {
           !it.missing && i < 0 ? h('button', { class: 'talk-hidden-in', 'aria-label': `Bring ${it.name} in hidden`, 'data-tip': 'Bring in hidden', onkeydown: (e) => e.stopPropagation(),
             onclick: (e) => { e.stopPropagation(); bringIn(it, { hidden: true }); } }, iconEl('eye-off')) : null));
         }
-      });
-      return h('div', { class: 'stack cs-panel' }, stage, gearEl, chips, strip);
+      };
+      c().bind(paint);
+      // the groups, at the window's side
+      const tabs = c().sideTabs(TALK_GROUPS, groupOf, setGroup, { groups: true, cls: 'pop-groups fp-groups cs-tabs', label: 'Portraits' });
+      const root = h('div', { class: 'stack cs-panel' }, stage, gearEl, strip);
+      c().bind(hangTabs(root, tabs));
+      return root;
     }
 
     // =====================================================================
@@ -260,7 +285,7 @@ const Toolbox = (() => {
       { id: 'triggers', label: 'Triggers', icon: 'bolt', tip: 'One click runs a list of steps: a conversation, handouts, lights, doors, a fight …' }, // I7 (Glinn)
       { id: 'spotify', label: 'Spotify', icon: 'brand-spotify', tip: 'Your Spotify: moods, playlists and the volume' },
       { id: 'dice', label: 'Dice', icon: 'dice', tip: 'A dramatic roll, the wheel of luck and death saves on the table' },
-      { id: 'handouts', label: 'Handouts', icon: 'script', tip: 'Letters, maps and pictures shown big on the table' }, // Prototype 25
+      { id: 'handouts', label: 'Handouts', icon: 'script', tip: 'Letters, maps and pictures shown big on the table, and the Party bag' }, // Prototype 25
       { id: 'atlas', label: 'Cartographer', icon: 'world', tip: 'The world map and regional maps the party carries, big on the TV' }, // Beta 3.11; 3.12: its own window; Third Builder (third-small-labels): E1, no other name (was Atlas, Map table)
       { id: 'break', label: 'Break', icon: 'coffee', tip: 'A break screen with a countdown' },
       { id: 'notes', label: 'Session log', short: 'Log', icon: 'notes', tip: 'Notes during the session, saved with the campaign' },
@@ -361,12 +386,16 @@ const Toolbox = (() => {
         'A mood plays its songs, or one of its playlists or albums.', 'Smooth changes between songs: turn on Crossfade in the Spotify app (Settings → Playback).'],
       dice: ['Dice: click a die to add it, right-click to take one out.', 'Wheel: more weight puts an entry on the reel more often.',
         'Death save: 10 or more is a success, below 10 a failure.'],
-      handouts: ['Click a handout to show it on the table; click it again (or Put it away) to take it off. + adds it to what lies there. Up to 10 at once.',
-        'Handout table opens a big picture of the TV: drag a handout to where it should lie, pull a corner to size it, turn it with the knob. Each handout remembers how it lay.',
+      handouts: ['Click a handout below to show it on the table; click it again to put it away. + adds it to what lies there. Up to 10 at once.',
+        'The small TV is the table: drag a handout to where it should lie, or drag one up from the shelf. The TV follows as you drag. Each handout remembers how it lay.',
+        'Pull a corner to make it bigger or smaller, far bigger than the TV if you like. Turn it with the knob to any angle; the two buttons below turn it a clean quarter.',
+        'Mouse wheel: bigger or smaller around the pointer. Ctrl + wheel (or Shift + wheel): turn the picked handout. Delete: put it away.',
+        'Spreads keeps everything that lies there, each in its place, under a name: one click brings it back.',
+        'The groups at the side: Ready (ticked for this chapter), Party bag, Shown today, and All with your handout folders, a search and From this PC.',
+        'Party bag: what the party has, kept for the whole campaign. Into the bag under the small TV, the bag on a Shown today tile, or drag a handout onto the Party bag group.',
+        'A thing in the bag belongs to the party or to one character: click the name under it. The players see the bag on their phones; one character\'s thing only on that player\'s phone. They never see a file name.',
         'A handout burns in and away in the colour of your table style (Campaign settings → Looks).',
-        'The phone on a handout sends it to the players\' phones: everyone, or only some.',
-        'List … has every handout: tick one to keep it ready here for this chapter.',
-        'Shown so far keeps what the players have seen this session, to bring it back with one click.', 'Drag a handout onto the hotbar to show it with a number key.'],
+        'Drag a handout onto the hotbar to show it with a number key. Drag the window\'s bottom right corner: the small TV grows with it.'],
       break: ['The map blurs and a dial counts down on the table.', 'At zero a soft chime plays and the map comes back.', '+5 min adds time while it runs.'],
       notes: ['Saved with the campaign as you type.', 'Time stamp writes the time, the map and the round where the cursor is.', 'Export writes it into a text file in the campaign\'s Notes folder.'],
       lights: ['The lamps take the colours of the TV and flash with lightning, explosions and spells.', 'Room light: warm and bright. Off: the lamps switch off. Let go: they go back to how they were.', '−20 % and +20 % work on the hotbar too (right-click them).',
@@ -386,13 +415,14 @@ const Toolbox = (() => {
       if (id === 'triggers') return ctx.Trig.def(); // I7
       if (id === 'atlas') return ctx.Atlas.def(); // (Beta 3.12: the Cartographer is a window of its own, the Map table)
       if (id === 'talk') return talkDef(); // (Second Builder, second-conversation-stage: Conversation is a window of its own)
+      if (id === 'handouts') return handDef(); // (Glinn, 29 Nov 2026: one window for handouts, built like Conversation)
       const p = PANELS.find((x) => x.id === id) || PANELS[0];
       return { id: p.id, title: p.label, icon: p.icon, build: () => panel(p.id), tips: PANEL_TIPS[p.id] };
     };
     function openPanel(id) { if (id === 'mapnotes') { ctx.mapNotes(false); return; } if (id === 'snaps') { ctx.snaps(false); return; } ctx.showPanel(defOf(id)); }
     function togglePanel(id) { if (id === 'mapnotes') { ctx.mapNotes(true); return; } if (id === 'snaps') { ctx.snaps(true); return; } ctx.togglePanel(defOf(id)); }
     function panel(id) {
-      const body = id === 'handouts' ? buildHandouts() : id === 'init' ? buildInit() : id === 'timer' ? ctx.Tools.buildTimerPop() : id === 'sound' ? buildSound() : id === 'notes' ? buildNotes()
+      const body = id === 'init' ? buildInit() : id === 'timer' ? ctx.Tools.buildTimerPop() : id === 'sound' ? buildSound() : id === 'notes' ? buildNotes()
         : id === 'moments' ? ctx.Show.buildMoments() : id === 'spotify' ? ctx.Spot.buildPanel() : id === 'dice' ? ctx.Dice.buildPanel() : id === 'lights' ? ctx.Lights.buildPanel() : id === 'remote' ? ctx.Remote.buildPanel() : id === 'players' ? ctx.Players.buildPanel() : id === 'chars' ? ctx.Chars.buildPanel() : buildBreak();
       return h('div', { class: 'stack' }, body);
     }
@@ -648,66 +678,59 @@ const Toolbox = (() => {
     }
 
     // =====================================================================
-    // Handouts (Prototype 25): the chapter's Ready list, what was shown so far, List … with all.
-    // Prototype 26: several at once. A click shows a handout alone (or puts it away), + adds it to what lies there.
-    // The panel draws the TV: drag a handout to where it should lie. Each one remembers its layout (a copy for each
-    // long side, or one copy placed and turned) and can be marked for the players' phones.
+    // Handouts: one window (Glinn, 29 Nov 2026), built like Conversation. On top the small TV to lay the handouts out
+    // on (what the Handout table was, Beta 3.6: drag one to move it, pull a corner to size it, turn it with the knob;
+    // the wheel sizes it around the pointer, Ctrl or Shift + wheel turns it; the TV follows while you drag; the one you
+    // touch lies on top). Under it one shelf of thumbnails; its groups stand at the window's side, as in Tokens: Ready
+    // (this chapter), the Party bag, Shown today (this session) and All (the library's handout folders).
+    // A click shows a handout alone or puts it away, + adds it to what lies there, a drag onto the small TV lays it
+    // where it is dropped, a drag onto the Party bag group bags it.
+    // The Party bag: the handouts the party has (main.js: meta.partyBag), per campaign. The players' phones show it.
+    // Before: three windows (the Handouts panel, the Handout table, All handouts) and a phone button on every tile.
     // =====================================================================
     const handList = () => S().handouts || [];
     const handOn = (path) => handList().some((x) => x.path === path);
-    const handLay = (path) => handList().find((x) => x.path === path) || null;
-    const shareOf = (path) => (S().handoutShare || []).find((x) => x.path === path) || null;
+    const bagList = () => S().partyBag || [];
+    const bagOf = (path) => bagList().find((x) => x.path === path) || null;
+    const whoOf = (b) => (b.to === 'all' ? 'The party' : b.to.join(', '));
     const layout = (path, patch) => cmd('handout.layout', { path, patch });
-    // (Beta 3.6: while the Handout table is open, a click adds to what lies there: you are laying things out)
-    const handToggle = async (it, add) => { const r = await cmd('handout.show', { path: it.path, add: !!add || !!ctx.panelOpen('hotable') }); if (r && r.error) toast(r.error, { kind: 'error' }); };
-    // who may look at it on their phone
-    function shareMenu(e, it) {
-      const sh = shareOf(it.path);
-      const to = sh ? sh.to : null;
+    const handToggle = async (it, add) => { const r = await cmd('handout.show', { path: it.path, add: !!add }); if (r && r.error) toast(r.error, { kind: 'error' }); };
+    // what a bag command answers: a word about it, with Undo
+    const bagSaid = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.ok && r.label && !r.same) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : {}); return r; };
+    const bagIn = (it, to) => cmd('handout.bag', { path: it.path, to: to || 'all' }).then(bagSaid);
+    const bagOut = (it) => cmd('handout.unbag', { path: it.path }).then(bagSaid);
+    // whose it is: the party, or one character
+    function bagMenu(e, it) {
+      const b = bagOf(it.path);
       const names = ((S().campaign && S().campaign.party) || []);
-      const set = (next) => cmd('handout.share', { path: it.path, to: next }); // (Beta 3.7: on their phones at once, on the table or not)
       const r = e.currentTarget.getBoundingClientRect();
-      openMenu(r.left, r.bottom + 4, [{ header: `${it.name} on the phones` },
-        { icon: 'users', label: 'Everyone', checked: to === 'all', action: () => set(to === 'all' ? null : 'all') },
-        ...names.map((n) => ({ icon: 'user', label: `Only for ${n}`, checked: Array.isArray(to) && to.includes(n),
-          action: () => { const cur = Array.isArray(to) ? to : []; const next = cur.includes(n) ? cur.filter((x) => x !== n) : [...cur, n]; set(next.length ? next : null); } })),
-        ...(sh ? ['-', { icon: 'arrow-back-up', label: 'Take it back', action: () => set(null) }] : [])]);
+      openMenu(r.left, r.bottom + 4, [{ header: `${it.name}: who has it` },
+        { icon: 'users', label: 'The party', checked: !!b && b.to === 'all', action: () => bagIn(it, 'all') },
+        ...names.map((n) => ({ icon: 'user', label: n, checked: !!b && Array.isArray(b.to) && b.to.length === 1 && b.to[0] === n, action: () => bagIn(it, n) })),
+        ...(b ? ['-', { icon: 'arrow-back-up', label: 'Take it out of the bag', action: () => bagOut(it) }] : [])]);
     }
-    const phoneBtn = (it, label) => {
-      const sh = shareOf(it.path);
-      return h('button', { class: `icon-btn ho-phone ${sh ? 'on' : ''}`, 'aria-label': label, 'data-tip': sh ? `${sh.to === 'all' ? 'Everyone' : sh.to.join(', ')} can look at it on the phone` : 'Let players look at it on their phones',
-        onclick: (e) => { e.stopPropagation(); shareMenu(e, it); } }, iconEl('device-mobile'));
-    };
-    // ---------- Beta 3.6: the Handout table: a big picture of the TV to lay the handouts out on ----------
-    // Drag a handout to move it, pull a corner to make it bigger, turn it with the knob (to any angle; the quarter
-    // buttons below make it straight). The wheel sizes it around the pointer, Shift + wheel turns it. The TV follows
-    // while you drag. The one you touch lies on top. Spreads keep what lies there, each in its place, under a name.
-    const hotDef = () => ({
-      id: 'hotable', title: 'Handout table', icon: 'layout-board',
-      tips: ['A picture of the TV: drag a handout to where it should lie; the TV follows as you drag.', 'To put one on the table: click it in the Handouts panel, or drag it here.',
-        'Pull a corner to make it bigger or smaller, far bigger than the TV if you like: drag it so the part you want shows. The picture here is cut off where the TV ends.',
-        'Turn it with the knob to any angle; the two buttons below turn it a clean quarter.',
-        'Mouse wheel: bigger or smaller around the pointer. Ctrl + wheel (or Shift + wheel): turn the picked handout. Delete: put it away.',
-        'The handout you touch lies on top. Up to 10 at once.',
-        'Spreads keeps everything that lies there, each in its place, under a name: one click brings it back.',
-        'Drag the corner of this window to make the picture bigger.'],
-      // it opens beside the Handouts panel (to its left), not over it
-      place: (r, el) => { const hp = document.querySelector('.fp[data-id="handouts"]'); if (!hp) return { x: Math.max(12, Math.round((r.width - el.offsetWidth) / 2)), y: 20 }; const b = hp.getBoundingClientRect(); return { x: Math.max(12, b.left - r.left - el.offsetWidth - 12), y: Math.max(12, b.top - r.top) }; },
-      build: buildHotable,
+    const HO_GROUPS = [
+      { value: 'ready', label: 'Ready', icon: 'checklist', tip: 'The handouts you ticked for this chapter' },
+      { value: 'bag', label: 'Party bag', icon: 'backpack', tip: 'What the party has: the players see it on their phones. Drag a handout here to put it in' },
+      { value: 'seen', label: 'Shown today', icon: 'history', tip: 'What lay on the table this session' },
+      { value: 'all', label: 'All', icon: 'layout-grid', tip: 'Every handout in your library, by folder' }];
+    const HO_GROUP_KEY = 'handoutsGroup'; const HO_W_KEY = 'handoutsW';
+    let hoGroup = null; try { hoGroup = localStorage.getItem(HO_GROUP_KEY); } catch {}
+    const handDef = () => ({
+      id: 'handouts', title: 'Handouts', icon: 'script', build: buildHandouts,
+      // (it is wide: the first time it opens beside the table preview, with room for its groups at its side)
+      place: (r, el) => ({ x: Math.max(8, r.width - 212 - 24 - el.offsetWidth - 12 - 72), y: 12 }),
+      tips: PANEL_TIPS.handouts,
     });
-    function buildHotable() {
+    function buildHandouts() {
       loadLib();
       const stage = h('div', { class: 'hot-stage', tabindex: '0' });
       const empty = h('p', { class: 'hint hot-none' }, 'Nothing on the table.');
       stage.append(empty);
       const world = () => (S().view && S().view.world) || { w: 16, h: 9 };
-      let width = 720;
-      try { width = Number(localStorage.getItem('hotableW')) || 720; } catch {}
-      // (as wide as you made it, but at first it fits between the rail and the Handouts panel)
-      const room = () => { const hp = document.querySelector('.fp[data-id="handouts"]'); const lay = document.querySelector('.fp-layer'); return hp && lay ? hp.getBoundingClientRect().left - lay.getBoundingClientRect().left - 12 - 12 - 30 : window.innerWidth - 140; };
-      let sized = false;
-      try { sized = !!localStorage.getItem('hotableW'); } catch {}
-      const fitW = () => clamp(sized ? width : Math.min(width, room()), 380, Math.max(380, window.innerWidth - 140));
+      let width = 640;
+      try { width = Number(localStorage.getItem(HO_W_KEY)) || Number(localStorage.getItem('hotableW')) || 640; } catch {}
+      const fitW = () => clamp(width, 380, Math.max(380, window.innerWidth - 200));
       // Beta 3.7: the pictures are cut off at the TV's edge (what you see here is what the players see); the handles
       // of the picked handout lie on a layer of their own and stay inside the picture of the TV, so a handout far
       // bigger than the TV can still be sized and turned.
@@ -748,7 +771,7 @@ const Toolbox = (() => {
         if (d.path === ui.hoSel) placeTools();
       }
       // the picked handout's corners, knob and ✕: where they are on the handout, but never outside the picture of the TV
-      const grips = ['nw', 'ne', 'se', 'sw'].map((c) => h('span', { class: `hot-h ${c}`, dataset: { grip: 'size' } }));
+      const grips = ['nw', 'ne', 'se', 'sw'].map((g) => h('span', { class: `hot-h ${g}`, dataset: { grip: 'size' } }));
       const knob = h('span', { class: 'hot-turn', dataset: { grip: 'turn' }, 'aria-label': 'Turn it', 'data-tip': 'Drag to turn it' }, iconEl('rotate-clockwise'));
       const xBtn = h('button', { class: 'hot-x', 'aria-label': 'Put it away', 'data-tip': 'Put it away', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); if (ui.hoSel) cmd('handout.hide', { path: ui.hoSel }); } }, iconEl('x'));
       tools.append(...grips, knob, xBtn);
@@ -775,22 +798,22 @@ const Toolbox = (() => {
         if (e.button !== 0) return;
         e.preventDefault(); e.stopPropagation();
         stage.focus({ preventScroll: true });
-        const c = centre(it);
-        act = { kind, it, holder, moved: false, dx: e.clientX - c.x, dy: e.clientY - c.y, d0: Math.hypot(e.clientX - c.x, e.clientY - c.y) || 1, s0: it.d.size,
-          a0: Math.atan2(e.clientY - c.y, e.clientX - c.x), r0: it.d.rot || 0 };
+        const ce = centre(it);
+        act = { kind, it, holder, moved: false, dx: e.clientX - ce.x, dy: e.clientY - ce.y, d0: Math.hypot(e.clientX - ce.x, e.clientY - ce.y) || 1, s0: it.d.size,
+          a0: Math.atan2(e.clientY - ce.y, e.clientX - ce.x), r0: it.d.rot || 0 };
         holder.setPointerCapture(e.pointerId);
         it.el.classList.add('dragging');
       }
       function drag(e) {
         const g = act;
         if (!g) return;
-        const it = g.it; const c = centre(it);
+        const it = g.it; const ce = centre(it);
         if (g.kind === 'move') {
-          it.d.x = (e.clientX - g.dx - c.r.left) / c.r.width; it.d.y = (e.clientY - g.dy - c.r.top) / c.r.height;
+          it.d.x = (e.clientX - g.dx - ce.r.left) / ce.r.width; it.d.y = (e.clientY - g.dy - ce.r.top) / ce.r.height;
         } else if (g.kind === 'size') {
-          it.d.size = clamp(g.s0 * (Math.hypot(e.clientX - c.x, e.clientY - c.y) / g.d0), SIZE[0], SIZE[1]);
+          it.d.size = clamp(g.s0 * (Math.hypot(e.clientX - ce.x, e.clientY - ce.y) / g.d0), SIZE[0], SIZE[1]);
         } else {
-          const r = g.r0 + ((Math.atan2(e.clientY - c.y, e.clientX - c.x) - g.a0) * 180) / Math.PI;
+          const r = g.r0 + ((Math.atan2(e.clientY - ce.y, e.clientX - ce.x) - g.a0) * 180) / Math.PI;
           it.d.rot = Math.round((((r % 360) + 360) % 360) * 10) / 10; // (freely: the quarter buttons below make it straight)
         }
         keepIn(it);
@@ -869,14 +892,15 @@ const Toolbox = (() => {
         placeTools();
         empty.hidden = list.length > 0;
       }
-      // a handout dragged here from a list lands where it is dropped
-      stage.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('application/x-ts-asset')) { e.preventDefault(); e.stopPropagation(); stage.classList.add('drop-ok'); } });
+      // a handout dragged here from the shelf (or the Library) lands where it is dropped
+      const dropped = (e) => { let a = null; try { a = JSON.parse(e.dataTransfer.getData('application/x-ts-asset') || 'null'); } catch {} return a && a.path ? a : null; };
+      const carries = (e) => [...e.dataTransfer.types].includes('application/x-ts-asset');
+      stage.addEventListener('dragover', (e) => { if (carries(e)) { e.preventDefault(); e.stopPropagation(); stage.classList.add('drop-ok'); } });
       stage.addEventListener('dragleave', () => stage.classList.remove('drop-ok'));
       stage.addEventListener('drop', async (e) => {
         stage.classList.remove('drop-ok');
-        let a = null;
-        try { a = JSON.parse(e.dataTransfer.getData('application/x-ts-asset') || 'null'); } catch {}
-        if (!a || !a.path) return;
+        const a = dropped(e);
+        if (!a) return;
         e.preventDefault(); e.stopPropagation();
         const r = stage.getBoundingClientRect();
         const at = { x: clamp((e.clientX - r.left) / r.width, 0, 1), y: clamp((e.clientY - r.top) / r.height, 0, 1) };
@@ -906,8 +930,8 @@ const Toolbox = (() => {
       const bar = h('div', { class: 'hot-bar' });
       function drawBar() {
         const it = ui.hoSel ? items.get(ui.hoSel) : null;
-        const sh = it ? shareOf(it.d.path) : null;
-        const sig = it ? JSON.stringify([it.d.path, Math.round(it.d.size * 100), Math.round(it.d.rot || 0), sh && [sh.to, sh.sent]]) : '';
+        const b = it ? bagOf(it.d.path) : null;
+        const sig = it ? JSON.stringify([it.d.path, Math.round(it.d.size * 100), Math.round(it.d.rot || 0), b && b.to]) : '';
         if (bar.dataset.sig === sig) return;
         bar.dataset.sig = sig;
         if (!it) { bar.replaceChildren(); return; }
@@ -917,115 +941,116 @@ const Toolbox = (() => {
           h('b', { class: 'grow ellipsis' }, d.name),
           h('span', { class: 'muted hot-num' }, `${Math.round(d.size * 100)}%`), h('span', { class: 'muted hot-num' }, `${Math.round(d.rot || 0)}°`),
           turn(-90, 'rotate', 'Turn it a quarter to the left'), turn(90, 'rotate-clockwise', 'Turn it a quarter to the right'),
-          phoneBtn(d, 'On the phones'),
+          // (in the place of the phone button) into the Party bag for the party at once; in it: whose it is, or out again
+          h('button', { class: `btn small ho-inbag ${b ? 'on' : ''}`, 'data-tip': b ? 'In the party bag: click to say who has it, or to take it out' : 'The party has it now: it goes into the Party bag (the players see it on their phones)',
+            onclick: (e) => (bagOf(d.path) ? bagMenu(e, d) : bagIn(d)) }, iconEl('backpack'), h('span', {}, b ? `In the bag · ${whoOf(b)}` : 'Into the bag')),
           c().btn('Put it away', 'player-stop', () => cmd('handout.hide', { path: d.path }), { kind: 'danger small' }));
       }
-      // ---------- the corner that sizes the window ----------
-      const grip = h('span', { class: 'hot-grip', 'data-tip': 'Drag to make the picture bigger or smaller' }, iconEl('arrows-diagonal'));
+      // ---------- the corner that sizes the window: the small TV grows, the thumbnails keep their size ----------
+      const grip = h('span', { class: 'hot-grip', 'data-tip': 'Drag to make the small TV bigger or smaller' }, iconEl('arrows-diagonal'));
       grip.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
         e.preventDefault(); e.stopPropagation();
         const x0 = e.clientX; const w0 = fitW();
         grip.setPointerCapture(e.pointerId);
-        const move = (ev) => { width = clamp(w0 + (ev.clientX - x0), 380, Math.max(380, window.innerWidth - 60)); stage.style.width = `${fitW()}px`; for (const it of items.values()) placeItem(it); placeTools(); };
-        sized = true;
-        const up = () => { grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); try { localStorage.setItem('hotableW', String(Math.round(width))); } catch {} };
+        const move = (ev) => { width = clamp(w0 + (ev.clientX - x0), 380, Math.max(380, window.innerWidth - 60)); stage.style.width = `${fitW()}px`; shelf.style.width = stage.style.width; for (const it of items.values()) placeItem(it); placeTools(); };
+        const up = () => { grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up); try { localStorage.setItem(HO_W_KEY, String(Math.round(width))); } catch {} };
         grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
       });
+      // ---------- the shelf: one group of thumbnails at a time ----------
+      const head = h('div', { class: 'tok-group' });
+      const row = h('div', { class: 'ho-row' });
+      const groupOf = () => (HO_GROUPS.some((g) => g.value === hoGroup) ? hoGroup : 'ready');
+      const listOf = (g) => {
+        const ch = ctx.ready.chapter();
+        return g === 'ready' ? (ch ? ctx.ready.list('handouts') : []) : g === 'bag' ? bagList() : g === 'seen' ? (S().handoutSeen || []) : lib.filter((x) => x.cat === 'handouts');
+      };
+      // (opened afresh: the first group that has something, so the shelf is never empty where another group has some)
+      if (!HO_GROUPS.some((g) => g.value === hoGroup) || (hoGroup !== 'all' && !listOf(hoGroup).length)) hoGroup = (['ready', 'bag', 'seen'].find((g) => listOf(g).length)) || 'all';
+      const setGroup = (v) => { hoGroup = v; try { localStorage.setItem(HO_GROUP_KEY, v); } catch {} row.dataset.sig = ''; paintShelf(); };
+      const asset = (it) => JSON.stringify({ path: it.path, name: it.name, cat: 'handouts', kind: it.kind || 'image' });
+      const plus = (it) => h('button', { class: 'icon-btn ho-add', 'aria-label': `Show ${it.name} beside what lies there`, 'data-tip': 'Add it to what lies on the table', onclick: (e) => { e.stopPropagation(); handToggle(it, true); } }, iconEl('plus'));
+      const tile = (it, g) => {
+        const on = handOn(it.path); const b = bagOf(it.path);
+        const gone = () => toast(g === 'bag' ? `${it.name} is no longer in the library: ✕ takes it out of the bag` : `${it.name} is no longer in the library: ✕ takes it off the Ready list`, { ms: 3500 });
+        const use = () => (it.missing ? gone() : handToggle(it));
+        const tip = it.missing ? `${it.name} is missing`
+          : g === 'bag' ? `${it.name} · ${whoOf(it)}${it.ch ? ` · found in ${it.ch}` : ''}. ${on ? 'Click to put it away' : 'Click: on the table again, as it lay'}`
+            : on ? `${it.name}: click to put it away` : `${it.name}: click to show it`;
+        const el = h('div', { class: `talk-pick ho-tile ${on ? 'on' : ''} ${it.missing ? 'missing' : ''} ${g === 'bag' ? 'bagged' : ''}`, dataset: { flash: it.path, path: it.path }, role: 'button', tabindex: '0', 'data-tip': tip,
+          onclick: use, onkeydown: (e) => { if (e.key === 'Enter') use(); } },
+        ...[h('span', { class: 'talk-thumb' }, it.missing ? iconEl('alert-triangle') : Thumbs.img(it.path, it.kind || 'image', it.thumb)),
+          h('span', { class: 'talk-name' }, it.name),
+          g === 'bag' ? h('button', { class: `ho-who ${it.to === 'all' ? '' : 'one'}`, 'aria-label': `Who has ${it.name}`, 'data-tip': 'Who has it: the party or one character', onkeydown: (e) => e.stopPropagation(),
+            onclick: (e) => { e.stopPropagation(); bagMenu(e, it); } }, iconEl(it.to === 'all' ? 'users' : 'user'), h('span', {}, whoOf(it))) : null,
+          on ? h('b', { class: 'talk-badge' }, 'On') : null,
+          !it.missing && !on && handList().length ? plus(it) : null,
+          g === 'seen' && !it.missing ? h('button', { class: `icon-btn ho-bag ${b ? 'on' : ''}`, 'aria-label': b ? `${it.name} is in the party bag` : `${it.name} into the party bag`, 'data-tip': b ? `In the party bag: ${whoOf(b)}` : 'Into the party bag',
+            onclick: (e) => { e.stopPropagation(); if (b) bagMenu(e, it); else bagIn(it); } }, iconEl('backpack')) : null,
+          g === 'ready' ? h('button', { class: 'icon-btn ready-x', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('handouts', it.path); } }, iconEl('x')) : null,
+          g === 'bag' ? h('button', { class: 'icon-btn ready-x ho-out', 'aria-label': `Take ${it.name} out of the bag`, 'data-tip': 'Out of the bag', onclick: (e) => { e.stopPropagation(); bagOut(it); } }, iconEl('x')) : null].filter(Boolean));
+        if (it.missing) return el;
+        Hotbar.offer(el, { kind: 'handout', label: it.name, ref: { path: it.path, kind: it.kind || 'image', cat: 'handouts' } });
+        el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-ts-asset', asset(it)); }); // (onto the small TV, or onto the Party bag group)
+        return el;
+      };
+      // All: the library's handout folders, a search, From this PC (the list that was a window of its own)
+      const NONE = [];
+      const allEl = PickList.build({
+        bind: c().bind,
+        items: () => (groupOf() === 'all' ? lib.filter((x) => x.cat === 'handouts') : NONE),
+        pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Handouts', memKey: 'handouts',
+        shelves: [{ id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
+        pick: (it) => handToggle(it),
+        state: (it) => ({ on: handOn(it.path), badge: handOn(it.path) ? 'On' : null, tip: handOn(it.path) ? `${it.name}: on the table. Click to put it away` : `${it.name}: click to show it` }),
+        extra: (it) => (!handOn(it.path) && handList().length ? plus(it) : null), extraSig: () => handList().length > 0,
+        ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('handouts').some((x) => x.path === p), toggle: (it, on) => (on ? ctx.ready.add('handouts', [{ path: it.path, name: it.name }]) : ctx.ready.remove('handouts', it.path)) },
+        dragCat: 'handouts',
+        empty: 'No handouts yet: From this PC … brings pictures in.',
+        foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'handouts' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} handout${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } }, { kind: 'small' }),
+          c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
+      });
+      allEl.classList.add('ho-all');
+      for (const el of [row, allEl.querySelector('.pl-grid')]) el.addEventListener('wheel', sideWheel, { passive: false }); // (every group is one row: the wheel scrolls it sideways)
+      const shelf = h('div', { class: 'ho-shelf' }, head, row, allEl);
+      function paintShelf() {
+        const g = groupOf(); const ch = ctx.ready.chapter();
+        const list = g === 'all' ? NONE : listOf(g);
+        const sig = JSON.stringify([g, ch && ch.id, ch && ch.name, list.map((x) => [x.path, !!x.missing, x.to || null]), handList().map((x) => x.path), bagList().map((x) => [x.path, x.to]), g === 'all' ? lib.length : 0]);
+        if (row.dataset.sig === sig) return;
+        row.dataset.sig = sig;
+        allEl.hidden = g !== 'all'; row.hidden = g === 'all';
+        const title = g === 'ready' ? (ch ? `Ready · ${ch.name}` : 'Ready') : g === 'bag' ? (list.length ? `Party bag · ${list.length}` : 'Party bag') : g === 'seen' ? 'Shown today' : 'All handouts';
+        head.replaceChildren(h('span', { class: 'grow ellipsis' }, title),
+          ...[g === 'ready' && list.length ? h('button', { class: 'tg-clear', 'data-tip': 'Empty this chapter\'s Ready list', onclick: () => ctx.ready.clear('handouts') }, 'Clear') : null].filter(Boolean));
+        row.classList.toggle('ready-row', g === 'ready');
+        if (g === 'all') { row.replaceChildren(); return; }
+        if (!list.length) { row.replaceChildren(h('p', { class: 'hint ho-empty' }, g === 'ready' ? 'Nothing ready yet: tick handouts in All.' : g === 'bag' ? 'The bag is empty. Into the bag under the small TV puts the picked handout in.' : 'Nothing shown yet today.')); return; }
+        row.replaceChildren(...list.slice(0, 200).map((it) => tile(it, g)));
+      }
+      // a handout dropped on the shelf: onto this chapter's Ready list, or into the bag, whichever is open
+      row.addEventListener('dragover', (e) => { const g = groupOf(); if ((g === 'ready' || g === 'bag') && carries(e)) { e.preventDefault(); e.stopPropagation(); row.classList.add('drop-ok'); } });
+      row.addEventListener('dragleave', () => row.classList.remove('drop-ok'));
+      row.addEventListener('drop', (e) => { row.classList.remove('drop-ok'); const g = groupOf(); const a = dropped(e); if (!a || (g !== 'ready' && g !== 'bag')) return; e.preventDefault(); e.stopPropagation(); if (g === 'bag') { if (!bagOf(a.path)) bagIn(a); } else ctx.ready.add('handouts', [{ path: a.path, name: a.name }]); });
+      // the groups, at the window's side (as in Tokens). A handout dragged onto the Party bag group goes into the bag
+      const tabs = c().sideTabs(HO_GROUPS, groupOf, setGroup, { groups: true, cls: 'pop-groups fp-groups ho-tabs', label: 'Handouts' });
+      const bagTab = tabs.querySelector('[data-v="bag"]');
+      bagTab.addEventListener('dragover', (e) => { if (carries(e)) { e.preventDefault(); e.stopPropagation(); bagTab.classList.add('drop-ok'); } });
+      bagTab.addEventListener('dragleave', () => bagTab.classList.remove('drop-ok'));
+      bagTab.addEventListener('drop', (e) => { bagTab.classList.remove('drop-ok'); const a = dropped(e); if (!a) return; e.preventDefault(); e.stopPropagation(); bagIn(a); });
+      const root = h('div', { class: 'hot ho-win stack' },
+        h('div', { class: 'hot-top' }, spreadBtn, h('span', { class: 'grow' }), count, clear),
+        stage, bar, shelf, grip);
+      const side = hangTabs(root, tabs);
       c().bind(() => {
-        draw(); drawBar();
+        draw(); drawBar(); paintShelf();
+        shelf.style.width = stage.style.width;
         const n = handList().length;
         count.textContent = `${n} of ${S().handoutMax || 10}`;
         clear.hidden = !n;
+        side();
       });
-      return h('div', { class: 'hot stack' },
-        h('div', { class: 'hot-top' }, spreadBtn, h('span', { class: 'grow' }), count, clear),
-        stage, bar, grip);
-    }
-    const handListDef = () => ({
-      id: 'handlist', title: 'All handouts', icon: 'script',
-      // it opens beside the Handouts panel, not over it
-      place: (r, el) => { const hp = document.querySelector('.fp[data-id="handouts"]'); if (!hp) return { x: Math.max(12, r.width - 212 - 24 - 300 - 12 - el.offsetWidth - 12), y: 12 }; const b = hp.getBoundingClientRect(); const left = b.left - r.left - el.offsetWidth - 10; return { x: left >= 8 ? left : b.right - r.left + 10, y: b.top - r.top }; },
-      build: () => {
-        loadLib(true);
-        return PickList.build({
-          bind: c().bind,
-          items: () => lib.filter((x) => x.cat === 'handouts'),
-          pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Handouts', memKey: 'handouts',
-          shelves: [{ id: 'on', label: 'On the table', icon: 'cast', has: (it) => handOn(it.path) }, { id: 'seen', label: 'Shown so far', icon: 'history', has: (it) => (S().handoutSeen || []).some((x) => x.path === it.path) },
-            { id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
-          pick: (it) => handToggle(it),
-          state: (it) => ({ on: handOn(it.path), badge: handOn(it.path) ? 'On the table' : null, tip: handOn(it.path) ? `${it.name}: on the table. Click to put it away` : `${it.name}: click to show it` }),
-          ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('handouts').some((x) => x.path === p), toggle: (it, on) => (on ? ctx.ready.add('handouts', [{ path: it.path, name: it.name }]) : ctx.ready.remove('handouts', it.path)) },
-          dragCat: 'handouts',
-          empty: 'No handouts yet. Put pictures into the Handouts folder of your library.',
-          foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'handouts' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} handout${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } }, { kind: 'small' }),
-            c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
-        });
-      },
-    });
-    function buildHandouts() {
-      loadLib();
-      // (Beta 3.6: the picture of the TV is the Handout table now, a window of its own)
-      const tableBtn = c().btn('Handout table', 'layout-board', () => ctx.togglePanel(hotDef()), { kind: 'wide', tip: 'A big picture of the TV: drag, size and turn what lies there' });
-      const awayAll = c().btn('Put everything away', 'player-stop', () => cmd('handout.hide', {}), { kind: 'small ghost' });
-      const onNow = h('p', { class: 'hint ho-none' });
-      c().bind(() => {
-        const n = handList().length;
-        awayAll.hidden = !n;
-        onNow.textContent = n ? `${n} on the table: ${handList().map((x) => x.name).join(', ')}` : 'Nothing on the table.'; // (H4: how to show one is behind "?")
-        tableBtn.classList.toggle('on', !!ctx.panelOpen('hotable'));
-      });
-
-      // ---------- what is at hand: the chapter's Ready list, and what was shown so far ----------
-      const strip = h('div', { class: 'talk-strip' });
-      c().bind(() => {
-        const ch = ctx.ready.chapter();
-        const ready = ch ? ctx.ready.list('handouts') : [];
-        const seen = (S().handoutSeen || []).filter((x) => !ready.some((r) => r.path === x.path));
-        const sig = JSON.stringify([ch && ch.id, ready.map((x) => [x.path, x.missing]), lib.filter((x) => x.cat === 'handouts').length, seen.map((x) => x.path), handList().map((x) => x.path), (S().handoutShare || []).map((x) => [x.path, x.to, x.sent])]);
-        if (strip.dataset.sig === sig) return;
-        strip.dataset.sig = sig;
-        strip.innerHTML = '';
-        const tile = (it, isReady) => {
-          const on = handOn(it.path);
-          const use = () => (it.missing ? toast(`${it.name} is no longer in the library: ✕ takes it off the Ready list`, { ms: 3500 }) : handToggle(it));
-          const el = h('div', { class: `talk-pick ${on ? 'on' : ''} ${it.missing ? 'missing' : ''}`, dataset: { flash: it.path }, role: 'button', tabindex: '0', 'data-tip': it.missing ? `${it.name} is missing` : on ? `${it.name}: click to put it away` : `${it.name}: click to show it`,
-            onclick: use, onkeydown: (e) => { if (e.key === 'Enter') use(); } },
-          ...[h('span', { class: 'talk-thumb' }, it.missing ? iconEl('alert-triangle') : Thumbs.img(it.path, it.kind || 'image', it.thumb)),
-            h('span', { class: 'talk-name' }, it.name),
-            on ? h('b', { class: 'talk-badge' }, 'On') : null,
-            !it.missing && !on && handList().length ? h('button', { class: 'icon-btn ho-add', 'aria-label': `Show ${it.name} beside what lies there`, 'data-tip': 'Add it to what lies on the table', onclick: (e) => { e.stopPropagation(); handToggle(it, true); } }, iconEl('plus')) : null,
-            it.missing ? null : phoneBtn(it, `${it.name} on the phones`),
-            isReady ? h('button', { class: 'icon-btn ready-x', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('handouts', it.path); } }, iconEl('x')) : null].filter(Boolean));
-          return it.missing ? el : Hotbar.offer(el, { kind: 'handout', label: it.name, ref: { path: it.path, kind: it.kind || 'image', cat: 'handouts' } });
-        };
-        // H1 (open point): nothing ready yet: every handout instead, with the tick that gets one ready (no dead end)
-        const allHo = ch && !ready.length ? lib.filter((x) => x.cat === 'handouts') : [];
-        if (ch && (ready.length || allHo.length)) {
-          strip.append(h('div', { class: 'tok-group' }, ...[h('span', { class: 'grow ellipsis' }, ready.length ? `Ready · ${ch.name}` : 'All handouts'),
-            ready.length ? h('button', { class: 'tg-clear', 'data-tip': 'Empty this chapter\'s Ready list', onclick: () => ctx.ready.clear('handouts') }, 'Clear') : null].filter(Boolean)));
-          const row = h('div', { class: `talk-row ${ready.length ? 'ready-row' : ''}` });
-          ctx.ready.drop(row, 'handouts');
-          for (const it of ready.slice(0, 48)) row.append(tile(it, true));
-          for (const it of allHo.slice(0, 48)) {
-            const el = tile(it, false);
-            el.append(h('button', { class: 'pl-tick', 'aria-label': `Ready for ${ch.name}: ${it.name}`, 'data-tip': `Get it ready for ${ch.name}`, onclick: (e) => { e.stopPropagation(); ctx.ready.add('handouts', [{ path: it.path, name: it.name }]); } }, iconEl('check')));
-            row.append(el);
-          }
-          strip.append(row);
-        }
-        if (seen.length) {
-          strip.append(h('div', { class: 'tok-group' }, h('span', { class: 'grow ellipsis' }, 'Shown so far')));
-          const row = h('div', { class: 'talk-row' });
-          for (const it of seen) row.append(tile(it, false));
-          strip.append(row);
-        }
-      });
-      const listBtn = c().btn('List …', 'layout-grid', () => ctx.togglePanel(handListDef()), { kind: 'wide', tip: 'All handouts: click one to show it, tick it to have it ready here' });
-      c().bind(() => listBtn.classList.toggle('on', !!ctx.panelOpen('handlist')));
-      return h('div', { class: 'stack' }, // (E4: the log switch is in the Session log panel)
-        tableBtn, onNow, awayAll, strip, listBtn);
+      return root;
     }
 
     // Break

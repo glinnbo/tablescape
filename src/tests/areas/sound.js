@@ -7,6 +7,16 @@ module.exports = (area) => {
 
   const amb = (d) => (d.tracks || []).find((x) => x.key.startsWith('amb:'));
 
+  // Glinn, 30 Nov 2026: the self-test plays at 20 % (scripts/run-tests.js --volume, TS_TEST_VOLUME): one more step before the
+  // speakers in the sound window; the volumes the app sets, and these checks read, stay what they are
+  area.quick('the self-test is quiet: what leaves the sound window is turned down to a fifth, the app keeps its own volumes', async (t) => {
+    const d = await t.until(async () => { const x = await t.sound(); return x && x.gains && x; }, 6000, 'the sound window');
+    t.eq(d.testVolume, Number(process.env.TS_TEST_VOLUME), 'the sound window knows how loud the test may be');
+    t.ok(d.testVolume > 0 && d.testVolume <= 0.5, 'and that is quiet', d.testVolume);
+    t.eq(await t.g('window.ts.testVolume'), d.testVolume, 'the GM screen knows it too (its previews)');
+    t.ok(d.gains.fx > 0.2, 'the effects volume of the app itself is not turned down', d.gains);
+  });
+
   area.quick('the chapter\'s ambience plays once the map is on the TV', async (t) => {
     const d = await t.until(async () => { const x = await t.sound(); const a = amb(x); return x.state === 'running' && a && a.playing && a.t > 0 && x; }, 10000, 'the ambience to play');
     t.eq(d.errors, [], 'errors of the sound window');
@@ -174,5 +184,20 @@ module.exports = (area) => {
     await t.until(async () => (await t.sound()).boardNow.some((b) => /^mo:/.test(b.key || '') && b.loop), 4000, 'its sound, looping');
     await t.cmd('moment.stop', {});
     await t.until(async () => !(await t.sound()).boardNow.some((b) => /^mo:/.test(b.key || '')), 4000, 'it stops with Dread');
+    // (bug hunt MA3, 30 Nov 2026) it also stops when six later effects push Dread out, and when the GM goes Home
+    const loops = async () => (await t.sound()).boardNow.some((b) => /^mo:/.test(b.key || '') && b.loop);
+    await t.cmd('moment.play', { id: 'dread' });
+    await t.until(loops, 4000, 'Dread\'s sound again');
+    for (let i = 0; i < 6; i++) t.handle('moment.play', { id: 'nat20', sound: false }); // (at once: the list holds six, and each of these is over after three seconds)
+    t.ok(!t.state.moments.some((m) => m.id === 'dread'), 'six later effects: Dread is no longer among the effects');
+    await t.until(async () => !(await loops()), 4000, 'its sound stops with it');
+    await t.sleep(1200);
+    await t.cmd('moment.stop', {});
+    await t.cmd('moment.play', { id: 'dread' });
+    await t.until(loops, 4000, 'Dread\'s sound once more');
+    t.store.flush();
+    t.handle('campaign.home');
+    await t.until(async () => !(await loops()), 4000, 'Home: its sound stops');
+    await t.openDemo();
   });
 };

@@ -28,6 +28,22 @@ module.exports = (area) => {
     t.ok(/class="splash-logo"/.test(html) && /icon\.png/.test(html), 'the splash shows the name and the icon');
   });
 
+  // bug hunt MA11 (30 Nov 2026): two defaults sat behind a comment
+  area.quick('a new Tablescape knows how loud its Soundboard is, and has a list for weather kept by name', async (t) => {
+    t.ok(typeof t.settings.boardVolume === 'number' && t.settings.boardVolume > 0 && t.settings.boardVolume <= 1, 'the Soundboard\'s volume', t.settings.boardVolume);
+    t.ok(Array.isArray(t.settings.weatherPresets), 'the kept weathers are a list', t.settings.weatherPresets);
+  });
+
+  // bug hunt MA4 (30 Nov 2026): the start asks when the chosen library cannot be reached (the question itself is a Windows dialog, not tried here)
+  area.quick('a chosen library whose drive is not there is known as lost; one that is there, or none chosen, is not', async (t) => {
+    const fs = require('fs'); const path = require('path');
+    const L = require('../../library');
+    t.eq(L.chosenLost(t.env.app, path.join(t.dir, 'no such drive', 'Tablescape Library')), true, 'its folder is nowhere');
+    t.eq(L.chosenLost(t.env.app, path.join(t.dir, 'Tablescape Library')), false, 'its place is there');
+    t.eq([L.chosenLost(t.env.app, null), L.chosenLost(t.env.app, ''), L.chosenLost(t.env.app, 'relative/path')], [false, false, false], 'none chosen');
+    t.ok(fs.existsSync(t.dir), 'the test folder is there');
+  });
+
   area.quick('the release shows under the name, in the title and in About', async (t) => {
     t.eq(await t.text('.hm-brand .wordmark'), 'Tablescape', 'the name');
     t.eq(await t.text('.hm-brand .release'), LABEL, 'the release');

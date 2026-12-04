@@ -714,7 +714,7 @@ const AtlasPanel = (() => {
         openMenu(r.left, r.bottom + 6, [
           { icon: 'pencil', label: 'Rename', action: async () => { const n = await askText('Name the map', m.name, { ok: 'Save' }); if (n) cmd('map.rename', { id: m.id, name: n }); } },
           ...(a.world === m.id ? [] : [{ icon: 'world', label: 'Make it the world map', action: () => cmd('atlas.world', { id: m.id }) }]),
-          { sep: true },
+          '-', // (bug hunt PA11, 30 Nov 2026: a line made of an object with "sep" is nothing the menu knows: it was a blank line that threw when clicked)
           { icon: 'trash', label: 'Take it out of the atlas', danger: true, action: async () => undoToast(await cmd('atlas.remove', { id: m.id })) },
         ]);
       }
@@ -779,12 +779,12 @@ const AtlasPanel = (() => {
           lead.onclick = (e) => { const others = a().maps.filter((x) => x.id !== mid()); const r = e.currentTarget.getBoundingClientRect(); const to = cur().to;
             openMenu(r.left, r.bottom + 6, [...others.map((x) => ({ icon: x.id === to ? 'check' : 'map-2', checked: x.id === to, label: x.name, action: () => upd({ to: x.id }) })),
               ...(others.length ? [] : [{ icon: 'info-circle', label: 'No other map in the atlas yet', disabled: true }]),
-              ...(to ? [{ sep: true }, { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
+              ...(to ? ['-', { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
           const ho = h('button', { class: 'btn wide mt-pick' }, iconEl('script'), h('span', { class: 'ellipsis' }));
           ho.onclick = async (e) => { const r = e.currentTarget.getBoundingClientRect(); const now = cur().ho; let list = []; try { list = (await ts.library('list')).filter((x) => x.cat === 'handouts'); } catch {}
-            openMenu(r.left, r.bottom + 6, [...list.slice(0, 60).map((x) => ({ icon: now && now.path === x.path ? 'check' : 'script', checked: !!(now && now.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
+            openMenu(r.left, r.bottom + 6, [...list.map((x) => ({ icon: now && now.path === x.path ? 'check' : 'script', checked: !!(now && now.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
               ...(list.length ? [] : [{ icon: 'info-circle', label: 'No handouts in the library yet', disabled: true }]),
-              ...(now ? [{ sep: true }, { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]); };
+              ...(now ? ['-', { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]); };
           const note = h('textarea', { class: 'mt-note', rows: '3', maxlength: '600', placeholder: 'A note the table can read', 'aria-label': 'Note' });
           note.addEventListener('change', () => upd({ note: note.value }));
           const acts = h('div', { class: 'ctl-row mt-acts' });

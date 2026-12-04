@@ -678,6 +678,18 @@ in vec2 a; out vec2 v_uv; void main(){ v_uv = a * 0.5 + 0.5; gl_Position = vec4(
     (async () => { for (const m of MATERIALS) { const url = DIR + m.file; const i = await image(url); if (SCALED.has(halfKey(url))) continue; if (i.decode) await i.decode(); halfOf(url, i); await new Promise((r) => setTimeout(r, 30)); } })().catch(() => {});
     return [...C.progs.keys()];
   }
+  // Speed 3 (WC1, 1 Dec 2026): what Draw keeps between pictures for speed (the scaled tile and wall pictures, up to
+  // 160 MB; the materials, wall kits and programs on the graphics card; the tile pictures read; the masks, sight walls
+  // and living map) stayed for the whole session, also long after the last drawn map was closed: measured, the
+  // graphics process held about 250 MB more after a big drawn map was removed. The tool lets it all go when no drawn
+  // map has been open for a while (rest); the next picture makes what it needs again (the first one is slower).
+  function rest() {
+    SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0;
+    for (const e of SCALED.values()) e.cv.width = e.cv.height = 0;
+    SCALED.clear(); scaledBytes = 0; kitKept.clear(); images.clear();
+    if (GLC) { try { const lose = GLC.gl.getExtension('WEBGL_lose_context'); if (lose) lose.loseContext(); } catch { /* */ } GLC.canvas.width = GLC.canvas.height = 0; GLC = null; }
+    api.rested++;
+  }
   // (for the self-test) each program: 'ready', or 'started' while the graphics card still builds it
   function progsState() {
     const C = gl2(); if (!C) return null;
@@ -1653,7 +1665,7 @@ void main(){
     const ph = bx.sharp ? [0.08, 0.3, 0.97] : [0.2, 0.95, 0.95];
     const say = (k) => { if (onProgress) try { onProgress(Math.min(1, Math.max(0, k))); } catch { /* */ } };
     say(0.01);
-    const t0 = performance.now(); Object.assign(prof, { mix: 0, mixN: 0, maskMade: 0, maskKept: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }); bakeNo++; const kept0 = { ...kept };
+    const t0 = performance.now(); Object.assign(prof, { gl: null, mix: 0, mixN: 0, maskMade: 0, maskKept: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }); bakeNo++; const kept0 = { ...kept };
     const { g, ox, oy, sx0, sy0, sx1, sy1, nsx, nsy, P } = bx;
     const W = nsx * P; const Hh = nsy * P;
     const X0 = ox + sx0 * g; const Y0 = oy + sy0 * g; const k = P / g;
@@ -1764,7 +1776,7 @@ void main(){
       liveMemo = { key: liveKey, blob: live };
     }
     if (stats.last) stats.last.liveKept = !!liveWas;
-    if (stats.last) { stats.last.flat = flat; stats.last.rises = prof.rises; stats.last.breaths = prof.breaths; }
+    if (stats.last) { stats.last.flat = flat; stats.last.rises = prof.rises; stats.last.breaths = prof.breaths; stats.last.gl = prof.gl || null; }
     return { blob, x: X0, y: Y0, scale: (g / P) * bk, nw: Math.round(W / bk), nh: Math.round(Hh / bk), walls, sharp, live, flat };
   }
 
@@ -1782,6 +1794,9 @@ void main(){
     const tKit = tex(gl, cv.kitC.width, cv.kitC.height, cv.kitC, { nearest: true }); const hasKit = cv.kitC.width > 1 ? 1 : 0;
     const M = await matTextures(C, P); const KA = await kitLayers(C, P);
     // floors (and stairs) are inside; distances both ways, and inside wall lines
+    // (WB1: how long each part takes; with api.glSync the graphics card is waited for at each one, for measuring)
+    let tg = performance.now(); const gp = {}; const part = (k) => { if (api.glSync) gl.finish(); const n = performance.now(); gp[k] = Math.round(n - tg); tg = n; };
+    part('upload');
     const merged = target(gl, W, Hh);
     run(C, prog(C, 'inside', FS_INSIDE), W, Hh, merged.fb, { size: [W, Hh] }, { a: tFloor, s: tStairs });
     const pace = pacer(gl);
@@ -1794,9 +1809,11 @@ void main(){
     const SA = shadowOf(os); const nearS = SA.all > 0 ? await flood(C, W, Hh, tSolid, 1, 0, pace) : null; // (Beta 3.35: for shadows all around, the nearest wall line or pillar)
     say(0.4);
     gl.deleteTexture(merged.t); gl.deleteFramebuffer(merged.fb); // (what is no longer needed goes at once: a big map needs the room)
+    part('floods');
     const Ht = target(gl, W, Hh);
     await runBands(C, prog(C, 'height', FS_HEIGHT), W, Hh, Ht.fb, { size: [W, Hh], P, org, matSq: M.sq, kitSq: KA.sq, hasKit }, { floorT: tFloor, attrT: tAttr, solidT: tSolid, stairsT: tStairs, outJ, inJ, solJ, kitT: tKit, kitA: KA, ...M.t }, pace);
     for (const t of [tSolid, tStairs, solJ]) gl.deleteTexture(t);
+    part('height');
     say(0.6);
     const a = ((os.sun ?? 135) * Math.PI) / 180; const el = (40 * Math.PI) / 180;
     const L = [Math.cos(a) * Math.cos(el), -Math.sin(a) * Math.cos(el), Math.sin(el)];
@@ -1808,6 +1825,7 @@ void main(){
     await runBands(C, prog(C, 'shade', FS_SHADE), W, Hh, Sh.fb, { size: [W, Hh], P, org, matSq: M.sq, L, voidC: VOID, shT: S.tan, shK: S.k, shA: S.all, hasKit, kitSq: KA.sq }, { hT: Ht.t, floorT: tFloor, attrT: tAttr, haloT: tHalo, outJ, inJ, nearS: nearS || outJ, kitT: tKit, kitA: KA, ...M.t }, pace);
     if (nearS) gl.deleteTexture(nearS);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
+    part('shade');
     say(1);
     // read back into a painting in memory (rows come out top first, as the paintings went in)
     const outC = document.createElement('canvas'); outC.width = W; outC.height = Hh;
@@ -1817,6 +1835,7 @@ void main(){
       gl.readPixels(0, 0, W, Hh, gl.RGBA, gl.UNSIGNED_BYTE, px);
       outC.getContext('2d', CPU).putImageData(new ImageData(new Uint8ClampedArray(px.buffer), W, Hh), 0, 0);
     }
+    part('read'); prof.gl = gp;
     gl.deleteTexture(Sh.t); gl.deleteFramebuffer(Sh.fb);
     for (const t of [tFloor, tHalo, tKit, Ht.t]) gl.deleteTexture(t);
     gl.deleteFramebuffer(Ht.fb);
@@ -2504,7 +2523,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // noPill: and the progress pill, whose running maid would keep its window drawing all the while)
   const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, findJoints, matInfo, bounds, hash, bake, areaAt, doorPlace, WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
     // (Speed 2, WB9) what a door's place depends on: the floors, the cuts and the wall lines, not the picture
-    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(map); return b && b.sharp; }, supported: () => !!gl2(), DEFAULT_MAT,
+    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(map); return b && b.sharp; }, supported: () => !!gl2(), DEFAULT_MAT,
     // (for the self-test: the key of every sharp tile of a drawing, without making a picture)
     tileKeysOf: (map, lib) => {
       const bx = boxOf(map); if (!bx || !bx.sharp) return null;

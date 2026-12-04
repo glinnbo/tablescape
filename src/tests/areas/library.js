@@ -68,6 +68,10 @@ module.exports = (area) => {
     await t.sleep(300);
     const ch = t.store.cur.meta.chapters[0];
     await t.cmd('ready.set', { chapterId: ch.id, kind: 'tokens', items: [{ path: tmp }] });
+    // (bug hunt GM1, 30 Nov 2026) the other Ready lists, to see that the Undo below leaves them alone
+    const ready0 = { handouts: ((ch.ready || {}).handouts || []).map((x) => ({ path: x.path })), other: ((ch.ready || {}).other || []).map((x) => ({ path: x.path })) };
+    await t.cmd('ready.set', { chapterId: ch.id, kind: 'handouts', items: [{ path: t.pic('handouts') }] });
+    await t.cmd('ready.set', { chapterId: ch.id, kind: 'other', items: [{ path: t.pic('overlays') }] });
     fs.unlinkSync(tmp);
     // (the app looks for missing files when its window is looked at again)
     await t.g(`document.querySelectorAll('.toast').forEach((x) => x.remove()); window.dispatchEvent(new Event('focus')); 1`);
@@ -79,6 +83,20 @@ module.exports = (area) => {
     await t.key('Escape');
     await t.g(`[...document.querySelectorAll('.toast button')].find((b) => /Take them off/.test(b.textContent)).click()`);
     await t.until(() => !((t.store.cur.meta.chapters[0].ready || {}).tokens || []).length, 4000, 'the Ready list to be cleared of it');
+    // Undo on its message: the token is back on its list, and the other lists are as they were (they were emptied)
+    const R = () => t.store.cur.meta.chapters[0].ready || {};
+    try {
+      await t.until(() => t.g(`!![...document.querySelectorAll('.toast .toast-undo')].find((b) => /Undo/.test(b.textContent))`), 4000, 'Undo on the message');
+      await t.g(`[...document.querySelectorAll('.toast .toast-undo')].find((b) => /Undo/.test(b.textContent)).click()`);
+      await t.until(() => (R().tokens || []).length === 1, 4000, 'the token back on its Ready list');
+      await t.sleep(400);
+      t.eq([(R().handouts || []).length, (R().other || []).length], [1, 1], 'Undo: Ready handouts and Ready other are still there');
+    } finally {
+      await t.cmd('ready.set', { chapterId: ch.id, kind: 'tokens', items: [] });
+      await t.cmd('ready.set', { chapterId: ch.id, kind: 'handouts', items: ready0.handouts });
+      await t.cmd('ready.set', { chapterId: ch.id, kind: 'other', items: ready0.other });
+      await t.g(`document.querySelectorAll('.toast').forEach((x) => x.remove()); 1`);
+    }
   });
   // I8 (Glinn's own sound effects): a library gets the new starter sounds; an old starter sound still as it came moves to
   // Audio/Old sounds (not deleted); every screen effect's built-in sound is there
@@ -242,6 +260,14 @@ module.exports = (area) => {
       t.eq(L.listStats.walks - w1, 0, 'and then the list is kept again');
     } finally { fsx.rmSync(file, { force: true }); }
     await t.until(() => !L.listLibrary().some((x) => x.path === file), 5000, 'the file gone from the list');
+    // (bug hunt SV6, 30 Nov 2026) a save of the campaign is no change of the library: the list stays kept
+    L.listLibrary();
+    const w2 = L.listStats.walks;
+    t.store.touch(t.state.editMapId); t.store.flush();
+    fsx.writeFileSync(pathx.join(t.store.cur.dir, 'zz-touch.tmp'), 'x'); fsx.rmSync(pathx.join(t.store.cur.dir, 'zz-touch.tmp'), { force: true });
+    await t.sleep(700);
+    L.listLibrary(); L.listLibrary();
+    t.eq(L.listStats.walks - w2, 0, 'walks of the library after a campaign save');
   });
 
   // Speed 3 (Open Point WC3, with Glinn's yes): small pictures of the cache that belong to no file any more are removed

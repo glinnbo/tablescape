@@ -99,6 +99,7 @@ const Hotbar = (() => {
         if (!it) { e.preventDefault(); return; }
         dragFrom = at;
         dropped = false;
+        slotFrom = { x: e.clientX, y: e.clientY, t: performance.now() }; selfDrop = false;
         e.dataTransfer.setData(TYPE, JSON.stringify({ from: at }));
         const r = it.ref || {};
         if (r.path && (it.kind === 'token' || it.kind === 'asset' || it.kind === 'overlay')) {
@@ -113,6 +114,9 @@ const Hotbar = (() => {
         document.body.classList.remove('dragging-hot', 'dragging-slot');
         const from = dragFrom;
         dragFrom = null;
+        const f = slotFrom; slotFrom = null; const self = selfDrop; selfDrop = false;
+        const tiny = !!f && (e.clientX || e.clientY) && Math.hypot(e.clientX - f.x, e.clientY - f.y) < 20 && performance.now() - f.t < 1200;
+        if (tiny && from != null && (self || !dropped)) { use(from); return; } // (the click it was meant to be)
         if (from == null || dropped || e.dataTransfer.dropEffect !== 'none') return;
         // dropped off the bar: taken off it
         const list = slots();
@@ -128,6 +132,9 @@ const Hotbar = (() => {
     });
     let dragFrom = null;
     let dropped = false;
+    // (bug hunt PA5, 30 Nov 2026) VK6 for the slots themselves: a hurried click that moved a few pixels became a drag
+    // of the slot onto itself and did nothing (or, let go beside the slot, took it off the bar)
+    let slotFrom = null; let selfDrop = false;
     const pageOut = h('b', { class: 'hb-page-n' });
     const pageCtl = h('div', { class: 'hb-pages' },
       h('button', { class: 'icon-btn', 'aria-label': 'Hotbar page up', 'data-tip': 'Page up (or the mouse wheel over the bar)', onclick: () => setPage(page - 1) }, iconEl('chevron-up')),
@@ -136,10 +143,21 @@ const Hotbar = (() => {
     const fold = h('button', { class: 'icon-btn hb-fold', 'aria-label': 'Fold the hotbar', 'data-tip': 'Fold the hotbar away', onclick: () => setFold(true) }, iconEl('chevron-down'));
     const tab = h('button', { class: 'hb-tab', 'data-tip': 'The hotbar: drag things here, use them with 1 – 0', onclick: () => setFold(false) }, iconEl('chevron-up'), 'Hotbar');
     // 2.2: the grip moves the bar anywhere (remembered); a double-click puts it back at the bottom
-    const grip = h('span', { class: 'hb-grip', role: 'button', 'aria-label': 'Move the hotbar', 'data-tip': 'Drag to move the hotbar. Double-click: back to its place. Right-click: its shape' }, iconEl('grip-vertical'));
+    const grip = h('span', { class: 'hb-grip', role: 'button', 'aria-label': 'Move the hotbar', 'data-tip': 'Drag to move the hotbar; onto the strip of maps below: fixed there. Double-click: back to its place. Right-click: where it sits and its shape' }, iconEl('grip-vertical'));
     const bar = h('div', { class: 'hb-bar' }, grip, h('div', { class: 'hb-slots' }, ...slotEls), pageCtl, fold);
     const root = h('div', { id: 'hotbar', class: 'hotbar', role: 'toolbar', 'aria-label': 'Hotbar' }, bar, tab);
-    bar.addEventListener('wheel', (e) => { e.preventDefault(); e.stopPropagation(); setPage(page + Math.sign(e.deltaY)); }, { passive: false });
+    // (bug hunt PA8, 30 Nov 2026: one page for a notch of the wheel, and one for a swipe. Every wheel event turned a
+    // page, and a touchpad sends dozens for one swipe: the pages spun)
+    let wheelSum = 0; let wheelAt = 0; let wheelHold = 0;
+    bar.addEventListener('wheel', (e) => {
+      e.preventDefault(); e.stopPropagation();
+      const now = performance.now();
+      if (now < wheelHold) return;
+      if (now - wheelAt > 300) wheelSum = 0;
+      wheelAt = now; wheelSum += e.deltaY;
+      if (Math.abs(wheelSum) < 60) return;
+      setPage(page + Math.sign(wheelSum)); wheelSum = 0; wheelHold = now + 220;
+    }, { passive: false });
     // right-click on the bar (not on a filled slot): its shape
     bar.addEventListener('contextmenu', (e) => {
       if (e.defaultPrevented || e.target.closest('.hb-slot.full')) return;
@@ -149,8 +167,12 @@ const Hotbar = (() => {
       const at = empty ? page * SLOTS + Number(empty.dataset.i) : null;
       openMenu(e.clientX, e.clientY, [
         ...(at != null && ctx.pick ? [{ icon: 'plus', label: `Add to slot ${KEYS[at % SLOTS]} …`, action: () => ctx.pick(at) }, '-'] : []),
-        { header: 'Hotbar shape' },
-        ...Object.keys(SHAPES).map((k) => ({ icon: k === shape ? 'check' : 'layout-grid', label: `${k.replace('x', ' × ')}${k === '10x1' ? ' (a row)' : k === '1x10' ? ' (a column)' : ''}`, action: () => setShape(k) }))]);
+        { header: 'Hotbar' },
+        { icon: !dock ? 'check' : 'arrows-move', label: 'Floating (drag it anywhere)', action: () => setDock(null) },
+        { icon: dock === 'left' ? 'check' : 'arrow-left', label: 'Fixed at the bottom left', action: () => setDock('left') },
+        { icon: dock === 'right' ? 'check' : 'arrow-right', label: 'Fixed at the bottom right', action: () => setDock('right') },
+        ...(dock ? [] : ['-', { header: 'Hotbar shape' },
+          ...Object.keys(SHAPES).map((k) => ({ icon: k === shape ? 'check' : 'layout-grid', label: `${k.replace('x', ' × ')}${k === '10x1' ? ' (a row)' : k === '1x10' ? ' (a column)' : ''}`, action: () => setShape(k) }))])]);
     });
     function setShape(k) {
       if (!SHAPES[k]) return;
@@ -160,14 +182,49 @@ const Hotbar = (() => {
       requestAnimationFrame(place);
     }
     function applyShape() {
-      const [cols] = SHAPES[shape];
-      root.dataset.shape = shape;
+      const k = root.classList.contains('docked') ? '10x1' : shape; // (fixed in the strip it is a row)
+      const [cols] = SHAPES[k];
+      root.dataset.shape = k;
       root.classList.toggle('vertical', cols <= 2);
       bar.querySelector('.hb-slots').style.setProperty('--hb-cols', cols);
     }
     let pos = null; // { x, y }: top left in the GM screen's map area; null: bottom centre
     try { const v = JSON.parse(localStorage.getItem('hotbarPos') || 'null'); if (v && Number.isFinite(v.x) && Number.isFinite(v.y)) pos = v; } catch {}
+    // Glinn, 1 Dec 2026: the hotbar can be fixed in the bottom strip, left or right of the maps, so it does not lie on
+    // the map (right-click the grip, or drag it onto the strip; dragged out of it, it floats again). The strip is
+    // drawn anew now and then (a map opened, its thumbnails hidden): seat() puts the bar back into it. With the
+    // thumbnails hidden the strip is thin: the slots are small there, without names (styles.css).
+    let dock = null; // null: it floats; 'left' | 'right': fixed in the strip
+    try { const v = localStorage.getItem('hotbarDock'); if (v === 'left' || v === 'right') dock = v; } catch {}
+    let home = null; // where it floats (the GM screen's map area)
+    const rosterEl = () => document.getElementById('roster');
+    function seat() {
+      const roster = rosterEl();
+      const strip = roster && roster.querySelector(':scope > .roster-strip');
+      if (root.parentElement && root.parentElement !== roster) home = root.parentElement;
+      if (dock && strip) { // (also when the strip was just drawn anew and the bar fell out of the page with its old content)
+        const before = dock === 'left' ? strip : roster.querySelector(':scope > .roster-toggle');
+        if (root.parentElement !== roster || root.nextElementSibling !== before) roster.insertBefore(root, before);
+      } else if (roster && root.parentElement === roster) (home || document.getElementById('stage') || roster.parentElement).append(root);
+      const on = !!dock && !!roster && root.parentElement === roster;
+      const was = root.classList.contains('docked');
+      root.classList.toggle('docked', on); root.classList.toggle('dock-left', on && dock === 'left'); root.classList.toggle('dock-right', on && dock === 'right');
+      if (on !== was) applyShape();
+      return on;
+    }
+    function setDock(v) {
+      dock = v === 'left' || v === 'right' ? v : null;
+      try { if (dock) localStorage.setItem('hotbarDock', dock); else localStorage.removeItem('hotbarDock'); } catch {}
+      sig = '';
+      render();
+    }
     function place() {
+      if (seat()) { // (fixed in the strip: the strip lays it out)
+        Object.assign(root.style, { left: '', top: '', bottom: '', transform: '' });
+        root.classList.remove('moved');
+        const de = document.documentElement.style; de.removeProperty('--toast-x'); de.removeProperty('--toast-b'); de.removeProperty('--toast-t'); // (messages at their usual place, in the middle over the strip: not in a corner over the bar)
+        return;
+      }
       const host = root.parentElement;
       if (pos && host) {
         const r = host.getBoundingClientRect();
@@ -205,19 +262,39 @@ const Hotbar = (() => {
       if (e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
       grip.setPointerCapture(e.pointerId);
-      const host = root.parentElement.getBoundingClientRect();
+      let host = (home || root.parentElement).getBoundingClientRect();
       const r0 = root.getBoundingClientRect();
-      const ox = e.clientX - r0.left; const oy = e.clientY - r0.top;
+      let ox = e.clientX - r0.left; let oy = e.clientY - r0.top;
+      let moved = false;
       root.classList.add('moving');
-      const move = (ev) => { pos = { x: ev.clientX - host.left - ox, y: ev.clientY - host.top - oy }; place(); };
-      const up = () => {
+      // over the strip of maps: which end it would be fixed at (the strip shows it)
+      const sideAt = (ev) => { const ro = rosterEl(); const r = ro && ro.querySelector(':scope > .roster-strip') ? ro.getBoundingClientRect() : null; return r && ev.clientY >= r.top ? (ev.clientX < r.left + r.width / 2 ? 'left' : 'right') : null; };
+      const hint = (side) => { const ro = rosterEl(); if (ro) { ro.classList.toggle('hb-drop-left', side === 'left'); ro.classList.toggle('hb-drop-right', side === 'right'); } };
+      const move = (ev) => {
+        if (!(ev.buttons & 1)) { up(ev); return; } // (no button is down any more: its release never came, so the drag ends here)
+        if (dock) { // fixed: pulled up and out of the strip it floats again, under the hand
+          const ro = rosterEl(); if (!ro || ev.clientY > ro.getBoundingClientRect().top - 12) return;
+          setDock(null); seat();
+          // (bug hunt PA4, 30 Nov 2026: the bar has just moved to another place in the page, and that lets go of the
+          // pointer: a quick hand left the grip behind, the bar stayed "moving" and its place was not kept)
+          try { grip.setPointerCapture(ev.pointerId); } catch { /* (the pointer is gone) */ }
+          host = root.parentElement.getBoundingClientRect(); ox = 14; oy = Math.round((root.offsetHeight || 70) / 2);
+        }
+        moved = true;
+        pos = { x: ev.clientX - host.left - ox, y: ev.clientY - host.top - oy }; place();
+        hint(sideAt(ev));
+      };
+      const up = (ev) => {
         grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
         root.classList.remove('moving');
-        try { localStorage.setItem('hotbarPos', JSON.stringify(pos)); } catch {}
+        hint(null);
+        const side = moved && !dock && ev.type === 'pointerup' ? sideAt(ev) : null;
+        if (side) { pos = null; try { localStorage.removeItem('hotbarPos'); } catch {} setDock(side); return; } // (let go over the strip: fixed at that end)
+        if (moved && pos) { try { localStorage.setItem('hotbarPos', JSON.stringify(pos)); } catch {} }
       };
       grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
     });
-    grip.addEventListener('dblclick', () => { pos = null; try { localStorage.removeItem('hotbarPos'); } catch {} place(); });
+    grip.addEventListener('dblclick', () => { pos = null; try { localStorage.removeItem('hotbarPos'); } catch {} if (dock) setDock(null); else place(); });
     addEventListener('resize', () => place());
 
     function setPage(p) {
@@ -233,7 +310,8 @@ const Hotbar = (() => {
     }
     let sig = '';
     function render() {
-      root.classList.toggle('folded', folded);
+      seat();
+      root.classList.toggle('folded', folded && !root.classList.contains('docked')); // (fixed in the strip it is not folded away: the strip has its own fold)
       requestAnimationFrame(place); // (the map bar may have folded: the bar and its messages follow)
       const list = slots();
       const mine = list.slice(page * SLOTS, page * SLOTS + SLOTS);
@@ -280,7 +358,7 @@ const Hotbar = (() => {
         if (raw) {
           const o = JSON.parse(raw);
           if (o && Number.isInteger(o.from)) { // a slot onto another: they swap
-            if (o.from === at) return;
+            if (o.from === at) { selfDrop = true; return; }
             [list[o.from], list[at]] = [list[at], list[o.from]];
             save(list);
             return;
@@ -330,7 +408,7 @@ const Hotbar = (() => {
       list[at] = it; save(list);
       toast(old ? `${it.label} in slot ${KEYS[at % SLOTS]} (instead of ${old.label})` : `${it.label} is on the hotbar: ${KEYS[at % SLOTS]}`, { undo: old ? () => save(before) : undefined, ms: 2600 });
     }
-    const api = { el: root, render, press, add: addItem, use, page: () => page, setPage, slots, place, pos: () => pos, shape: () => shape, setShape, setSlot };
+    const api = { el: root, render, press, add: addItem, use, page: () => page, setPage, slots, place, pos: () => pos, shape: () => shape, setShape, setSlot, seat, dock: () => dock, setDock };
     active = api;
     return api;
   }

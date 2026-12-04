@@ -194,7 +194,7 @@ class SceneView {
     this.spot = null;
     this.inkTimer = 0;
     this.penSig = ''; this.annoSig = ''; this.noteSig = ''; this.roundSig = '';
-    this.selectedFx = null;
+    this.selectedFx = null; this.selectedFxs = new Set(); // (XA7: several picked on the map)
     this.selectedSpell = null;
     this.showHandles = false;
     this.ghost = null; // spell preview while placing
@@ -356,7 +356,10 @@ class SceneView {
     this.mapB.style.transform = t;
     this.mapC.style.transform = t;
     this.mapT.style.transform = t;
-    if (switched) { this.chalk.clear(); this.measureState = null; this.spot = null; }
+    if (switched) { this.chalkOff(); this.measureState = null; this.spot = null; }
+    // (bug hunt MP7, 30 Nov 2026: the map before's water and grass are let go at once. They were drawn on the new map,
+    // at the old map's place, until the new map's own had loaded)
+    if (switched && this.lcv) { this.lcv.L.clear(); this.lcv.L.source(null); this.lcv.src = null; }
     // 4.8: the Map tool is in hand: the fog keeps its wide margin (ready for a move)
     if (this.keepWide && !this.live && this.map.fog && this.map.fog.enabled && this.fogM !== this.wideM()) { this.fogM = this.wideM(); this.fogSig = ''; }
     this.renderBg();
@@ -477,7 +480,10 @@ class SceneView {
     const delta = (b) => { const k = v.zoom / b.zoom; return { k, x: ppi * (v.x - b.x * k), y: ppi * (v.y - b.y * k) }; };
     const a = delta(this.live.base);
     const tf = `translate(${a.x}px, ${a.y}px) scale(${a.k})`;
-    for (const el of this.liveEls()) { el.style.transformOrigin = '0 0'; el.style.transform = tf; }
+    // (bug hunt MP8, 30 Nov 2026: the grid's canvas does not start at the map's corner in the wide view (it lies at
+    // R.x, R.y), so it has to grow about that corner, not about its own: it drifted from the picture while zooming)
+    const gridEl = this.cv.grid.el; const gx = parseFloat(gridEl.style.left) || 0; const gy = parseFloat(gridEl.style.top) || 0;
+    for (const el of this.liveEls()) { el.style.transformOrigin = el === gridEl && (gx || gy) ? `${-gx}px ${-gy}px` : '0 0'; el.style.transform = tf; }
     if (this.map.fog && this.map.fog.enabled && this.fogOps) {
       const f = delta(this.live.fogBase); const M = this.fogM || FOG_M; const pad = 24; // (the blur at the fog's edge)
       const covers = f.x - M * f.k <= -pad && f.y - M * f.k <= -pad && f.x + (this.W + M) * f.k >= this.W + pad && f.y + (this.H + M) * f.k >= this.H + pad;
@@ -487,6 +493,7 @@ class SceneView {
     // nothing animated: the effects and the light are drawn once for the new place (4.8: held still, at most a few times a second)
     if (!this.raf) { const now = performance.now(); if (!this.stillHold || now - (this.stillDrawAt || 0) > 160) { this.stillDrawAt = now; this.drawFrame(); } }
     this.stats.liveMoves = (this.stats.liveMoves || 0) + 1;
+    this.sharpFollow(); // (WC1)
   }
   endLive() {
     for (const el of this.liveEls()) el.style.transform = '';
@@ -521,7 +528,7 @@ class SceneView {
     this.map = null;
     if (this.bgNode) { freeBg(this.bgNode); this.bgNode = null; }
     this.dropOldBg();
-    if (this.sharpEl) { this.sharpEl.remove(); this.sharpEl = null; this.sharpTiles = null; }
+    this.dropSharp();
     if (this.osDoorSvg) { this.osDoorSvg.remove(); this.osDoorSvg = null; this.osDoorEls = null; }
     this.osInkClear();
     for (const n of this.nodes.values()) this.dropNode(n);
@@ -532,14 +539,18 @@ class SceneView {
     ctx.clearRect(0, 0, this.fogEl.width, this.fogEl.height);
     this.fogSig = ''; this.sightSig = '';
     this.wallsEl.innerHTML = ''; this.wallSig = ''; this.glassEl.innerHTML = ''; this.glassSig = '';
-    for (const c of Object.values(this.cv)) clearCanvas(c);
+    // (bug hunt MP6, 30 Nov 2026: really all of them. The grid is drawn without its canvas being marked as drawn on, so
+    // it was skipped here; the living trees and the trail were not cleared at all: they showed behind "no maps yet")
+    for (const c of Object.values(this.cv)) { c.empty = false; clearCanvas(c); }
+    for (const c of Object.values(this.tcv || {})) { try { c.L.clear(); } catch { /* (its graphics context is gone) */ } }
+    if (this.trailBox) this.trailBox.innerHTML = '';
     this.labelsEl.innerHTML = '';
     this.handlesEl.innerHTML = '';
     this.penSvg.innerHTML = '';
     this.annoEl.innerHTML = '';
     this.notesEl.innerHTML = '';
     this.roundEl.innerHTML = ''; this.roundEl2.innerHTML = '';
-    this.chalk.clear(); this.measureState = null; this.spot = null;
+    this.chalkOff(); this.measureState = null; this.spot = null;
     this.renderInk();
     this.gridSig = ''; this.labelSig = ''; this.handleSig = ''; this.penSig = ''; this.annoSig = ''; this.noteSig = ''; this.roundSig = '';
     this.updateAnimation();
@@ -559,7 +570,9 @@ class SceneView {
     if (this.lcv) { this.lcv.L.destroy(); this.lcv.el.remove(); this.lcv = null; } // (Beta 3.42: the living tiles)
     cancelAnimationFrame(this.bakedRaf); this.bakedRaf = 0;
     for (const n of this.nodes.values()) { this.dropSheet(n); if (n.media) { n.media.removeAttribute('src'); n.media.load?.(); } }
-    if (this.bgNode && this.bgNode.kind === 'video') { this.bgNode.el.removeAttribute('src'); this.bgNode.el.load(); }
+    // (WC1: every picture of the map lets go of its file, the sharp tiles too, and the view of its map)
+    if (this.bgNode) { freeBg(this.bgNode); this.bgNode = null; }
+    this.dropOldBg(); this.dropSharp();
     this.root.remove();
     // Speed 9 (WI7): a closed view kept the memory of its canvases (up to 3840 dots wide each) until the browser
     // tidied up some time later, and a redraw still waiting could draw on it once more. It draws no more, and its
@@ -569,6 +582,8 @@ class SceneView {
     cancelAnimationFrame(this.raf); this.raf = 0;
     for (const c of Object.values(this.cv)) { c.el.width = 0; c.el.height = 0; }
     for (const el of this.root.querySelectorAll('canvas')) { el.width = 0; el.height = 0; }
+    for (const el of this.root.querySelectorAll('img')) freeImg(el);
+    this.map = null;
   }
 
   // videos play while the view plays, unless the GM screen shows them as still pictures (Effects quality: Low)
@@ -617,6 +632,72 @@ class SceneView {
       const t = setTimeout(done, timeout);
       b.el.addEventListener(b.kind === 'video' ? 'loadeddata' : 'load', done, { once: true });
       b.el.addEventListener('error', done, { once: true });
+    });
+  }
+  // What of this map is not there yet, by name (Glinn, 29 Nov 2026: a map change opens only on a map that is ready):
+  //   picture  the map picture loaded, decoded and in its place (a video: its first picture)
+  //   tiles    an Oldschool map's sharp tiles
+  //   overlay, asset, token   their pictures loaded and decoded (a video: its first picture; one resting off the table
+  //            or waiting for its frame sheet does not count)
+  //   fog      the fog's painted masks
+  //   living   the living layer has read its map (water, lava, grass)
+  //   trees    the living trees' pictures
+  // A file that is broken or gone never comes: it does not count. `seen` remembers between two looks which pictures
+  // were decoded.
+  notReady(seen = { done: new WeakSet(), asked: new WeakSet() }, resting = false) {
+    const out = [];
+    if (!this.map || this.dead) return out;
+    const img = (el) => {
+      if (!el.complete) return false;
+      if (!el.naturalWidth || seen.done.has(el)) return true; // (broken, or decoded)
+      if (!seen.asked.has(el)) { seen.asked.add(el); const ok = () => seen.done.add(el); (el.decode ? el.decode() : Promise.resolve()).then(ok, ok); }
+      return false;
+    };
+    const there = (el) => (el.tagName === 'VIDEO' ? el.readyState >= 2 || !!el.error || !el.getAttribute('src') : el.tagName === 'IMG' ? img(el) : true);
+    const b = this.bgNode;
+    if (b && this.map.bg && !this.broken.has('bg') && (b.kind === 'video' ? !there(b.el) : !b.nw || b.el.style.visibility === 'hidden')) out.push('picture');
+    if (this.sharpTiles) for (const e of this.sharpTiles.values()) if (e.next) { out.push('tiles'); break; }
+    for (const [id, n] of this.nodes) {
+      if (this.broken.has(id) || n.tree || n.off || n.sheet || n.role === 'audio' || !n.media || n.media.nodeType !== 1) continue;
+      if (!there(n.media)) out.push(n.role);
+    }
+    const fog = this.map.fog;
+    if (fog && fog.enabled) for (const op of fog.ops) if (op.shape === 'mask' && op.png) { const im = MaskCache.get(op.id); if (im && !im.complete) { out.push('fog'); break; } }
+    if ((this.playing || resting) && !this.dark) { // (resting: a map that waits hidden is asked too, see warm)
+      if (this.livingOn() && !this.livingDead && (!this.lcv || this.lcv.L.state === 'loading')) { out.push('living'); if (!this.lcv) this.redrawSoon(); }
+      if (this.treeN > 0 && typeof Trees === 'object' && Trees.supported()) {
+        const cs = Object.values(this.tcv); const st = this.stats.trees;
+        if (!st || (st.n > 0 && !cs.length) || cs.some((c) => c.L.loading && c.L.loading.size > 0)) { out.push('trees'); if (!cs.length) this.redrawSoon(); }
+      }
+    }
+    return out;
+  }
+  // (29 Nov 2026, evening. Glinn: "every map transition has a small lag right before it opens again") A map that waits
+  // hidden (the one the GM is preparing) is made ready all the way while it waits: its living layer and its trees are
+  // made and loaded, its layers drawn once. That used to happen when it went on the table, under the closed cover:
+  // 50 to 60 ms in one piece on a fast PC (about 200 ms slowed four times), in which the cover stood still.
+  warm(timeout = 6000) {
+    if (this.dead || !this.map) return Promise.resolve({ ok: false, ms: 0, missing: ['closed'] });
+    this.redrawSoon();
+    return this.whenReady(timeout, true).then((r) => { this.warmed = r.ok; return r; });
+  }
+  // Resolves once nothing of the above is missing and the view has drawn its layers, or after `timeout` (a file that
+  // never loads must not keep the table covered). → { ok, ms, missing: what was still not there }
+  whenReady(timeout = 8000, resting = false) {
+    const t0 = performance.now(); const seen = { done: new WeakSet(), asked: new WeakSet() };
+    return new Promise((resolve) => {
+      const look = () => {
+        const ms = Math.round(performance.now() - t0);
+        if (this.dead || !this.map) { resolve({ ok: false, ms, missing: ['closed'] }); return; }
+        const missing = this.notReady(seen, resting);
+        if (!missing.length && this.redrawRaf) missing.push('drawing');
+        if (!missing.length || ms >= timeout) { resolve({ ok: !missing.length, ms, missing }); return; }
+        // (29 Nov 2026, evening: again with the screen's next picture, or after 60 ms where no pictures come. It looked every
+        // 30 ms: a map that was ready one picture later kept the table covered two or three pictures longer.)
+        let went = false; const go = () => { if (!went) { went = true; look(); } };
+        requestAnimationFrame(go); setTimeout(go, 60);
+      };
+      look();
     });
   }
 
@@ -727,15 +808,20 @@ class SceneView {
   // one goes a moment later), so nothing blinks; one that is no longer there goes at once.
   renderSharp() {
     const m = this.map; const bg = m && m.bg; const sh = bg && bg.kind === 'image' && bg.sharp;
-    if (!sh || !Array.isArray(sh.tiles) || !sh.tiles.length || this.bgTurn()) { if (this.sharpEl) { this.sharpEl.remove(); this.sharpEl = null; this.sharpTiles = null; } return; }
+    if (!sh || !Array.isArray(sh.tiles) || !sh.tiles.length || this.bgTurn()) { this.dropSharp(); return; }
     if (!this.sharpEl) { this.sharpEl = document.createElement('div'); this.sharpEl.className = 'sv-sharp'; this.sharpTiles = new Map(); }
     // over the picture(s), under the doors and the ink
     const above = [this.osDoorSvg, this.osInkSvg].find((x) => x && x.parentNode === this.bgLayer) || null;
     if (this.sharpEl.parentNode !== this.bgLayer || this.sharpEl.nextSibling !== above) this.bgLayer.insertBefore(this.sharpEl, above);
     const g0 = m.grid || {}; const ppi = this.ppi; const TD = sh.ts * sh.P;
     this.sharpEl.style.transform = `translate(${(g0.ox || 0) * ppi}px, ${(g0.oy || 0) * ppi}px) scale(${((g0.size || 1) * ppi) / sh.P})`;
-    const want = new Map(sh.tiles.filter((t) => t && t.url).map((t) => [`${t.c},${t.r}`, t]));
-    for (const [pos, e] of this.sharpTiles) if (!want.has(pos)) { if (e.el) e.el.remove(); if (e.next) e.next.el.remove(); this.sharpTiles.delete(pos); }
+    // Speed 3 (WC1, 1 Dec 2026): only the tiles near what this screen shows (sharpBox). Both windows loaded and unpacked
+    // every tile of the map, 4 MB each, also those nobody looked at: one big drawn map took the GM window from 157 to
+    // about 700 MB and the TV to 567 MB.
+    const box = this.sharpBoxFor(bg); const s = (g0.size || 1) * sh.ts;
+    const near = (t) => { if (!box) return false; const x = (g0.ox || 0) + t.c * s; const y = (g0.oy || 0) + t.r * s; return x < box.x + box.w && x + s > box.x && y < box.y + box.h && y + s > box.y; };
+    const want = new Map(sh.tiles.filter((t) => t && t.url && near(t)).map((t) => [`${t.c},${t.r}`, t]));
+    for (const [pos, e] of this.sharpTiles) if (!want.has(pos)) { freeImg(e.el); if (e.next) freeImg(e.next.el); this.sharpTiles.delete(pos); }
     for (const [pos, t] of want) {
       let e = this.sharpTiles.get(pos);
       if (e && e.h === t.h && e.td === TD) { if (e.next) { e.next.el.remove(); e.next = null; } continue; }
@@ -758,7 +844,35 @@ class SceneView {
     }
   }
 
-  dropOldBg() { if (this.bgOld) { this.bgOld.el.remove(); this.bgOld = null; } }
+  // WC1: the part of the map (map inches) whose sharp tiles this screen loads, or null for none. The part it shows, and
+  // as much again on every side (Glinn: one screen around); it stays while what is shown keeps half a screen inside
+  // it and it is not much bigger than needed, so a small pan or zoom loads nothing. On the GM screen none while it shows
+  // fewer dots than the picture under the tiles has (zoomed out on a big map): there they add nothing.
+  sharpBoxFor(bg) {
+    const v = this.v; const was = this.sharpBox;
+    const dots = this.ppi * v.zoom * (this.cam.s || 1) * (window.devicePixelRatio || 1); // the screen's dots per map inch
+    const base = bg && bg.scale > 0 ? 1 / bg.scale : 0; // the picture's own
+    if (this.gm && !(dots > base * (was ? 0.95 : 1.05))) { this.sharpBox = null; return null; } // (a little room both ways: no flicker at the edge. The TV's tiles are made for its dots)
+    const V = this.gm ? this.windowRect() : { x: 0, y: 0, w: this.W, h: this.H }; // (table pixels)
+    const S = { x: (V.x / this.ppi - v.x) / v.zoom, y: (V.y / this.ppi - v.y) / v.zoom, w: V.w / this.ppi / v.zoom, h: V.h / this.ppi / v.zoom };
+    if (was && S.x - S.w / 2 >= was.x && S.y - S.h / 2 >= was.y && S.x + S.w * 1.5 <= was.x + was.w && S.y + S.h * 1.5 <= was.y + was.h && was.w <= S.w * 4.5 && was.h <= S.h * 4.5) return was;
+    this.sharpBox = { x: S.x - S.w, y: S.y - S.h, w: S.w * 3, h: S.h * 3 };
+    return this.sharpBox;
+  }
+  // WC1: the view moved (the GM's pan and zoom, the table's view): tiles that came near are loaded, far ones let go
+  sharpFollow() {
+    const bg = this.map && this.map.bg;
+    if (!bg || !bg.sharp || this.dead) return;
+    const was = this.sharpBox;
+    if (this.sharpBoxFor(bg) !== was) this.renderSharp();
+  }
+
+  dropOldBg() { if (this.bgOld) { freeImg(this.bgOld.el); this.bgOld = null; } }
+  dropSharp() {
+    if (this.sharpTiles) for (const e of this.sharpTiles.values()) { freeImg(e.el); if (e.next) freeImg(e.next.el); }
+    if (this.sharpEl) this.sharpEl.remove();
+    this.sharpEl = null; this.sharpTiles = null; this.sharpBox = null;
+  }
 
   // ---------- Beta 3.25: an Oldschool map's doors, drawn live: shut across the doorway, or swung open ----------
   // The picture has the doorway (Beta 3.34: the wall opened, a window's niche); the leaves, on the wall's middle, follow the
@@ -1567,7 +1681,11 @@ class SceneView {
   // the picture of a folded fog (null until it has loaded: then the fog is drawn again)
   maskImg(op) {
     let img = MaskCache.get(op.id);
-    if (!img) { img = new Image(); img.src = op.png; MaskCache.set(op.id, img); }
+    if (!img) {
+      img = new Image(); img.src = op.png; MaskCache.set(op.id, img);
+      // (bug hunt MP10, 30 Nov 2026: every fold of the fog makes a new one, and they were all kept. Past 24, those this map no longer uses go)
+      if (MaskCache.size > 24) { const keep = new Set(((this.map && this.map.fog && this.map.fog.ops) || []).map((o) => o.id)); for (const k of [...MaskCache.keys()]) { if (MaskCache.size <= 24) break; if (!keep.has(k)) MaskCache.delete(k); } }
+    }
     if (img.complete && img.naturalWidth) return img;
     // (by id: the fog may have been sent again meanwhile, with new objects)
     img.addEventListener('load', () => { if (this.map && this.map.fog.ops.some((o) => o.id === op.id)) { this.fogSig = ''; this.renderFog(true); } }, { once: true });
@@ -1774,7 +1892,11 @@ class SceneView {
     this.updateAnimation();
   }
   selectSpell(id) { this.selectedSpell = id; this.labelSig = ''; this.renderLabels(); this.drawSpells(Date.now()); }
-  selectFx(id) { this.selectedFx = id; this.handleSig = ''; this.renderHandles(); }
+  selectFx(id) { this.selectedFx = id; this.selectedFxs = new Set(); this.handleSig = ''; this.renderHandles(); }
+  // XA7: several effects picked at once (Shift-click, a box): each shows as picked
+  selectFxs(ids) { this.selectedFx = null; this.selectedFxs = new Set(ids || []); this.handleSig = ''; this.renderHandles(); this.redrawSoon(); }
+  fxPicked(id) { return id === this.selectedFx || this.selectedFxs.has(id); }
+  get fxPickSig() { return this.selectedFxs.size ? [...this.selectedFxs].join() : this.selectedFx || ''; }
   // Beta 3.64: the GM sees where every painted area ends while Effects → Elements is open. which: null (none), or a
   // test for the areas to outline; hover: the area a click would pick
   setAreas(which) { this.areasOf = which || null; this.edgeSig = ''; this.drawEdges(); }
@@ -1788,7 +1910,7 @@ class SceneView {
     const c = this.cv.edge;
     const list = this.gm && this.map && this.areasOf ? this.map.fx.filter((f) => f.kind === 'region' && (f.strokes || []).length && this.areasOf(f)) : [];
     if (!list.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); this.edgeSig = ''; return; }
-    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.selectedFx, this.hoverArea]);
+    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.fxPickSig, this.hoverArea]);
     if (sig === this.edgeSig) return;
     this.edgeSig = sig;
     showLayer(c, true);
@@ -1796,7 +1918,7 @@ class SceneView {
     this.mapXform(ctx, c.res);
     const fam = (f) => { const e = FXDATA.ELEMENTS.find((x) => x.kind === 'region' && x.id === f.preset); const m = e && FXDATA.FAMILIES.find((x) => x.id === e.family); return m ? m.color : '#96beff'; };
     for (const f of list) {
-      const on = f.id === this.selectedFx; const hov = f.id === this.hoverArea;
+      const on = this.fxPicked(f.id); const hov = f.id === this.hoverArea;
       FX.edge(ctx, f, { color: on ? '#ffd27a' : fam(f), w: on || hov ? 2.5 : 1.5, alpha: on || hov ? 1 : f.hidden ? 0.4 : 0.75, fill: on ? 0.1 : hov ? 0.14 : 0 });
     }
   }
@@ -2140,6 +2262,7 @@ class SceneView {
     const eng = this.engineTest();
     if (m.fx.some((f) => f.kind !== 'light' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f))) return true; // (Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
     if (m.light.from && Date.now() - m.light.from.t0 < m.light.from.s * 1000 + 400) return true; // the light is changing
+    if (m.light.moths && Vision.lightNow(m.light).darkness >= 0.4 && this.mothLights().length) return true; // (bug hunt MP5, 30 Nov 2026: moths round steady lights move too; as the only thing that moved they stood still and jumped)
     return m.light.darkness > 0 && m.fx.some((f) => f.kind === 'light' && f.lit !== false && (f.flicker || f.wave));
   }
   updateAnimation() {
@@ -2558,7 +2681,14 @@ class SceneView {
         const inside = (x, y, pad) => x > tr.x - pad && x < tr.x + tr.w + pad && y > tr.y - pad && y < tr.y + tr.h + pad;
         seen = all.filter((f) => {
           if (f.kind !== 'region') { const p = this.fxPos(f); return inside(p.x, p.y, (f.r || 1) * 6 + cell * 8); }
-          for (const st of f.strokes || []) { const q = st.pts || []; const pad = (st.r || 0) + cell * 4; for (let i = 0; i + 1 < q.length; i += 2) if (inside(q[i], q[i + 1], pad)) return true; }
+          // (bug hunt MP3, 30 Nov 2026: by the stroke's box, not by its points. A big Box of mist over the whole map has
+          // its corners and its dots far from the table, and was missing on the TV where the table showed its middle)
+          for (const st of f.strokes || []) {
+            const q = st.pts || []; const pad = (st.r || 0) + cell * 4;
+            let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+            for (let i = 0; i + 1 < q.length; i += 2) { if (q[i] < x0) x0 = q[i]; if (q[i] > x1) x1 = q[i]; if (q[i + 1] < y0) y0 = q[i + 1]; if (q[i + 1] > y1) y1 = q[i + 1]; }
+            if (x1 > tr.x - pad && x0 < tr.x + tr.w + pad && y1 > tr.y - pad && y0 < tr.y + tr.h + pad) return true;
+          }
           return !(f.strokes && f.strokes.length); // (an area without strokes: left to the drawing, as before)
         });
       }
@@ -2587,7 +2717,7 @@ class SceneView {
   drawAtmoWide(c, items, one) {
     const tr = this.tableRectInMap(); const cell = this.cellK();
     const onTable = (f) => {
-      if (f.id === this.selectedFx) return true;
+      if (this.fxPicked(f.id)) return true;
       if (f.kind !== 'region') { const p = this.fxPos(f); const r = (f.r || 1) * 3 + cell * 2; return p.x > tr.x - r && p.x < tr.x + tr.w + r && p.y > tr.y - r && p.y < tr.y + tr.h + r; }
       const pad = cell * 2;
       for (const s of f.strokes || []) { const q = s.pts || []; for (let i = 0; i + 1 < q.length; i += 2) if (q[i] > tr.x - pad && q[i] < tr.x + tr.w + pad && q[i + 1] > tr.y - pad && q[i + 1] < tr.y + tr.h + pad) return true; }
@@ -2601,7 +2731,7 @@ class SceneView {
     const v = this.v; const R = this.R;
     // did one of them change? (looked at once per state from main, not per frame)
     if (B.rev !== this.mapRev) { B.rev = this.mapRev; const j = JSON.stringify(far); if (j !== B.json) { B.json = j; B.n = (B.n || 0) + 1; } }
-    const sig = `${B.n || 0}|${this.quality || ''}|${this.rectSig}|${c.el.width}x${c.el.height}|${v.x},${v.y},${v.zoom}|${this.selectedFx || ''}|${this._lo ? 1 : 0}`;
+    const sig = `${B.n || 0}|${this.quality || ''}|${this.rectSig}|${c.el.width}x${c.el.height}|${v.x},${v.y},${v.zoom}|${this.fxPickSig}|${this._lo ? 1 : 0}`;
     const now = performance.now();
     const small = cell * v.zoom * this.ppi * this.cam.s < 10;
     const every = Math.max(66, B.ms * 6);
@@ -2915,7 +3045,7 @@ class SceneView {
     const g = this.map.grid;
     const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.map.fx;
     const idle = Vision.markersIdle(this.map); // (Prototype 17)
-    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.selectedFx, this.ppi, idle]);
+    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle]);
     if (sig === this.handleSig) return;
     this.handleSig = sig;
     this.handlesEl.innerHTML = '';
@@ -2936,16 +3066,16 @@ class SceneView {
       let p = this.fxPos(f);
       if (f.kind === 'region') { const a0 = FX.anchor(f); if (!a0) continue; p = a0; } // (Beta 3.41: not where it was erased)
       const at = this.mapToPx(p.x, p.y);
-      if ((f.kind === 'light' && this.showHandles === 'all') || (f.kind === 'emitter' && f.bright > 0 && f.id === this.selectedFx)) {
+      if ((f.kind === 'light' && this.showHandles === 'all') || (f.kind === 'emitter' && f.bright > 0 && this.fxPicked(f.id))) {
         for (const [ft, cls] of [[f.dim, 'dim'], [f.bright, 'bright']]) {
           const d = 2 * Geom.ftToIn(g, ft || 0) * scale;
           if (d <= 0) continue;
-          const ring = div(`sv-light-ring ${cls} ${f.id === this.selectedFx ? 'on' : ''}`);
+          const ring = div(`sv-light-ring ${cls} ${this.fxPicked(f.id) ? 'on' : ''}`);
           Object.assign(ring.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
           this.handlesEl.append(ring);
         }
       }
-      const el = div(`sv-handle kind-${f.kind} ${f.preset === 'party' ? 'party' : ''} ${f.id === this.selectedFx ? 'on' : ''} ${f.hidden ? 'is-hidden' : ''} ${f.lit === false ? 'is-unlit' : ''} ${f.attachTo ? 'attached' : ''} ${f.eye && f.attachTo ? 'eye' : ''} ${Vision.idleMarker(f, idle) ? 'idle' : ''}`);
+      const el = div(`sv-handle kind-${f.kind} ${f.preset === 'party' ? 'party' : ''} ${this.fxPicked(f.id) ? 'on' : ''} ${f.hidden ? 'is-hidden' : ''} ${f.lit === false ? 'is-unlit' : ''} ${f.attachTo ? 'attached' : ''} ${f.eye && f.attachTo ? 'eye' : ''} ${Vision.idleMarker(f, idle) ? 'idle' : ''}`);
       el.dataset.id = f.id;
       if (Vision.idleMarker(f, idle)) el.dataset.tip = 'The party marker rests: the player tokens on this map see for themselves';
       const onRim = f.attachTo ? rimAt(f) : null;
@@ -3375,6 +3505,9 @@ class SceneView {
   }
 
   // ---------- ink sent live by the GM: chalk, ruler, spotlight ----------
+  // (bug hunt MP4, 30 Nov 2026: the lines were forgotten but stayed in the picture: a chalk line drawn just before a
+  // map change lay over every map on the GM screen until the app was started again)
+  chalkOff() { for (const c of this.chalk.values()) c.g.remove(); this.chalk.clear(); }
   chalkIn(p) {
     let c = this.chalk.get(p.id);
     if (!c) {
@@ -3502,6 +3635,7 @@ class SceneView {
     // markers stay big enough to click on the GM screen
     this.root.style.setProperty('--anno-k', String(this.gm ? Math.max(1, 0.75 / this.cam.s) : this.hud));
     if (this.wideOn) this.layoutLayers(); // (Prototype 5: the effect layers follow the window)
+    this.sharpFollow(); // (WC1: the sharp tiles near what the window now shows)
     this.emit('render');
   }
   setCamera(c) { Object.assign(this.cam, c, { auto: false }); this.applyCamera(); }
@@ -3660,7 +3794,14 @@ function showLayer(c, on) { if (c.shown === on) return; c.shown = on; c.el.style
 function freeBg(n) {
   if (!n || !n.el) return;
   if (n.kind === 'video') { try { n.el.pause(); n.el.removeAttribute('src'); n.el.load(); } catch {} }
+  else freeImg(n.el);
   n.el.remove();
+}
+// WC1: a picture taken out also lets go of its file (a removed <img> that still has its src can keep its dots)
+function freeImg(el) {
+  if (!el) return;
+  el.remove();
+  if (el.tagName === 'IMG' && el.getAttribute('src')) el.removeAttribute('src');
 }
 function clearCanvas(c) {
   if (c.empty) return;

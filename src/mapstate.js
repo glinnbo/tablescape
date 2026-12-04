@@ -296,12 +296,17 @@ function groundStrokes(it, g) {
   const edge = (x, y) => { let d = Infinity; for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) { const [ax, ay] = poly[j]; const [bx, by] = poly[i]; const L = (bx - ax) ** 2 + (by - ay) ** 2; const t = L ? Math.max(0, Math.min(1, ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / L)) : 0; d = Math.min(d, Math.hypot(x - ax - t * (bx - ax), y - ay - t * (by - ay))); } return d; };
   const xs = poly.map((q) => q[0]); const ys = poly.map((q) => q[1]);
   const x0 = Math.min(...xs); const x1 = Math.max(...xs); const y0 = Math.min(...ys); const y1 = Math.max(...ys);
-  const s = g * 0.9; let n = 0;
+  // (bug hunt FX2, 30 Nov 2026: at most 400 dots, and they were filled in row by row from the top: a big shape had
+  // its life and its light only in its upper part. A big shape now has its dots further apart, all over it.)
+  let s = g * 0.9; let n = 0;
+  const rows = ((x1 - x0) / s) * ((y1 - y0) / s);
+  if (rows > 380) s *= Math.sqrt(rows / 380);
+  const dotR = (g * 0.55 * s) / (g * 0.9);
   for (let y = y0 + s / 2; y < y1 && n < 400; y += s) {
     for (let x = x0 + s / 2; x < x1 && n < 400; x += s) {
       if (!inside(x, y)) continue;
       const d = edge(x, y); if (d < g * 0.15) continue;
-      out.push({ sid: `d${n++}`, r: r3(Math.min(g * 0.55, d)), pts: [r3(x), r3(y)], nm: true });
+      out.push({ sid: `d${n++}`, r: r3(Math.min(dotR, d)), pts: [r3(x), r3(y)], nm: true });
     }
   }
   if (!n) { const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2; out.push({ sid: 'd0', r: r3(Math.max(0.05, Math.min(g * 0.4, (x1 - x0) / 2, (y1 - y0) / 2))), pts: [r3(cx), r3(cy)], nm: true }); }
@@ -494,7 +499,13 @@ function fixHue(l) {
   else l.hue = v === -180 ? 180 : v;
 }
 function updateLayer(l, p) {
-  Object.assign(l, pick(p, LAYER_KEYS));
+  const q = pick(p, LAYER_KEYS);
+  for (const k of ['x', 'y']) if (k in q && !Number.isFinite(q[k])) delete q[k]; // (PH1: a place that is no number is no place: the thing stays where it is)
+  const ox = l.x; const oy = l.y;
+  Object.assign(l, q);
+  // (bug hunt MP2, 30 Nov 2026; Glinn: a token standing exactly on a wall sees the side it came from. Where it stood
+  // before this move is kept for that: vision.js, eyes)
+  if (l.role === 'token' && Number.isFinite(ox) && Number.isFinite(oy) && (Math.abs(l.x - ox) > 1e-6 || Math.abs(l.y - oy) > 1e-6)) { l.px = r3(ox); l.py = r3(oy); }
   if ('tag' in p && !TAGS.includes(l.tag)) l.tag = 'off';
   if ('player' in p) { if (p.player === false) l.player = false; else if (p.player) l.player = String(p.player).slice(0, 40); else delete l.player; } // (Prototype 17: a player token by the DM's word)
   if ('name' in p) l.name = String(l.name ?? '').trim().slice(0, 60) || 'Token';
@@ -586,6 +597,8 @@ function turnMap(map, p) {
     for (const dr of map.draw) { flat(dr.pts); pt(dr); }
     for (const m of map.marks) { pt(m); flat(m.pts); } // (Beta 3.11: a route turns with all its points)
     for (const ar of map.areas || []) for (const r of ar.rings || []) flat(r);
+    // (bug hunt SV7, 30 Nov 2026: the triggers too. Their marks stayed where they were, and a "reveal" step uncovered the wrong part of the map)
+    for (const tr of map.triggers || []) { pt(tr.at); for (const s of tr.steps || []) if (s.kind === 'reveal') for (const r of s.rings || []) flat(r); }
   }
   return { changed: 'all', fog: true, label: all ? 'Map turned' : 'Picture turned' };
 }
@@ -940,10 +953,15 @@ function applyRaw(map, type, p, media) {
     // XA7 (Glinn, 26 Nov 2026: 79 lights, one colour for all): several effects or lights changed alike, one undo step.
     // p.cmd: what is done to each ('fx.update', 'fx.lightSet' or 'fx.lit'), p.ids: to which, p.patch: with what
     case 'fx.many': {
-      if (!['fx.update', 'fx.lightSet', 'fx.lit'].includes(p.cmd) || !Array.isArray(p.ids) || !p.patch || typeof p.patch !== 'object') return { changed: null };
+      // (XA7) the same patch for a list of ids; or (several moved on the map) a patch each, `patches: [{ id, x, y }]`;
+      // or fx.remove for several. One undo step
+      if (!['fx.update', 'fx.lightSet', 'fx.lit', 'fx.remove'].includes(p.cmd)) return { changed: null };
+      const list = Array.isArray(p.patches) && p.cmd === 'fx.update' ? p.patches.filter((q) => q && typeof q === 'object' && q.id)
+        : Array.isArray(p.ids) && (p.cmd === 'fx.remove' || (p.patch && typeof p.patch === 'object')) ? p.ids.map((id) => ({ ...(p.cmd === 'fx.remove' ? {} : p.patch), id })) : null;
+      if (!list) return { changed: null };
       let n = 0; let all = false;
-      for (const id of p.ids) { const r = applyRaw(map, p.cmd, { ...p.patch, id }, media); if (r && r.changed) { n++; if (r.changed === 'all') all = true; } }
-      return n ? { changed: all ? 'all' : 'fx', label: `${n} changed` } : { changed: null };
+      for (const q of list) { const r = applyRaw(map, p.cmd, q, media); if (r && r.changed) { n++; if (r.changed === 'all') all = true; } }
+      return n ? { changed: all ? 'all' : 'fx', label: `${n} ${p.cmd === 'fx.remove' ? 'removed' : 'changed'}` } : { changed: null };
     }
     case 'layer.removeMany': {
       const ids = new Set(p.ids || []);
@@ -1138,6 +1156,7 @@ function applyRaw(map, type, p, media) {
       const fx = map.fx.find((x) => x.id === p.id);
       if (!fx) return { changed: null };
       if ('speed' in p && Number(p.speed) !== Number(fx.speed ?? 1)) fx.panc = FXDATA.phaseAnchor(fx, Date.now()); // M2: its clock goes on from here at the new Speed
+      if (fx.preset === 'party' && Number.isFinite(fx.x) && Number.isFinite(fx.y) && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && (Math.abs(p.x - fx.x) > 1e-6 || Math.abs(p.y - fx.y) > 1e-6)) { fx.px = r3(fx.x); fx.py = r3(fx.y); } // (MP2: where the party's marker stood before this move)
       Object.assign(fx, pick(p, ['x', 'y', 'r', 'color', 'intensity', 'hidden', 'bright', 'dim', 'flicker', 'attachTo', 'preset', 'density', 'speed', 'sat', 'variant', 'cone']));
       if ('angle' in p) fx.angle = normDeg(p.angle);
       if ('eye' in p) fx.eye = !!p.eye;
@@ -1648,6 +1667,7 @@ function applyRaw(map, type, p, media) {
     case 'wall.many': { // moving a corner moves every wall that meets there
       let n = 0;
       for (const q of p.patches || []) { const w = map.walls.find((x) => x.id === q.id); if (w) { updateWall(w, q); n++; } }
+      if (n) map.walls = map.walls.filter((w) => Math.hypot(w.x2 - w.x1, w.y2 - w.y1) >= 0.01); // (bug hunt DR6, 30 Nov 2026: a corner dragged onto the wall's other corner left a wall of no length in the map)
       return n ? { changed: 'all' } : { changed: null };
     }
     case 'wall.remove': {
@@ -1686,6 +1706,7 @@ function applyRaw(map, type, p, media) {
       const d = wallOf([ax, ay, bx, by], p.door === 2 ? 2 : 1);
       parts.push(d);
       if ((1 - t1) * L > 0.02) parts.push(Object.assign(wallOf([bx, by, w.x2, w.y2], 0, w.kind), w.shut ? { shut: true } : {}));
+      if (w.file) for (const q of parts) if (q) q.file = true; // (bug hunt SV9, 30 Nov 2026: a wall that came with the picture's walls file still turns with the picture when a door is put into it)
       map.walls.splice(i, 1, ...parts.filter(Boolean));
       return { changed: 'all', selected: d.id, label: p.door === 2 ? 'Secret door added' : 'Door added' };
     }
@@ -1725,6 +1746,18 @@ function applyRaw(map, type, p, media) {
       }
       const tail = ended.length ? ` · ${ended.map((x) => x.name).join(', ')} ended` : '';
       return { changed: 'all', label: `Round ${map.round.n}${tail}`, ended: ended.map((x) => x.name) };
+    }
+    // (bug hunt MA8, 30 Nov 2026) Previous back across the start of a round: the round, the spell areas that count
+    // rounds and the counters that follow them step back. A spell area that ended with the round does not come back.
+    case 'round.back': {
+      if (!(map.round.n > 1)) return { changed: null };
+      map.round.n -= 1;
+      for (const sp of map.spells) if (sp.rounds != null) sp.rounds = Math.max(0, sp.rounds - 1);
+      for (const m of map.marks) {
+        if (m.kind !== 'counter' || !m.auto) continue;
+        m.value = m.auto === 'up' ? Math.max(0, m.value - 1) : m.value + 1;
+      }
+      return { changed: 'all', label: `Back to round ${map.round.n}` };
     }
 
     default:
@@ -1948,7 +1981,9 @@ class History {
     return true;
   }
   // a step that changed nothing is taken back
-  drop() { if (!this.undo.length) return; this.undo.pop(); this.ul.pop(); this.ut.pop(); this.grow(-(this.us.pop() || 0)); }
+  // (bug hunt SV2, 30 Nov 2026: the gesture's key stayed, so the next command of the same gesture, the one that did
+  // change something, got no step: Erase begun beside the mist and then drawn over it could not be undone)
+  drop() { if (!this.undo.length) return; this.undo.pop(); this.ul.pop(); this.ut.pop(); this.grow(-(this.us.pop() || 0)); this.lastKey = null; }
   // the gesture the newest undo step was taken for (null: none, or a step without a key)
   topKey() { const s = this.undo[this.undo.length - 1]; return (s && this.keyOf.get(s)) || null; }
   // (UI audit VD1) the step just undone is not kept for Redo: a drag that was cancelled never happened
@@ -1978,7 +2013,8 @@ class History {
 }
 
 // (UI audit VI3: 'look', the map's colours: Ctrl Z took a step for them and then put nothing back)
-const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os']; // (Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
+// (bug hunt SV3, 30 Nov 2026: 'triggers' and 'wind', for the same reason: Remove trigger → Undo said "Undone" and the trigger stayed gone)
+const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os', 'triggers', 'wind']; // (Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
 // Speed 3 (WC5): an undo step was a copy of the whole map, the drawing of an Oldschool map included: a big drawing
 // left 6 to 17 steps of its 80, and every command copied all of it before it was known to change anything. The
 // things and doors of a drawing are never changed in place (a command puts a new one in the old one's place), so a

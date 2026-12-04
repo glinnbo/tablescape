@@ -237,6 +237,14 @@ function createRemote(o) {
     let s;
     faceDev = c.dev;
     try { s = JSON.stringify(o.state(c.dev)); } catch (e) { log(`remote state: ${e.message}`); return; } finally { faceDev = null; }
+    // (bug hunt MA6, 30 Nov 2026) a device may fetch the pictures its own state names. They used to be noted while
+    // the state was built, but the part all devices share is built once and kept (main.js remoteBase): only the first
+    // device of the round was noted, and the GM's phone showed letters for portraits once a player's phone came first.
+    for (const m of s.matchAll(/\/api\/face\/([A-Za-z0-9_-]{8,40})/g)) {
+      const e = faces.get(m[1]); if (!e) continue;
+      e.devs.add(c.dev.id);
+      if (faceSeen) { if (!faceSeen.has(m[1])) faceSeen.set(m[1], new Set()); faceSeen.get(m[1]).add(c.dev.id); }
+    }
     if (s === c.last) return;
     c.last = s;
     c.res.write(`data: ${s}\n\n`);
@@ -274,7 +282,7 @@ function createRemote(o) {
     res.write('retry: 1500\n\n');
     res.write(`event: hello\ndata: ${JSON.stringify({ role: d.role, device: { id: d.id, name: d.name, kind: d.kind }, label: o.label })}\n\n`);
     pushOne(c);
-    req.on('close', () => { clients.delete(c); d.seen = Date.now(); o.onChange(); }); // (seen: when it left; it keeps its character until another phone picks it)
+    req.on('close', () => { clients.delete(c); if (!clients.size) faces.clear(); d.seen = Date.now(); o.onChange(); }); // (bug hunt PH5, 30 Nov 2026: the last phone gone: no picture may be fetched any more. The list is only made anew while a phone is connected, so a handout taken back meanwhile stayed fetchable) // (seen: when it left; it keeps its character until another phone picks it)
     o.onChange(); // the panel shows it connected
     tick();
   }
@@ -282,11 +290,7 @@ function createRemote(o) {
   function faceUrl(file) {
     if (!file) return null;
     const k = crypto.createHash('sha1').update(String(file)).digest('base64url').slice(0, 16);
-    if (faceDev) {
-      let e = faces.get(k); if (!e) { e = { file: String(file), devs: new Set() }; faces.set(k, e); }
-      e.devs.add(faceDev.id);
-      if (faceSeen) { if (!faceSeen.has(k)) faceSeen.set(k, new Set()); faceSeen.get(k).add(faceDev.id); }
-    }
+    if (!faces.has(k)) faces.set(k, { file: String(file), devs: new Set() }); // (which devices may fetch it: pushOne, from the state each one is sent)
     return `/api/face/${k}`;
   }
 

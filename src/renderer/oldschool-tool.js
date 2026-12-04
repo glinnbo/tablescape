@@ -169,13 +169,13 @@ const OldschoolTool = (() => {
       if (gone.size) { pending = pending.filter((x) => !gone.has(x)); drawPreview(); }
       toast(`A drawn map can be ${n} × ${n} squares at most`, { kind: 'error', ms: 4000 });
     }
-    function add(item, label) {
+    function add(item, label, step = null) {
       if (!map() || !map().os) return;
       if (item.kind === 'texcut') { dropTex(item); drawPreview(); return Promise.resolve(null); } // (Texture → Erase: nothing is added)
       const wait = item.shape !== 'fill' ? { ...item, at: Date.now() } : null; // (a poured effect has no outline to show until the picture knows where it ran)
       if (wait) pending.push(wait);
       drawPreview();
-      return cmd('os.add', { item }).then((r) => { if (r && r.tooBig) { tooBig(r.tooBig, [wait]); return r; } if (r && r.ok && label !== false) toast(label || r.label || 'Drawn', { ms: 1400, undo: () => cmd('history.undo', { mapId: r && r.mapId }) }); return r; });
+      return cmd('os.add', step ? { item, coalesce: step } : { item }).then((r) => { if (r && r.tooBig) { tooBig(r.tooBig, [wait]); return r; } if (r && r.ok && label !== false) toast(label || r.label || 'Drawn', { ms: 1400, undo: () => cmd('history.undo', { mapId: r && r.mapId }) }); return r; });
     }
 
     // ---------- the pointer ----------
@@ -277,8 +277,11 @@ const OldschoolTool = (() => {
         }
         if (d.ground) { add({ kind: 'ground', shape: d.shape, pts: [[a.x, a.y], [b.x, b.y]], preset: d.ground }); drawPreview(); return; }
         const item = made({ shape: d.shape, pts: [[a.x, a.y], [b.x, b.y]] }, d.cut);
-        add(item, item.kind === 'cut' ? 'Erased' : null);
-        if (item.kind === 'cut') dropDoorsIn(item);
+        // (bug hunt DR2, 30 Nov 2026: one undo step for an erase and the doors that go with it. They were two, and
+        // the first Ctrl+Z brought back a door standing on nothing)
+        const step = item.kind === 'cut' ? `os-erase-${Date.now()}` : null;
+        add(item, item.kind === 'cut' ? 'Erased' : null, step);
+        if (item.kind === 'cut') dropDoorsIn(item, step);
       } else if (d.kind === 'ospath') {
         add(made({ shape: 'path', pts: d.pts, r: (O.width * g()) / 2 }, d.cut));
       } else if (d.kind === 'osbrush' && d.paint && fxNow()) { // (Beta 3.43) an effect brushed on
@@ -530,14 +533,19 @@ const OldschoolTool = (() => {
       cmd('os.remove', { ids }).then((r) => { if (r && r.ok) toast(ids.length === 1 ? 'Painted texture removed' : `${ids.length} painted textures removed`, { ms: 1400, undo: () => cmd('history.undo', { mapId: r && r.mapId }) }); });
     }
     // erasing a box or a round takes the doors in it away too
-    function dropDoorsIn(item) {
+    function dropDoorsIn(item, step = null) {
       const [[ax, ay], [bx, by]] = item.pts;
       const x0 = Math.min(ax, bx); const x1 = Math.max(ax, bx); const y0 = Math.min(ay, by); const y1 = Math.max(ay, by);
       const inBox = (mx, my) => mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
-      const ids = map().os.doors.filter((d) => inBox((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2)).map((d) => d.id);
+      // (bug hunt DR4, 30 Nov 2026: a round erase takes what lies in the round, not in the box around it; and a
+      // brushed texture is no longer taken whole because the middle of its box lies in the erased place: a ring's middle
+      // is its hole. A texture that is covered completely still goes, in the main process.)
+      const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2; const rx = (x1 - x0) / 2; const ry = (y1 - y0) / 2;
+      const inCut = item.shape === 'round' && rx > 0 && ry > 0 ? (mx, my) => ((mx - cx) / rx) ** 2 + ((my - cy) / ry) ** 2 <= 1 : inBox;
+      const ids = map().os.doors.filter((d) => inCut((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2)).map((d) => d.id);
       // (Beta 3.25) and the ground whose middle is in it
-      for (const it of map().os.items) if (it.kind === 'ground' || it.kind === 'paint') { const xs = it.pts.map((q) => q[0]); const ys = it.pts.map((q) => q[1]); if (inBox((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)) ids.push(it.id); }
-      if (ids.length) cmd('os.remove', { ids });
+      for (const it of map().os.items) if (it.kind === 'ground') { const xs = it.pts.map((q) => q[0]); const ys = it.pts.map((q) => q[1]); if (inCut((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)) ids.push(it.id); }
+      if (ids.length) cmd('os.remove', step ? { ids, coalesce: step } : { ids });
     }
 
     // ---------- what is being drawn (and what was just drawn, until its picture comes) ----------
@@ -695,7 +703,7 @@ const OldschoolTool = (() => {
     let lastPt = null; let lastD = null;
     // Speed 1 (WA4): is the hand still at it? A mouse button held anywhere (a shape, the sun dial, a slider), a
     // half-drawn shape, or the pointer moved over the map with Draw in hand a moment ago
-    let btnHeld = false; let movedAt = 0; let warmed = false; let lastCamp;
+    let btnHeld = false; let movedAt = 0; let warmed = false; let lastCamp; let restT = 0;
     window.addEventListener('pointerdown', () => { btnHeld = true; }, true);
     for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, () => { btnHeld = false; }, true);
     function hover(e, pt) { lastPt = pt; if (ui.tool === 'oldschool') { movedAt = Date.now(); drawPreview(pt); } } // (Beta 3.24: every tool shows where it would draw)
@@ -787,7 +795,13 @@ const OldschoolTool = (() => {
       const bgKey = m && m.bg ? `${m.bg.path}|${m.bg.os}` : '';
       // (a new picture is there: what it was made from is in it; what was drawn after its making began stays as an outline)
       if (bgKey !== lastBg) { lastBg = bgKey; if (pending.length) { pending = pending.filter((x) => x.at > shownFrom); drawPreview(); } }
-      if (!m || !m.os) { if (svg) svg.replaceChildren(); return; }
+      // (Speed 3, WC1: no drawn map open for a while: what Draw keeps for speed is let go, and the window's unused pictures)
+      if (!m || !m.os) {
+        if (svg) svg.replaceChildren();
+        if (!restT && warmed) restT = setTimeout(() => { restT = 0; const n = map(); if (baking || (n && n.os)) return; Oldschool.rest(); warmed = false; if (window.ts && window.ts.freeMemory) window.ts.freeMemory(); }, Oldschool.restAfter);
+        return;
+      }
+      if (restT) { clearTimeout(restT); restT = 0; }
       if (ui.tool === 'oldschool' || pending.length) drawPreview();
       // a tile of the library not known yet (or its squares): the library is read again first
       if (m.os.items.some((it) => it.tile && !Oldschool.tileInfo(it.tile, []) && !lib.some((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path)))) loadLib();
@@ -803,7 +817,9 @@ const OldschoolTool = (() => {
       const want = sig && sig === hashFor ? hashWas : Oldschool.hash(m, lib);
       hashFor = sig; hashWas = want;
       if (baking && want !== bakingFor) staleNow = true; // (Speed 1, WA5: the picture being made is for a drawing that is gone)
-      const has = m.bg && !m.bg.missing ? m.bg.os : (m.os.items.length ? null : want);
+      // (bug hunt DR1, 30 Nov 2026: "nothing to paint", not "nothing in it". A drawing that holds only an erasure or
+      // an effect has no picture and never will; it was asked for again with every state, three times a second)
+      const has = m.bg && !m.bg.missing ? m.bg.os : (Oldschool.bounds(m.os) ? null : want);
       if (has === want) {
         clearTimeout(timer); timer = 0; dueAt = 0; // (a timer set by an earlier change made a picture of an unchanged drawing)
         // (Glinn, 26 Nov 2026: stuck at 94 % with everything there. A state that came while the picture was being made

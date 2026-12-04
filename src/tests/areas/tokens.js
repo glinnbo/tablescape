@@ -218,6 +218,30 @@ module.exports = (area) => {
     t.eq([tok(t, id).x, tok(t, id).y], [at.x, at.y], 'the click did nothing else');
   });
 
+  // bug hunt GM2 (30 Nov 2026): the press on "Add to show" ended the show, so a second token could never join
+  area.quick('while one token is shown, a second joins it from its own menu: More → Add to show', async (t) => {
+    const a = add(t, 3, 12); const b = add(t, 6, 12);
+    await t.until(() => t.rect(`.sv-token[data-id="${b}"]`), 3000, 'the tokens on the GM screen');
+    t.gm().webContents.focus();
+    await t.key('V');
+    t.ok(t.handle('show.start', { id: a }).ok, 'the first one is shown');
+    await t.until(async () => (await onTv(t)) === 1, 3000, 'it turns on the TV');
+    try {
+      await t.rightClickSel(`.sv-token[data-id="${b}"]`);
+      const items = await t.until(() => t.menu(), 3000, 'the second token\'s sheet with More open');
+      t.ok(items.some((x) => /^Add to show/.test(x)), 'More offers Add to show', items);
+      t.ok(t.state.show && t.state.show.ids.length === 1, 'the show goes on while its menu is open', t.state.show);
+      await t.menuPick('Add to show');
+      await t.until(() => t.state.show && t.state.show.ids.length === 2, 3000, 'the second one to join the show');
+      await t.until(async () => (await onTv(t)) === 2, 3000, 'both on the TV');
+    } finally {
+      t.handle('show.end');
+      await t.until(async () => (await onTv(t)) === 0, 4000, 'both to land');
+      await t.key('Escape');
+      t.handle('layer.remove', { id: a }); t.handle('layer.remove', { id: b });
+    }
+  });
+
   area.quick('Show and reveal: a hidden token joins the show and stays shown; the two line up side by side', async (t) => {
     const m = t.L();
     const a = add(t, 3, 9); const b = add(t, 6, 9);

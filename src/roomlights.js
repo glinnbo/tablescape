@@ -115,15 +115,20 @@ module.exports = function createRoomLights(o) {
   }
   function upsert(id, fields) {
     let L = lamps.get(id);
+    const isNew = !L;
     if (!L) {
       L = { id, kind: fields.kind, name: '', sku: '', online: true, shown: null, base: null, wantSig: '', trans: null, fxUntil: 0, sentAt: 0, guess: 'mood', fxTimers: [], askedAt: Date.now(), orig: origMem.get(id) || null };
       origMem.delete(id);
       if (L.orig) L.touched = true; // still to be put back
       lamps.set(id, L);
     }
+    // (bug hunt PH7, 30 Nov 2026: news only when something shown is another one. The gateway reports back every change
+    // Tablescape makes itself: bulbs following the TV caused several full GM states a second)
+    const sigOf = (x) => `${x.kind}|${x.name}|${x.sku}|${x.online}|${x.guess}|${x.spectrum || ''}`;
+    const was = isNew ? null : sigOf(L);
     Object.assign(L, fields);
     L.guess = guessRole(L.sku, L.name);
-    changed();
+    if (was !== sigOf(L)) changed();
     return L;
   }
 
@@ -180,7 +185,11 @@ module.exports = function createRoomLights(o) {
       changed();
     }, 2500);
   }
-  const lanSend = (L, cmd, data) => { if (sock) sock.send(JSON.stringify({ msg: { cmd, data } }), ports.device, L.ip); };
+  // (bug hunt PH4, 30 Nov 2026: with an answer of its own, a send that fails (Wi-Fi gone for a moment, the laptop
+  // just awake) is only noted. Without one it became the socket's error, which closes it: the lamps froze for the evening)
+  let lanErrAt = 0;
+  let ikeaLost = false; // (PH6: the gateway does not answer)
+  const lanSend = (L, cmd, data) => { if (sock) sock.send(JSON.stringify({ msg: { cmd, data } }), ports.device, L.ip, (err) => { if (err && Date.now() - lanErrAt > 30000) { lanErrAt = Date.now(); log(`roomlights lan send: ${err.message}`); } }); };
 
   // ------------------------------------------------------------------ Govee cloud
   const cloudQ = new Map(); // id -> next time a command may go
@@ -288,8 +297,10 @@ module.exports = function createRoomLights(o) {
       });
       tradfri.on('device removed', (id) => { forget(`ik:${id}`); changed(); });
       tradfri.on('error', (err) => log(`roomlights ikea: ${(err && err.message) || err}`)); // (without a listener an error would end up as an uncaught one)
-      tradfri.on('connection lost', () => { st.ikea = { state: 'error', msg: 'Lost the gateway; trying again …' }; changed(); });
-      tradfri.on('connection alive', () => { st.ikea = { state: 'ok', msg: '' }; changed(); });
+      // (bug hunt PH6, 30 Nov 2026: while the gateway is lost nothing is sent to its bulbs. Each change of colour was
+      // still asked of it and given up a minute later, one after the other, with a line in the log each)
+      tradfri.on('connection lost', () => { ikeaLost = true; st.ikea = { state: 'error', msg: 'Lost the gateway; trying again …' }; changed(); });
+      tradfri.on('connection alive', () => { ikeaLost = false; for (const L of lamps.values()) if (L.kind === 'ikea') L.wantSig = ''; st.ikea = { state: 'ok', msg: '' }; changed(); });
       await tradfri.observeDevices();
       st.ikea = { state: 'ok', msg: '' };
       changed();
@@ -456,7 +467,7 @@ module.exports = function createRoomLights(o) {
             L.sentAt = Date.now() + (err.slow ? 10000 : Math.min(60000, 1000 * 2 ** Math.min(L.errN, 6))); // (4.2.2) waits longer after each failure; "too many" (Govee: about 10 a minute per lamp, 10,000 a day): 10 s
           });
         }
-      } else if (L.kind === 'ikea' && tradfri && L.acc) {
+      } else if (L.kind === 'ikea' && tradfri && L.acc && !ikeaLost) {
         const opt = { onOff: want.on, transitionTime: Math.round((force ? 0 : ms) / 100) / 10 };
         if (want.on) {
           opt.dimmer = clamp(Math.round(want.bri), 1, 100);
@@ -605,7 +616,7 @@ module.exports = function createRoomLights(o) {
     cloudList();
     if (cfg().tradfri) ikeaConnect();
     timer = setInterval(tick, 200);
-    scanTimer = setInterval(() => { lanScan(); }, 60000);
+    scanTimer = setInterval(() => { if (sock) lanScan(); else lanStart(); }, 60000); // (PH4: a connection that was closed by an error is opened again)
     changed();
   }
   function stop() {

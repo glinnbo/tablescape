@@ -7,7 +7,7 @@
 //   City       (Prototype 9) two heraldic banners with the crest slide in on brass rods; Talk: a banner of cloth
 //   Winter     (Prototype 10) mist rolls in from the long sides, snow falls; Talk: a snow bank, mist, snowflakes. Christmas: night blue, warm lights
 //   Sand       (Prototype 10) a sandstorm sweeps across from one end; Talk: a dune, blowing sand. Ash: grey ash falls, embers glow
-//   Dungeon    (Prototype 27) two iron gates with a portcullis along their front slam shut from the long sides, sparks and dust; Talk: an iron ledge, chains on the wall behind, the shadows of bars
+//   Dungeon    (Prototype 27) two iron gates with a portcullis along their front slam shut from the long sides, sparks and dust; Talk: an iron ledge, thin chains across the whole screen, the shadows of bars
 //   Necrotic   (Prototype 27) green mist creeps in from the long sides over heaps of bones, wisps rise; Talk: bones, mist, wisps, a green light from below
 //   Forest     (Prototype 27) spruce and beech branches close over the table, needles and leaves fall; Talk: forest floor, the shadows of tall trunks, shafts of light.
 //              Jungle: big leaves and lianas, petals and fireflies
@@ -27,8 +27,65 @@ const Looks = (() => {
   const canvas = (w, h) => { const c = document.createElement('canvas'); c.width = w; c.height = h; return c; };
   // Prototype 9: the pictures the region looks use, loaded once when first needed
   const pics = {};
-  const pic = (name) => { if (!pics[name]) { const im = new Image(); im.src = `looks/${name}.webp`; pics[name] = im; } return pics[name]; };
+  const pic = (name) => { if (!pics[name]) { const im = new Image(); im.src = name.includes('/') ? name : `looks/${name}.webp`; pics[name] = im; } return pics[name]; }; // (a name with a folder: a picture from elsewhere in the app)
   const ready = (im) => im && im.complete && im.naturalWidth > 0;
+  // (Glinn, 29 Nov 2026) What each look draws with: its pictures (also the ones styles.css uses as backgrounds) are
+  // loaded and decoded before the first frame of a map change, and the textures made here (smoke puffs, the paper)
+  // are made ahead. A look used to start without them: the first Meadow had no grass, the rock faces came in late.
+  const NEEDS = {
+    stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'],
+    winter: ['snow', 'snowbank', 'flakes', 'garland', 'moments/frost.webp'], sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'],
+    necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
+  };
+  const TONES = { // (the puffs of mist, sand and ash, as weather() and necro() ask for them)
+    necro: { '': { key: 'necro', rgb: [40, 84, 50], vary: 28, a: 0.9 }, bloodcrypt: { key: 'blood', rgb: [104, 20, 18], vary: 26, a: 0.9 } },
+    winter: { '': { key: 'snow', rgb: [138, 150, 166], vary: 30, a: 0.85 }, christmas: { key: 'xmas', rgb: [58, 72, 104], vary: 26, a: 0.88 } },
+    sand: { '': { key: 'sand', rgb: [196, 160, 106], vary: 34, a: 0.88 }, ash: { key: 'ash', rgb: [86, 82, 80], vary: 30, a: 0.9 } },
+  };
+  const decoded = new WeakSet(); const decoding = new WeakMap();
+  const settle = (im) => { // → a promise: this picture is loaded and decoded (or will never be)
+    if (decoded.has(im)) return Promise.resolve();
+    if (decoding.has(im)) return decoding.get(im);
+    const p = new Promise((resolve) => {
+      const done = () => { decoded.add(im); resolve(); };
+      const go = () => { if (!im.naturalWidth || !im.decode) done(); else im.decode().then(done, done); };
+      if (im.complete) go(); else { im.addEventListener('load', go, { once: true }); im.addEventListener('error', done, { once: true }); }
+    });
+    decoding.set(im, p);
+    return p;
+  };
+  const prepStats = { asked: 0, waited: 0, late: 0 };
+  // the textures made here for `kind`, in the variant the table wears now
+  function make(kind) {
+    if (kind === 'smoke') puffSprites();
+    else if (kind === 'parchment') parchment(1024, 512);
+    else if (TONES[kind]) puffSprites(TONES[kind][document.body.dataset.vMap || ''] || TONES[kind]['']);
+  }
+  // everything `kind` needs is there (resolves at once when it is), or `ms` have passed
+  function prepare(kind, ms = 1500) {
+    const list = (NEEDS[kind] || []).map(pic);
+    prepStats.asked++;
+    if (list.every((im) => decoded.has(im))) { make(kind); return Promise.resolve(true); }
+    prepStats.waited++;
+    return new Promise((resolve) => {
+      let over = false;
+      const end = (ok) => { if (over) return; over = true; clearTimeout(t); if (!ok) prepStats.late++; make(kind); resolve(ok); };
+      const t = setTimeout(() => end(false), ms);
+      Promise.all(list.map(settle)).then(() => end(true));
+    });
+  }
+  // ahead of time, when the table's style is known and nothing else is going on
+  const warmed = new Set();
+  function warm(kinds) {
+    for (const k of kinds) {
+      if (!k || k === 'ink' || k === 'fade') continue;
+      const key = `${k}|${document.body.dataset.vMap || ''}`;
+      if (warmed.has(key)) continue;
+      warmed.add(key);
+      const go = () => prepare(k, 4000);
+      if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 1200 }); else setTimeout(go, 200);
+    }
+  }
   const LEAVES = 11; // leaves.webp: 11 leaves side by side, 96 px each
   const GREEN = [0, 1, 2, 4, 6, 9, 10]; const BROWN = [3, 7, 8]; // (5 is a broken one)
   const leafSet = (autumn) => (autumn ? BROWN : GREEN);
@@ -121,8 +178,8 @@ const Looks = (() => {
   // A map change: cover() resolves once the table is covered; reveal() takes it away again
   // =====================================================================
   function makeCover(host) {
-    let el = null; let raf = 0; let run = null; let phase = 'idle'; let timer = 0;
-    const stats = { runs: 0, covers: 0, reveals: 0, kind: null };
+    let el = null; let raf = 0; let run = null; let phase = 'idle'; let timer = 0; let lastDraw = 0;
+    const stats = { runs: 0, covers: 0, reveals: 0, kind: null, idle: 0, stall: 0 }; // idle: pictures drawn while covered; stall: the longest the cover stood still between two of its pictures (ms), this run
     const ensure = () => { if (!el) { el = document.createElement('div'); el.id = 'table-maplook'; host.after(el); } return el; };
     const stop = () => { cancelAnimationFrame(raf); raf = 0; };
     function finish() { stop(); phase = 'idle'; stats.reveals++; if (el) { el.className = ''; el.innerHTML = ''; } run = null; }
@@ -166,7 +223,7 @@ const Looks = (() => {
         g.setTransform(1, 0, 0, 1, 0, 0);
         g.globalAlpha = 1;
       };
-      return { draw, coverMs: 1100, revealMs: 1700 };
+      return { draw, coverMs: 1100, revealMs: 1700, still: true };
     }
 
     // ---- embers (a burn mask at low resolution, sparks at full) ----
@@ -251,23 +308,71 @@ const Looks = (() => {
       const url = parchment(1024, 512);
       const esc = (t) => String(t || '').replace(/[&<>"]/g, (ch) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[ch]));
       ensure().innerHTML = ['near', 'far'].map((side) => `<div class="pm-sheet ${side}" style="background-image:url(${url})"><div class="pm-name"></div><div class="pm-roll"></div></div>`).join('');
-      return { dom: true, coverMs: 950, revealMs: 1000, hold: 650 };
+      return { dom: true, coverMs: 950, revealMs: 1100, hold: 650 }; // (bug hunt TV5, 30 Nov 2026: the sheet rolls out for 1.1 s; the cover was cleared a moment before its last sliver had gone)
     }
 
-    // ---- Prototype 9: stone (DOM: two slabs with a broken edge grind in, dust where they meet) ----
+    // ---- Stone (Prototype 9; built anew 29 Nov 2026. Glinn: "the rock ones are very bad"; his pick after two mock-ups:
+    // the break straight across, rough but calm) ----
+    // One rock face (Ice: an ice sheet) for the whole TV, broken in two along a crack that is new every time. Each half
+    // is drawn once, with the shade and the light of its broken edge and the shadow it throws, and is then only moved
+    // (by the graphics card): the halves come in from the long sides, slowly at first, meet hard with a jolt, dust and
+    // chips, and part again along the same crack. (Before: a 768 px tile laid six times side by side, the repeat was
+    // the first thing seen, with cut-out boulders of another colour in a row along the edge.)
+    // the crack, in the cover's own pixels: straight across the middle; teeth, and here and there a piece broken out
+    function crackLine(R, W, H) {
+      const mid = H / 2; const u = H / 720; const pts = [[-6, mid]]; let x = -6; let y = 0;
+      while (x < W + 6) {
+        if (R() < 0.14) { // a piece broken out: a slanting break, a short uneven run, a slanting break back
+          const d = (R() < 0.5 ? -1 : 1) * (14 + R() * 18) * u; const run = (20 + R() * 40) * u;
+          x += (5 + R() * 10) * u; pts.push([x, mid + y + d * (0.8 + R() * 0.2)]);
+          const n = 1 + Math.floor(R() * 3);
+          for (let i = 0; i < n; i++) { x += (run / 3) * (0.6 + R() * 0.7); pts.push([x, mid + y + d + (R() - 0.5) * 14 * u]); }
+          x += (5 + R() * 12) * u; y = y * 0.5 + (R() - 0.5) * 12 * u; pts.push([x, mid + y]);
+        } else { x += (9 + R() * 24) * u; y = y * 0.45 + (R() - 0.5) * 26 * u; pts.push([x, mid + y]); }
+      }
+      return pts;
+    }
     function stoneRun() {
       const R = rnd(1 + Math.floor(Math.random() * 1e6));
-      const dust = Array.from({ length: 26 }, (_, i) => `<i style="left:${((i / 25) * 104 - 2).toFixed(1)}%;--s:${(9 + R() * 12).toFixed(1)}vh;--dx:${((R() - 0.5) * 8).toFixed(1)}vh;--dy:${((R() - 0.5) * 10).toFixed(1)}vh;animation-delay:${(0.68 + R() * 0.14).toFixed(2)}s"></i>`).join('');
-      // Prototype 10: the slabs' faces in one of two rocks, and boulders of the supplied rock pictures along the broken edge, every time others
-      const rocks = () => { let x = -6; let out = ''; while (x < 104) { const h = 18 + R() * 16; out += `<img src="looks/rock${1 + Math.floor(R() * 4)}.webp" alt="" style="left:${x.toFixed(1)}%;height:${h.toFixed(1)}vh;margin-bottom:${(-h * (0.5 + R() * 0.18)).toFixed(1)}vh;transform:scaleX(${R() < 0.5 ? -1 : 1})">`; x += 9 + R() * 12; } return out; };
-      const glints = () => Array.from({ length: 22 }, () => `<i style="left:${(R() * 100).toFixed(1)}%;top:${(R() * 100).toFixed(1)}%;animation-delay:${(R() * 2).toFixed(2)}s"></i>`).join('');
-      ensure().innerHTML = ['near', 'far'].map((side) => `<div class="st-half ${side}"><div class="st-slab t${R() < 0.5 ? 1 : 2}" style="clip-path:${ragged(R, 28, 7)};background-position:${Math.round(R() * 100)}% ${Math.round(R() * 100)}%"></div><div class="st-rocks">${rocks()}</div><div class="st-glints">${glints()}</div></div>`).join('') + `<div class="st-dust">${dust}</div>`;
-      return { dom: true, coverMs: 900, revealMs: 1050, hold: 450 };
+      const ice = document.body.dataset.vMap === 'ice';
+      const face = pic(ice ? 'iceface' : 'rockface');
+      const W = Math.min(Math.max(640, innerWidth), 2560); const H = Math.round((W * innerHeight) / Math.max(1, innerWidth));
+      const pts = crackLine(R, W, H);
+      const reach = Math.ceil(H * 0.1); // how far the teeth and the shadow reach past the middle
+      const hh = Math.ceil(H / 2 + reach);
+      const half = (far) => {
+        const c = canvas(W, hh); const g = c.getContext('2d');
+        const y0 = far ? 0 : H - hh; // where the canvas' upper edge lies in the cover
+        const lap = far ? 0 : H * 0.004; // (the near half reaches a little under the far one: no seam where they meet)
+        const edge = () => { pts.forEach(([x, y], i) => (i ? g.lineTo(x, y - y0 - lap) : g.moveTo(x, y - y0 - lap))); };
+        const shape = () => { g.beginPath(); edge(); g.lineTo(W + 12, far ? -12 : hh + 12); g.lineTo(-12, far ? -12 : hh + 12); g.closePath(); };
+        // the shadow it throws on what lies under it (the light comes from the top left)
+        g.save(); g.shadowColor = 'rgba(0, 0, 0, 0.8)'; g.shadowBlur = H * 0.028; g.shadowOffsetX = H * 0.008; g.shadowOffsetY = H * 0.014; g.fillStyle = '#15120f'; shape(); g.fill(); g.restore();
+        g.save(); shape(); g.clip();
+        if (ready(face)) { const k = Math.max(W / face.naturalWidth, H / face.naturalHeight); const dw = face.naturalWidth * k; const dh = face.naturalHeight * k; g.drawImage(face, (W - dw) / 2, (H - dh) / 2 - y0, dw, dh); } else { g.fillStyle = ice ? '#7fa9c2' : '#5a5046'; g.fillRect(0, 0, W, hh); }
+        // the broken edge has thickness: the far half's edge lies in shade, the near half's catches the light
+        g.lineJoin = 'round'; g.lineCap = 'round';
+        const band = (col, w) => { g.strokeStyle = col; g.lineWidth = w; g.beginPath(); edge(); g.stroke(); };
+        if (far) { band('rgba(0, 0, 0, 0.3)', H * 0.036); band('rgba(0, 0, 0, 0.42)', H * 0.014); } else { band(ice ? 'rgba(255, 255, 255, 0.22)' : 'rgba(255, 240, 215, 0.16)', H * 0.022); band(ice ? 'rgba(255, 255, 255, 0.5)' : 'rgba(255, 246, 228, 0.34)', H * 0.006); }
+        g.restore();
+        const d = document.createElement('div'); d.className = `st2-half ${far ? 'far' : 'near'}`; d.style.height = `${((hh / H) * 100).toFixed(3)}%`; d.append(c);
+        return d;
+      };
+      // dust and chips along the crack, where the halves meet
+      const along = (n) => Array.from({ length: n }, (_, i) => { const p = pts[Math.min(pts.length - 1, Math.floor(((i + R()) / n) * pts.length))]; return [clamp((p[0] / W) * 100, 0, 100), (p[1] / H) * 100]; });
+      const dust = along(34).map(([x, y]) => `<i style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;--s:${(11 + R() * 15).toFixed(1)}vh;--dx:${((R() - 0.5) * 10).toFixed(1)}vh;--dy:${((R() - 0.5) * 14).toFixed(1)}vh;animation-delay:${(0.8 + R() * 0.14).toFixed(2)}s"></i>`).join('');
+      const chips = along(46).map(([x, y]) => `<b style="left:${x.toFixed(1)}%;top:${y.toFixed(1)}%;--s:${(0.5 + R() * 1.3).toFixed(2)}vh;--dx:${((R() - 0.5) * 16).toFixed(1)}vh;--dy:${((R() - 0.5) * 22).toFixed(1)}vh;--r:${Math.round((R() - 0.5) * 540)}deg;--l:${(0.55 + R() * 0.5).toFixed(2)};animation-delay:${(0.82 + R() * 0.07).toFixed(2)}s"></b>`).join('');
+      const glints = ice ? `<div class="st-glints">${Array.from({ length: 22 }, () => `<i style="left:${(R() * 100).toFixed(1)}%;top:${(R() * 100).toFixed(1)}%;animation-delay:${(R() * 2).toFixed(2)}s"></i>`).join('')}</div>` : '';
+      const wrap = document.createElement('div'); wrap.className = 'st2';
+      wrap.append(half(false), half(true)); // (the far half lies on top: its shadow falls into the crack)
+      wrap.insertAdjacentHTML('beforeend', `${glints}<div class="st-dust">${dust}</div><div class="st2-chips">${chips}</div>`);
+      ensure().replaceChildren(wrap);
+      return { dom: true, coverMs: 950, revealMs: 1150, hold: 450 };
     }
     // ---- Prototype 9: city (DOM: two banners of cloth with the crest slide in on their rods) ----
     function cityRun() {
       ensure().innerHTML = ['near', 'far'].map((side) => `<div class="ct-sheet ${side}"><div class="ct-trim"></div><div class="ct-crest"></div><div class="ct-rod"></div></div>`).join('');
-      return { dom: true, coverMs: 950, revealMs: 1000, hold: 600 };
+      return { dom: true, coverMs: 950, revealMs: 1100, hold: 600 }; // (TV5)
     }
     // ---- Prototype 27: deep dungeon (DOM: two iron gates, a portcullis along the front of each, slam shut; sparks and dust where they meet) ----
     function dungeonRun() {
@@ -554,18 +659,38 @@ const Looks = (() => {
       const texImg = pic(snow ? 'snow' : ash ? 'ashground' : 'sand');
       let ground = null;
       if (ready(texImg)) {
-        const tc = canvas(384, 384); const tg = tc.getContext('2d');
-        tg.drawImage(texImg, 0, 0, 384, 384);
+        const TS = Math.round(Math.max(384, W / 2.2)); /* (29 Nov 2026: the ground's picture lies about twice across the TV, whatever its size: at 384 px it repeated five times on a 4K TV) */ const tc = canvas(TS, TS); const tg = tc.getContext('2d');
+        tg.drawImage(texImg, 0, 0, TS, TS);
         tg.fillStyle = xmas ? 'rgba(8, 14, 34, 0.72)' : snow ? 'rgba(16, 26, 42, 0.5)' : ash ? 'rgba(0, 0, 0, 0.15)' : 'rgba(40, 24, 8, 0.28)';
-        tg.fillRect(0, 0, 384, 384);
+        tg.fillRect(0, 0, TS, TS);
         ground = g.createPattern(tc, 'repeat');
       }
       const bank = snow ? pic('snowbank') : null; const garland = xmas ? pic('garland') : null; const flakeImg = snow ? pic('flakes') : null;
+      // 29 Nov 2026 (Glinn picked "Sand and Winter"; both were a flat sheet with dots while they covered the table):
+      //   winter  frost creeps in from the edges (the Frost effect's frame), the snow falls in depth (far flakes small and
+      //           slow, near ones big, soft and fast), and the snow bank is toned down: it was far bluer than the mist
+      //   sand    the mist of sand thins over the ground once that is laid, so the dunes show: ripples (drawn once) that
+      //           drift, bands of light running across, and longer, brighter streaks of blown sand
+      const frost = snow ? pic('moments/frost.webp') : null;
+      let bankT = null;
+      if (snow && ready(bank)) { bankT = canvas(bank.naturalWidth >> 1, bank.naturalHeight >> 1); const bg = bankT.getContext('2d'); bg.filter = xmas ? 'saturate(0.7)' : 'saturate(0.45) brightness(1.08)'; bg.drawImage(bank, 0, 0, bankT.width, bankT.height); bankT.naturalWidth = bankT.width; bankT.naturalHeight = bankT.height; }
+      let ripples = null;
+      if (!snow && !ash) {
+        ripples = canvas(W, H); const rg = ripples.getContext('2d'); rg.lineCap = 'round';
+        for (let i = 0; i < 26; i++) {
+          const y0 = ((i + R() * 0.8) / 26) * H * 1.1 - H * 0.05; const amp = H * (0.012 + R() * 0.02); const f = 1.2 + R() * 2; const ph = R() * TAU;
+          for (const [dy, col, w] of [[0, 'rgba(70, 46, 18, 0.36)', H * 0.012], [H * 0.011, 'rgba(255, 236, 190, 0.28)', H * 0.008]]) { // a ripple: its shaded side, its lit side
+            rg.strokeStyle = col; rg.lineWidth = w * (0.6 + R() * 0.8); rg.beginPath();
+            for (let x = -20; x <= W + 20; x += 16) { const y = y0 + dy + Math.sin((x / W) * Math.PI * 2 * Math.round(f) + ph) * amp + Math.sin((x / W) * Math.PI * 2 * Math.round(f * 3) + ph * 2) * amp * 0.3; if (x === -20) rg.moveTo(x, y); else rg.lineTo(x, y); } // (whole waves across: it joins itself when it drifts round)
+            rg.stroke();
+          }
+        }
+      }
       const bankOff = R() * 1000;
       const big = snow ? Array.from({ length: 22 }, () => ({ x: R() * W, y: R() * H, s: H * (0.012 + R() * 0.022), k: Math.floor(R() * 10), rot: R() * TAU, spin: (R() - 0.5) * 0.8, vy: H * (0.04 + R() * 0.07), ph: R() * TAU })) : [];
       const groundFill = (a) => { if (a <= 0) return; g.globalAlpha = a; g.fillStyle = ground || fillCol; g.fillRect(0, 0, W, H); g.globalAlpha = 1; };
       const strip = (im, y, hgt, flip, alpha) => {
-        if (!ready(im) || alpha <= 0) return;
+        if (!im || !(im.getContext || im.complete) || !(im.naturalWidth > 0) || alpha <= 0) return; // (a picture, or one toned here)
         const w = hgt * (im.naturalWidth / im.naturalHeight);
         g.save(); g.globalAlpha = alpha; g.translate(0, y); if (flip) g.scale(1, -1);
         for (let x = -(bankOff % w) - w; x < W + w; x += w) g.drawImage(im, x, -hgt, w, hgt);
@@ -582,7 +707,9 @@ const Looks = (() => {
         }
       }
       // what the wind carries: snowflakes, grains of sand, flakes of ash; Christmas lights; embers over the ash
-      const bits = Array.from({ length: snow ? 240 : ash ? 200 : 260 }, () => ({ x: R() * W, y: R() * H, r: snow ? 0.6 + R() * 1.8 : ash ? 0.6 + R() * 1.4 : 0.4 + R() * 0.8, vx: snow ? (R() - 0.3) * W * 0.04 : ash ? W * (0.02 + R() * 0.05) : W * (0.7 + R() * 0.9), vy: snow ? H * (0.06 + R() * 0.14) : ash ? H * (0.04 + R() * 0.08) : (R() - 0.5) * H * 0.05, len: snow || ash ? 0 : 6 + R() * 22, ph: R() * TAU, a: 0.35 + R() * 0.6 }));
+      const bits = Array.from({ length: snow ? 400 : ash ? 200 : 340 }, () => ({ x: R() * W, y: R() * H, r: snow ? 0.6 + R() * 1.8 : ash ? 0.6 + R() * 1.4 : 0.4 + R() * 0.8, vx: snow ? (R() - 0.3) * W * 0.04 : ash ? W * (0.02 + R() * 0.05) : W * (0.7 + R() * 0.9), vy: snow ? H * (0.06 + R() * 0.14) : ash ? H * (0.04 + R() * 0.08) : (R() - 0.5) * H * 0.05, len: snow || ash ? 0 : 6 + R() * 22, ph: R() * TAU, a: 0.35 + R() * 0.6 }));
+      if (snow) for (const b of bits) { const z = R() ** 2; b.r = 0.5 + z * 3.4; b.vy = H * (0.05 + z * 0.3); b.vx *= 0.5 + z; b.a = z > 0.6 ? 0.28 + R() * 0.2 : 0.35 + R() * 0.55; } // (depth)
+      else if (!ash) for (const b of bits) { b.len = 14 + R() * 40; b.r = 0.5 + R() * 1.1; b.a = 0.45 + R() * 0.55; }
       const lights = xmas ? Array.from({ length: 46 }, () => ({ x: R() * W, y: R() * H, r: 2.5 + R() * 6, col: ['255, 200, 110', '255, 90, 70', '120, 220, 140', '255, 230, 170'][Math.floor(R() * 4)], f: 0.8 + R() * 2.2, ph: R() * TAU })) : [];
       const sparks = ash ? Array.from({ length: 50 }, () => ({ x: R() * W, y: H * (0.3 + R() * 0.7), r: 0.8 + R() * 1.6, vy: -H * (0.05 + R() * 0.12), ph: R() * TAU })) : [];
       let t = 0;
@@ -590,8 +717,9 @@ const Looks = (() => {
         const step = Math.min(0.05, Math.max(0, dt || 0.016)); t += step;
         g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
         g.clearRect(0, 0, W, H);
-        const fill = out ? 1 - clamp(p / 0.35, 0, 1) : clamp((p - 0.72) / 0.28, 0, 1);
+        const fill = out ? 1 - clamp(p / 0.35, 0, 1) : ripples ? clamp((p - 0.5) / 0.4, 0, 1) : clamp((p - 0.72) / 0.28, 0, 1); // (the dunes are laid earlier: they are worth seeing)
         groundFill(fill);
+        if (ripples && fill > 0) { const off = (t * W * 0.025) % W; g.globalAlpha = fill; g.drawImage(ripples, -off, 0); g.drawImage(ripples, W - off, 0); g.globalAlpha = 1; } // the dunes' ripples, drifting with the wind
         // the snow bank from both long sides, the snow behind it (Christmas: the garland along its edge)
         if (snow) {
           const u = out ? 1 - easeIn(clamp(p * 1.1, 0, 1)) : ease(p);
@@ -599,8 +727,8 @@ const Looks = (() => {
           if (reach > 0) {
             g.globalAlpha = 1; g.fillStyle = ground || fillCol;
             g.fillRect(0, H - Math.max(0, reach - bh * 0.5), W, H); g.fillRect(0, 0, W, Math.max(0, reach - bh * 0.5));
-            strip(bank, H - reach + bh * 0.5, bh, false, xmas ? 0.75 : 0.95);
-            strip(bank, reach - bh * 0.5, bh, true, xmas ? 0.75 : 0.95);
+            strip(bankT || bank, H - reach + bh * 0.5, bh, false, xmas ? 0.75 : 0.95);
+            strip(bankT || bank, reach - bh * 0.5, bh, true, xmas ? 0.75 : 0.95);
             if (garland) { strip(garland, H - reach + bh * 0.62, bh * 0.42, false, 1); strip(garland, reach - bh * 0.62, bh * 0.42, true, 1); }
           }
         }
@@ -615,6 +743,7 @@ const Looks = (() => {
             r = q.r1 * (1 + u * 0.9); a = (1 - u) ** 1.4 * 0.94;
           }
           if (snow) a *= 0.55; // (the mist thinner over the snow bank)
+          else if (ripples) a *= out ? 0.1 + 0.9 * clamp((p - 0.08) / 0.5, 0, 1) : 1 - 0.9 * fill; // (and the sand thin over the dunes once they are laid; it thickens again as it blows off)
           if (a <= 0.01) continue;
           g.globalAlpha = a;
           g.setTransform(1, 0, 0, 1, x, y); g.rotate(q.rot + q.spin * p);
@@ -622,6 +751,16 @@ const Looks = (() => {
         }
         g.setTransform(1, 0, 0, 1, 0, 0);
         const all = out ? 1 - clamp((p - 0.5) / 0.5, 0, 1) : clamp(p / 0.3, 0, 1); // (they fade in and out with the change)
+        if (ripples && fill > 0) { // bands of light running across the dunes
+          g.globalCompositeOperation = 'lighter';
+          for (let i = 0; i < 3; i++) {
+            const bx = (((t * 0.2 + i / 3) % 1) * 1.6 - 0.3) * W; const bw = W * (0.1 + i * 0.03);
+            const gr = g.createLinearGradient(bx - bw, 0, bx + bw, H * 0.3);
+            gr.addColorStop(0, 'rgba(255, 226, 160, 0)'); gr.addColorStop(0.5, `rgba(255, 226, 160, ${(0.13 * fill).toFixed(3)})`); gr.addColorStop(1, 'rgba(255, 226, 160, 0)');
+            g.fillStyle = gr; g.fillRect(bx - bw * 1.2, 0, bw * 2.4, H);
+          }
+          g.globalCompositeOperation = 'source-over';
+        }
         if (xmas) { // warm lights, twinkling, under the snow
           g.globalCompositeOperation = 'lighter';
           for (const L of lights) {
@@ -632,7 +771,7 @@ const Looks = (() => {
           }
           g.globalCompositeOperation = 'source-over';
         }
-        g.fillStyle = snow ? '#ffffff' : ash ? '#9a9490' : '#f0d8a8'; g.strokeStyle = '#f0d8a8'; g.lineCap = 'round';
+        g.fillStyle = snow ? '#ffffff' : ash ? '#9a9490' : '#f0d8a8'; g.strokeStyle = '#fbe6b8'; g.lineCap = 'round';
         for (const b of bits) {
           b.x += (b.vx + (snow ? Math.sin(t * 1.3 + b.ph) * W * 0.02 : 0)) * step; b.y += b.vy * step;
           if (b.y > H + 4) b.y = -4; if (b.y < -4) b.y = H + 4; if (b.x > W + 30) b.x = -30; if (b.x < -30) b.x = W + 30;
@@ -659,16 +798,26 @@ const Looks = (() => {
           g.globalCompositeOperation = 'source-over';
         }
         g.globalAlpha = 1;
+        if (frost && ready(frost)) { // frost creeps in from the edges as the mist closes, and draws back as it opens
+          const u = out ? 1 - easeIn(clamp(p * 1.3, 0, 1)) : ease(clamp(p * 1.15, 0, 1));
+          if (u > 0.01) { const k = 1.24 + (1 - u) * 0.4; g.globalAlpha = u * (xmas ? 0.6 : 0.9); /* (the picture has a margin: at 1.24 its frost lies along the TV's edges) */ g.drawImage(frost, (W - W * k) / 2, (H - H * k) / 2, W * k, H * k); g.globalAlpha = 1; }
+        }
         if (!out && p >= 1) { g.globalCompositeOperation = 'destination-over'; g.fillStyle = ground || fillCol; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over'; } // covered: nothing of the old map shows
       };
-      return { draw, coverMs: snow ? 1300 : 1200, revealMs: 1800 };
+      return { draw, coverMs: snow ? 1300 : 1200, revealMs: 1800, hold: ash ? 0 : 350 }; // (hold: the frost, the dunes stand for a moment)
     }
 
     function animate(r, out, done) {
       stop();
-      const t0 = performance.now(); let last = t0;
+      // (29 Nov 2026) The clock starts with the second picture. The first one is drawn at the very beginning of the
+      // movement: it is the look's dearest (its pictures go to the graphics card), and on a slower PC the movement
+      // used to jump ahead by the time it took.
+      let t0 = 0; let last = lastDraw || performance.now(); let first = true;
       const dur = out ? r.revealMs + (r.tail || 0) : r.coverMs;
       const frame = (now) => {
+        stats.stall = Math.max(stats.stall, now - (lastDraw || now)); lastDraw = now;
+        if (first) { first = false; r.draw(0, out, clamp((now - last) / 1000, 0, 0.05)); last = now; raf = requestAnimationFrame(frame); return; } // (what the wind carries moves on in this picture too)
+        if (!t0) { t0 = now; }
         const p = clamp((now - t0) / (out ? r.revealMs : r.coverMs), 0, out ? 1 + (r.tail || 0) / r.revealMs : 1);
         r.draw(Math.min(p, 1), out, (now - last) / 1000);
         last = now;
@@ -677,25 +826,42 @@ const Looks = (() => {
       };
       raf = requestAnimationFrame(frame);
     }
+    // (29 Nov 2026, evening, Glinn: "every map transition has a small lag right before it opens again") While the table was
+    // covered the cover stood dead still: its leaves, snow, sand and sparks stopped for the moment the new map was made
+    // ready (65 to 190 ms measured, more on a 60 Hz TV), then moved on. Now it goes on drawing its covered picture, so
+    // what the wind carries never stops. (Smoke is at rest when it has closed: it need not be drawn again.)
+    function idle(r) {
+      stop();
+      if (r.still) return;
+      let last = performance.now();
+      const frame = (now) => { stats.stall = Math.max(stats.stall, now - (lastDraw || now)); lastDraw = now; stats.idle++; r.draw(1, false, clamp((now - last) / 1000, 0, 0.05)); last = now; raf = requestAnimationFrame(frame); };
+      raf = requestAnimationFrame(frame);
+    }
 
     function cover(kind, name) {
       if (phase === 'covering' || phase === 'covered') return run.coverP;
       clearTimeout(timer); stop();
-      const r = kind === 'smoke' ? smoke() : kind === 'embers' ? embers() : kind === 'stone' ? stoneRun() : kind === 'city' ? cityRun() : kind === 'meadow' ? meadow() : kind === 'winter' || kind === 'sand' ? weather(kind)
-        : kind === 'dungeon' ? dungeonRun() : kind === 'necro' ? necro() : kind === 'forest' ? woods() : parchmentRun(name); // (Prototype 27: dungeon, necro, forest)
-      run = { r, kind };
-      stats.runs++; stats.kind = kind;
+      const mine = { r: null, kind };
+      run = mine;
+      stats.runs++; stats.kind = kind; stats.idle = 0; stats.stall = 0; lastDraw = 0;
       phase = 'covering';
-      el.className = `on ${kind} in`;
-      run.coverP = new Promise((resolve) => {
+      // (Glinn, 29 Nov 2026) its pictures first (they are there already unless this is the first moment of the style),
+      // then its first frame
+      run.coverP = prepare(kind).then((ok) => new Promise((resolve) => {
+        if (run !== mine) { resolve(); return; }
+        stats.prepared = ok;
+        const r = kind === 'smoke' ? smoke() : kind === 'embers' ? embers() : kind === 'stone' ? stoneRun() : kind === 'city' ? cityRun() : kind === 'meadow' ? meadow() : kind === 'winter' || kind === 'sand' ? weather(kind)
+          : kind === 'dungeon' ? dungeonRun() : kind === 'necro' ? necro() : kind === 'forest' ? woods() : parchmentRun(name); // (Prototype 27: dungeon, necro, forest)
+        mine.r = r;
+        el.className = `on ${kind} in`;
         const covered = () => { phase = 'covered'; stats.covers++; el.classList.add('full'); resolve(); };
         if (r.dom) timer = setTimeout(covered, r.coverMs + (r.hold || 0));
-        else animate(r, false, covered);
-      });
+        else animate(r, false, () => { idle(r); if (r.hold) timer = setTimeout(covered, r.hold); else covered(); });
+      }));
       return run.coverP;
     }
     function reveal() {
-      if (phase !== 'covered' || !run) return;
+      if (phase !== 'covered' || !run || !run.r) return;
       phase = 'revealing';
       el.className = `on ${run.kind} out`;
       if (run.r.dom) timer = setTimeout(finish, run.r.revealMs + 50);
@@ -722,10 +888,11 @@ const Looks = (() => {
       return `<div class="tb-parch" style="background-image:url(${parchment(1024, 256)})"></div><div class="tb-roll"></div>`; // (4.5.1: no name: it gave away unknown NPCs and odd file names)
     }
     // Prototype 9: a rock ledge with a broken top edge, dust where it settles
+    // (29 Nov 2026: a strip of the one rock face, or ice sheet, with a rougher edge. Before: the repeating tile, and a
+    // cut-out boulder of another colour at each end)
     if (look === 'stone') {
       const dust = Array.from({ length: 14 }, (_, i) => `<i style="left:${((i / 13) * 100).toFixed(1)}%;--s:${(5 + R() * 6).toFixed(1)}vh;animation-delay:${(0.45 + R() * 0.2).toFixed(2)}s"></i>`).join('');
-      const rock = (side) => `<img class="tb-rock ${side}" src="looks/rock${1 + Math.floor(R() * 4)}.webp" alt="" style="transform:scaleX(${R() < 0.5 ? -1 : 1})">`; // (Prototype 10: a boulder at each end, every time another)
-      return `<div class="tb-stone t${R() < 0.5 ? 1 : 2}" style="clip-path:${ragged(R, 36, 26)};background-position:${Math.round(R() * 100)}% 50%"></div>${rock('l')}${rock('r')}<div class="tb-dust">${dust}</div>`;
+      return `<div class="tb-ledge"><div class="tb-stone" style="clip-path:${ragged(R, 72, 24)};background-position:50% ${Math.round(15 + R() * 70)}%"></div></div><div class="tb-dust">${dust}</div>`;
     }
     // Prototype 9: tall grass the portraits stand in, swaying; leaves drift across
     if (look === 'meadow') {
@@ -750,7 +917,7 @@ const Looks = (() => {
       const sparks = Array.from({ length: 14 }, () => `<i style="left:${(R() * 100).toFixed(1)}%;animation-delay:${(-R() * 4).toFixed(2)}s;animation-duration:${(2.6 + R() * 2.6).toFixed(2)}s;--dx:${((R() - 0.5) * 8).toFixed(1)}vh;--s:${(0.2 + R() * 0.35).toFixed(2)}vh"></i>`).join('');
       return `<div class="tb-sand"><div class="tb-dunepic" style="background-position-x:${Math.round(R() * 100)}%"></div>${streaks}${flakes}${sparks}</div>`; // (Prototype 10: the supplied dune and ash heap)
     }
-    // Prototype 27: an iron ledge with a portcullis along it (the chains on the wall behind are in talkBack, the shadows of bars in styles.css)
+    // Prototype 27: an iron ledge with a portcullis along it (the chains across the screen are in talkSpan, the shadows of bars in styles.css)
     if (look === 'dungeon') {
       const sparks = Array.from({ length: 10 }, () => `<i style="left:${(R() * 100).toFixed(1)}%;animation-delay:${(-R() * 6).toFixed(2)}s;animation-duration:${(3 + R() * 4).toFixed(2)}s;--dx:${((R() - 0.5) * 6).toFixed(1)}vh;--s:${(0.2 + R() * 0.3).toFixed(2)}vh"></i>`).join('');
       return `<div class="tb-dungeon"><div class="tb-iron" style="background-position:${Math.round(R() * 100)}% ${Math.round(R() * 100)}%"></div><div class="tb-grate" style="background-position-x:${Math.round(R() * 100)}%"></div>${sparks}</div>`;
@@ -789,12 +956,7 @@ const Looks = (() => {
   function talkBack(look, w, hgt, seed) {
     if (!(w > 0) || !(hgt > 0)) return null;
     const R = rnd((seed ^ 0x5f3759df) >>> 0);
-    // Deep dungeon: chains on the wall behind the portraits, two at each end. Each hangs from a wall plate, ends in a ring just above the ledge and swings a little
-    if (look === 'dungeon') {
-      const one = (side, at, len) => `<b class="tb-hang" style="${side}:${at.toFixed(1)}%;--len:${len.toFixed(2)}"><i style="animation-duration:${(4.6 + R() * 2.6).toFixed(2)}s;animation-delay:${(-R() * 6).toFixed(2)}s"></i></b>`;
-      const pair = (side) => { const long = R() < 0.5; return one(side, -1 + R() * 1.2, long ? 0.62 + R() * 0.1 : 0.42 + R() * 0.1) + one(side, 5.5 + R() * 2, long ? 0.4 + R() * 0.1 : 0.6 + R() * 0.12); };
-      return `<div class="tb-wall">${pair('left')}${pair('right')}</div>`;
-    }
+    // (Deep dungeon: its chains run across the whole screen: talkSpan)
     if (look !== 'forest') return null;
     const jungle = document.body.dataset.vTalk === 'jungle';
     const f = (v) => v.toFixed(1);
@@ -861,6 +1023,50 @@ const Looks = (() => {
     return `<svg class="tb-trees${jungle ? ' j' : ''}" viewBox="0 0 ${Math.round(w)} ${Math.round(hgt)}" preserveAspectRatio="none" aria-hidden="true"><g class="far">${far}</g><g class="near">${near}${lianas}</g></svg>`;
   }
 
-  const preload = () => { for (const n of ['grass', 'leaves', 'rock1', 'rock2', 'rock3', 'rock4', 'snow', 'snowbank', 'flakes', 'garland', 'sand', 'ashground', 'canopy', 'jcanopy', 'petals', 'bones', 'crypt2']) pic(n); };
-  return { makeCover, talkBand, talkBack, parchment, preload, debug: () => ({ paper: paper.size, puffs: puffs ? puffs.length : 0 }) };
+  // =====================================================================
+  // Glinn, 30 Nov 2026: what runs across the whole screen behind both sides' portraits. Deep dungeon: six thin chains
+  // pulled from one long side to the other, crossing (they were two short chains on wall plates at each end of a side).
+  // Where they lie is his drawing; each talk moves them a little. A chain is a picture of its own (an SVG as long as
+  // the chain, turned into place), so its slow swing is a turn of that picture and costs nothing to draw.
+  // =====================================================================
+  function talkSpan(look, W, H, seed) {
+    if (look !== 'dungeon' || !(W > 0) || !(H > 0)) return null;
+    const R = rnd((seed ^ 0x2c1b3c6d) >>> 0);
+    const u = H / 100; // (sizes in hundredths of the screen's height, in px: the small TV on the GM screen draws them too)
+    const L = 2.5 * u; const wd = 1.25 * u; const wire = 0.42 * u; // a link: how long, how wide, how thick its iron
+    const f = (v) => v.toFixed(1);
+    // the two links, drawn once: one seen from the front (an oval), the next from the side (a bar)
+    const defs = `<svg class="tb-links" width="0" height="0" aria-hidden="true"><defs>`
+      + `<g id="tb-link-a"><rect x="${f(-L / 2)}" y="${f(-wd / 2)}" width="${f(L)}" height="${f(wd)}" rx="${f(wd / 2)}" fill="none" stroke="#1d1713" stroke-width="${f(wire * 1.35)}"/><rect x="${f(-L / 2)}" y="${f(-wd / 2)}" width="${f(L)}" height="${f(wd)}" rx="${f(wd / 2)}" fill="none" stroke="#6b5a4b" stroke-width="${f(wire * 0.8)}"/><path d="M${f(-L / 2 + wd / 2)} ${f(-wd / 2 - wire * 0.12)} H${f(L / 2 - wd / 2)}" fill="none" stroke="rgba(255,205,150,0.42)" stroke-width="${f(wire * 0.3)}" stroke-linecap="round"/></g>`
+      + `<g id="tb-link-b"><rect x="${f(-L / 2)}" y="${f(-wire * 0.75)}" width="${f(L)}" height="${f(wire * 1.5)}" rx="${f(wire * 0.75)}" fill="#1d1713"/><rect x="${f(-L / 2 + wire * 0.2)}" y="${f(-wire * 0.5)}" width="${f(L - wire * 0.4)}" height="${f(wire)}" rx="${f(wire * 0.5)}" fill="#5d4e41"/><rect x="${f(-L / 2 + wire * 0.6)}" y="${f(-wire * 0.45)}" width="${f(L - wire * 1.2)}" height="${f(wire * 0.3)}" rx="${f(wire * 0.15)}" fill="rgba(255,205,150,0.4)"/></g></defs></svg>`;
+    // a chain from a to b (px), hanging through a little (sag, to its own side), swinging about a
+    const chain = (ax, ay, bx, by, sag, dim) => {
+      const len = Math.hypot(bx - ax, by - ay); const ang = Math.atan2(by - ay, bx - ax) * 180 / Math.PI;
+      const hh = 2 * (Math.abs(sag) + wd + u); const mid = hh / 2;
+      const at = (k) => [len * k, mid + sag * 4 * k * (1 - k)];
+      const step = L * 0.7; let k = 0; let p = at(0); let links = ''; let i = 0;
+      while (k < 1) {
+        let dk = step / len; let q = at(k + dk);
+        for (let n = 0; n < 3; n++) { dk *= step / Math.hypot(q[0] - p[0], q[1] - p[1]); q = at(k + dk); }
+        links += `<use href="#tb-link-${i % 2 ? 'b' : 'a'}" transform="translate(${f((p[0] + q[0]) / 2)} ${f((p[1] + q[1]) / 2)}) rotate(${f(Math.atan2(q[1] - p[1], q[0] - p[0]) * 180 / Math.PI)})"/>`;
+        k += dk; p = q; i++;
+      }
+      return `<svg class="tb-chainx" width="${f(len)}" height="${f(hh)}" viewBox="0 0 ${f(len)} ${f(hh)}" style="left:${f(ax)}px;top:${f(ay - mid)}px;--a:${ang.toFixed(2)}deg;--sw:${(0.16 + R() * 0.14).toFixed(2)}deg;--b:${dim};--u:${u.toFixed(2)}px;animation-duration:${(4.6 + R() * 2.8).toFixed(2)}s;animation-delay:${(-R() * 6).toFixed(2)}s">${links}</svg>`;
+    };
+    // Glinn's drawing, in shares of the screen: from [x, y] to [x, y], the sag (hundredths of the height), how bright.
+    // Their ends lie beyond the long sides (behind the ledges, or off the screen where only one side is played)
+    const j = () => (R() - 0.5) * 0.03;
+    const E0 = -0.03; const E1 = 1.03;
+    const SET = [
+      [[-0.02 + j(), E0 - 0.02], [0.12 + j(), E1], 0.6, 0.78], // down the left end, steep
+      [[-0.02, 0.19 + j()], [0.42 + j(), E1], 1.4, 1], // from the left edge to the near side
+      [[0.4 + j(), E0], [0.61 + j(), E1], -0.8, 0.85], // through the middle
+      [[0.9 + j(), E0], [0.4 + j(), E1], 1.2, 1], // crossing it
+      [[0.96 + j(), E0], [0.59 + j(), E1], 1.8, 0.8], // beside it
+      [[1.02, 0.66 + j()], [0.77 + j(), E1], 0.5, 1], // a short one from the right edge, behind the portraits
+    ];
+    return defs + SET.map(([a, b, sag, dim], n) => (n % 2 ? chain(b[0] * W, b[1] * H, a[0] * W, a[1] * H, -sag * u, dim) : chain(a[0] * W, a[1] * H, b[0] * W, b[1] * H, sag * u, dim))).join('');
+  }
+
+  return { makeCover, talkBand, talkBack, talkSpan, parchment, prepare, warm, debug: () => ({ paper: paper.size, puffs: puffs ? puffs.length : 0, tones: tonePuffs.size, warmed: [...warmed], prep: { ...prepStats }, pics: Object.fromEntries(Object.entries(pics).map(([k, im]) => [k, decoded.has(im) ? 'decoded' : im.complete ? 'loaded' : 'loading'])) }) };
 })();

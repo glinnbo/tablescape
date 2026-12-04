@@ -147,7 +147,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       const why = j.error_description || j.error || `HTTP ${r.status}`;
-      throw new Error(/redirect/i.test(why) ? `Spotify does not know the redirect address. In your app's settings on the Spotify developer site add exactly ${REDIRECT}` : why);
+      throw Object.assign(new Error(/redirect/i.test(why) ? `Spotify does not know the redirect address. In your app's settings on the Spotify developer site add exactly ${REDIRECT}` : why), { status: r.status, spotify: j.error || null });
     }
     return j;
   }
@@ -157,15 +157,22 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     if (tok.refresh_token) saved.refresh = tok.refresh_token; // PKCE refresh tokens can change on every refresh
     save();
   }
+  let refreshing = null;
   async function token() {
     if (saved.access && saved.expires > Date.now()) return saved.access;
     if (!saved.refresh || !saved.clientId) throw Object.assign(new Error('Spotify is not linked'), { code: 'unlinked' });
-    try {
-      keep(await tokenCall({ grant_type: 'refresh_token', refresh_token: saved.refresh, client_id: saved.clientId }));
-    } catch (e) {
-      // the link was taken back (or the app deleted): link again
-      saved.access = null; saved.refresh = null; save();
-      throw Object.assign(new Error('Spotify asks to be linked again'), { code: 'unlinked' });
+    // (bug hunt PH2, 30 Nov 2026) Only Spotify saying so ends the link (400 invalid_grant: taken back, or the app
+    // deleted). Any failure used to: a lid closed for a break or a moment without Wi-Fi unlinked Spotify for good.
+    // And one refresh at a time: the refresh token changes with each, so the second of two at once always failed.
+    if (!refreshing) {
+      refreshing = tokenCall({ grant_type: 'refresh_token', refresh_token: saved.refresh, client_id: saved.clientId }).then((tok) => { keep(tok); }).finally(() => { refreshing = null; });
+    }
+    try { await refreshing; } catch (e) {
+      if (e && e.status === 400 && e.spotify === 'invalid_grant') {
+        saved.access = null; saved.refresh = null; save();
+        throw Object.assign(new Error('Spotify asks to be linked again'), { code: 'unlinked' });
+      }
+      throw Object.assign(new Error(`Spotify can't be reached right now (${(e && e.message) || e})`), { code: 'offline' });
     }
     return saved.access;
   }

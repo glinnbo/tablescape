@@ -25,6 +25,25 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.71', [
+      'Handouts: one window instead of three. On top the small TV to lay handouts out on, under it your handouts in four groups at the window\'s side: Ready, Party bag, Shown today and All',
+      'The Party bag: the handouts the party has, kept for the whole campaign. Players see it on their phones: the party\'s things on every phone, a character\'s own only on that player\'s phone',
+      'A click on a handout always shows it alone; + adds it to what lies on the table. A handout stays unseen until its fire starts',
+      'Conversation: the groups stand at the window\'s side, as in Handouts: Ready, Spoke today and All',
+      'A map change closes, loads and then opens on a finished map, in every style, without a pause before it opens',
+      'Stone and Ice break along a new crack every time; Ink sweeps in with a brush\'s ragged front; Sand shows its dunes, Winter its frost; Rockfall brings boulders down all over the table',
+      'Deep dungeon, Conversation: thin chains run across the whole screen',
+      'A new Tablescape starts with Embers for map changes, the turn order and the round, and Dirty parchment for Conversation (yours stays as you set it)',
+      'The hotbar can be fixed in the bottom strip, left or right of the maps: right-click its grip, or drag it onto the strip',
+      'Effects → Select: Shift-click picks several lights or effects, Shift and a box picks the lights in it. Change, move, hide or remove them all at once',
+      'Overlapping lights are worked out by the graphics card: lighter on maps with many lights',
+      'A big drawn map takes less memory: each screen loads only the sharp tiles near what it shows, and Draw lets go of what it keeps a minute after you leave the drawn maps',
+      'About 90 fixes from a bug hunt, among them: quitting no longer loses changes when saving fails; a map whose file is missing stays in the campaign; a trigger or snapshot runs once on a double-click; Previous takes the round back too; a token standing on a wall sees the side it came from; a Party light put out closes the fog; spells keep their fine detail for hours; Spotify stays linked after the laptop sleeps; Govee lamps come back after a Wi-Fi drop; you are told when a character moves to another phone',
+    ], [
+      'Handouts in one window, with the Party bag on the phones',
+      'Map changes open on a finished map',
+      'Pick several lights on the map and change them at once',
+    ]],
     ['Beta 3.70', [
       'Pulse, Ripple and Shimmer also light up white and pale crystals in the map picture, not only bright colours. On a picture map they lit almost nothing unless a spot was pure white',
       'A floor that is pale all over, and its edge, stays as it is; plain stone floors look as before',
@@ -718,7 +737,7 @@ const Guide = (() => {
       h('h3', {}, 'While you play'),
       h('ul', { class: 'guide-list' },
         item(b('Fog '), '(', kbd('R'), ' / ', kbd('C'), '): reveal with a brush, a rectangle or a whole room (rooms need walls). The party marker (', kbd('U'), ') reveals what it sees by itself.'),
-        item(b('Snapshots '), 'keep a map state (fog, lights, assets) and play it back with a transition: ', kbd('F1'), ' – ', kbd('F8'), '.'),
+        item(b('Snapshots '), 'keep how a map looks (its picture, assets, effects, lights and weather; not tokens, fog or doors) and play it back with a transition: ', kbd('F1'), ' – ', kbd('F8'), '.'),
         item(b('Screen effects '), 'cover the whole table, with sound (earthquake, explosion, blood, gas): Toolbox → Screen effects, starred ones with ', kbd('Shift'), ' + a number.'),
         item(b('The hotbar '), 'above the map bar: drag tokens, assets, sounds and maps onto it; ', kbd('1'), ' – ', kbd('0'), ' use them.'),
         item(b('Blackout '), '(', kbd('B'), ') hides the table while you move things; Break puts a dial on the table.')),

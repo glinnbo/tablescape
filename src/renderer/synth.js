@@ -102,10 +102,11 @@ const Synth = (() => {
           o.type = 'sine';
           o.frequency.value = f * mul;
           const g = ctx.createGain();
-          env(g, ctx.currentTime + 0.02 + dt, a, 0.01, 1.6);
+          const t0 = ctx.currentTime + 0.02 + dt; // (bug hunt PH9, 30 Nov 2026: the tone starts with its envelope. It started 20 ms before, at full level: a small click in front of each tone)
+          env(g, t0, a, 0.01, 1.6);
           o.connect(g).connect(out);
-          o.start(ctx.currentTime + dt);
-          o.stop(ctx.currentTime + dt + 1.8);
+          o.start(t0);
+          o.stop(t0 + 1.8);
         }
       });
     }

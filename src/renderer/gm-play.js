@@ -16,7 +16,7 @@ const Play = (() => {
   let els = {};
   const ui = {
     tool: 'select', fogMode: 'reveal', fogShape: 'brush', brushIn: 2,
-    selected: null, selFx: null, selSpell: null, drawer: null, rosterCollapsed: false,
+    selected: null, selFx: null, selFxs: [], selSpell: null, drawer: null, rosterCollapsed: false,
     align: null, expanded: null, viewChapterId: null, lastEditId: null,
     // effects tool
     fxMode: 'weather', emitter: 'glow', region: 'mist', light: 'torch', paintIn: 2, regionIds: {}, // (Beta 3.60: fxMode 'weather' is Scene, 'light' Lights, 'place' and 'paint' Elements)
@@ -68,7 +68,7 @@ const Play = (() => {
   let mouseAt = null; // (UI audit VH1: where the mouse is, for "Esc closes the panel under the mouse")
   window.addEventListener('mousemove', (e) => { mouseAt = { x: e.clientX, y: e.clientY }; }, true);
   window.addEventListener('pointerdown', (e) => { lastPress = { x: e.clientX, y: e.clientY, t: performance.now() }; closingPress = e.button === 0 && (document.querySelector(CLOSES) || strayPick()) ? e : null; }, true);
-  function endDrafts() { try { if (Walls) Walls.endChain(); } catch { /* (not made yet) */ } cancelArea(); }
+  function endDrafts() { try { if (Walls) Walls.endChain(); } catch { /* (not made yet) */ } cancelArea(); try { OS.cancel(); } catch { /* (not made yet) */ } } // (bug hunt DR5, 30 Nov 2026: nor a shape half drawn in Draw: its corners could land on the other map)
   // rAF-throttled sender for continuous input (drags, sliders); latest value per key wins.
   const pending = new Map();
   let frameQueued = false;
@@ -469,11 +469,15 @@ const Play = (() => {
     const switched = (m ? m.id : null) !== prevMapId;
     if (switched) {
       endDrafts(); // (N3: a line of walls or a fog area half drawn on the map before doesn't go on here)
+      cancelDrag(); // (bug hunt GM13, 30 Nov 2026: nor a drag in the hand, when the map was changed by a key: a fog stroke went on on the new map)
       if (prevMapId && !view.cam.auto) cams.set(prevMapId, { s: view.cam.s, tx: view.cam.tx, ty: view.cam.ty });
-      ui.selected = null; ui.selFx = null; ui.selSpell = null; ui.aimFrom = null;
+      ui.selected = null; ui.selFx = null; ui.selFxs = []; ui.selSpell = null; ui.aimFrom = null;
       ui.trigPlace = null; ui.trigPick = null; // (VD5: a trigger of the other map no longer waits for a click)
       ui.expanded = null;
       pv = null;
+      // (bug hunt GM3, 30 Nov 2026) the Draw tool has no work on a map that is not drawn: no button was lit, a click did
+      // nothing and Enter did not advance the turn, until V or Esc
+      if (ui.tool === 'oldschool' && !(m && m.os)) setTool('select');
     }
     const q = (s.settings && (s.settings.editQuality || s.settings.quality)) || 'high';
     FX.setQuality(q); Moments.setQuality(q); view.setQuality(q);
@@ -501,6 +505,7 @@ const Play = (() => {
       if (m) view.setGhost(null);
     }
     if (ui.selected && !layer(ui.selected)) ui.selected = null;
+    if (ui.selFxs.length && ui.selFxs.some((id) => !fxOf(id))) setFxSelection(ui.selFxs); // (XA7: one of several picked is gone)
     if (ui.selFx && !fxOf(ui.selFx)) { ui.selFx = null; view.selectFx(null); if (popId === 'fx' && ui.fxMode === 'light') setTimeout(() => { if (popId === 'fx' && !ui.selFx) openPop('fx'); }, 0); } // (Beta 3.54: a picked light gone: the Light panel sets the next one again)
     if (ui.selAssets.some((id) => !layer(id))) setAssetSelection(ui.selAssets.filter((id) => layer(id) && !layer(id).locked));
     Tools.update();
@@ -542,14 +547,17 @@ const Play = (() => {
     showPill.dataset.text = text;
     showPill.replaceChildren(iconEl('rotate-360'), h('span', {}, 'Showing ', h('b', {}, text)), h('span', { class: 'muted' }, 'Click or Esc: back'));
   }
+  // (bug hunt GM2, 30 Nov 2026: since Beta 3.68 a token's menu is its sheet and More, not the wheel. Only the wheel was
+  // spared here, so the press on "Add to show" ended the show and the click was swallowed: a second token could never join)
+  const SHOW_MENUS = '#radial, #menu, #token-sheet';
   function bindShowEnd() {
     window.addEventListener('pointerdown', (e) => {
-      if (!showing() || e.button !== 0 || (e.target.closest && e.target.closest('#radial'))) return;
+      if (!showing() || e.button !== 0 || (e.target.closest && e.target.closest(SHOW_MENUS))) return;
       e.preventDefault(); e.stopPropagation();
       showEat = performance.now() + 1500; // (the click that follows does nothing else)
       cmd('show.end');
     }, true);
-    window.addEventListener('click', (e) => { if (performance.now() < showEat && !(e.target.closest && e.target.closest('#radial'))) { showEat = 0; e.preventDefault(); e.stopPropagation(); } }, true);
+    window.addEventListener('click', (e) => { if (performance.now() < showEat && !(e.target.closest && e.target.closest(SHOW_MENUS))) { showEat = 0; e.preventDefault(); e.stopPropagation(); } }, true);
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && showing()) { e.preventDefault(); e.stopPropagation(); cmd('show.end'); } }, true);
   }
 
@@ -591,9 +599,9 @@ const Play = (() => {
     if (t === 'fog' && opts.mode) ui.fogMode = opts.mode;
     document.body.dataset.tool = t;
     if (t !== 'select' && t !== 'token') { ui.selected = null; view.setSelected(null); }
-    if (t !== 'fx') { ui.selFx = null; view.selectFx(null); }
+    if (t !== 'fx') { ui.selFx = null; ui.selFxs = []; view.selectFx(null); }
     if (t !== 'spell' && t !== 'select') { ui.selSpell = null; view.selectSpell(null); }
-    if (t !== 'spell') { ui.aimFrom = null; if (view.map) view.setGhost(null); }
+    if (t !== 'spell') { const aimed = !!ui.aimFrom; ui.aimFrom = null; if (view.map) view.setGhost(null); if (aimed) renderTopbar(); } // (bug hunt GM12, 30 Nov 2026: "Click where … should point" stayed in the top bar)
     if (t !== 'asset') setAssetSelection([]);
     Tools.toolChanged(t);
     Walls.toolChanged(t);
@@ -840,7 +848,7 @@ const Play = (() => {
     select: 'Click a token for its sheet · drag it to move it · drag the map to move your view · F: fit', // (UI audit VK10: Select had no hint; how to move the view was nowhere)
     oldschool: () => ({ room: 'Drag a room · Shift: square · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', round: 'Drag a round room · Shift: circle', brush: 'Paint a cave · Alt: erase', erase: 'Drag over what should go', wall: 'Drag a wall from corner to corner · Shift: straight', pillar: 'Click a square', stairs: 'Drag: they climb toward where you drag', door: 'Click a wall · drag: a longer one · again: the door goes', window: 'Click a wall · drag: a longer one · again: the window goes', light: 'Click: a light (a wall light on the wall) · click a light: pick it, drag it · Delete: it goes' }[ui.os && ui.os.tool] || ''),
     map: 'Drag moves the map · Alt + wheel scales it (only here) · Space-drag moves your view',
-    fx: () => (ui.fxSel && ui.fxMode !== 'weather' ? 'Click an effect: pick it · drag its marker: move it · right-click for more · Esc lets go'
+    fx: () => (ui.fxSel && ui.fxMode !== 'weather' ? 'Click an effect: pick it · Shift: pick more · drag its marker: move it · right-click for more · Esc lets go'
       : ui.fxMode === 'place' ? 'Click places it · Select picks and moves what is on the map'
       : ui.fxMode === 'paint' ? ({ box: 'Drag a box · Shift: square · Alt: erase', round: 'Drag a round · Shift: circle · Alt: erase', erase: 'Drag over what should go · [ and ] change the size' }[ui.paintShape] || '[ and ] change the brush size · Alt: erase')
         : ui.fxMode === 'light' && ui.lightTab === 'sources' ? 'Click: a light · Just light on a token: it carries it · Select picks and moves a light' : ''),
@@ -1041,13 +1049,16 @@ const Play = (() => {
     const name = h('span', { class: 'ctl-label' }, o.label);
     // UI audit VI3: a click on the number lets you type it (60 for "60%", 90 for "90°"); a double click on the name
     // puts a slider that has a default (`def`) back to it. Only where the slider shows a number.
-    if (/\d/.test(text(Number(o.max)))) {
-      const share = /%/.test(text(Number(o.max))) && Number(o.max) <= 2.5; // (shown as a share of 1)
+    // (bug hunt GM8, 30 Nov 2026) a percent slider is a share of 1 whatever its top is (150 typed on Length gave its
+    // maximum); and a slider whose number is not its own value says how to show and take one (o.typed), or takes none (false)
+    if (o.typed !== false && /\d/.test(text(Number(o.max)))) {
+      const T = o.typed && typeof o.typed === 'object' ? o.typed : null;
+      const share = !T && /%/.test(text(Number(o.max))) && (Number(o.max) <= 2.5 || Math.abs(parseFloat(String(text(1)).replace(/[^0-9.-]/g, '')) - 100) < 0.5); // (shown as a share of 1)
       out.classList.add('typed'); out.dataset.tip = 'Click to type it';
       out.addEventListener('click', (e) => {
         e.preventDefault(); e.stopPropagation();
         const cur = Number(input.value);
-        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(round(share ? cur * 100 : cur, 2)), 'aria-label': o.label, spellcheck: 'false' });
+        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(round(T ? T.show(cur) : share ? cur * 100 : cur, 2)), 'aria-label': o.label, spellcheck: 'false' });
         let over = false; // (taking the field away blurs it: once is enough)
         const done = (take) => {
           if (over || !field.isConnected) return;
@@ -1057,7 +1068,7 @@ const Play = (() => {
           const n = Number(raw);
           if (!take || raw === '' || !Number.isFinite(n)) return;
           const st = Number(o.step) || 0.01;
-          input.value = clamp(Math.round((share ? n / 100 : n) / st) * st, Number(o.min), Number(o.max));
+          input.value = clamp(Math.round((T ? T.take(n) : share ? n / 100 : n) / st) * st, Number(o.min), Number(o.max));
           out.textContent = text(Number(input.value));
           o.set(Number(input.value), `${key}-typed`);
         };
@@ -1143,7 +1154,7 @@ const Play = (() => {
     const tip = (el, t) => { el.dataset.tip = t; return el; };
     const size = tip(slider({
       // relative to "fit to table": 0 = fit, +1 = twice as big
-      label: 'Size', min: -2, max: 3, step: 0.01,
+      label: 'Size', min: -2, max: 3, step: 0.01, typed: false, // (GM8: its number is inches on the table, not the slider's own value)
       get: () => { const f = fitView(); return f ? Math.log2(zoom() / f.zoom) : null; },
       set: (v, k) => { const f = fitView(); if (f) zoomAround(f.zoom * 2 ** v, null, k); },
       fmt: () => { const p = view.bgPlacement(); return p ? `${round(p.w * curView().zoom, 1)} × ${round(p.h * curView().zoom, 1)}″` : ''; },
@@ -1236,7 +1247,7 @@ const Play = (() => {
       if (now.textContent !== t) now.textContent = t;
     });
     const pct = (v) => `${Math.round(v * 100)}%`;
-    const sl = (label, k, min, max, d, fmt, tip) => { const e = slider({ label, min, max, step: 0.01, def: d, get: () => val(k, d), set: (v, key) => send(key, 'bg.look', { [k]: v }), fmt }); if (tip) e.dataset.tip = tip; return e; };
+    const sl = (label, k, min, max, d, fmt, tip, typed) => { const e = slider({ label, min, max, step: 0.01, def: d, get: () => val(k, d), set: (v, key) => send(key, 'bg.look', { [k]: v }), fmt, ...(typed ? { typed } : {}) }); if (tip) e.dataset.tip = tip; return e; };
     const peek = (on) => { view.setPeek(on); cmd('look.peek', { on }); peekBtn.classList.toggle('on', on); };
     const peekBtn = btn('Original', 'eye', () => {}, { kind: 'small look-peek', tip: 'Hold the button to see the map without its colours, here and on the table' });
     peekBtn.addEventListener('pointerdown', (e) => { if (e.button === 0) { peekBtn.setPointerCapture(e.pointerId); peek(true); } });
@@ -1247,7 +1258,7 @@ const Play = (() => {
       sl('Brightness', 'bright', 0.4, 1.6, 1, pct),
       sl('Contrast', 'contrast', 0.5, 1.6, 1, pct),
       sl('Saturation', 'sat', 0, 2, 1, (v) => (v < 0.01 ? 'Grey' : pct(v))),
-      sl('Warmth', 'warm', -1, 1, 0, (v) => (Math.abs(v) < 0.01 ? 'Neutral' : v > 0 ? `Warmer ${Math.round(v * 100)}` : `Cooler ${Math.round(-v * 100)}`), 'Left: cooler, bluer. Right: warmer, more golden')] };
+      sl('Warmth', 'warm', -1, 1, 0, (v) => (Math.abs(v) < 0.01 ? 'Neutral' : v > 0 ? `Warmer ${Math.round(v * 100)}` : `Cooler ${Math.round(-v * 100)}`), 'Left: cooler, bluer. Right: warmer, more golden', { show: (v) => Math.round(v * 100), take: (n) => n / 100 })] }; // (GM8: 50 is "Warmer 50", −50 "Cooler 50")
   }
   // Turn the map to an angle: everything around the middle of the table, or only the picture around its centre.
   function turnMap(to, key) {
@@ -1270,8 +1281,9 @@ const Play = (() => {
     const a = gridTilt();
     if (!map().bg || Math.abs(a) < 0.05) return;
     const p = view.bgPlacement(); const t = view.tableRectInMap();
+    const mapId = S.editMapId;
     cmd('bg.turn', { to: normAngle(view.bgTurn() - a), mode: 'all', center: { x: p.x + p.w / 2, y: p.y + p.h / 2 }, pivot: { x: t.x + t.w / 2, y: t.y + t.h / 2 } })
-      .then((r) => r && r.ok !== false && toast('Straightened: the grid runs along the table edges', { undo: () => cmd('history.undo', { mapId: S.editMapId }) }));
+      .then((r) => r && r.ok !== false && toast('Straightened: the grid runs along the table edges', { undo: () => cmd('history.undo', { mapId }) })); // (bug hunt GM9, 30 Nov 2026: this map, whichever is open when Undo is clicked)
   }
 
   // The view that shows the whole background on the table.
@@ -1749,7 +1761,7 @@ const Play = (() => {
   }
   function setFxSel(on) {
     ui.fxSel = !!on;
-    if (!on && ui.selFx) { ui.selFx = null; view.selectFx(null); placeCard(); }
+    if (!on && (ui.selFx || ui.selFxs.length)) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
     openPop('fx'); updateBrushCursor(); showToolHint();
   }
   function setAreaHover(id) { view.hoverFx(id); document.body.classList.toggle('fx-pick', !!id); }
@@ -1767,7 +1779,7 @@ const Play = (() => {
     if (e.kind === 'region') { ui.fxMode = 'paint'; ui.region = e.id; } else { ui.fxMode = 'place'; ui.emitter = e.id; }
   }
   function setFxGroup(g) {
-    if (ui.selFx) { ui.selFx = null; view.selectFx(null); placeCard(); }
+    if (ui.selFx || ui.selFxs.length) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
     if (g === 'scene') ui.fxMode = 'weather';
     else if (g === 'lights') { if (ui.ltDay) armDaylight(); else { ui.fxMode = 'light'; ui.lightTab = 'sources'; } } else armElement(ui.fxEl);
     openPop('fx'); updateBrushCursor(); showToolHint();
@@ -1789,6 +1801,10 @@ const Play = (() => {
     else if (group === 'lights' && dayNow()) ({ body, fly } = elementRows({ day: true }));
     else if (group === 'lights') body = [h('div', { class: 'light-card' }, ...lightPanel({ picked: () => lookTarget(), rebuild: () => openPop('fx'), head: true, remove: true, day: () => { armDaylight(); openPop('fx'); updateBrushCursor(); showToolHint(); } }))];
     else ({ body, fly } = elementRows());
+    if (ui.selFxs.length > 1) { // (XA7: several picked on the map: what they share, for all of them)
+      const ids = ui.selFxs.filter((id) => fxOf(id)); const kit = detailKit('fp');
+      body = [h('div', { class: 'light-card' }, fxAllDetail(ids, ids.every((id) => Fixtures.isLight(fxOf(id))), 'pick', kit.local, kit.sl))]; fly = null;
+    }
     // (Beta 3.66: the tools beside the panel: Select first, then how the effect in hand goes down: Box, Round, Brush,
     // Erase for a painted one, Place for a click effect or a light)
     const paints = (group === 'elements' && ui.fxMode === 'paint') || indoors();
@@ -2326,6 +2342,55 @@ const Play = (() => {
     view.fitRect({ x: x0 - padPx, y: y0 - padPx, w: Math.max(...xs) - x0 + 2 * padPx, h: Math.max(...ys) - y0 + 2 * padPx });
   }
 
+  // XA7 (Glinn, 26 Nov 2026: 79 lights, their colour all at once): the open row of a kind starts with "All N": what
+  // the lights (or effects) of that kind share. A change goes to every one of them, as one undo step. Each shows the
+  // first one's value; the single rows under it still change one alone
+  // a slider and a refresher for a panel's details, as Layers has them (XA7: the Effects panel for several picked)
+  function detailKit(prefix) {
+    const refs = []; const local = (fn) => { refs.push(fn); fn(); };
+    function sl(o) {
+      const out = h('output');
+      const input = h('input', { type: 'range', min: o.min, max: o.max, step: o.step, 'aria-label': o.label });
+      const key = prefix + '-' + o.key;
+      input.addEventListener('input', () => { const v = Number(input.value); out.textContent = o.fmt(v); o.set(v, key); });
+      local(() => { const v = o.get(); if (v == null) return; if (document.activeElement !== input) input.value = v; out.textContent = o.fmt(Number(input.value)); });
+      return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, o.label), input, out);
+    }
+    bind(() => { for (const fn of refs) fn(); });
+    return { local, sl };
+  }
+  // (XA7, second half: also the Effects panel for several picked on the map; local and sl are the panel's own)
+  function fxAllDetail(ids, lights, key, local, sl) {
+    const first = () => ids.map(fxOf).find(Boolean) || null;
+    const many = (c, patch, k2) => { const q = { cmd: c, ids, patch }; if (k2) send(k2, 'fx.many', q); else cmd('fx.many', q); };
+    const box = h('div', { class: 'layer-detail layer-all', dataset: { all: String(ids.length) } }, h('div', { class: 'ctl-label layer-all-head' }, `All ${ids.length}`));
+    const asl = (o) => sl({ ...o, key: `all-${key}-${o.k}`, get: () => { const f = first(); return f ? o.of(f) : null; } });
+    if (lights) {
+      const colOf = (f) => (Fixtures.isOwnColor(f) ? '' : f.color || '');
+      const row = h('div', { class: 'swatches color-row' });
+      for (const c of FXDATA.COLORS) row.append(h('button', { class: `swatch ${c.hex ? '' : 'own'}`, style: c.hex ? `background:${c.hex}` : null, dataset: { v: c.hex || '' }, 'aria-label': c.label, 'data-tip': c.label, onclick: () => many('fx.lightSet', { color: c.hex || '' }) }, c.hex ? null : iconEl('circle-off')));
+      const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => many('fx.lightSet', { color: e.target.value }, `all-${key}-col`) }); // (one drag in the picker: one undo step)
+      const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
+      row.append(pickBox);
+      local(() => {
+        const all = ids.map(fxOf).filter(Boolean); const v = all.length && all.every((f) => colOf(f) === colOf(all[0])) ? colOf(all[0]) : null; // (null: they differ, none is marked)
+        let preset = false;
+        for (const b of row.querySelectorAll('button.swatch')) { const on = v != null && b.dataset.v === v; b.classList.toggle('on', on); preset = preset || on; }
+        const custom = !!v && !preset; pickBox.classList.toggle('on', custom); pickBox.style.background = custom ? v : '';
+        if (v && document.activeElement !== pick) pick.value = v;
+      });
+      box.append(h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), row));
+      box.append(asl({ label: 'Reach', k: 'reach', min: 5, max: 60, step: 5, of: (f) => f.bright || 5, set: (v, k2) => many('fx.lightSet', { bright: v }, k2), fmt: (v) => `${v} ft bright · ${v * 2} ft dim` }));
+      box.append(asl({ label: 'Brightness', k: 'intensity', min: 0.1, max: 1, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
+      const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => many('fx.update', { flicker: e.target.checked }) });
+      local(() => { const f = first(); fl.checked = !!(f && f.flicker); });
+      box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Flicker'), fl, h('span', { class: 'switch' })));
+    } else {
+      box.append(asl({ label: 'Strength', k: 'intensity', min: 0.1, max: 2, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
+      if ((first() || {}).kind === 'emitter') box.append(asl({ label: 'Size', k: 'r', min: 0.1, max: 6, step: 0.05, of: (f) => f.r, set: (v, k2) => many('fx.update', { r: v }, k2), fmt: (v) => `${round(v, 2)}″` }));
+    }
+    return box;
+  }
   function buildLayersPop() {
     const list = h('div', { class: 'layer-list' });
     let sig = '';
@@ -2490,7 +2555,8 @@ const Play = (() => {
           lsl({ label: 'Darken', k: 'dark', min: 0, max: 0.8, step: 0.05, fmt: pct }));
       } else if (l.role === 'token') {
         box.append(
-          lsl({ label: 'Size', k: 'size', min: 0.5, max: 6, step: 0.5, fmt: (v) => `${v} ${v === 1 ? 'cell' : 'cells'}` }),
+          // (bug hunt GM5, 30 Nov 2026: the third way to size a token snaps it too, as + / − and the size menu do)
+          sl({ label: 'Size', key: `${l.id}-size`, min: 0.5, max: 6, step: 0.5, fmt: (v) => `${v} ${v === 1 ? 'cell' : 'cells'}`, get: () => lr('size'), set: (v, key) => { const now = layer(l.id) || l; send(key, 'layer.update', { id: l.id, size: v, ...snapFor(now, v) }); } }),
           lsl({ label: 'Turn', k: 'rotation', min: 0, max: 360, step: 15, fmt: (v) => `${v}°` }),
           lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, fmt: pct }));
       } else {
@@ -2501,40 +2567,7 @@ const Play = (() => {
       }
       return box;
     }
-    // XA7 (Glinn, 26 Nov 2026: 79 lights, their colour all at once): the open row of a kind starts with "All N": what
-    // the lights (or effects) of that kind share. A change goes to every one of them, as one undo step. Each shows the
-    // first one's value; the single rows under it still change one alone
-    function kindDetail(its, lights, key) {
-      const ids = its.map((it) => it.id); const first = () => ids.map(fxOf).find(Boolean) || null;
-      const many = (c, patch, k2) => { const q = { cmd: c, ids, patch }; if (k2) send(k2, 'fx.many', q); else cmd('fx.many', q); };
-      const box = h('div', { class: 'layer-detail layer-all', dataset: { all: String(ids.length) } }, h('div', { class: 'ctl-label layer-all-head' }, `All ${ids.length}`));
-      const asl = (o) => sl({ ...o, key: `all-${key}-${o.k}`, get: () => { const f = first(); return f ? o.of(f) : null; } });
-      if (lights) {
-        const colOf = (f) => (Fixtures.isOwnColor(f) ? '' : f.color || '');
-        const row = h('div', { class: 'swatches color-row' });
-        for (const c of FXDATA.COLORS) row.append(h('button', { class: `swatch ${c.hex ? '' : 'own'}`, style: c.hex ? `background:${c.hex}` : null, dataset: { v: c.hex || '' }, 'aria-label': c.label, 'data-tip': c.label, onclick: () => many('fx.lightSet', { color: c.hex || '' }) }, c.hex ? null : iconEl('circle-off')));
-        const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => many('fx.lightSet', { color: e.target.value }, `all-${key}-col`) }); // (one drag in the picker: one undo step)
-        const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
-        row.append(pickBox);
-        local(() => {
-          const all = ids.map(fxOf).filter(Boolean); const v = all.length && all.every((f) => colOf(f) === colOf(all[0])) ? colOf(all[0]) : null; // (null: they differ, none is marked)
-          let preset = false;
-          for (const b of row.querySelectorAll('button.swatch')) { const on = v != null && b.dataset.v === v; b.classList.toggle('on', on); preset = preset || on; }
-          const custom = !!v && !preset; pickBox.classList.toggle('on', custom); pickBox.style.background = custom ? v : '';
-          if (v && document.activeElement !== pick) pick.value = v;
-        });
-        box.append(h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), row));
-        box.append(asl({ label: 'Reach', k: 'reach', min: 5, max: 60, step: 5, of: (f) => f.bright || 5, set: (v, k2) => many('fx.lightSet', { bright: v }, k2), fmt: (v) => `${v} ft bright · ${v * 2} ft dim` }));
-        box.append(asl({ label: 'Brightness', k: 'intensity', min: 0.1, max: 1, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
-        const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => many('fx.update', { flicker: e.target.checked }) });
-        local(() => { const f = first(); fl.checked = !!(f && f.flicker); });
-        box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Flicker'), fl, h('span', { class: 'switch' })));
-      } else {
-        box.append(asl({ label: 'Strength', k: 'intensity', min: 0.1, max: 2, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
-        if ((first() || {}).kind === 'emitter') box.append(asl({ label: 'Size', k: 'r', min: 0.1, max: 6, step: 0.05, of: (f) => f.r, set: (v, k2) => many('fx.update', { r: v }, k2), fmt: (v) => `${round(v, 2)}″` }));
-      }
-      return box;
-    }
+    function kindDetail(its, lights, key) { return fxAllDetail(its.map((it) => it.id), lights, key, local, sl); }
     function fxDetail(f) {
       const fr = (k) => { const x = fxOf(f.id); return x ? x[k] : null; };
       const fsl = (o) => sl({ ...o, key: `${f.id}-${o.k}`, get: () => fr(o.k), set: (v, key) => send(key, 'fx.update', { id: f.id, [o.k]: v }) });
@@ -2769,6 +2802,7 @@ const Play = (() => {
       onclick: toggleRoster,
     }, iconEl(ui.rosterCollapsed ? 'chevron-up' : 'chevron-down'));
     r.append(chapterBtn, strip, collapse);
+    if (Hot && Hot.seat) Hot.seat(); // (the hotbar fixed in this strip: back into it, at its end)
     // Prototype 23: the mouse wheel over the maps scrolls them sideways
     strip.addEventListener('wheel', (e) => {
       if (strip.scrollWidth <= strip.clientWidth + 1 || e.ctrlKey) return;
@@ -3161,12 +3195,14 @@ const Play = (() => {
   }
   // 4.10.1: missing files off the Ready lists and the Tonight tray (with undo: the lists as they were)
   async function forgetMissing(keys) {
-    const before = chapters().map((c) => ({ id: c.id, ready: c.ready ? { tokens: (c.ready.tokens || []).map((x) => ({ path: x.path })), portraits: (c.ready.portraits || []).map((x) => ({ path: x.path })) } : null }));
+    // (bug hunt GM1, 30 Nov 2026: only tokens and portraits were kept here, and Undo then set all four lists: every
+    // chapter's Ready handouts and Ready other were emptied by it)
+    const before = chapters().map((c) => ({ id: c.id, ready: c.ready ? Object.fromEntries(Ready.KINDS.map((k) => [k, (c.ready[k] || []).map((x) => ({ path: x.path }))])) : null }));
     const r = await ts.app('missing.forget', { keys });
     document.querySelectorAll('.toast[data-miss-lists]').forEach((x) => x.remove());
     if (!r || !r.count) return r;
     toast(`${r.count} taken off the Ready list${r.count === 1 ? '' : 's'}`, { ms: 4000, undo: async () => {
-      for (const c of before) if (c.ready) for (const k of Ready.KINDS) await cmd('ready.set', { chapterId: c.id, kind: k, items: c.ready[k] });
+      for (const c of before) if (c.ready) for (const k of Ready.KINDS) if (Array.isArray(c.ready[k])) await cmd('ready.set', { chapterId: c.id, kind: k, items: c.ready[k] });
     } });
     return r;
   }
@@ -3248,12 +3284,13 @@ const Play = (() => {
     e.innerHTML = '';
     if (m && m.broken) { // Beta 1: the map's file could not be read; nothing is written over it until you decide
       e.append(h('div', { class: 'empty-card broken' },
-        h('h2', {}, iconEl('alert-triangle'), ` ${m.name || 'This map'}: its file is damaged`),
-        h('p', {}, 'It could not be read (half written, or changed by hand). Bring an earlier version of the campaign back, or start this map over.'),
+        h('h2', {}, iconEl('alert-triangle'), m.absent ? ' This map\'s file is not there' : ` ${m.name || 'This map'}: its file is damaged`),
+        h('p', {}, m.absent ? 'The campaign names this map, but its file is not in the campaign\'s folder. If the folder is still being synced, close the campaign and open it again once the sync is done. Or bring an earlier version of the campaign back, or start this map over.'
+          : 'It could not be read (half written, or changed by hand). Bring an earlier version of the campaign back, or start this map over.'),
         h('div', { class: 'ctl-row' },
           btn('Backups', 'history', () => Home.earlier({ id: S.campaign.id, name: S.campaign.name }), { kind: 'primary' }),
           btn('Start it over', 'eraser', () => {
-            const dlg = UI.dialog(`Start ${m.name} over?`, h('div', {}, h('p', { class: 'hint' }, 'The damaged file is written over with an empty map. An earlier version of the campaign can still bring it back.'),
+            const dlg = UI.dialog(m.absent ? 'Start this map over?' : `Start ${m.name} over?`, h('div', {}, h('p', { class: 'hint' }, m.absent ? 'An empty map takes its place. If its file still comes later, it is written over.' : 'The damaged file is written over with an empty map. An earlier version of the campaign can still bring it back.'),
               h('div', { class: 'dlg-btns' }, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Go back'), h('button', { class: 'btn danger', onclick: () => { dlg.close(); cmd('map.reset', { id: m.id }); } }, 'Start over'))));
           }))));
       return;
@@ -3264,7 +3301,7 @@ const Play = (() => {
       h('div', { class: 'ctl-row' },
         m ? btn('Open library', 'photo', () => Drawer.open({ filter: 'maps', purpose: 'replace' }), { kind: 'primary', key: 'L' })
           : btn('Add map', 'plus', (ev) => addMapMenu(ev && ev.currentTarget, viewChapter() && viewChapter().id), { kind: 'primary' }),
-        m ? btn('Choose a file', 'folder', async () => { const r = await ts.library('import', { cat: 'maps' }); if (r && r.ok && r.items[0]) cmd('bg.set', { path: r.items[0].path }); else if (r && r.error) toast(r.error, { kind: 'error' }); }, { tip: 'Pick a map anywhere on this computer: it is copied into the library' }) : null)));
+        m ? btn('Choose a file', 'folder', async () => { const mapId = m.id; const r = await ts.library('import', { cat: 'maps' }); if (r && r.ok && r.items[0]) cmd('bg.set', { mapId, path: r.items[0].path }); else if (r && r.error) toast(r.error, { kind: 'error' }); }, { tip: 'Pick a map anywhere on this computer: it is copied into the library' }) : null)));
   }
 
   // =====================================================================
@@ -3286,6 +3323,10 @@ const Play = (() => {
       const items = ui.selAssets.map(layer).filter(Boolean);
       if (items.length > 1) return { kind: 'assets', item: items[0], items };
     }
+    if (ui.tool === 'fx' && ui.selFxs.length > 1) { // (XA7)
+      const items = ui.selFxs.map(fxOf).filter(Boolean);
+      if (items.length > 1) return { kind: 'fxs', item: items[0], items };
+    }
     const sp = spellOf(ui.selSpell);
     if (sp && (ui.tool === 'select' || ui.tool === 'spell' || ui.pickAny)) return { kind: 'spell', item: sp };
     const f = fxOf(ui.selFx);
@@ -3299,7 +3340,7 @@ const Play = (() => {
   // something else is selected.
   let cardPin = null; // { key, x, y }
   function cardPinKey(t, sr) {
-    const items = t.kind === 'assets' ? t.items : [t.item];
+    const items = t.kind === 'assets' || t.kind === 'fxs' ? t.items : [t.item];
     const ids = items.map((a) => a && a.id).join();
     const pos = items.map((a) => (a && a.x != null ? `${round(a.x, 3)},${round(a.y, 3)}${t.kind === 'asset' ? `,${a.w},${a.stretch || 1},${a.rotation || 0}` : ''}` : '')).join(';'); // (Beta 3.10: a picked asset's card keeps clear of its frame as it is sized, stretched or turned)
     const cam = view && view.cam ? `${round(view.cam.s, 4)},${Math.round(view.cam.tx)},${Math.round(view.cam.ty)}` : '';
@@ -3313,13 +3354,13 @@ const Play = (() => {
     placeSheet(t && t.kind === 'token' ? t.item : null);
     if (!t || t.kind === 'token') { c.classList.remove('on'); c.innerHTML = ''; c.dataset.sig = ''; cardPin = null; return; }
     // (an asset's opacity is left out, so its slider in the card isn't rebuilt while it is dragged)
-    const sigItem = t.kind === 'assets' ? t.items.map((a) => ({ ...a, opacity: 0, x: 0, y: 0 })) : t.kind === 'asset' ? { ...t.item, opacity: 0 } : t.item;
+    const sigItem = t.kind === 'assets' ? t.items.map((a) => ({ ...a, opacity: 0, x: 0, y: 0 })) : t.kind === 'fxs' ? t.items.map((a) => ({ ...a, x: 0, y: 0 })) : t.kind === 'asset' ? { ...t.item, opacity: 0 } : t.item;
     const sig = JSON.stringify([t.kind, sigItem]);
     if (c.dataset.sig !== sig) {
       c.dataset.sig = sig;
       c.innerHTML = '';
       c.append(...(t.kind === 'spell' ? spellCard(t.item) : t.kind === 'asset' ? assetCard(t.item)
-        : t.kind === 'assets' ? assetsCard(t.items) : t.kind === 'mark' ? Tools.card(t) : fxCard(t.item)));
+        : t.kind === 'assets' ? assetsCard(t.items) : t.kind === 'fxs' ? fxsCard(t.items) : t.kind === 'mark' ? Tools.card(t) : fxCard(t.item)));
     }
     const range = c.querySelector('.card-range input');
     if (range && document.activeElement !== range && !range.matches(':active')) range.value = t.item.opacity ?? 1;
@@ -3373,6 +3414,13 @@ const Play = (() => {
       const { tpl } = view.spellGeom(t.item);
       const a = view.mapToScreen(tpl.bbox[0], tpl.bbox[1]); const b = view.mapToScreen(tpl.bbox[2], tpl.bbox[3]);
       return { left: a.x, top: a.y, width: b.x - a.x, height: b.y - a.y, bottom: b.y };
+    }
+    if (t.kind === 'fxs') { // (XA7: round all their markers)
+      const rs = t.items.map((f) => view.handlesEl.querySelector(`.sv-handle[data-id="${f.id}"]`)).filter(Boolean).map((x) => x.getBoundingClientRect());
+      if (!rs.length) return null;
+      const l = Math.min(...rs.map((r) => r.left)); const tp = Math.min(...rs.map((r) => r.top));
+      const r = Math.max(...rs.map((x) => x.right)); const b = Math.max(...rs.map((x) => x.bottom));
+      return { left: l, top: tp, width: r - l, height: b - tp, bottom: b };
     }
     const el = view.handlesEl.querySelector(`.sv-handle[data-id="${t.item.id}"]`);
     return el ? el.getBoundingClientRect() : null;
@@ -3502,14 +3550,18 @@ const Play = (() => {
   }
   async function editHp(l) {
     const hp = hpOf(l); const pc = pcOf(l);
-    const t = await askText(`${pc || tokLabel(l)}: hit points${hp ? ` (${hp.cur ?? '–'} / ${hp.max ?? '–'})` : ''}`, '', { ok: 'Set', placeholder: '12, −7, +5 or 12/20' });
-    if (t == null || t === '') return;
-    const v = parseHp(t);
-    if (!v) { toast('Hit points: type 12, −7, +5 or 12/20', { kind: 'error', ms: 2200 }); return; }
     const hc = initColOf('hp');
     const eid = pc ? (pcCard(pc) || {}).entry : (entryOf(l) || {}).id;
+    // (bug hunt GM11, 30 Nov 2026; Glinn: outside a fight a player's line asks for the maximum only. It looked like a
+    // monster's prompt: a plain number became the maximum unasked, and −7 did nothing without a word)
+    const maxOnly = !!pc && !(eid && hc);
+    const t = maxOnly ? await askText(`${pc}: maximum hit points${hp && hp.max != null ? ` (${hp.max})` : ''}`, '', { ok: 'Set', placeholder: '31' })
+      : await askText(`${pc || tokLabel(l)}: hit points${hp ? ` (${hp.cur ?? '–'} / ${hp.max ?? '–'})` : ''}`, '', { ok: 'Set', placeholder: '12, −7, +5 or 12/20' });
+    if (t == null || t === '') return;
+    const v = parseHp(t);
+    if (!v) { toast(maxOnly ? 'Maximum hit points: type a number' : 'Hit points: type 12, −7, +5 or 12/20', { kind: 'error', ms: 2200 }); return; }
     if (eid && hc) { cmd('init.set', { id: eid, vals: { [hc.id]: v } }); return; }
-    if (pc) { if (v.max || v.cur) charSet(pc, { hp: v.max || v.cur }); return; }
+    if (pc) { if ('delta' in v) toast('Hit points count in the turn order: outside a fight this sets the maximum', { ms: 3200 }); else if (v.max || v.cur) charSet(pc, { hp: v.max || v.cur }); return; }
     const old = l.hp || { cur: null, max: null };
     let max = 'max' in v ? v.max : old.max;
     let cur = 'delta' in v ? (old.cur ?? max ?? 0) + v.delta : v.cur;
@@ -3789,8 +3841,26 @@ const Play = (() => {
     out.push(cardSep(),
       f.attachTo ? ib('user-circle', 'Carried by a token. Click to leave it here', () => { const p = view.fxPos(f); cmd('fx.update', { id: f.id, attachTo: null, x: p.x, y: p.y }); }, { on: true }) : null,
       ib(f.hidden ? 'eye-off' : 'eye', f.hidden ? 'Hidden. Click to show players' : 'Hide from players', () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), { on: f.hidden, key: 'H' }),
-      ib('trash', 'Remove', () => undoable('fx.remove', { id: f.id }), { danger: true, key: 'Del' }));
+      ib('trash', 'Remove', () => { selectFx(null); undoable('fx.remove', { id: f.id }); }, { danger: true, key: 'Del' }));
     return out.filter(Boolean);
+  }
+  // XA7: the card of several picked effects: as one effect's, for all of them; the panel has their "All N"
+  function fxsCard(items) {
+    const ids = items.map((f) => f.id); const lights = items.every((f) => Fixtures.isLight(f));
+    const many = (c, patch) => cmd('fx.many', { cmd: c, ids, patch });
+    const hidden = items.every((f) => f.hidden); const out = items.every((f) => f.lit === false);
+    return [
+      h('span', { class: 'card-title' }, iconEl(lights ? 'bulb' : 'sparkles'), `${items.length} ${lights ? 'lights' : 'effects'}`),
+      ib('adjustments-horizontal', lights ? 'Colour, reach and more, for all of them' : 'Strength and more, for all of them', () => openPop('fx')),
+      ...(lights ? [
+        ib(out ? 'bulb-off' : 'bulb', out ? 'All put out. Click to light them' : 'Click to put them all out', () => many('fx.lit', { on: out }), { on: !out }),
+        ib('minus', 'Less light', () => cmd('fx.many', { cmd: 'fx.lightSet', ids, patch: { bright: Math.max(5, Math.min(...items.map((f) => f.bright || 5)) - 5) } })),
+        ib('plus', 'More light', () => cmd('fx.many', { cmd: 'fx.lightSet', ids, patch: { bright: Math.min(LIGHT_REACH_MAX, Math.max(...items.map((f) => f.bright || 0)) + 5) } })),
+      ] : []),
+      cardSep(),
+      ib(hidden ? 'eye-off' : 'eye', hidden ? 'Hidden. Click to show players' : 'Hide from players', () => many('fx.update', { hidden: !hidden }), { on: hidden, key: 'H' }),
+      ib('trash', 'Remove', () => { setFxSelection([]); undoable('fx.many', { cmd: 'fx.remove', ids }); }, { danger: true, key: 'Del' }),
+    ];
   }
   async function duplicateToken(l) {
     const r = await cmd('layer.duplicate', { id: l.id, dx: grid().size, dy: 0 });
@@ -3817,7 +3887,36 @@ const Play = (() => {
     const q = Geom.snap(grid(), x, y, 1);
     return { x: round(q.x, 3), y: round(q.y, 3) };
   }
+  // XA7 (second half, 1 Dec 2026): several effects picked on the map with the Select tool of Effects (Shift-click, a
+  // box dragged with Shift), as several assets are. One alone is the usual single pick (ui.selFx); two and more are
+  // ui.selFxs, with a card "5 lights" and the panel's "All 5"
+  function setFxSelection(ids) {
+    const list = [...new Set(ids)].filter((id) => fxOf(id));
+    if (list.length <= 1) { ui.selFxs = []; selectFx(list[0] || null); return; }
+    if (ui.tool === 'fx' && !ui.fxSel) { ui.fxSel = true; syncAreas(); }
+    ui.selFx = null; ui.selFxs = list;
+    view.selectFxs(list);
+    placeCard();
+    if (popId === 'fx') openPop('fx');
+  }
+  const fxPicks = () => (ui.selFxs.length ? ui.selFxs.slice() : ui.selFx ? [ui.selFx] : []);
+  const toggleFxPick = (id) => { const cur = fxPicks(); setFxSelection(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]); };
+  // what a box picks (Glinn: lights and placed effects, whatever stands on a spot; painted areas only by Shift-click)
+  const fxInBox = (r) => map().fx.filter((f) => f.kind !== 'region' && !f.attachTo && f.preset !== 'party' && Number.isFinite(f.x) && f.x >= r.x && f.x <= r.x + r.w && f.y >= r.y && f.y <= r.y + r.h).map((f) => f.id);
+  function moveFxs(d, pt, done) {
+    const dx = pt.x - d.p0.x; const dy = pt.y - d.p0.y;
+    const patches = d.ids.map((id) => ({ id, x: round(d.from[id].x + dx, 4), y: round(d.from[id].y + dy, 4) }));
+    if (done) { pending.delete(d.key); cmd('fx.many', { cmd: 'fx.update', patches, coalesce: d.key, final: true }); } else send(d.key, 'fx.many', { cmd: 'fx.update', patches });
+  }
+  function startFxsMove(id, e, pt) {
+    const ids = ui.selFxs.filter((x) => { const g = fxOf(x); return g && !g.attachTo && g.kind !== 'region'; });
+    if (!ids.includes(id)) return false;
+    const from = Object.fromEntries(ids.map((x) => { const g = fxOf(x); return [x, { x: g.x, y: g.y }]; }));
+    drag = { kind: 'fxmovemany', ids, from, p0: pt, sx: e.clientX, sy: e.clientY, moved: false, key: `fxs-${id}-${Date.now()}` };
+    return true;
+  }
   function selectFx(id) {
+    const hadMany = ui.selFxs.length > 0; if (hadMany) ui.selFxs = []; // (one picked: the several let go; the view's selectFx forgets them too)
     const was = fxOf(ui.selFx);
     if (id && ui.tool === 'fx' && !ui.fxSel) { ui.fxSel = true; syncAreas(); } // (Beta 3.66: whatever picks an effect in Effects (Layers, a right-click) is the Select tool)
     ui.selFx = id;
@@ -3828,11 +3927,12 @@ const Play = (() => {
     if (f && Fixtures.isLight(f) && ui.lightTab !== 'sources') { ui.lightTab = 'sources'; if (ui.fxMode === 'light' && popId === 'fx') { openPop('fx'); return; } }
     if (f && ui.tool === 'fx' && lookGroup(f) && lookGroup(f) !== ui.fxMode) { ui.fxMode = lookGroup(f); if (popId === 'fx') openPop('fx'); else refreshPop(); return; }
     // (Beta 3.60) Elements: the panel is the picked effect's card, or the tiles again; let go, the effect in hand is back
-    if (!f && was && was.kind === 'emitter' && DAY.includes(was.preset) && ui.fxMode === 'place') armDaylight(was.preset); // (Beta 3.64: a daylight let go: Lights → Daylight stays)
+    if (!f && was && was.kind === 'emitter' && DAY.includes(was.preset) && ui.fxMode === 'place') { const sel = ui.fxSel; armDaylight(was.preset); ui.fxSel = sel; } // (Beta 3.64: a daylight let go: Lights → Daylight stays; bug hunt GM6: and so does Select, or the next click placed a new one)
     else if (!f && was && !Fixtures.isLight(was) && (ui.fxMode === 'place' || ui.fxMode === 'paint') && !(ui.fxMode === 'paint' && ui.region === 'roof')) armElement(ui.fxEl);
     if (popId === 'fx' && (ui.fxMode === 'place' || ui.fxMode === 'paint') && (was ? was.id : null) !== (f ? f.id : null)) { openPop('fx'); return; }
     // (Beta 3.54: the Light panel shows other rows with a light picked: made again when that changes)
     if (ui.fxMode === 'light' && popId === 'fx' && ((was && Fixtures.isLight(was)) || (f && Fixtures.isLight(f))) && (was ? was.id : null) !== (f ? f.id : null)) { openPop('fx'); return; }
+    if (hadMany && popId === 'fx') { openPop('fx'); return; } // (XA7: the panel showed the several)
     refreshPop();
   }
 
@@ -4295,6 +4395,7 @@ const Play = (() => {
     else if (ui.selAssets.length > 1) { const ls = ui.selAssets.map(layer).filter(Boolean); const hid = !ls.every((l) => l.hidden); cmd('layer.many', { patches: ls.map((l) => ({ id: l.id, hidden: hid })) }); }
     else if (ui.selAsset) { const l = layer(ui.selAsset); if (l) cmd('layer.update', { id: l.id, hidden: !l.hidden }); }
     else if (ui.selSpell) { const sp = spellOf(ui.selSpell); if (sp) cmd('spell.update', { id: sp.id, hidden: !sp.hidden }); }
+    else if (ui.selFxs.length > 1) { const fs2 = ui.selFxs.map(fxOf).filter(Boolean); cmd('fx.many', { cmd: 'fx.update', ids: fs2.map((f) => f.id), patch: { hidden: !fs2.every((f) => f.hidden) } }); } // (XA7)
     else if (ui.selFx) { const f = fxOf(ui.selFx); if (f) cmd('fx.update', { id: f.id, hidden: !f.hidden }); }
     else return false;
     return true;
@@ -4490,7 +4591,7 @@ const Play = (() => {
       case 'do': await doRun(r); break;
       case 'trigger': { // I7: a trigger of a map (it runs on its own map, wherever you are)
         if (!r || !r.id) break;
-        await Trig.run(r.id, r.mapId);
+        await Trig.run(r.id, r.mapId, 'hotbar');
         break;
       }
       case 'door': { // Prototype 25: a door of this map, opened or closed from the hotbar
@@ -4587,7 +4688,7 @@ const Play = (() => {
   const TB = Toolbox.create({
     doHot, toolHot, // Prototype 24: actions and tools on the hotbar
     get Trig() { return Trig; },
-    ui, cmd, state: () => S, ready: Ready, ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, ctlLabel: (t) => h('div', { class: 'ctl-label' }, t) },
+    ui, cmd, state: () => S, ready: Ready, ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, sideTabs, ctlLabel: (t) => h('div', { class: 'ctl-label' }, t) }, // (sideTabs: the groups at the side of the Handouts window)
     refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), closePop: () => closePop(), get Drawer() { return Drawer; }, get Tools() { return Tools; }, get Show() { return Show; }, get Spot() { return Spot; }, get Lights() { return Lights; }, get Remote() { return Remote; }, get Players() { return PlayersP; }, get Atlas() { return AtlasP; }, get Chars() { return Chars; }, get Dice() { return Dice; },
     setTick: (fn) => { popTicker = fn; }, nextTurn: () => Tools.nextRound(), startFight: () => startFight(),
     showPanel: (def) => Floats.show(def), togglePanel: (def) => Floats.toggle(def), panelOpen: (id) => Floats.isOpen(id),
@@ -4680,7 +4781,7 @@ const Play = (() => {
     },
     toggleTurn: (l) => toggleTurn(l),
     removeToken: (l) => undoable('layer.remove', { id: l.id }, `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''} removed`),
-    runTrigger: (id) => Trig.run(id),
+    runTrigger: (id) => Trig.run(id, null, 'search'),
     spells: () => SPELLS,
     armEffect: (e) => { setTool('fx'); armElement({ kind: e.kind, id: e.id }); openPop('fx'); updateBrushCursor(); showToolHint(true); toast(`${e.label}: ${e.kind === 'region' ? 'paint it on the map' : 'click on the map to place it'}`, { ms: 1800 }); },
     boardPads: () => (TB.boardPads ? TB.boardPads() : []), playPad: (p) => TB.playPad(p),
@@ -5146,8 +5247,11 @@ const Play = (() => {
       } else if (drag.kind === 'assetmove') {
         if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
         if (drag.moved) moveAssets(drag, pt, false);
-      } else if (drag.kind === 'assetbox') {
+      } else if (drag.kind === 'assetbox' || drag.kind === 'fxbox') {
         updateRect(drag, pt);
+      } else if (drag.kind === 'fxmovemany') {
+        if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
+        if (drag.moved) moveFxs(drag, pt, false);
       } else if (drag.kind === 'scatter') {
         drag.acc += Math.hypot(pt.x - drag.last.x, pt.y - drag.last.y);
         drag.last = pt;
@@ -5187,7 +5291,9 @@ const Play = (() => {
           const free = tokSet().snap === false ? !e.altKey : e.altKey; // (4.10: Options → Tokens can turn snapping off; Alt does the other)
           const p = free ? { x: pt.x + d.dx, y: pt.y + d.dy } : Geom.snap(grid(), pt.x + d.dx, pt.y + d.dy, d.size);
           view.dragLive(d.id, p.x, p.y, false);
-          cmd('layer.update', { id: d.id, x: p.x, y: p.y, coalesce: d.key, final: true }).finally(() => view.hold(d.id, null));
+          // (bug hunt GM10, 30 Nov 2026: put back where it was picked up, the move never happened: its undo step goes)
+          const back = Number.isFinite(d.x0) && Math.abs(p.x - d.x0) < 1e-6 && Math.abs(p.y - d.y0) < 1e-6;
+          cmd('layer.update', { id: d.id, x: p.x, y: p.y, coalesce: d.key, final: true }).then(() => (back ? cmd('history.cancel', { key: d.key }) : null)).finally(() => view.hold(d.id, null));
         }
       } else if (d.kind === 'rect') {
         d.rect.remove();
@@ -5231,6 +5337,11 @@ const Play = (() => {
         const r = rectOf(d, pt);
         const inside = map().layers.filter((l) => l.role === 'asset' && !l.locked && l.x >= r.x && l.x <= r.x + r.w && l.y >= r.y && l.y <= r.y + r.h).map((l) => l.id);
         setAssetSelection([...d.add, ...inside]);
+      } else if (d.kind === 'fxbox') { // (XA7)
+        d.rect.remove();
+        setFxSelection([...d.add, ...fxInBox(rectOf(d, pt))]);
+      } else if (d.kind === 'fxmovemany' && d.moved) {
+        moveFxs(d, pt, true);
       } else if (d.kind === 'cast' && e.type === 'pointerup') {
         d.o.moved = d.moved;
         d.o.shift = e.shiftKey;
@@ -5378,6 +5489,8 @@ const Play = (() => {
     if (hEl) {
       const f = fxOf(hEl.dataset.id);
       if (!f) return;
+      if (e.shiftKey && f.preset !== 'party') { toggleFxPick(f.id); return; } // (XA7)
+      if (ui.selFxs.length > 1 && startFxsMove(f.id, e, pt)) return; // (XA7: one of several picked: they move together)
       selectFx(f.id);
       const p = view.fxPos(f);
       drag = { kind: 'fxmove', id: f.id, dx: p.x - pt.x, dy: p.y - pt.y, attached: !!f.attachTo, sx: e.clientX, sy: e.clientY, moved: false, key: `fx-${f.id}-${Date.now()}` };
@@ -5389,6 +5502,18 @@ const Play = (() => {
     // drag moves it), a click inside a painted area picks that (3.64), a click beside lets go; nothing is ever made
     if (ui.fxSel) {
       const hit = Fixtures.under(map(), pt);
+      // (XA7) Shift: one more picked (or let go), or a box on empty map; one of several picked: they move together
+      if (hit && e.shiftKey) { toggleFxPick(hit.id); return; }
+      if (hit && ui.selFxs.length > 1 && startFxsMove(hit.id, e, pt)) return;
+      if (!hit && e.shiftKey) {
+        const a2 = fxAreaAt(pt, e);
+        if (a2) { toggleFxPick(a2.id); setAreaHover(null); return; }
+        const pre = h('div', { class: 'rect-preview select' });
+        view.marks.appendChild(pre);
+        drag = { kind: 'fxbox', x0: pt.x, y0: pt.y, rect: pre, add: fxPicks() };
+        updateRect(drag, pt);
+        return;
+      }
       if (hit) { selectFx(hit.id); const p = view.fxPos(hit); drag = { kind: 'fxmove', id: hit.id, dx: p.x - pt.x, dy: p.y - pt.y, attached: false, sx: e.clientX, sy: e.clientY, moved: false, key: `fx-${hit.id}-${Date.now()}` }; return; }
       const a = fxAreaAt(pt, e);
       if (a && a.id !== ui.selFx) selectFx(a.id); else if (!a) selectFx(null);
@@ -5803,7 +5928,8 @@ const Play = (() => {
     // (Beta 3.20: not for living trees: they keep their shape, are never mirrored and bring their own shadows)
     const shape = h('div', { class: 'stack' },
       slider({ label: 'Height', min: -2, max: 2, step: 0.05, get: () => round(Math.log2(clamp(get('stretch', 1) || 1, 0.25, 4)), 2),
-        set: (u, k) => set('stretch', Math.abs(u) < 0.04 ? 1 : round(2 ** u, 3), k), fmt: (u) => pct(Math.abs(u) < 0.04 ? 1 : 2 ** u) }),
+        set: (u, k) => set('stretch', Math.abs(u) < 0.04 ? 1 : round(2 ** u, 3), k), fmt: (u) => pct(Math.abs(u) < 0.04 ? 1 : 2 ** u),
+        typed: { show: (u) => Math.round((Math.abs(u) < 0.04 ? 1 : 2 ** u) * 100), take: (n) => Math.log2(clamp(n, 25, 400) / 100) } }), // (GM8: typed as the percent it shows)
       toggle({ label: 'Shadow', get: () => get('shadow', false), set: (v) => set('shadow', v) }),
       toggle({ label: 'Mirror', get: () => get('flip', false), set: (v) => set('flip', v) }));
     bind(() => { const list = sel(); shape.hidden = list.length ? list.every((a) => a.tree) : ui.assetTab === 'living'; });
@@ -6108,6 +6234,7 @@ const Play = (() => {
       // (VJ1) a map that has no picture yet takes the first picture or video as its background, whatever it is called:
       // "Lighthouse", "Gray Harbor" or "Snowy Pass" became an overlay or a token for a word in their name
       let needBg = !S.map.bg;
+      const mapId = S.editMapId; // (bug hunt GM4, 30 Nov 2026: the map it was dropped on. A big file takes a while to be copied, and it landed on the map that was open by then)
       for (const f of [...e.dataTransfer.files]) {
         const p = ts.pathForFile(f);
         if (!p) continue;
@@ -6118,6 +6245,11 @@ const Play = (() => {
         if (first) needBg = false;
         // a copy goes into the library first, so the map keeps working when the original is moved
         const lp = await toLibrary(p, role);
+        if (!S || S.editMapId !== mapId) { // another map was opened meanwhile
+          if (role === 'map') { cmd('bg.set', { mapId, path: lp }); toast(`${f.name} is the picture of the map it was dropped on`); }
+          else toast(`${f.name} is in the library now. It was not placed: another map was opened meanwhile`, { ms: 6000 });
+          continue;
+        }
         dropAsset(lp, kind, role, pt, f.name);
       }
     };
@@ -6271,12 +6403,12 @@ const Play = (() => {
         else if (Tools.routeEnd()) { /* (Beta 3.11) the route being drawn ends here */ }
         else if (strayPick()) dropStrayPick(); // (VA5: a sheet opened by right-click with another tool in hand)
         else if (Floats && mouseAt && Floats.at(mouseAt.x, mouseAt.y)) Floats.hide(Floats.at(mouseAt.x, mouseAt.y)); // (UI audit VH1, Glinn: Esc closes a Toolbox panel only while the mouse is over it)
-        else if (popId === 'fx' && ui.selFx) selectFx(null); // (VD3: a picked effect is let go first, as its tip says; the panel stays)
+        else if (popId === 'fx' && (ui.selFx || ui.selFxs.length)) selectFx(null); // (VD3: a picked effect is let go first, as its tip says; the panel stays)
         else if (popId) closePop();
         else if (ui.drawer) Drawer.cancel();
         else if (ui.selected) { ui.selected = null; view.setSelected(null); placeCard(); }
         else if (ui.selSpell) selectSpell(null);
-        else if (ui.selFx) selectFx(null);
+        else if (ui.selFx || ui.selFxs.length) selectFx(null);
         else if (ui.selAsset) selectAsset(null);
         else if (ui.selMark) Tools.selectMark(null);
         else if (!typing && ui.tool !== 'select') setTool('select'); // N8 (open point): nothing else to close: back to Select (as the Toolbox's tip says)
@@ -6445,7 +6577,8 @@ const Play = (() => {
           else if (ui.selAssets.length > 1) { undoable('layer.removeMany', { ids: ui.selAssets.slice() }); setAssetSelection([]); }
           else if (ui.selAsset) undoable('layer.remove', { id: ui.selAsset });
           else if (ui.selSpell) undoable('spell.remove', { id: ui.selSpell });
-          else if (ui.selFx) undoable('fx.remove', { id: ui.selFx });
+          else if (ui.selFxs.length > 1) { const ids = ui.selFxs.slice(); setFxSelection([]); undoable('fx.many', { cmd: 'fx.remove', ids }); } // (XA7)
+          else if (ui.selFx) { const id = ui.selFx; selectFx(null); undoable('fx.remove', { id }); } // (bug hunt GM7, 30 Nov 2026: let go first, as its bin button does, so the effect that was in hand is in hand again)
           break;
         default:
       }

@@ -59,17 +59,18 @@ module.exports = (area) => {
       await t.g(`Play.closePop()`);
       // Handouts: Ready empty: every handout, with the tick
       await t.g(`Play.TB.openPanel('handouts')`);
-      const ho = await t.until(() => t.g(`(() => { const p = document.querySelector('.fp[data-id="handouts"]'); const tick = p && p.querySelector('.talk-pick .pl-tick'); return tick && { text: p.textContent }; })()`), 6000, 'every handout with a tick');
+      const ho = await t.until(() => t.g(`(() => { const p = document.querySelector('.fp[data-id="handouts"]'); const tick = p && p.querySelector('.ho-all .pl-it .pl-tick'); return tick && { text: p.textContent }; })()`), 6000, 'every handout with a tick');
       t.ok(/All handouts/.test(ho.text) && !/Nothing ready yet/.test(ho.text), 'Handouts: every handout, no dead end');
-      await t.g(`document.querySelector('.fp[data-id="handouts"] .talk-pick .pl-tick').click()`);
+      await t.g(`document.querySelector('.fp[data-id="handouts"] .ho-all .pl-it .pl-tick').click()`);
       await t.until(async () => (await list('handouts')).length === 1, 3000, 'a handout ticked');
+      await t.g(`document.querySelector('.fp[data-id="handouts"] > .ho-tabs [data-v="ready"]').click()`); // (the Ready group, at the window's side)
       await t.until(async () => (await t.g(`document.querySelector('.fp[data-id="handouts"]').textContent`)).includes(`Ready · ${ch.name}`), 3000, 'Handouts on Ready now');
       await t.g(`Play.Floats.hide('handouts')`);
-      // Conversation: no Ready chip while nothing is ready, All on, the tick on the portraits
+      // Conversation: nothing ready: it opens on All, with the tick on the portraits
       clearAll(); await t.settle();
       await t.g(`Play.TB.openPanel('talk')`);
-      const cv = await t.until(() => t.g(`(() => { const w = document.querySelector('.fp[data-id="talk"]'); if (!w || !w.querySelector('.talk-pick .pl-tick')) return null; return { chips: [...w.querySelectorAll('.cs-chip')].map((x) => x.textContent), on: (w.querySelector('.cs-chip.on') || {}).textContent, dead: w.textContent.includes('Nothing ready') }; })()`), 6000, 'Conversation with ticks');
-      t.ok(!cv.chips.includes('Ready') && cv.on === 'All' && !cv.dead, 'Conversation: All, no empty Ready chip', cv);
+      const cv = await t.until(() => t.g(`(() => { const w = document.querySelector('.fp[data-id="talk"]'); if (!w || !w.querySelector('.cs-all .pl-it .pl-tick')) return null; return { on: (w.querySelector(':scope > .cs-tabs .tile.open span') || {}).textContent, dead: w.textContent.includes('Nothing ready') }; })()`), 6000, 'Conversation with ticks');
+      t.ok(cv.on === 'All' && !cv.dead, 'Conversation: All is open, no empty Ready shelf', cv);
       await t.g(`Play.Floats.hide('talk')`);
     } finally { clearAll(); await t.settle(); }
   });

@@ -61,7 +61,7 @@ let settings = {
   playerDisplayId: null, diagonal: 43, ppi: null, lastCampaignId: null, demoCreated: false, migrated01: false, sfxOn: true, sfxVolume: 0.7, burstSeconds: 8, sfxMap: {},
   seats: 'both', // players on 'both' long sides of the TV, or on 'one'
   handout: { size: 1, pos: 0.5, log: true }, // Prototype 25: a handout's size (0.4 to 1) and where it lies along the TV (0 left end to 1 right end); "shown" lines in the session log
-  talk: { size: 0.34, anchor: 'right', blur: 0.5 }, portraitMirror: {}, portraitSize: {}, portraitOffset: {}, portraitFx: {}, // (Prototype 12: path → its size in Talk, 1 = as the others; 13: its offset { x, y }, share of its width / height; Second Builder: its looks { bloodOn, blood, shadeOn, shade, hidden }) boardVolume: 0.8, weatherPresets: [],
+  talk: { size: 0.34, anchor: 'right', blur: 0.5 }, portraitMirror: {}, portraitSize: {}, portraitOffset: {}, portraitFx: {}, boardVolume: 0.8, weatherPresets: [], // (Prototype 12: path → its size in Talk, 1 = as the others; 13: its offset { x, y }, share of its width / height; Second Builder: its looks { bloodOn, blood, shadeOn, shade, hidden }) (bug hunt MA11, 30 Nov 2026: the last two sat behind this comment since Prototype 12, so neither default was there)
   players: {}, // Prototype 1: moving tokens by phone (players.js DEFAULTS fill the rest)
   hudScale: 1, // size of text and panels on the TV (round, countdowns, turn order, markers) — not of the map
   uiScale: 1, // 4.0.1: size of everything in the GM window (small laptop screens); the TV is not touched
@@ -350,8 +350,8 @@ function forWindow(win, map) {
 
 // Prototype 25: the Handouts tool. The ones shown this session are kept at hand, and the session log gets a line for
 // each. Prototype 26: several at once; each handout remembers how it lies (settings.handoutLayout, by its place in the
-// library): a copy for each long side or one copy placed freely, its size and turn. A handout can be marked for the
-// players' phones (meta.handoutShare): everyone or single players; it reaches them once it was shown, or at once.
+// library): a copy for each long side or one copy placed freely, its size and turn. What the players' phones may look
+// at is the Party bag (below; before it a handout was marked for the phones one by one, meta.handoutShare).
 function handoutPrefs() {
   const h = settings.handout || {};
   return { size: Math.min(1, Math.max(0.4, Number(h.size) || 1)), pos: Number.isFinite(Number(h.pos)) ? Math.min(1, Math.max(0, Number(h.pos))) : 0.5, log: h.log !== false };
@@ -393,30 +393,56 @@ const hoPathOf = (key) => (path.isAbsolute(key) ? key : path.join(library.root, 
 // (the newest one alone, as before Prototype 26: for what still reads one handout)
 function handoutInfo() { const l = handoutsInfo(); return l.length ? { ...handoutPrefs(), ...l[l.length - 1] } : null; }
 const hoShown = (p) => (state.handouts || []).some((h) => h.path === p);
-const hoShares = () => (store.cur ? (store.cur.meta.handoutShare || {}) : {});
-// for the GM screen: [{ path, name, to: 'all' | [names], sent }]
-function hoShareList() {
-  return Object.entries(hoShares()).map(([k, v]) => { const p = library.resolveKept({ rel: k, path: k }); return { key: k, path: p, name: p ? path.parse(p).name : k, to: v.to, sent: v.sent || 0 }; });
+// The Party bag (Glinn, 29 Nov 2026): the handouts the party has. One per campaign, kept across sessions and chapters
+// (meta.partyBag: [{ path, rel, name, to: 'all' | [names], at, ch }], newest first). Its entries are kept like those of
+// a Ready list, so a renamed or moved file keeps its entry (followFile) and an export carries the pictures. Things get
+// in by hand only. It is what the players' phones show: the party's things on every phone, a character's only on that
+// player's phone. Before it a handout was marked for the phones one by one (meta.handoutShare): each of those becomes
+// a bag entry with the same "to", once, so nothing changes for the players.
+const BAG_MAX = 300;
+const bagKey = (x) => (x && (x.rel || x.path)) || '';
+function migrateBag(c) {
+  const old = c && c.meta && c.meta.handoutShare;
+  if (!old || typeof old !== 'object') return;
+  const bag = Array.isArray(c.meta.partyBag) ? c.meta.partyBag : [];
+  const add = Object.entries(old).map(([k, v]) => {
+    const ref = library.toRef(hoPathOf(k));
+    return { path: ref.path, rel: ref.rel || null, name: ref.name, to: v && Array.isArray(v.to) && v.to.length ? v.to.map(String) : 'all', at: Number(v && v.sent) || Date.now(), ch: null };
+  }).filter((x) => !bag.some((b) => bagKey(b) === bagKey(x)));
+  c.meta.partyBag = [...add, ...bag].sort((a, b) => (b.at || 0) - (a.at || 0)).slice(0, BAG_MAX);
+  delete c.meta.handoutShare;
+  store.touch();
+  applog.log.info(`party bag: ${add.length} handout(s) that were marked for the phones are in it now`);
 }
-// what one player's phone may look at: marked for everyone or for this player's character
+const bagRaw = () => { const c = store.cur; if (!c) return []; migrateBag(c); return Array.isArray(c.meta.partyBag) ? c.meta.partyBag : []; };
+const bagHas = (p) => { const k = hoKey(p); return bagRaw().some((x) => bagKey(x) === k); };
+// for the GM screen: [{ path, name, to: 'all' | [names], at, ch, kind, missing }]
+function bagInfo() {
+  return bagRaw().map((x) => { const p = library.resolveKept(x); return { path: p, name: x.name || (p ? path.parse(p).name : ''), to: x.to === 'all' || !Array.isArray(x.to) ? 'all' : x.to, at: x.at || 0, ch: x.ch || null, kind: library.kindOf(p) || 'image', missing: !p || !library.there(p) }; });
+}
+// what one player's phone may look at: the party's things, and those of this player's character
 function handoutsFor(dev) {
   const me = dev && dev.char;
-  return hoShareList().filter((x) => x.sent && x.path && library.there(x.path) && (x.to === 'all' || (me && Array.isArray(x.to) && x.to.includes(me))))
+  return bagInfo().filter((x) => !x.missing && (x.to === 'all' || (me && x.to.includes(me))))
     // (Beta 3.8: only the picture goes to the phone, under an address that says nothing; never the file's name, which
-    // is the DM's own label and often a spoiler)
-    .sort((a, b) => b.sent - a.sent).slice(0, 24).map((x) => ({ url: Remote ? Remote.faceUrl(x.path) : null }));
+    // is the DM's own label and often a spoiler. mine: it is this character's own)
+    .slice(0, 60).map((x) => ({ url: Remote ? Remote.faceUrl(x.path) : null, mine: x.to !== 'all' }));
 }
-function handoutShown(m) {
-  state.handoutSeen = [{ path: m.path, name: m.name, kind: library.kindOf(m.path) || 'image' }, ...(state.handoutSeen || []).filter((x) => x.path !== m.path)].slice(0, 12);
-  const sh = hoShares()[hoKey(m.path)];
-  if (sh && !sh.sent) { sh.sent = Date.now(); store.touch(); } // (marked for the phones: it reaches them now)
+// the chapter of the map on the table (or the one being prepared): where a thing was found
+const chapterNow = () => { const c = store.cur; if (!c) return null; const id = state.liveMapId || state.editMapId; return c.meta.chapters.find((ch) => (ch.maps || []).includes(id)) || null; };
+// a line the app writes into the session log by itself (the switch "Write Handout shown into the log")
+function logLine(what) {
   if (!handoutPrefs().log || !store.cur) return;
   const n = store.cur.meta.notes || {};
   const text = String(n.text || '');
-  const line = `[${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}] Handout shown: ${m.name}`;
-  if (text.split('\n').slice(-3).some((l) => l.endsWith(`Handout shown: ${m.name}`))) return; // (shown again right away: one line)
+  const line = `[${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}] ${what}`;
+  if (text.split('\n').slice(-3).some((l) => l.endsWith(what))) return; // (again right away: one line)
   store.cur.meta.notes = { ...n, text: `${text}${text && !text.endsWith('\n') ? '\n' : ''}${line}\n`.slice(-500000), changed: Date.now() };
   store.touch();
+}
+function handoutShown(m) {
+  state.handoutSeen = [{ path: m.path, name: m.name, kind: library.kindOf(m.path) || 'image' }, ...(state.handoutSeen || []).filter((x) => x.path !== m.path)].slice(0, 12);
+  logLine(`Handout shown: ${m.name}`);
 }
 
 function campaignSummary() {
@@ -518,6 +544,7 @@ function hotbarInfo(c) {
     if (it.kind === 'lights' && !['follow', 'room', 'off', 'release', 'dim', 'bright'].includes(it.ref)) return { ...it, missing: !((settings.roomLights && settings.roomLights.scenes) || []).some((x) => x.id === it.ref) };
     if (it.kind === 'fog' && it.ref && typeof it.ref === 'object') { const m = c.maps.get(it.ref.map); return { ...it, missing: !(m && m.areas.some((a) => a.id === it.ref.area)) }; }
     if (it.kind === 'door') { const m = it.ref && c.maps.get(it.ref.map); return { ...it, missing: !(m && (m.walls || []).some((w) => w.id === it.ref.id && w.door)) }; } // Prototype 25
+    if (it.kind === 'trigger' && it.ref && typeof it.ref === 'object') { const m = c.maps.get(it.ref.mapId); return { ...it, missing: !(m && (m.triggers || []).some((x) => x.id === it.ref.id)) }; } // (bug hunt PA7, 30 Nov 2026: a slot of a trigger that is gone looked alive)
     return it;
   });
 }
@@ -860,6 +887,12 @@ function renamePc(from, to0) {
   }
   c.meta.party = c.meta.party.map((n) => (n === from ? to : n));
   if (c.meta.away) c.meta.away = c.meta.away.map((n) => (n === from ? to : n));
+  if (Array.isArray(c.meta.partyBag)) c.meta.partyBag = c.meta.partyBag.map((x) => (Array.isArray(x.to) && x.to.includes(from) ? { ...x, to: x.to.map((n) => (n === from ? to : n)) } : x)); // (the Party bag: what is this character's stays theirs)
+  // (bug hunt MA7, 30 Nov 2026) and what else goes by the name: a token made "this player's token" (a familiar), and the phone that holds the character
+  for (const id of store.allMapIds()) { const mp = store.map(id); let hit = false; for (const l of (mp && mp.layers) || []) if (l.player === from) { l.player = to; hit = true; } if (hit) store.touch(id); }
+  let phones = false;
+  for (const d of (settings.remote && settings.remote.devices) || []) if (d.char === from) { d.char = to; phones = true; }
+  if (phones) saveSettings();
   const I = state.init;
   if (I) {
     for (const e of I.entries) if (e.pc && e.name === from) e.name = to;
@@ -1502,6 +1535,9 @@ const TALK_LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'c
 const TABLE_STYLES = { ink: 'ink', blood: 'ink', smoke: 'smoke', arcane: 'smoke', parchment: 'parchment', old: 'parchment', embers: 'embers', witchfire: 'embers', stone: 'stone', ice: 'stone', meadow: 'meadow', autumn: 'meadow', city: 'city', slums: 'city', winter: 'winter', christmas: 'winter', sand: 'sand', ash: 'sand',
   dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest' }; // (Prototype 27) // (Prototype 9: the regions; 10: winter, sand) // id → the look it is drawn with
 const LOOK_PARTS = ['map', 'talk', 'init', 'round'];
+// (Glinn, after Beta 3.70) what a new Tablescape starts with: a new map, the turn order and the round's banner in Embers,
+// Conversation on Dirty parchment. Only where nothing was ever set: a campaign and an installed app keep what they have
+const LOOKS_FIRST = { map: 'embers', talk: 'old', init: 'embers', round: 'embers' };
 function lookFor(which) { // → { id, base, variant }
   const own = (settings.looks || {})[which];
   if (which === 'map' && own === 'fade') return { id: 'fade', base: 'fade', variant: null };
@@ -1609,10 +1645,11 @@ function gmState() {
     show: state.show, // Beta 3.2: tokens shown to the table
     handout: handoutInfo(),
     handouts: handoutsInfo(), // Prototype 26: everything that lies on the table, with how each lies
-    handoutShare: hoShareList(), // marked for the players' phones
+    partyBag: bagInfo(), // the Party bag: what the party has (and the players' phones show)
     handoutSpreads: hoSpreads().map((x) => ({ id: x.id, name: x.name, count: x.items.length })), // Beta 3.6
     handoutMax: HO_MAX,
     handoutSeen: state.handoutSeen || [], // Prototype 25: shown so far this session, newest first
+    talkSeen: state.talkSeen || [], // who was in a conversation this session, newest first
     brk: state.brk,
     init: initInfo(true),
     chars: charCards(),
@@ -1940,6 +1977,8 @@ const trigUndo = new Map(); // run key → what was there before (trigger.undo)
 // everything back by hand, the next click simply runs it again. Not the trigger's Undo (trigger.undo), which puts everything back as it was before the run and is right
 // only seconds later. What cannot be taken back stays and is named: a snapshot, a revealed area, the room lights,
 // Spotify. A trigger of sounds, screen effects and waits alone runs again on every click.
+// (bug hunt MA3, 30 Nov 2026) a lasting screen effect that is ended or dropped takes its looping sound along (Dread's heartbeat)
+function momentQuiet(m) { if (m && (Moments.BY[m.id] || {}).loopSound) sendEvent({ kind: 'stopone', key: `mo:${m.key}` }); }
 const trigOn = new Map(); // trigger id → { key, sig } of the run that is "on" (this session only)
 const trigSig = (tr) => JSON.stringify(tr.steps);
 const trigCanBack = (s) => ['talk', 'handout', 'mood', 'weather', 'lights', 'music', 'doors', 'tokens', 'fight', 'timer'].includes(s.kind) || (s.kind === 'moment' && Moments.BY[s.id] && !Moments.BY[s.id].dur && s.id !== 'lightning');
@@ -1979,8 +2018,10 @@ function withLook(s, onlyMissing) {
   return s;
 }
 const lookMissing = (s) => (s.kind === 'handout' && s.path && !s.lay) || (s.kind === 'talk' && s.cast.some((c) => !c.look));
-function runTrigger(m, tr, key, from, alphas = {}) {
-  const u = trigUndo.get(key);
+// (bug hunt MA2, 30 Nov 2026: u0, the run's own record, handed on over a wait. Taking a run back marks it stopped and
+// forgets it, so looked up again after the wait it was not found, and the rest of the trigger ran all the same)
+function runTrigger(m, tr, key, from, alphas = {}, u0 = null) {
+  const u = u0 || trigUndo.get(key);
   const onMap = (type, q) => { const r = handle(type, { mapId: m.id, coalesce: key, stepLabel: tr.name, ...q }); if (r && r.ok !== false && u) u.map = true; return r; };
   // (XA2) how this step is taken back, and what stays whatever happens
   const back = (live, undo) => { if (u) (u.back || (u.back = [])).push({ live, undo }); }; // (live: is what it did still so? undo: put that back)
@@ -1992,7 +2033,7 @@ function runTrigger(m, tr, key, from, alphas = {}) {
     const s = tr.steps[i];
     try {
       switch (s.kind) {
-        case 'wait': if (u) u.waiting = true; setTimeout(() => { if (store.map(m.id)) runTrigger(m, tr, key, i + 1, alphas); }, s.s * 1000); broadcast(); return;
+        case 'wait': if (u) u.waiting = true; setTimeout(() => { if (u && u.stopped) return; if (store.map(m.id)) runTrigger(m, tr, key, i + 1, alphas, u); }, s.s * 1000); broadcast(); return;
         case 'talk': {
           // (Glinn: as when the Conversation is used by hand) who is on stage and not wanted goes out the usual way; the
           // band comes first, the portraits follow as a click brings them, each with its own soft edge or not
@@ -2009,10 +2050,8 @@ function runTrigger(m, tr, key, from, alphas = {}) {
         }
         case 'handout':
           if (!s.path) break;
-          if (s.to === 'phones') {
-            const had = !!(store.cur && (store.cur.meta.handoutShare || {})[hoKey(s.path)]);
-            handle('handout.share', { path: s.path, to: 'all' });
-            if (!had) back(() => !!(store.cur && (store.cur.meta.handoutShare || {})[hoKey(s.path)]), () => handle('handout.share', { path: s.path })); // (XA2: off the phones again, if it was not on them before)
+          if (s.to === 'phones') { // (the step that put it on the phones puts it into the Party bag, for the party)
+            if (!bagHas(s.path)) { handle('handout.bag', { path: s.path }); back(() => bagHas(s.path), () => handle('handout.unbag', { path: s.path })); } // (XA2: out again, if it was not in before)
           } else {
             if (s.lay) hoKeep(s.path, s.lay); // (as the trigger keeps it, also when it already lies there)
             if (!hoShown(s.path)) { handle('handout.show', { path: s.path, add: true }); back(() => hoShown(s.path), () => handle('handout.hide', { path: s.path })); } else broadcast();
@@ -2375,7 +2414,8 @@ function logWindow(win, name) {
   win.on('unresponsive', () => {
     applog.log.warn(`[${name}] window not responding`);
     if (TEST_DIR || name === 'sound') return;
-    dialog.showMessageBox(win, {
+    // (bug hunt MA12, 30 Nov 2026: asked on the GM screen. Fixed to the TV's window, the question appeared on the TV in front of the players)
+    dialog.showMessageBox(name === 'table' && gm && !gm.isDestroyed() ? gm : win, {
       type: 'warning', buttons: ['Wait', 'Load it again'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
       message: `The ${name === 'gm' ? 'GM' : 'table'} window is not responding`,
       detail: 'A huge map or a very big animation can take a moment. Loading it again brings back what it showed.',
@@ -2607,7 +2647,7 @@ function openCampaign(id, { backup = true } = {}) {
   state.init = initFromCampaign(c.meta.init); initUndo = null; // (J5: the fight as it was left)
   const ids = store.allMapIds();
   const broken = ids.filter((mid) => store.map(mid) && store.map(mid).broken);
-  if (broken.length) applog.log.warn(`${broken.length} map file(s) of ${c.meta.name} could not be read: ${broken.join(', ')}`);
+  if (broken.length) applog.log.warn(`${broken.length} map file(s) of ${c.meta.name} could not be read or are not there: ${broken.map((mid) => (store.map(mid).absent ? `${mid} (not there)` : mid)).join(', ')}`);
   state.screen = 'campaign'; // the campaign's page first: players, screens, start the session
   state.session = null;
   state.title = null;
@@ -2626,10 +2666,11 @@ function goHome({ force = false } = {}) {
   if (!store.close({ force })) return false; // (J1: unsaved changes: the campaign stays open)
   campTableOf = null;
   state.timer = null;
-  state.talk = null; state.handouts = []; state.handoutSeen = []; state.brk = null; state.init = null;
+  state.talk = null; state.handouts = []; state.handoutSeen = []; state.talkSeen = []; state.brk = null; state.init = null;
   initUndo = null; showDrop();
   state.quiet = false; state.fightNow = false; state.dice = null;
   state.moments = []; state.testPicture = false;
+  state.board = []; sendEvent({ kind: 'stop' }); // (bug hunt MA3, 30 Nov 2026: Dread's heartbeat and looping pads played on with nothing on screen that belonged to them)
   state.screen = 'home';
   state.session = null; state.title = null;
   state.editMapId = null;
@@ -2745,10 +2786,11 @@ function softLive(map, type, p, res) {
   if (!S || res.changed !== 'all' || (map.id !== state.editMapId && map.id !== state.liveMapId)) return null;
   if (S.many) { // (what each of them may take the small way: what one alone may, and a light's reach and colour)
     const may = p.cmd === 'fx.update' ? SOFT['fx.update'].keys : p.cmd === 'fx.lightSet' ? ['bright', 'color'] : null;
-    if (!may || !Array.isArray(p.ids) || !Object.keys(p.patch || {}).every((k) => may.includes(k))) return null;
+    const qs = Array.isArray(p.patches) ? p.patches : Array.isArray(p.ids) ? [p.patch || {}] : null; // (XA7: several moved, a patch each)
+    if (!may || !qs || !qs.every((q) => q && Object.keys(q).every((k) => k === 'id' || may.includes(k)))) return null;
   }
   const fits = (q) => S.grow || S.many || Object.keys(q).every((k) => SOFT_META.has(k) || S.keys.includes(k) || (k === 'attachTo' && type === 'fx.update' && q[k] == null));
-  const ids = type === 'layer.many' ? (p.patches || []).map((q) => q.id) : S.many ? p.ids : [p.id];
+  const ids = type === 'layer.many' ? (p.patches || []).map((q) => q.id) : S.many ? (Array.isArray(p.patches) ? p.patches.map((q) => q.id) : p.ids) : [p.id];
   if (!fits(p) || (type === 'layer.many' && !(p.patches || []).every(fits))) return null;
   const items = S.part ? null : ids.map((id) => map[S.kind].find((x) => x.id === id)).filter(Boolean);
   if (S.part ? !map[S.part] : (!items.length || items.some((x) => x.role === 'audio'))) return null;
@@ -2974,6 +3016,10 @@ function handleCmd(type, p = {}) {
         const have = new Set(map.fog.ops.map((o) => o.id));
         for (const o of seen) if (!have.has(o.id)) map.fog.ops.push(o);
       }
+      // (bug hunt DR3, 30 Nov 2026) the picture of a drawing as it was many steps ago has been cleared away (osKept
+      // keeps those of the last 24 steps): known as missing at once, so the Draw tool makes it again, instead of a
+      // blank map and a "Missing" message first
+      if (ok && map.os && map.bg && map.bg.path && !map.bg.missing && !fs.existsSync(map.bg.path)) map.bg.missing = true;
       if (ok) { bumpFog(map.id); bumpRev(map.id); store.touch(map.id); broadcast(); }
       return { ok, label: ok ? (cancel ? 'Put back' : type === 'history.undo' ? 'Undone' : 'Redone') : null };
     }
@@ -3124,7 +3170,7 @@ function handleCmd(type, p = {}) {
       const o = (settings.momentLook || {})[d.id] || null; // (I8: as the GM set it up: Strength, Colour, Stays)
       const m = { key: `mo${now.toString(36)}${Math.random().toString(36).slice(2, 5)}`, id: d.id, seed: 1 + Math.floor(Math.random() * 997), x: at ? Number(p.x) : null, y: at ? Number(p.y) : null, mapId: (at && p.mapId) || state.liveMapId, t0: now, dur: d.dur ? Math.round(d.dur * ((o && o.len) || 1)) : null, stop: null, ...(o ? { o } : {}) };
       state.moments.push(m);
-      while (state.moments.length > 6) state.moments.shift();
+      while (state.moments.length > 6) momentQuiet(state.moments.shift());
       if (RoomLights && d.dur) RoomLights.event('moment', d.id);
       if (p.sound !== false && player) {
         const snd = momentSound(d.id, true); // a sound just added to Audio/SFX counts at once
@@ -3394,6 +3440,7 @@ function handleCmd(type, p = {}) {
       u.stopped = true;
       if (u.map) handle('history.undo', { mapId: u.mapId });
       state.talk = u.talk; state.handouts = u.handouts; state.fightNow = u.fightNow; state.timer = u.timer; state.init = u.init;
+      keepInit(); // (bug hunt MA9, 30 Nov 2026: a fight the trigger started is gone in the campaign file too, or the next session opened with it)
       broadcast();
       return { ok: true, label: 'Taken back' };
     }
@@ -3538,7 +3585,7 @@ function handleCmd(type, p = {}) {
         // another one comes, unless that one brings the same. Moments started from the Toolbox are left alone.
         const next = t.moment && Moments.BY[t.moment] ? t.moment : null;
         const nowT = Date.now();
-        for (const mo of state.moments) if (mo.snap && !mo.stop && !mo.dur && mo.id !== next) mo.stop = nowT;
+        for (const mo of state.moments) if (mo.snap && !mo.stop && !mo.dur && mo.id !== next) { mo.stop = nowT; momentQuiet(mo); }
         if (next) {
           const mr = handle('moment.play', { id: next, toggle: false });
           // started now, or still on from the snapshot before (one started by hand stays the GM's)
@@ -3680,6 +3727,8 @@ function handleCmd(type, p = {}) {
       else {
         const m = library.media(p.path);
         cast.push({ path: m.path, url: m.url, name: m.name, alpha: p.alpha !== false });
+        // (Glinn, 30 Nov 2026: who spoke today, newest first: the group "Spoke today" in the Conversation window)
+        state.talkSeen = [{ path: m.path, name: m.name, kind: 'image' }, ...(state.talkSeen || []).filter((x) => x.path !== m.path)].slice(0, 40);
         while (cast.length > 5) cast.shift(); // (Second Builder (second-conversation-rework): five at most, was three)
       }
       if (!player) openPlayer();
@@ -3820,18 +3869,48 @@ function handleCmd(type, p = {}) {
       store.touch(); broadcast();
       return { ok: true };
     }
-    case 'handout.share': { // to: 'all', [player names] or nothing (taken back). Beta 3.7: it is on their phones at once, shown on the table or not
+    // The Party bag. handout.bag: into it, or whose it is. to: nothing or 'all' (the party), a character's name or a
+    // list of names. at, ch, quiet: an entry put back as it was (Undo of taking it out; no new line in the log)
+    case 'handout.bag': {
       if (!store.cur || !p.path) return { ok: false };
-      const k = hoKey(p.path);
-      const all = { ...(store.cur.meta.handoutShare || {}) };
-      const to = p.to === 'all' ? 'all' : Array.isArray(p.to) ? [...new Set(p.to.map(String))].filter((n) => (store.cur.meta.party || []).includes(n)) : null;
-      if (!to || (Array.isArray(to) && !to.length)) delete all[k];
-      else all[k] = { to, sent: (all[k] && all[k].sent) || Date.now() };
-      store.cur.meta.handoutShare = all;
+      const party = store.cur.meta.party || [];
+      const names = [...new Set((Array.isArray(p.to) ? p.to : typeof p.to === 'string' && p.to !== 'all' ? [p.to] : []).map(String))].filter((n) => party.includes(n));
+      const to = names.length ? names : 'all';
+      const who = to === 'all' ? 'the party' : to.join(', ');
+      const bag = bagRaw().slice(); const k = hoKey(p.path);
+      const i = bag.findIndex((x) => bagKey(x) === k);
+      const m = library.toRef(p.path);
+      let was = null;
+      if (i >= 0) {
+        if (JSON.stringify(bag[i].to) === JSON.stringify(to)) return { ok: true, same: true, label: `${bag[i].name || m.name} is in the party bag` };
+        was = bag[i].to; bag[i] = { ...bag[i], to };
+      } else {
+        const ch = chapterNow();
+        bag.push({ path: m.path, rel: m.rel || null, name: m.name, to, at: Number(p.at) > 0 ? Number(p.at) : Math.max(Date.now(), ...bag.map((x) => (x.at || 0) + 1)), // (the newest first, also for two put in at the same moment)
+          ch: typeof p.ch === 'string' ? p.ch.slice(0, 80) : ch ? ch.name : null });
+        bag.sort((a, b) => (b.at || 0) - (a.at || 0));
+        if (bag.length > BAG_MAX) bag.length = BAG_MAX;
+        if (!p.quiet) logLine(`Into the party bag: ${m.name}`);
+      }
+      store.cur.meta.partyBag = bag;
       store.touch();
       broadcast();
-      return { ok: true, share: all[k] || null };
+      return { ok: true, label: was ? `${m.name}: ${who} has it` : `Into the party bag: ${m.name}`,
+        undo: was ? { type: 'handout.bag', payload: { path: m.path, to: was } } : { type: 'handout.unbag', payload: { path: m.path } } };
     }
+    case 'handout.unbag': { // out of the Party bag (the phones lose it at once)
+      if (!store.cur || !p.path) return { ok: false };
+      const k = hoKey(p.path);
+      const x = bagRaw().find((y) => bagKey(y) === k);
+      if (!x) return { ok: true, same: true };
+      store.cur.meta.partyBag = bagRaw().filter((y) => y !== x);
+      store.touch();
+      broadcast();
+      const full = library.resolveKept(x) || p.path;
+      return { ok: true, label: `${x.name || 'It'} is out of the party bag`, undo: { type: 'handout.bag', payload: { path: full, to: x.to, at: x.at, ch: x.ch || '', quiet: true } } };
+    }
+    case 'handout.share': // (before the Party bag: a remote deck or an old slot may still send it. Everyone or some players: into the bag; nothing: out of it)
+      return handle(p.to === 'all' || (Array.isArray(p.to) && p.to.length) ? 'handout.bag' : 'handout.unbag', { path: p.path, to: p.to });
     case 'break.start': {
       const min = Math.min(120, Math.max(1, Number(p.minutes) || 10));
       state.brk = { endsAt: Date.now() + min * 60000, total: min * 60, id: `b${Date.now().toString(36)}`, look: breakLook() };
@@ -4241,16 +4320,16 @@ function handleCmd(type, p = {}) {
       if (!I || !I.running || !I.entries.length) return { ok: false };
       const units = initUnits(I);
       let i = Math.max(0, units.findIndex((u) => u.list.some((e) => e.id === I.turn)));
-      let label = null;
+      let label = null; let back = null;
       // NPCs at 0 HP are skipped (unless that's everyone)
       for (let n = 0; n < units.length; n++) {
-        if (type === 'init.prev') i = (i - 1 + units.length) % units.length;
+        if (type === 'init.prev') { i -= 1; if (i < 0) { i = units.length - 1; const r = handle('round.back', { mapId: I.mapId }); if (r && r.ok !== false && r.label) back = r.label; } } // (bug hunt MA8: back across the start of the round: the round goes back too)
         else { i += 1; if (i >= units.length) { i = 0; const r = handle('round.next', { mapId: I.mapId }); label = r.label; } }
         if (!unitOut(units[i])) break;
       }
       I.turn = units[i].list[0].id;
       broadcast();
-      return { ok: true, label: label || `${unitName(I, units[i])}'s turn`, round: !!label, mapId: I.mapId };
+      return { ok: true, label: label || (back ? `${back}: ${unitName(I, units[i])}'s turn` : `${unitName(I, units[i])}'s turn`), round: !!label, mapId: I.mapId };
     }
     case 'init.end': {
       const I = state.init;
@@ -4358,8 +4437,12 @@ function handleCmd(type, p = {}) {
       return { ok };
     }
     case 'campaign.create': {
+      // (bug hunt MA10, 30 Nov 2026; Glinn: close the open one first, as going Home does. Its portraits, handouts,
+      // countdown and Mute came along into the new campaign; and when it could not be saved, "First map" was added to it)
+      if (store.cur && goHome() === false) return saveStuck();
       const id = store.create(p.name || 'New campaign');
       const r = openCampaign(id, { backup: false });
+      if (!r || !r.ok || !store.cur || store.cur.meta.id !== id) return r && r.ok === false ? r : { ok: false, error: 'The new campaign could not be opened.' };
       // D9 (open point): page 1 of a new campaign's hotbar says what it is for; any slot can be replaced
       if (store.cur && !(store.cur.meta.hotbar || []).some(Boolean)) {
         store.cur.meta.hotbar = [['blackout', 'Blackout', 'screen-share-off'], ['quiet', 'Mute', 'volume-off'], ['fight-start', 'Start the fight', 'swords'], ['next', 'Next turn', 'player-track-next'],
@@ -5133,7 +5216,7 @@ function followFile(from, to) {
     for (const ch of c.meta.chapters) { if (ch.ambience) library.hydrate(ch.ambience); if (ch.fight) library.hydrate(ch.fight); }
   }
   if (walk(settings, 0)) saveSettings();
-  for (const k of ['handouts', 'handoutSeen', 'talk']) walk(state[k], 0);
+  for (const k of ['handouts', 'handoutSeen', 'talk', 'talkSeen']) walk(state[k], 0);
   charFileCache.at = 0; portraitIdx.at = 0; sfxCache.at = 0; lastMissingSig = ''; remoteGen++; library.thereForget();
   return n;
 }
@@ -5636,7 +5719,8 @@ async function makeReport(note) {
   // room lights' keys, the phones' pairing keys and device tokens were in here): taken out by name, at any depth
   const SECRET = /key|token|psk|secret|identity|password|passwd|code|auth|credential/i;
   const scrub = (v) => (Array.isArray(v) ? v.map(scrub) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) && x != null && typeof x !== 'boolean' ? '(removed)' : scrub(x)])) : v);
-  const st = scrub({ ...settings, spotify: undefined });
+  // (bug hunt MA5, 30 Nov 2026: the join card's message is where the GM writes the Wi-Fi and its password)
+  const st = scrub({ ...settings, spotify: undefined, joinMsg: settings.joinMsg ? '(removed)' : '' });
   add('settings.json', JSON.stringify(st, null, 1));
   add('benchmarks.json', readIf(benchFile()), mtimeOf(benchFile()));
   if (store.cur) add('campaign-structure.json', JSON.stringify({ name: store.cur.meta.name, chapters: store.cur.meta.chapters.map((ch) => ({ name: ch.name, maps: ch.maps.map((id) => { const m = store.map(id); return m ? { name: m.name, bg: m.bg ? `${m.bg.kind} ${m.bg.rel || ''}` : null, layers: m.layers.length, fx: m.fx.length, snaps: (m.snaps || []).length, broken: !!m.broken } : id; }) })) }, null, 1));
@@ -5655,7 +5739,7 @@ async function makeReport(note) {
 // Startup
 // =====================================================================
 app.whenReady().then(() => {
-  try { startApp(); try { setupUpdates(); } catch (e) { applog.log.warn(`update: ${e.message}`); } } catch (err) {
+  try { if (startApp() === false) { app.exit(0); return; } try { setupUpdates(); } catch (e) { applog.log.warn(`update: ${e.message}`); } } catch (err) {
     // Beta 1: without this the app would sit invisible, holding the single-instance lock
     try { applog.log.error('start failed', err); } catch {}
     dialog.showErrorBox('Tablescape could not start', `${err && (err.message || err)}\n\nThe log is in ${path.join(app.getPath('userData'), 'logs')}.`);
@@ -5735,6 +5819,13 @@ function startApp() {
     setTimeout(() => sendEvent({ kind: 'toast', text: 'Your settings file could not be read, so the settings are back to their defaults (TV, size, sound outputs). The damaged file is kept next to it.', level: 'error', ms: 15000 }), 4000);
   } else settings = { ...settings, ...(saved === BAD ? {} : saved || {}) };
   if (!TEST_DIR && !settings.demoCreated && !settings.libraryRoot && !library.isPortable(app)) askLibraryRoot();
+  // (bug hunt MA4, 30 Nov 2026) the chosen library cannot be reached: ask, instead of silently starting an empty one in Documents
+  if (!TEST_DIR && library.chosenLost(app, settings.libraryRoot)) {
+    applog.log.warn(`the library at ${settings.libraryRoot} cannot be reached`);
+    const r = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Quit', 'Use Documents for now'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
+      message: "Your library can't be reached", detail: `${settings.libraryRoot}\n\nIs its drive connected? Quit, connect it and start Tablescape again.\n\nOr go on with the library in Documents for now. Your own library is used again as soon as it can be reached.` });
+    if (r === 0) return false;
+  }
   const root = TEST_DIR ? path.join(TEST_DIR, 'library') : library.resolveLibraryRoot(app, settings.libraryRoot);
   try { library.ensureLibrary(root, DEMO_DIR); } catch (err) {
     throw new Error(`The library folder could not be set up at ${root}: ${err.message}. Windows "Controlled folder access" may be blocking it; allow Tablescape there, or move the library.`);
@@ -5780,6 +5871,7 @@ function startApp() {
   });
 
   // Prototype 7: the table's style, from what a new map and Talk were set to before
+  if ((!settings.looks || typeof settings.looks !== 'object') && !(saved && saved !== BAD)) { settings.looks = { ...LOOKS_FIRST }; if (!TABLE_STYLES[settings.tableStyle]) settings.tableStyle = 'ink'; } // (no settings yet: a new Tablescape)
   if (!settings.looks || typeof settings.looks !== 'object') {
     const tl = TALK_LOOKS.includes((settings.talk || {}).look) ? settings.talk.look : 'ink';
     const mt = TRANSITIONS.includes(settings.mapTransition) ? settings.mapTransition : 'ink';
@@ -5813,6 +5905,7 @@ function startApp() {
   Players = createPlayers({
     store, state, settings: () => settings, save: saveSettings, handle, charOf, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, combatRound: () => (combatInfo() || {}).n,
     turnName: () => { const b = remoteBase(); if (!b.player) b.player = remotePlayers(); const f = b.player.fight; const c = f && f.cards.find((x) => x.cur); return c ? c.name : 'someone else'; }, // (Prototype 3: as the players' screen names it)
+    say: (text) => sendEvent({ kind: 'toast', text, ms: 8000 }), // (a word on the GM screen: a character changed phones)
     faceUrl: (f) => Remote.faceUrl(f), faceFor, ping: pingAll, calib: setCalib, devices: () => settings.remote.devices || [], connected: (d) => Remote.connected(d), log: (m) => applog.log.warn(m),
   });
 
@@ -5914,7 +6007,7 @@ function startApp() {
     // (S3: the self-test is not in an installed copy: there, nothing runs and the app goes on)
     let runner = null;
     try { runner = process.env.TS_SCRIPT ? require(path.resolve(process.env.TS_SCRIPT)) : require('./tests'); } catch (err) { applog.log.warn(`self-test: not part of this copy (${err.message})`); }
-    if (runner) runner.run({ app, store, state, handle, getWindows: () => ({ gm, player, sound: soundWin }), library, settings, broadcast });
+    if (runner) runner.run({ app, store, state, handle, getWindows: () => ({ gm, player, sound: soundWin }), library, settings, broadcast, saveForQuit: (ask) => { quitAnyway = false; const r = saveForQuit(ask); quitAnyway = false; return r; } });
   }
 }
 
@@ -5941,15 +6034,19 @@ function saveEverythingNow() {
   return store.flush();
 }
 // J1: a quit whose save fails asks first (Try again / Quit anyway) instead of losing the changes
+// (bug hunt MA1, 30 Nov 2026: "Try again" only called the quit off. By then the GM window is closed, so Tablescape
+// ran on without a window, could not be started a second time, and lost the changes when it was ended by hand. Now it
+// tries again, and asks again for as long as the save fails; only "Quit anyway" gives the changes up)
 let quitAnyway = false;
-app.on('before-quit', (e) => {
+const askUnsavedQuit = () => dialog.showMessageBoxSync({ type: 'warning', buttons: ['Try again', 'Quit anyway'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
+  message: "The campaign couldn't be saved", detail: `${saveWhy(store.lastError)[0].toUpperCase()}${saveWhy(store.lastError).slice(1)}. Quitting now loses the changes since the last save.` });
+function saveForQuit(ask = askUnsavedQuit) {
   saveEverythingNow();
-  if (!quitAnyway && store.cur && !store.close()) {
-    const r = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Try again', 'Quit anyway'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
-      message: "The campaign couldn't be saved", detail: `${saveWhy(store.lastError)[0].toUpperCase()}${saveWhy(store.lastError).slice(1)}. Quitting now loses the changes since the last save.` });
-    if (r === 0) { e.preventDefault(); return; }
-    quitAnyway = true;
-  }
+  while (!quitAnyway && store.cur && !store.close()) { if (ask() === 1) quitAnyway = true; }
+  return !quitAnyway;
+}
+app.on('before-quit', () => {
+  saveForQuit();
   clearInterval(previewTimer); if (Remote) Remote.stop(); applog.log.info('quit');
 });
 // Beta 3.3: the room lights go back to how they were before Tablescape (once, waiting at most 2.5 s), then the app ends
