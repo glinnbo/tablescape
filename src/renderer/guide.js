@@ -25,6 +25,14 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.72', [
+      'Record a loop: the TV box has Record (10, 20 or 30 s). What the TV shows becomes an MP4 that loops without a jump, in Videos\Tablescape, named after the map. For a wallpaper, a stream, anywhere else',
+      'It records two seconds more and blends its end into its start, so the last picture flows into the first. A map change, a blackout or the table closing stops it and keeps nothing',
+      'The graphics card encodes it where there is one',
+    ], [
+      'Record a loop of the TV: an MP4 that loops without a jump',
+      'It lands in Videos\Tablescape, named after the map',
+    ]],
     ['Beta 3.71', [
       'Handouts: one window instead of three. On top the small TV to lay handouts out on, under it your handouts in four groups at the window\'s side: Ready, Party bag, Shown today and All',
       'The Party bag: the handouts the party has, kept for the whole campaign. Players see it on their phones: the party\'s things on every phone, a character\'s own only on that player\'s phone',

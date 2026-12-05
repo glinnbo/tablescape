@@ -24,6 +24,7 @@ YOUR OWN CONTENT
 
 PARTS FROM OTHERS (under their own licenses)
    - Tabler Icons: MIT License
+   - mp4-muxer (Vanilagy): MIT License (src/recorder/mp4-muxer.js)
    - Alegreya font: SIL Open Font License 1.1 (src/renderer/fonts)
    - Discord and Ko-fi logos: from Simple Icons (CC0); the logos are
      trademarks of their owners

@@ -16,6 +16,7 @@ const Moments = require('./renderer/moments');
 const SpotifyLink = require('./spotify');
 const createRoomLights = require('./roomlights');
 const createRemote = require('./remote');
+const createLoopRecorder = require('./loop-record'); // (4 Dec 2026) Record a loop of the TV
 const createPlayers = require('./players').create; // Prototype 1: the players move their tokens from their phones
 const Transfer = require('./transfer');
 const FXDATA = require('./renderer/fx-data');
@@ -1577,6 +1578,14 @@ function combatInfo() {
 let Spotify = null;
 let RoomLights = null; // Beta 3: the lamps around the table (roomlights.js)
 let Remote = null; // Beta 4: phones and tablets as remotes (remote.js)
+// (Glinn, 4 Dec 2026) Record a loop of the TV: an MP4 of what the TV shows, in VideosTablescape (loop-record.js)
+const LoopRec = createLoopRecorder({
+  folder: () => (TEST_DIR ? path.join(TEST_DIR, 'videos') : path.join(app.getPath('videos'), 'Tablescape')),
+  tell: (m) => { if (gm && !gm.isDestroyed()) gm.webContents.send('loop', m); },
+  log: (msg) => applog.log.info(msg),
+});
+let loopKey = null; // (what was on the TV when the recording began: a change stops it)
+const tvKey = () => `${state.liveMapId}|${(state.atlas && state.atlas.id) || ''}|${!!state.blackout}|${!!(player && !player.isDestroyed())}`;
 let Players = null; // Prototype 1: the players move their tokens from their phones (players.js)
 let spotifyNow = null; // what Spotify plays now (from its last answer)
 const spotifyMood = (id) => (settings.spotify.moods || []).find((m) => m.id === id) || null;
@@ -2352,6 +2361,7 @@ function broadcast() {
     animSoon();
     try { syncEyes(); } catch (e) { applog.log.warn(`eyes: ${e.message}`); } // Prototype 17: every player token sees
     if (Remote) { remoteGen++; Remote.changed(); }
+    if (LoopRec.busy() && loopKey && tvKey() !== loopKey) { LoopRec.cancel('the TV changed while recording'); loopKey = null; }
   });
 }
 
@@ -3144,6 +3154,17 @@ function handleCmd(type, p = {}) {
     case 'table.open': openPlayer(); return { ok: true };
     case 'table.close': closePlayer(); return { ok: true };
     case 'table.toggle': if (player) closePlayer(); else openPlayer(); return { ok: true };
+    // (4 Dec 2026) Record a loop of the TV: 10, 20 or 30 s of what it shows, as an MP4 that loops without a jump
+    case 'loop.record': {
+      if (!player || player.isDestroyed()) return { ok: false, why: 'Open the table first' };
+      if (state.blackout) return { ok: false, why: 'The table is blacked out' };
+      const live = state.liveMapId ? store.map(state.liveMapId) : null;
+      const r = LoopRec.start({ tv: player, seconds: p.seconds, name: live ? live.name : 'Table' });
+      if (r.ok) loopKey = tvKey();
+      return r;
+    }
+    case 'loop.cancel': return { ok: LoopRec.cancel('cancelled') };
+    case 'loop.reveal': if (p.file && fs.existsSync(p.file) && path.extname(p.file) === '.mp4') shell.showItemInFolder(p.file); return { ok: true };
     case 'table.calibrate':
       state.calibrating = !!p.on;
       if (state.calibrating && !player) openPlayer();

@@ -553,6 +553,8 @@ body.space-held #viewport { cursor: grab; }
 #table-ctl.black .dot { background: var(--danger); }
 .tc-btns { display: grid; grid-template-columns: 1fr 1fr; gap: 6px; }
 .tc-btns .tc-open { grid-column: 1 / -1; }
+.tc-btns .tc-rec:not([hidden]) + .tc-open { grid-column: auto; } /* (4 Dec 2026: Record and Close side by side) */
+.tc-btns .tc-rec.on { color: #ff6b6b; border-color: rgba(255, 107, 107, 0.6); }
 .tc-quiet.on { background: var(--torch-soft); border-color: rgba(227, 150, 62, 0.45); color: var(--torch); font-weight: 600; }
 .tc-btns .btn { justify-content: center; padding: 6px 6px; font-size: 12px; }
 .tc-black.on { background: var(--danger); border-color: var(--danger); color: #2a0d0a; font-weight: 600; }

@@ -19,6 +19,7 @@ const App = (() => {
     Play.mount(document.getElementById('play'));
     ts.onGmState(apply);
     ts.onPatch((p) => Play.patch(p)); // (Speed 5, WE1: a thing of the map moved, alone)
+    if (ts.onLoop) ts.onLoop((m) => Play.loopNews(m)); // (4 Dec 2026: Record a loop of the TV)
     // Beta 1: notes from the main process (a window loaded again, a save that failed, the TV back) on any screen
     ts.onEvent((e) => { if (e && e.kind === 'toast' && e.text) UI.toast(e.text, { kind: e.level === 'error' ? 'error' : undefined, ms: e.ms || 7000 }); });
     SceneView.onResync = apply;

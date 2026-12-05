@@ -699,4 +699,58 @@ module.exports = (area) => {
       if (t.state.liveMapId !== home) { t.handle('table.send', { id: home }); await t.until(async () => idle(await t.tvDebug(), home), 30000, 'the first map back on the TV'); }
     }
   }, { ms: 150000 });
+
+  // Record a loop of the TV (Glinn, 4 Dec 2026)
+  area.deep('Record a loop: the TV box records what the TV shows as an MP4 that loops without a jump; the button counts down; a map change stops it and keeps nothing', async (t) => {
+    const fs = require('fs'); const path = require('path');
+    const dir = path.join(process.env.TS_TEST_DIR, 'videos');
+    const mp4s = () => (fs.existsSync(dir) ? fs.readdirSync(dir).filter((x) => x.endsWith('.mp4')) : []);
+    const home = t.state.liveMapId || t.state.editMapId;
+    if (!t.state.liveMapId) await t.send(home);
+    const before = mp4s().length;
+    // the button: Record, beside Close; its menu offers 10, 20 or 30 seconds
+    t.eq(await t.g(`(() => { const b = document.querySelector('#table-ctl .tc-rec'); return b && !b.hidden && b.textContent; })()`), 'Record', 'the TV box has Record');
+    await t.clickSel('#table-ctl .tc-rec');
+    t.eq((await t.menu()).filter((x) => /seconds/.test(x)), ['10 seconds', '20 seconds', '30 seconds'], 'its menu: how long');
+    await t.key('Escape');
+    // a short one (the command takes any length from 3 s; the menu offers 10, 20, 30)
+    const r = await t.cmd('loop.record', { seconds: 4 });
+    t.ok(r.ok, 'recording', r);
+    const counts = new Set();
+    const file = await t.until(async () => { counts.add(await t.g(`document.querySelector('#table-ctl .tc-rec').textContent`)); const f = mp4s().find((x) => / loop 4 s/.test(x)); return f && path.join(dir, f); }, 40000, 'the video');
+    t.ok([...counts].some((s) => /^\d+ s$/.test(s)), 'the button counted down while it recorded', [...counts]);
+    await t.until(async () => (await t.g(`document.querySelector('#table-ctl .tc-rec').textContent`)) === 'Record', 3000, 'the button back to Record');
+    t.ok(await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => /^Saved: .* loop 4 s\\.mp4/.test(x.textContent) && /Show in folder/.test(x.textContent))`), 3000, 'the message'), 'a message: Saved, with Show in folder');
+    // the file: an MP4 of 4 s, the TV's size
+    const buf = fs.readFileSync(file);
+    const box = (name) => { const i = buf.indexOf(Buffer.from(name)); return i < 0 ? null : i; };
+    const mv = box('mvhd'); const ver = buf[mv + 4]; const scale = ver ? buf.readUInt32BE(mv + 24) : buf.readUInt32BE(mv + 16); const dur = ver ? Number(buf.readBigUInt64BE(mv + 28)) : buf.readUInt32BE(mv + 20);
+    t.ok(buf.toString('latin1', 4, 8) === 'ftyp' && box('avc1') != null, 'an MP4 with H.264 video');
+    t.near(dur / scale, 4, 0.1, 'its length in seconds');
+    // the seam: the last picture flows into the first as one picture flows into the next
+    const seam = await t.g(`(async () => {
+      const v = document.createElement('video'); v.muted = true; v.src = ${JSON.stringify(require('url').pathToFileURL(file).href)};
+      await new Promise((ok, no) => { v.onloadeddata = ok; v.onerror = () => no(new Error('the video does not load')); });
+      const c = document.createElement('canvas'); c.width = 320; c.height = Math.round(320 * v.videoHeight / v.videoWidth); const g = c.getContext('2d', { willReadFrequently: true });
+      const at = async (s) => { v.currentTime = s; await new Promise((ok) => { v.onseeked = ok; }); g.drawImage(v, 0, 0, c.width, c.height); return g.getImageData(0, 0, c.width, c.height).data; };
+      const diff = (a, b) => { let d = 0; for (let i = 0; i < a.length; i += 4) d += Math.abs(a[i] - b[i]) + Math.abs(a[i + 1] - b[i + 1]) + Math.abs(a[i + 2] - b[i + 2]); return d / (a.length / 4) / 3; };
+      const f0 = await at(0.001); const f1 = await at(1 / 30 + 0.001); const fl = await at(v.duration - 1 / 30 + 0.001);
+      return { size: [v.videoWidth, v.videoHeight], dur: v.duration, step: diff(f0, f1), seam: diff(fl, f0) };
+    })()`);
+    const [tw, th] = t.tv().getContentSize();
+    t.ok(Math.abs(seam.size[0] - tw) <= 2 && Math.abs(seam.size[1] - th) <= 2, 'the size of the TV window', { video: seam.size, tv: [tw, th] });
+    t.ok(seam.seam <= Math.max(1.5, seam.step * 3), 'the last picture is as close to the first as one picture to the next', seam);
+    // a map change while it records: it stops and keeps nothing
+    const other = t.store.allMapIds().find((id) => id !== home && !t.store.isAtlas(id));
+    const n0 = mp4s().length;
+    t.ok((await t.cmd('loop.record', { seconds: 10 })).ok, 'recording again');
+    await t.sleep(1500);
+    t.handle('table.send', { id: other });
+    await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => /Recording stopped: the TV changed/.test(x.textContent))`), 8000, 'the message that it stopped');
+    await t.sleep(1500);
+    t.eq([mp4s().length, await t.g(`document.querySelector('#table-ctl .tc-rec').textContent`)], [n0, 'Record'], 'no video kept, the button back');
+    t.eq(mp4s().length - before, 1, 'videos made in this check');
+    t.handle('table.send', { id: home });
+    await t.until(async () => (await t.tvDebug()).liveId === home, 15000, 'the first map back');
+  }, { ms: 150000 });
 };

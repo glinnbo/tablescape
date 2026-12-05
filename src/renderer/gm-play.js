@@ -3043,6 +3043,7 @@ const Play = (() => {
         h('div', { class: 'tc-btns' },
           Hotbar.offer(h('button', { class: 'btn tc-black', 'data-key': 'B', onclick: () => cmd('table.blackout') }, iconEl('screen-share-off'), h('span', {}, 'Blackout')), doHot('blackout')),
           Hotbar.offer(h('button', { class: 'btn tc-quiet', onclick: () => cmd('sound.quiet') }, iconEl('volume'), h('span', {}, 'Mute')), doHot('quiet')),
+          h('button', { class: 'btn tc-rec', onclick: (e) => recClick(e.currentTarget) }, iconEl('movie'), h('span', {}, 'Record')), // (4 Dec 2026)
           h('button', { class: 'btn tc-open', onclick: () => (S.table.open ? askCloseTable() : cmd('table.toggle')) }, iconEl('device-tv'), h('span', {}, 'Open'))),
         h('div', { class: 'tc-hud' }), // (Beta 3.15: sorted by colour: combat, what is on the TV, the rest; Spotify last)
         h('div', { class: 'tc-moments' }),
@@ -3068,10 +3069,43 @@ const Play = (() => {
       quiet.replaceChildren(iconEl(q ? 'volume-off' : 'volume'), h('span', {}, q ? 'Unmute' : 'Mute'));
       quiet.dataset.tip = q ? 'Bring the table\'s sound back' : 'Fade all table sound out, for talk out of the game';
     }
+    recSync(t);
     const open = $('.tc-open', c);
     open.lastChild.textContent = t.open ? 'Close' : 'Open table';
     open.dataset.tip = t.open ? 'Close the table window' : 'Open the table window on the TV';
     $('.tc-shot', c).hidden = !t.open;
+  }
+
+  // ---------- Record a loop of the TV (Glinn, 4 Dec 2026) ----------
+  // The TV box's Record: 10, 20 or 30 s of what the TV shows become an MP4 that loops without a jump
+  // (main: loop-record.js). While it records, the button counts down and a click stops it.
+  let loopNow = null; // { at, of } while recording
+  function recSync(t = S && S.table) {
+    const b = document.querySelector('#table-ctl .tc-rec'); if (!b || !t) return;
+    b.hidden = !t.open;
+    b.disabled = !!t.blackout && !loopNow;
+    const rec = !!loopNow; const left = rec ? Math.max(0, Math.ceil((loopNow.of || 0) - (loopNow.at || 0))) : 0;
+    const sig = rec ? `r${left}` : 'idle';
+    if (b.dataset.sig === sig) return;
+    b.dataset.sig = sig;
+    b.classList.toggle('on', rec);
+    b.replaceChildren(iconEl(rec ? 'player-stop' : 'movie'), h('span', {}, rec ? `${left} s` : 'Record'));
+    b.dataset.tip = rec ? 'Recording what the TV shows. Click to stop' : 'Record a loop of what the TV shows, as a video';
+  }
+  function recClick(btn) {
+    if (loopNow) { cmd('loop.cancel'); return; }
+    const r = btn.getBoundingClientRect();
+    openMenu(r.left, r.bottom + 6, [{ header: 'Record a loop' }, ...[10, 20, 30].map((n) => ({ icon: n === 20 ? 'check' : null, label: `${n} seconds`, action: () => startLoop(n) }))]);
+  }
+  async function startLoop(n) {
+    const r = await cmd('loop.record', { seconds: n });
+    if (!r || !r.ok) toast((r && r.why) || 'Could not record the TV');
+  }
+  function loopNews(m) {
+    loopNow = m && m.state === 'rec' ? m : null;
+    if (m && m.state === 'done') toast(`Saved: ${m.name}`, { ms: 10000, action: { label: 'Show in folder', run: () => cmd('loop.reveal', { file: m.file }) } });
+    if (m && m.state === 'fail' && m.why !== 'cancelled') toast(`Recording stopped: ${m.why}`, { ms: 7000 });
+    recSync();
   }
 
   // ---------- maps arrive at real size (grid-detect.js) ----------
@@ -6607,6 +6641,7 @@ const Play = (() => {
   }
 
   return {
+    loopNews, // (4 Dec 2026: the loop recorder's news)
     helpSections, showToolHint, mount, update, patch, patchStats, setActive, setTool, openPop, closePop, Drawer, view: () => view, ui, state: () => S,
     undoable, openFxRadial: (id, x, y) => fxRadial(fxOf(id), x, y), // (self-test: N1, N9)
     offTable: () => [...offTable().entries()].map(([id, o]) => ({ id, ...o })), fitAll, aimMoment, Show, get TB() { return TB; }, get Floats() { return Floats; }, get Atlas() { return AtlasP; },
