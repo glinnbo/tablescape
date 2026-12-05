@@ -1,0 +1,136 @@
+# Tablescape, the release build (Beta 3.73). This repo builds its own installer from the code that lies here, so the
+# build is public: anyone can open the run and see which commit became which file. Each file carries a provenance
+# statement signed by GitHub: `gh attestation verify Tablescape-Setup-<version>.exe -R glinnbo/tablescape`.
+#
+# It runs when a new version lands on main (package.json changed; the workshop copies each version here as one
+# commit). Actions → Build and publish → Run workflow starts it by hand: again after a failed run (its draft is used
+# and finished), or with "dry" ticked to build without releasing (the installer comes out as a workflow artifact).
+#
+# The release is made as a draft, the build uploads into it, and it is published only once its update files are there,
+# so installed apps never see a release without latest.yml. A version that is already out is skipped.
+name: Build and publish
+
+on:
+  push:
+    branches: [main]
+    paths: ['package.json']
+  workflow_dispatch:
+    inputs:
+      dry:
+        description: 'Build only: no tag, no release, nothing published (the installer becomes an artifact)'
+        type: boolean
+        default: false
+
+concurrency:
+  group: release
+  cancel-in-progress: false
+
+permissions:
+  contents: write       # the tag, the draft release and its files
+  id-token: write       # the provenance statement is signed with the run's identity
+  attestations: write   # and stored with the repo
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DRY: ${{ inputs.dry == true && 'true' || 'false' }}
+    steps:
+      - uses: actions/checkout@v5
+
+      # this version out already (published, with its update file)? Then nothing below runs. A dry run always builds
+      - name: Is this version out already?
+        id: out
+        shell: bash
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          N="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\" and .draft == false and ([.assets[].name] | index(\"latest.yml\")))] | length" 2>/dev/null || echo 0)"
+          if [ "$N" != "0" ] && [ "$DRY" != "true" ]; then echo "$TAG is out already: nothing to do"; echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
+
+      - uses: actions/setup-node@v5
+        if: steps.out.outputs.skip != 'true'
+        with:
+          node-version: 22
+          cache: npm
+
+      - run: npm ci
+        if: steps.out.outputs.skip != 'true'
+
+      # a known high or critical security problem in what ships (Electron, the app's own packages) stops the release
+      # here, before anything is published. Build tools that never reach a user are only listed
+      - name: No known serious security problem in what ships
+        if: steps.out.outputs.skip != 'true'
+        shell: bash
+        run: node scripts/audit-shipped.js
+
+      - name: Release notes from What's new
+        if: steps.out.outputs.skip != 'true'
+        shell: bash
+        run: node scripts/release-notes.js > release-notes.md && cat release-notes.md
+
+      - name: The version's tag and its release (a draft), made once before the upload
+        if: steps.out.outputs.skip != 'true' && env.DRY != 'true'
+        shell: bash
+        run: |
+          TAG="v$(node -p "require('./package.json').version")"
+          LABEL="$(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
+          if gh api "repos/${{ github.repository }}/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "$TAG is there already"
+          else
+            gh api "repos/${{ github.repository }}/git/refs" -f ref="refs/tags/$TAG" -f sha="$GITHUB_SHA" --jq .ref
+          fi
+          # one release for this tag, made here as a draft: the upload below finds it and puts every file into it
+          N="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\")] | length")"
+          if [ "$N" = "0" ]; then
+            gh release create "$TAG" --repo "${{ github.repository }}" --title "$LABEL" --notes-file release-notes.md --verify-tag --draft
+          else
+            echo "a release for $TAG is there already ($N)"
+          fi
+
+      - name: Build the installer (and upload it into the draft)
+        if: steps.out.outputs.skip != 'true'
+        shell: bash
+        run: |
+          LABEL="$(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
+          if [ "$DRY" = "true" ]; then PUB=never; else PUB=always; fi
+          node scripts/build-win.js --win nsis --x64 --publish "$PUB" \
+            -c.releaseInfo.releaseName="$LABEL" -c.releaseInfo.releaseNotesFile=release-notes.md
+          ls -la release
+
+      # the provenance statement: this repo, this commit, this workflow made these files
+      - name: Provenance
+        if: steps.out.outputs.skip != 'true' && env.DRY != 'true'
+        uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: |
+            release/Tablescape-Setup-*.exe
+            release/Tablescape-Setup-*.exe.blockmap
+            release/latest.yml
+
+      # published only now, with the three files the installed apps need; else it stays a draft and the run fails
+      - name: Publish the release once its update files are there
+        if: steps.out.outputs.skip != 'true' && env.DRY != 'true'
+        shell: bash
+        run: |
+          V="$(node -p "require('./package.json').version")"; TAG="v$V"
+          ID="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\")][0].id")"
+          test -n "$ID" && test "$ID" != "null" || { echo "::error::No release for $TAG"; exit 1; }
+          NAMES="$(gh api "repos/${{ github.repository }}/releases/$ID" --jq '[.assets[].name] | join(",")')"
+          echo "files: $NAMES"
+          for f in latest.yml "Tablescape-Setup-$V.exe" "Tablescape-Setup-$V.exe.blockmap"; do
+            case ",$NAMES," in *",$f,"*) ;; *) echo "::error::$f is missing: the release stays a draft"; exit 1 ;; esac
+          done
+          gh api -X PATCH "repos/${{ github.repository }}/releases/$ID" -F draft=false -f make_latest=true --jq '.html_url'
+
+      # a dry run: the installer as an artifact of the run, to be looked at
+      - name: The installer, as an artifact (dry run)
+        if: steps.out.outputs.skip != 'true' && env.DRY == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: tablescape-setup-dry
+          path: |
+            release/Tablescape-Setup-*.exe
+            release/latest.yml
+          retention-days: 3
