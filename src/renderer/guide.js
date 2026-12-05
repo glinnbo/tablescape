@@ -25,6 +25,13 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.73', [
+      'The installer is now built in the open: the public repository builds it from the tagged code with its own GitHub Actions, so the build log is public and every download carries a provenance statement signed by GitHub. Check one with gh attestation verify Tablescape-Setup-3.73.0.exe -R glinnbo/tablescape',
+      'Nothing changes in the app itself; the update arrives as before',
+    ], [
+      'The installer is built in public, from the code you can read',
+      'Each download carries a provenance statement signed by GitHub',
+    ]],
     ['Beta 3.72', [
       'Record a loop: the TV box has Record (10, 20 or 30 s). What the TV shows becomes an MP4 that loops without a jump, in Videos\Tablescape, named after the map. For a wallpaper, a stream, anywhere else',
       'It records two seconds more and blends its end into its start, so the last picture flows into the first. A map change, a blackout or the table closing stops it and keeps nothing',

@@ -88,6 +88,8 @@ Tablescape is free and made by a forever DM. If it makes your table a little mor
 
 Tablescape is open source under the [GNU General Public License, version 3](LICENSE.txt): use it at any table, share it, change it. A changed version you pass on stays open source under the same license. The code of every version is right here, next to its download.
 
+**The download matches the code.** The installer is built by this repo's own GitHub Actions from the tagged code, so the build log is public, and each file carries a provenance statement signed by GitHub. To check a download: `gh attestation verify Tablescape-Setup-<version>.exe -R glinnbo/tablescape`. (From Beta 3.73 on.)
+
 **Your own version:** the license covers the code, not the name. Please give your version its own name and logo, so nobody mistakes it for the original (saying it's based on Tablescape is welcome). Details in [NOTICE.txt](NOTICE.txt).
 
 **Ideas and bug reports:** on [Discord](https://discord.gg/T99DRNKaSM). For now Tablescape takes ideas, not code from others.
