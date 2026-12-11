@@ -5,7 +5,11 @@ const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 const library = require('./library');
+const MdText = require('./mdtext'); // (6 Dec 2026: text handouts)
 const mapstate = require('./mapstate');
+// (7 Dec 2026) the GM's own looks of a Wet floor: a name and the card's values (not Layout, which is the map's), twelve at most
+const cleanWetLooks = (list) => (Array.isArray(list) ? list : []).map((l) => { const name = String((l && l.name) || '').replace(/\s+/g, ' ').trim().slice(0, 18); if (!name || !l.v || typeof l.v !== 'object') return null; const { lies, ...v } = mapstate.cleanLive({ wet: l.v }).wet; return { name, v }; })
+  .filter(Boolean).filter((l, i, a) => a.findIndex((x) => x.name === l.name) === i).slice(0, 12);
 const WallsImport = require('./walls-import');
 const { CampaignStore, readJson, writeJson, hydrateMap } = require('./campaigns');
 const applog = require('./applog');
@@ -20,6 +24,8 @@ const createLoopRecorder = require('./loop-record'); // (4 Dec 2026) Record a lo
 const createPlayers = require('./players').create; // Prototype 1: the players move their tokens from their phones
 const Transfer = require('./transfer');
 const FXDATA = require('./renderer/fx-data');
+const NETRUN = require('./renderer/netrun'); // (6 Dec 2026, Cyberpunk RED: the jack-in points' looks and sounds)
+const SECD = require('./renderer/security-data'); // (8 Dec 2026, Cyberpunk RED: what a Control Node runs)
 const PKG = require('../package.json');
 const LABEL = PKG.releaseLabel || PKG.version; // "Alpha 1.0"
 const ICON = path.join(__dirname, 'icon.png');
@@ -62,7 +68,7 @@ let settings = {
   playerDisplayId: null, diagonal: 43, ppi: null, lastCampaignId: null, demoCreated: false, migrated01: false, sfxOn: true, sfxVolume: 0.7, burstSeconds: 8, sfxMap: {},
   seats: 'both', // players on 'both' long sides of the TV, or on 'one'
   handout: { size: 1, pos: 0.5, log: true }, // Prototype 25: a handout's size (0.4 to 1) and where it lies along the TV (0 left end to 1 right end); "shown" lines in the session log
-  talk: { size: 0.34, anchor: 'right', blur: 0.5 }, portraitMirror: {}, portraitSize: {}, portraitOffset: {}, portraitFx: {}, boardVolume: 0.8, weatherPresets: [], // (Prototype 12: path → its size in Talk, 1 = as the others; 13: its offset { x, y }, share of its width / height; Second Builder: its looks { bloodOn, blood, shadeOn, shade, hidden }) (bug hunt MA11, 30 Nov 2026: the last two sat behind this comment since Prototype 12, so neither default was there)
+  talk: { size: 0.34, anchor: 'right', blur: 0.5 }, portraitMirror: {}, portraitSize: {}, portraitOffset: {}, portraitFx: {}, boardVolume: 0.8, weatherPresets: [], wetLooks: [], // (Prototype 12: path → its size in Talk, 1 = as the others; 13: its offset { x, y }, share of its width / height; Second Builder: its looks { bloodOn, blood, shadeOn, shade, hidden }) (bug hunt MA11, 30 Nov 2026: the last two sat behind this comment since Prototype 12, so neither default was there)
   players: {}, // Prototype 1: moving tokens by phone (players.js DEFAULTS fill the rest)
   hudScale: 1, // size of text and panels on the TV (round, countdowns, turn order, markers) — not of the map
   uiScale: 1, // 4.0.1: size of everything in the GM window (small laptop screens); the TV is not touched
@@ -120,7 +126,7 @@ function sheetLines(s) {
 // on the TV, where the players sit and the phones' rules, the tokens as the players see them, the remote's own buttons.
 // They are kept in the campaign (meta.table) and travel with it; while it is open they are in `settings`, so all that
 // reads settings stays as it was. A campaign without them takes what is set now: the one played last.
-const CAMP_KEYS = ['tableStyle', 'looks', 'mapTransition', 'initShow', 'initCount', 'initFoes', 'roundMode', 'roundBanner', 'seats'];
+const CAMP_KEYS = ['tableStyle', 'looks', 'mapTransition', 'initShow', 'initCount', 'initFoes', 'roundMode', 'roundBanner', 'seats', 'rules']; // (5 Dec 2026: rules, the ruleset the campaign plays by)
 const CAMP_TOKENS = ['tagSize', 'numbers', 'turnGlow', 'shadow', 'conds'];
 const CAMP_PHONES = ['on', 'pace', 'rest', 'pings', 'eyes', 'speed', 'trace'];
 let campTableOf = null; // the campaign whose values are in settings now (none: nothing is written back)
@@ -148,6 +154,7 @@ function campTableClean(t) {
   if (ROUND_MODES.includes(t.roundMode)) o.roundMode = t.roundMode;
   if (typeof t.roundBanner === 'boolean') o.roundBanner = t.roundBanner;
   if (t.seats === 'one' || t.seats === 'both') o.seats = t.seats;
+  if (FXDATA.RULES[t.rules]) o.rules = t.rules;
   const ph = t.phones && typeof t.phones === 'object' ? t.phones : null;
   if (ph) {
     o.phones = {};
@@ -343,6 +350,7 @@ function forWindow(win, map) {
   const rev = fogRev.get(map.id) || 0;
   const { snaps, ...m } = map; // the windows draw the map; its snapshots go to the GM in the campaign summary
   if (map.os) m.osRev = osRevOf(map);
+  m.layers = dressToks(map, m.layers); // (11 Dec 2026: a player token in its fight picture while the fight runs)
   if (m.bg && m.bg.osIds) m.bg = bgForWindow(map);
   if (sent.get(map.id) === rev) { const { fog, ...rest } = m; return { ...rest, fogOn: !!fog.enabled }; } // on or off travels without the fog
   sent.set(map.id, rev);
@@ -387,13 +395,47 @@ function hoKeep(p, lay, save = true) {
   settings.handoutLayout = all;
   if (save) saveSettings();
 }
-const handoutsInfo = () => (state.handouts || []).map((h) => ({ ...h, ...hoLayout(h.path) }));
+const handoutsInfo = () => (state.handouts || []).map((h) => ({ ...h, ...hoLayout(h.path), ...(hoIsText(h.path) ? { kind: 'text', look: hoLook(h.path), page: h.page || 0, text: (({ html, title }) => ({ html: html || '', title: title || '' }))(hoText(h.path)) } : {}) }));
 // saved arrangements of several handouts (meta.handoutSpreads: [{ id, name, items: [{ key, x, y, size, rot }] }])
 const hoSpreads = () => (store.cur ? (store.cur.meta.handoutSpreads || []) : []);
 const hoPathOf = (key) => (path.isAbsolute(key) ? key : path.join(library.root, ...String(key).split('/')));
 // (the newest one alone, as before Prototype 26: for what still reads one handout)
 function handoutInfo() { const l = handoutsInfo(); return l.length ? { ...handoutPrefs(), ...l[l.length - 1] } : null; }
 const hoShown = (p) => (state.handouts || []).some((h) => h.path === p);
+// A text handout (6 Dec 2026, Glinn): a .md or .txt file of the library's Handouts, shown as text in one of four looks
+// (holo: a hologram standing over the table, the default; up: a datapad, one column; wide: a datapad, two columns;
+// nomad, 7 Dec 2026: a scavenger's pad, a green terminal). The
+// look is kept per handout like its layout (settings.handoutLook, by its place in the library). Only the rendered text
+// (mdtext.js: safe, its title is its first heading), its look and its page go to the TV and the phones: never the
+// file's name or path (the TV knows it by a key that says nothing, hoTv). The GM turns the pages (handout.page).
+const HO_LOOKS = ['holo', 'up', 'wide', 'nomad'];
+const hoIsText = (p) => library.kindOf(p) === 'text';
+const hoLook = (p) => { const v = (settings.handoutLook || {})[hoKey(p)]; return HO_LOOKS.includes(v) ? v : 'holo'; };
+const hoTextMemo = new Map(); // path → { sig, size, html, title }
+function hoText(p) {
+  let st = null;
+  try { st = fs.statSync(p); } catch { return { error: 'The text is no longer in the library' }; }
+  if (st.size > MdText.MAX_BYTES) return { error: `That text is too long for a handout (${Math.round(st.size / 1024)} KB; 200 KB at most)` };
+  const sig = `${st.size}|${st.mtimeMs}`;
+  const kept = hoTextMemo.get(p);
+  if (kept && kept.sig === sig) return kept;
+  let raw = '';
+  try { raw = fs.readFileSync(p, 'utf8'); } catch (err) { return { error: `The text could not be read: ${err.message}` }; }
+  const r = { sig, size: st.size, ...MdText.render(raw, MdText.kindOf(p)) };
+  hoTextMemo.set(p, r);
+  if (hoTextMemo.size > 40) hoTextMemo.delete(hoTextMemo.keys().next().value);
+  return r;
+}
+// the TV's name for a handout: its path for a picture (whose address names the file anyway), a key for a text
+const hoTv = (p) => (hoIsText(p) ? `t${createHash('sha1').update(`tv|${p}`).digest('base64url').slice(0, 14)}` : p);
+// a text handout as the TV gets it: its key, the text, the look, the page, how it lies. Nothing else.
+function hoForTv(h) {
+  if (!hoIsText(h.path)) return h;
+  const T = hoText(h.path);
+  return { key: hoTv(h.path), text: { html: T.html || '', title: T.title || '' }, look: hoLook(h.path), page: h.page || 0, t: h.t, x: h.x, y: h.y, size: h.size, rot: h.rot };
+}
+const handoutsTv = () => handoutsInfo().map(hoForTv);
+function handoutInfoTv() { const l = handoutsTv(); return l.length ? { ...handoutPrefs(), ...l[l.length - 1] } : null; }
 // The Party bag (Glinn, 29 Nov 2026): the handouts the party has. One per campaign, kept across sessions and chapters
 // (meta.partyBag: [{ path, rel, name, to: 'all' | [names], at, ch }], newest first). Its entries are kept like those of
 // a Ready list, so a renamed or moved file keeps its entry (followFile) and an export carries the pictures. Things get
@@ -427,7 +469,12 @@ function handoutsFor(dev) {
   return bagInfo().filter((x) => !x.missing && (x.to === 'all' || (me && x.to.includes(me))))
     // (Beta 3.8: only the picture goes to the phone, under an address that says nothing; never the file's name, which
     // is the DM's own label and often a spoiler. mine: it is this character's own)
-    .slice(0, 60).map((x) => ({ url: Remote ? Remote.faceUrl(x.path) : null, mine: x.to !== 'all' }));
+    .slice(0, 60).map((x) => {
+      if (!hoIsText(x.path)) return { url: Remote ? Remote.faceUrl(x.path) : null, mine: x.to !== 'all' };
+      // (6 Dec 2026) a text: the rendered text and its look, under an id that says nothing (no file, nothing to fetch)
+      const T = hoText(x.path);
+      return T.error ? null : { id: `t${createHash('sha1').update(`ph|${x.path}|${T.sig}`).digest('base64url').slice(0, 14)}`, text: { html: T.html, title: T.title }, look: hoLook(x.path), mine: x.to !== 'all' };
+    }).filter(Boolean);
 }
 // the chapter of the map on the table (or the one being prepared): where a thing was found
 const chapterNow = () => { const c = store.cur; if (!c) return null; const id = state.liveMapId || state.editMapId; return c.meta.chapters.find((ch) => (ch.maps || []).includes(id)) || null; };
@@ -693,7 +740,7 @@ function portraitIndex() {
 // languages, notes; live: insp, exh (0–6), ds { s, f }. AC and max HP stay in meta.pcStats (the turn order keeps them).
 const charOf = (name) => ((store.cur && store.cur.meta.characters) || {})[name] || null;
 const CHAR_TEXT = { player: 40, senses: 200, languages: 200, notes: 4000 };
-const CHAR_NUM = { init: [-10, 20], pp: [0, 40], ins: [0, 40], inv: [0, 40], dark: [0, 300], exh: [0, 6], speed: [5, 120] };
+const CHAR_NUM = { init: [-10, 20], pp: [0, 40], ins: [0, 40], inv: [0, 40], dark: [0, FXDATA.DARK_FAR], exh: [0, 6], hero: [0, 3], speed: [5, 120], move: [1, 20] }; // (5 Dec 2026: hero, the Hero Points of Pathfinder 2e; move, the MOVE stat under Cyberpunk RED, squares a turn)
 let charFileCache = { at: 0, map: new Map() };
 function charFile(ref) { // a picture of a character, if it is (still) there; looked up at most every few seconds
   if (!ref) return null;
@@ -728,7 +775,7 @@ function playerOf(mapId, t) {
   return Players && Players.heldBy ? Players.heldBy(mapId, t.id) : null;
 }
 // what a player's token sees and carries: per character, for the whole campaign (the phone and the DM set the same)
-const CARRY_KEYS = ['none', 'candle', 'torch', 'lantern', 'light', 'daylight', 'custom'];
+const CARRY_KEYS = [...Object.keys(FXDATA.CARRIES), 'custom']; // (5 Dec 2026: every ruleset's: the D&D six, Cyberpunk RED's phone … headlights)
 function sightOf(name) {
   const ch = charOf(name) || {};
   const legacyOff = ch.eye == null && ((settings.players && settings.players.noEye) || []).includes(name); // (Prototype 14's list)
@@ -785,10 +832,44 @@ function charTokOwner(t, awayToo = false) {
   const away = new Set(c.meta.away || []);
   for (const n of c.meta.party || []) {
     if (away.has(n) && !awayToo) continue;
-    const f = charFile((charOf(n) || {}).token);
-    if (f && path.normalize(f).toLowerCase() === want) return n;
+    const ch = charOf(n) || {};
+    for (const ref of [ch.token, ch.fight]) { // (11 Dec 2026: the fight picture put on the map is theirs too)
+      const f = charFile(ref);
+      if (f && path.normalize(f).toLowerCase() === want) return n;
+    }
   }
   return null;
+}
+// (11 Dec 2026, Glinn: "Player tokens -> Normal and battlemode -> a second token on the character card -> during
+// initiative changes to the combat token") the card's Map token has a second picture, Fight. While the fight runs (Start
+// fight to The fight is over) the screens show it on that map's tokens of the character; the map itself keeps the
+// normal picture (path and url), so nothing is saved, undone or sent to the phones. A token's look set by hand
+// (l.look, its sheet: Normal or Fight) wins until the next Start fight or end of the fight.
+function tokLooks(map) { // tokenId → the fight picture's url, for the tokens that show it now
+  const out = new Map();
+  const c = store.cur;
+  if (!map || !c || !(c.meta.party || []).some((n) => (charOf(n) || {}).fight)) return out; // (nobody has one: nothing to do)
+  const I = state.init;
+  const fight = !!(I && I.running && I.mapId === map.id);
+  for (const l of map.layers) {
+    if (l.role !== 'token' || l.player === false) continue;
+    if (!(l.look === 'fight' || (fight && l.look !== 'normal'))) continue;
+    const n = charTokOwner(l, true);
+    const f = n && charFile((charOf(n) || {}).fight);
+    if (f) out.set(l.id, pathToFileURL(f).href);
+  }
+  return out;
+}
+function dressToks(map, layers) {
+  const looks = tokLooks(map);
+  return looks.size ? layers.map((l) => (looks.has(l.id) ? { ...l, url: looks.get(l.id), fightLook: true } : l)) : layers;
+}
+function clearLooks(mapId) { // Start fight, The fight is over: every token of that map takes the fight's look again
+  const m = store.map(mapId);
+  if (!m) return;
+  let hit = false;
+  for (const l of m.layers) if (l.look) { delete l.look; hit = true; }
+  if (hit) store.touch(mapId);
 }
 // 4.7: the party's pictures (portrait, Talk sprite, map token) that are not in the library's Party folder yet
 function partyLoose() {
@@ -797,7 +878,7 @@ function partyLoose() {
   const out = new Set();
   for (const n of c.meta.party || []) {
     const ch = charOf(n) || {};
-    for (const ref of [ch.portrait, ch.sprite, ch.token, c.meta.faces && c.meta.faces[n]]) {
+    for (const ref of [ch.portrait, ch.sprite, ch.token, ch.fight, c.meta.faces && c.meta.faces[n]]) {
       const f = charFile(ref);
       if (!f) continue;
       const rel = path.relative(library.root, f).split(path.sep).join('/');
@@ -846,6 +927,8 @@ function partyGather() {
   return { ok: true, moved: moved.size, failed: files.length - moved.size };
 }
 // everything about the party a GM screen shows (the Characters panel, the tablet), live from the turn order
+// (5 Dec 2026) the card's fields under the campaign's ruleset: AC or SP, inspiration or none, the speed in feet or a MOVE stat
+function cardRules() { const R = FXDATA.rulesOf(settings.rules); return { ...R.card, stat: R.move.stat, unit: R.grid.unit, cell: R.grid.cell }; } // (card.insp holds the star's name, null: no star)
 function charCards(face = (f) => (f ? pathToFileURL(f).href : null)) {
   const c = store.cur;
   if (!c) return [];
@@ -858,19 +941,22 @@ function charCards(face = (f) => (f ? pathToFileURL(f).href : null)) {
     const st = pcStats(name) || {};
     const e = I ? I.entries.find((x) => x.pc && x.name === name) : null;
     const hv = e && hpc ? e.vals[hpc.id] : null;
-    const sprite = charFile(ch.sprite); const token = charFile(ch.token); const portrait = charPortrait(name);
+    const sprite = charFile(ch.sprite); const token = charFile(ch.token); const fight = charFile(ch.fight); const portrait = charPortrait(name);
     const pic = charFace(name);
     return {
       name, here: !away.has(name), player: ch.player || '', color: ch.color || null,
       face: face(pic), portrait: portrait ? { path: portrait, url: pathToFileURL(portrait).href } : null,
       sprite: sprite ? { path: sprite, url: pathToFileURL(sprite).href } : null, token: token ? { path: token, url: pathToFileURL(token).href } : null,
+      fight: fight ? { path: fight, url: pathToFileURL(fight).href } : null, // (11 Dec 2026: the Map token's fight picture)
       ac: e && acc && e.vals[acc.id] != null ? e.vals[acc.id] : st.ac ?? null, maxHp: st.hp ?? null,
       hp: hv && (hv.cur != null || hv.max != null) ? { cur: hv.cur, max: hv.max } : null,
       init: ch.init ?? null, pp: ch.pp ?? null, ins: ch.ins ?? null, inv: ch.inv ?? null, dark: ch.dark ?? null,
       speed: ch.speed ?? null, moves: Array.isArray(ch.moves) ? ch.moves : [], // Prototype 8: for the phones
+      move: ch.move ?? null, card: cardRules(), // (5 Dec 2026: the MOVE stat and which fields the card has under the campaign's ruleset; the phone reads no settings)
       ...(() => { const s0 = sightOf(name); return { eye: s0.eye, carry: s0.carry, bright: s0.bright, dim: s0.dim, sight: s0.sight }; })(), // Prototype 17
       senses: ch.senses || '', languages: ch.languages || '', notes: ch.notes || '',
-      insp: !!ch.insp, exh: ch.exh || 0, ds: { s: (ch.ds && ch.ds.s) || 0, f: (ch.ds && ch.ds.f) || 0 },
+      insp: !!ch.insp, exh: ch.exh || 0, ds: { s: (ch.ds && ch.ds.s) || 0, f: (ch.ds && ch.ds.f) || 0 }, inspLabel: FXDATA.rulesOf(settings.rules).insp, // (5 Dec 2026: "Heroic Inspiration" under the 2024 rules; the phone reads no settings)
+      hero: ch.hero || 0, // (5 Dec 2026: PF2's Hero Points; what the card holds is in card above)
       cond: e && cdc ? (entryConds(e, I && store.map(I.mapId)) || (Array.isArray(e.vals[cdc.id]) ? e.vals[cdc.id] : [])) : [], // (D3: from the tokens)
       down: !!(hv && hv.cur != null && hv.cur <= 0), entry: e ? e.id : null, // (Beta 3.68: they stood behind the comment above: the HP of a player in the turn order could not be set from the player panel)
     };
@@ -911,6 +997,7 @@ function charSet(name, patch, liveOnly = false) {
   const num = (v, [a, b]) => { if (v === '' || v == null) return null; const n = Math.round(Number(v)); return Number.isFinite(n) ? Math.min(b, Math.max(a, n)) : null; };
   if ('insp' in patch) ch.insp = !!patch.insp;
   if ('exh' in patch) ch.exh = num(patch.exh, CHAR_NUM.exh) || 0;
+  if ('hero' in patch) ch.hero = num(patch.hero, CHAR_NUM.hero) || 0; // (5 Dec 2026: Hero Points, 0–3)
   if (patch.ds && typeof patch.ds === 'object') ch.ds = { s: num(patch.ds.s, [0, 3]) || 0, f: num(patch.ds.f, [0, 3]) || 0 };
   // Prototype 17: what their token sees and carries
   if ('eye' in patch) ch.eye = !!patch.eye;
@@ -924,8 +1011,9 @@ function charSet(name, patch, liveOnly = false) {
     for (const k of ['pp', 'ins', 'inv', 'dark']) if (k in patch) ch[k] = num(patch[k], CHAR_NUM[k]);
     // Prototype 8: movement for the phones: the speed, and extra moves (a name, feet once a turn; no feet: the speed again)
     if ('speed' in patch) { const v = num(patch.speed, CHAR_NUM.speed); ch.speed = v == null ? null : Math.max(5, Math.round(v / 5) * 5); }
+    if ('move' in patch) ch.move = num(patch.move, CHAR_NUM.move); // (5 Dec 2026: MOVE under Cyberpunk RED)
     if (Array.isArray(patch.moves)) ch.moves = patch.moves.slice(0, 6).map((x) => { const ft = num(x && x.ft, [5, 120]); return { name: String((x && x.name) || '').trim().slice(0, 30), ft: ft == null ? null : Math.max(5, Math.round(ft / 5) * 5) }; }).filter((x) => x.name);
-    for (const k of ['portrait', 'sprite', 'token']) if (k in patch) ch[k] = patch[k] ? library.toRef(String(patch[k])) : null;
+    for (const k of ['portrait', 'sprite', 'token', 'fight']) if (k in patch) ch[k] = patch[k] ? library.toRef(String(patch[k])) : null; // (11 Dec 2026: fight, the Map token's fight picture)
     if ('portrait' in patch && c.meta.faces && c.meta.faces[name]) { const f = { ...c.meta.faces }; delete f[name]; c.meta.faces = f; } // (4.2.2) the 4.1 one would come back
     if ('color' in patch) ch.color = /^#[0-9a-f]{6}$/i.test(String(patch.color || '')) ? String(patch.color).toLowerCase() : null;
     // AC and max HP: what the turn order remembers (and the player's line in it now)
@@ -978,7 +1066,7 @@ function remoteTurn() {
 // the player screen: the party; in a fight the turn order from whose turn it is, enemies as "??" until shown
 function remotePlayers() {
   const c = store.cur;
-  if (!c) return { role: 'player', campaign: null, party: [], fight: null };
+  if (!c) return { role: 'player', campaign: null, party: [], fight: null, rules: null };
   const away = new Set(c.meta.away || []);
   const colorOf = (n) => (charOf(n) || {}).color || null;
   const party = (c.meta.party || []).filter((x) => !away.has(x)).map((x) => ({ name: x, color: colorOf(x), face: Remote.faceUrl(faceFor({ name: x, pc: true, tokens: [] }, state.liveMapId)) }));
@@ -999,7 +1087,8 @@ function remotePlayers() {
     });
     fight = { round: (combatInfo() || {}).n ?? null, cards };
   }
-  return { role: 'player', campaign: c.meta.name, party, fight }; // (Prototype 2: no map name here, it could be a spoiler)
+  // (7 Dec 2026) rules: the game's id only ('cpred' …), for the phone's colours (app.css body[data-rules]); never its words
+  return { role: 'player', campaign: c.meta.name, party, fight, rules: FXDATA.rulesOf(settings.rules).id }; // (Prototype 2: no map name here, it could be a spoiler)
 }
 // what every device sees alike, made once per change (and once a second at most otherwise: moments end on their own)
 let remoteGen = 0; let remoteMemo = null;
@@ -1020,7 +1109,7 @@ function remoteBase() {
   const { decks, items, info } = H;
   const L = RoomLights ? RoomLights.view() : null;
   const live = [...new Set(items.filter((it) => remoteLive(it, L)).map(hotKey))];
-  const common = { role: 'dm', screen: state.screen, at: state.screen === 'play' && !!c, campaign: c ? c.meta.name : null, live, turn: H.turn,
+  const common = { role: 'dm', screen: state.screen, at: state.screen === 'play' && !!c, campaign: c ? c.meta.name : null, live, turn: H.turn, rules: c ? FXDATA.rulesOf(settings.rules).id : null, // (7 Dec 2026: the game's id, for the deck's colours)
     lightsPct: L && L.started ? (['off', 'release'].includes(L.mode) ? (L.mode === 'off' ? 'Off' : 'Let go') : `${Math.round((L.brightness ?? 1) * 100)}%`) : null, // 4.5: on the −20 % / +20 % keys
     vol: { sfx: settings.boardVolume ?? 0.8, spotify: remoteSpotifyVol() } }; // 4.11.4: the volume sliders
   const v = {
@@ -1036,9 +1125,17 @@ function remoteSpotifyVol() {
   const v = spotifyNow && spotifyNow.volume != null ? spotifyNow.volume : (settings.spotify && settings.spotify.volume);
   return v == null ? null : v / 100;
 }
+// (6 Dec 2026) the runner's phone: the floor indicator, as the TV shows it
+function netrunFor(ctl) {
+  const tok = ctl && ctl.me && ctl.me.token ? ctl.me.token.id : null;
+  const N = tok ? netrunInfo() : null;
+  const j = N ? N.jacks.find((x) => x.runners.some((r) => r.id === tok)) : null;
+  const me = j ? j.runners.find((r) => r.id === tok) : null; // (7 Dec 2026: several runners, each on a floor of their own)
+  return j ? { floor: me.floor, n: j.n, floors: j.floors.map((f) => ({ k: f.k, br: !!f.br, ice: f.ice || null, dead: !!f.dead })) } : null;
+}
 function remoteState(dev) {
   const b = remoteBase();
-  if (dev.role === 'player') { if (!b.player) b.player = remotePlayers(); return { ...b.player, ctl: Players ? Players.forPhone(dev) : null, handouts: handoutsFor(dev) }; } // (Prototype 1: what this phone may do)
+  if (dev.role === 'player') { if (!b.player) b.player = remotePlayers(); const ctl = Players ? Players.forPhone(dev) : null; return { ...b.player, ctl, handouts: handoutsFor(dev), netrun: netrunFor(ctl) }; } // (Prototype 1: what this phone may do)
   return b.dm[deckOf(dev)];
 }
 let remoteSaveT = null;
@@ -1051,7 +1148,7 @@ async function remoteRun(op, a, dev) {
   }
   switch (op) {
     case 'run': return remoteHot(a.item);
-    case 'char': return charSet(String(a.name || ''), Object.fromEntries(Object.entries(a).filter(([k]) => ['insp', 'exh', 'ds'].includes(k))), true); // (live trackers only)
+    case 'char': return charSet(String(a.name || ''), Object.fromEntries(Object.entries(a).filter(([k]) => ['insp', 'exh', 'ds', 'hero'].includes(k))), true); // (live trackers only)
     case 'init': {
       const col = initCols().find((x) => x.kind === 'hp');
       const r = ({
@@ -1172,8 +1269,10 @@ function remoteCatalog(pc = false) {
     const em = store.map(state.editMapId);
     add('fog', 'Fog', [{ kind: 'fog', ref: 'toggle', label: 'Fog on/off', icon: 'cloud-fog' }, { kind: 'fog', ref: 'reveal-all', label: 'Reveal all', icon: 'sun' }, { kind: 'fog', ref: 'cover-all', label: 'Cover all', icon: 'cloud' },
       ...(em ? (em.areas || []).map((x) => ({ kind: 'fog', ref: { map: em.id, area: x.id }, label: x.name, icon: 'polygon', sub: em.name })) : [])]);
-    add('dice', 'Dice', [{ kind: 'roll', ref: { pool: { 20: 1 }, bonus: 0, adv: null }, label: 'd20', icon: 'dice' }, { kind: 'roll', ref: { pool: { 20: 1 }, bonus: 0, adv: 'adv' }, label: 'd20 adv.', icon: 'dice' },
-      { kind: 'roll', ref: { pool: { 20: 1 }, bonus: 0, adv: 'dis' }, label: 'd20 disadv.', icon: 'dice' }, { kind: 'death', ref: null, label: 'Death save', icon: 'heart-broken' },
+    const RR = FXDATA.rulesOf(settings.rules); const die = RR.turn.die; // (5 Dec 2026, the review: the game's die; advantage and the death save only where the game has them)
+    add('dice', 'Dice', [{ kind: 'roll', ref: { pool: { [die]: 1 }, bonus: 0, adv: null }, label: `d${die}`, icon: 'dice' },
+      ...(RR.dice.adv === false ? [] : [{ kind: 'roll', ref: { pool: { [die]: 1 }, bonus: 0, adv: 'adv' }, label: `d${die} adv.`, icon: 'dice' }, { kind: 'roll', ref: { pool: { [die]: 1 }, bonus: 0, adv: 'dis' }, label: `d${die} disadv.`, icon: 'dice' }]),
+      ...(RR.dice.death === false ? [] : [{ kind: 'death', ref: null, label: 'Death save', icon: 'heart-broken' }]),
       ...wheelList().map((w) => ({ kind: 'wheel', ref: w.id, label: w.name, icon: 'chart-pie' }))]);
     add('cues', 'Cues', cueList().map((q) => ({ kind: 'cue', ref: q.id, label: q.name, icon: 'keyframes' })));
   }
@@ -1282,6 +1381,7 @@ function campaignFiles() {
   if (!c) return out;
   for (const m of c.maps.values()) {
     if (m.bg && m.bg.path) out.add(m.bg.path);
+    if (m.ground && m.ground.path) out.add(m.ground.path); // (9 Dec 2026)
     for (const l of m.layers) if (l.path) out.add(l.path);
     for (const s of m.snaps || []) {
       if (s.data.bg && s.data.bg.path) out.add(s.data.bg.path);
@@ -1402,22 +1502,32 @@ function rollDice(p) {
   if (!pool.length) return { ok: false, error: 'Pick some dice first' };
   if (pool.length > 12) pool.length = 12;
   const bonus = Math.min(50, Math.max(-50, Math.round(Number(p.bonus) || 0)));
+  const RD = FXDATA.rulesOf(settings.rules).dice; // (5 Dec 2026: no advantage and an exploding lone d10 under Cyberpunk RED)
   const single20 = pool.length === 1 && pool[0] === 20;
-  const adv = single20 && (p.adv === 'adv' || p.adv === 'dis') ? p.adv : null;
+  const adv = RD.adv !== false && single20 && (p.adv === 'adv' || p.adv === 'dis') ? p.adv : null;
   const dice = pool.map((sides) => ({ sides, value: randomInt(1, sides + 1) }));
   if (adv) {
     dice.push({ sides: 20, value: randomInt(1, 21) });
     const keep = adv === 'adv' ? (dice[0].value >= dice[1].value ? 0 : 1) : (dice[0].value <= dice[1].value ? 0 : 1);
     dice[1 - keep].dropped = true;
   }
+  // the exploding die: its highest face rolls once more and adds, a 1 rolls once more and takes off (the second reel's `minus`)
+  const X = RD.explode; let boom = null;
+  if (X && pool.length === 1 && pool[0] === X) {
+    if (dice[0].value === X) { dice.push({ sides: X, value: randomInt(1, X + 1) }); boom = 'nat20'; }
+    else if (dice[0].value === 1) { dice.push({ sides: X, value: randomInt(1, X + 1), minus: true }); boom = 'nat1'; }
+  }
   const kept = dice.filter((d) => !d.dropped);
-  const total = kept.reduce((a, d) => a + d.value, 0) + bonus;
+  const total = kept.reduce((a, d) => a + (d.minus ? -d.value : d.value), 0) + bonus;
   const nat = single20 ? kept[0].value : null;
   const counts = {};
   for (const sides of pool) counts[sides] = (counts[sides] || 0) + 1;
-  const label = `${Object.entries(counts).map(([sides, n]) => `${n}d${sides}`).join(' + ')}${bonus ? ` ${bonus > 0 ? '+' : '−'} ${Math.abs(bonus)}` : ''}${adv ? (adv === 'adv' ? ' (advantage)' : ' (disadvantage)') : ''}`;
+  const bonusText = bonus ? ` ${bonus > 0 ? '+' : '−'} ${Math.abs(bonus)}` : '';
+  const label = boom ? `1d${X}${boom === 'nat20' ? ` + ${dice[1].value} (a ${X}: once more)` : ` − ${dice[1].value} (a 1: once more)`}${bonusText}`
+    : `${Object.entries(counts).map(([sides, n]) => `${n}d${sides}`).join(' + ')}${bonusText}${adv ? (adv === 'adv' ? ' (advantage)' : ' (disadvantage)') : ''}`;
   const stops = reelStops(dice.length);
-  return { ok: true, roll: { kind: 'dice', dice, bonus, total, adv, label, crit: nat === 20 ? 'nat20' : nat === 1 ? 'nat1' : null, stops, reveal: stops[stops.length - 1] + REEL.after } };
+  return { ok: true, roll: { kind: 'dice', dice, bonus, total, adv, label, crit: boom || (nat === 20 ? 'nat20' : nat === 1 ? 'nat1' : null), stops, reveal: stops[stops.length - 1] + REEL.after,
+    ...(boom ? { critDie: X, critLabel: boom === 'nat20' ? `A ${X}! Once more, added` : 'A 1! Once more, taken off' } : {}) } };
 }
 // The wheel's reel: each entry as often as its weight, spread out along the strip
 function wheelStrip(entries) {
@@ -1534,7 +1644,8 @@ const TALK_LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'c
 // other colours): Options → Looks picks the table's style, and a new map, Talk, the turn order and the round's banner
 // follow it unless one of them is given a style of its own (settings.looks; 'style' = follows; a new map can also 'fade').
 const TABLE_STYLES = { ink: 'ink', blood: 'ink', smoke: 'smoke', arcane: 'smoke', parchment: 'parchment', old: 'parchment', embers: 'embers', witchfire: 'embers', stone: 'stone', ice: 'stone', meadow: 'meadow', autumn: 'meadow', city: 'city', slums: 'city', winter: 'winter', christmas: 'winter', sand: 'sand', ash: 'sand',
-  dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest' }; // (Prototype 27) // (Prototype 9: the regions; 10: winter, sand) // id → the look it is drawn with
+  dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest',
+  neon: 'neon', glitch: 'glitch', data: 'data', lockdown: 'lockdown', crime: 'crime', corp: 'corp' }; // (Prototype 27) // (Prototype 9: the regions; 10: winter, sand) // id → the look it is drawn with
 const LOOK_PARTS = ['map', 'talk', 'init', 'round'];
 // (Glinn, after Beta 3.70) what a new Tablescape starts with: a new map, the turn order and the round's banner in Embers,
 // Conversation on Dirty parchment. Only where nothing was ever set: a campaign and an installed app keep what they have
@@ -1660,6 +1771,7 @@ function gmState() {
     handoutSeen: state.handoutSeen || [], // Prototype 25: shown so far this session, newest first
     talkSeen: state.talkSeen || [], // who was in a conversation this session, newest first
     brk: state.brk,
+    netrun: netrunInfo(), // (6 Dec 2026: the GM's view shows the NET as the TV does)
     init: initInfo(true),
     chars: charCards(),
     pcTokens: edit ? pcTokens(edit) : {}, // Prototype 17: which tokens are players'
@@ -1669,9 +1781,9 @@ function gmState() {
     partyLoose: partyLoose().length, // 4.7: the party's pictures outside the Party folder
     settings: {
       sfxOn: settings.sfxOn, sfxVolume: settings.sfxVolume, burstSeconds: settings.burstSeconds, sfxMap: sfxNames(),
-      seats: settings.seats, handout: handoutPrefs(), talk: { ...settings.talk, look: lookFor('talk').base }, tableStyle: TABLE_STYLES[settings.tableStyle] ? settings.tableStyle : 'ink', looks: Object.fromEntries(LOOK_PARTS.map((k) => [k, (settings.looks || {})[k] || 'style'])), initAuto: settings.initAutoSort !== false, portraitMirror: settings.portraitMirror, portraitSize: settings.portraitSize || {}, portraitOffset: settings.portraitOffset || {}, portraitFx: settings.portraitFx || {}, boardVolume: settings.boardVolume, weatherPresets: settings.weatherPresets,
+      seats: settings.seats, handout: handoutPrefs(), talk: { ...settings.talk, look: lookFor('talk').base }, tableStyle: TABLE_STYLES[settings.tableStyle] ? settings.tableStyle : 'ink', looks: Object.fromEntries(LOOK_PARTS.map((k) => [k, (settings.looks || {})[k] || 'style'])), initAuto: settings.initAutoSort !== false, portraitMirror: settings.portraitMirror, portraitSize: settings.portraitSize || {}, portraitOffset: settings.portraitOffset || {}, portraitFx: settings.portraitFx || {}, boardVolume: settings.boardVolume, weatherPresets: settings.weatherPresets, wetLooks: settings.wetLooks || [],
       hudScale: settings.hudScale || 1, uiScale: settings.uiScale || 1, corners: settings.corners === 'round' ? 'round' : 'sharp', askNotes: settings.askNotes !== false, joinMsg: joinMsg(),
-      round: roundLook(), mapTransition: transitionOf(), initShow: settings.initShow !== false, initFoes: settings.initFoes === 'enemy' ? 'enemy' : 'names', initCount: Number(settings.initCount) || 0,
+      round: roundLook(), mapTransition: transitionOf(), initShow: settings.initShow !== false, initFoes: settings.initFoes === 'enemy' ? 'enemy' : 'names', initCount: Number(settings.initCount) || 0, rules: FXDATA.rulesOf(settings.rules).id,
       quality: settings.quality || 'high', gmAnim: ['smooth', 'light', 'still'].includes(settings.gmAnim) ? settings.gmAnim : 'light', gmFx: ['smooth', 'light', 'still'].includes(settings.gmFx) ? settings.gmFx : 'light', animDraw: settings.animDraw === 'gpu' ? 'gpu' : 'cpu',
       soundOut: settings.soundOut || '', soundOutLabel: settings.soundOutLabel || '', fxOut: settings.fxOut ?? null, fxOutLabel: settings.fxOutLabel || '',
       duck: settings.duck !== false, fightAuto: settings.fightAuto !== false,
@@ -1750,8 +1862,57 @@ function soundState() {
       on: settings.sfxOn, volume: settings.sfxVolume,
       map: Object.fromEntries(Object.entries(settings.sfxMap || {}).filter(([, p]) => library.there(p)).map(([k, p]) => [k, pathToFileURL(p).href])),
     },
-    spells: live ? live.spells.map((sp) => ({ id: sp.id, t0: sp.t0, skin: sp.skin, hidden: !!sp.hidden, muted: !!sp.muted })) : [],
+    spells: live ? live.spells.map((sp) => ({ id: sp.id, t0: sp.t0, skin: sp.skin, name: sp.name, hidden: !!sp.hidden, muted: !!sp.muted })) : [],
+    netrun: open ? netrunSound() : null, // (6 Dec 2026)
+    crowd: open && live ? crowdSound(live) : 0, // (Crowd, 6 Dec 2026)
+    traffic: open && live ? trafficSound(live) : 0, // (Traffic, 8 Dec 2026)
   };
+}
+// (Crowd, 6 Dec 2026) the murmur of the crowds shown on the TV: louder with more of them and more people, never loud
+// (6 Dec 2026) each crowd's Murmur (0 silent … 2 loud, 1 by itself) weighs its share: a crowd at 0 is not heard, all
+// at 0 is silence; Amount counts at its look's 1× (FXDATA.CROWD: a crowd painted before was rewritten to match)
+function crowdSound(map) {
+  const shown = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'crowd' && !f.hidden);
+  const loud = (f) => { const m = Number(f.murmur ?? 1); return Number.isFinite(m) ? Math.min(2, Math.max(0, m)) : 1; };
+  const heard = shown.filter((f) => loud(f) > 0);
+  if (!heard.length) return 0;
+  const share = (f) => Math.min(2, (Number(f.density ?? 1) || 1) * FXDATA.crowdBase(f).dens);
+  const much = heard.reduce((q, f) => q + share(f), 0);
+  const level = Math.min(0.7, 0.3 + 0.15 * (much - 1) + 0.05 * heard.length);
+  const m = heard.reduce((q, f) => q + share(f) * loud(f), 0) / much; // (the murmur of each, by its share)
+  return Math.round(Math.min(1, level * m) * 100) / 100;
+}
+// (Traffic, 8 Dec 2026) the engines of the traffic shown on the TV: a low hum, louder with more of it, never loud;
+// each one's Engine hum (0 silent … 2 loud, 1 by itself) weighs its share
+function trafficSound(map) {
+  const loud = (f) => { const m = Number(f.hum ?? 1); return Number.isFinite(m) ? Math.min(2, Math.max(0, m)) : 1; };
+  const heard = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'traffic' && !f.hidden && loud(f) > 0);
+  if (!heard.length) return 0;
+  const share = (f) => Math.min(2, Number(f.density ?? 1) || 1);
+  const much = heard.reduce((q, f) => q + share(f), 0);
+  const level = Math.min(0.7, 0.32 + 0.15 * (much - 1) + 0.05 * heard.length);
+  const m = heard.reduce((q, f) => q + share(f) * loud(f), 0) / much;
+  return Math.round(Math.min(1, level * m) * 100) / 100;
+}
+// (6 Dec 2026) the NET's sound: its loops on the runner's turn (the map's own sounds quieter each floor), and the short
+// sounds of jacking in and out, a new floor, Black ICE breaking (each once, by the moment it happened)
+const netLoopHas = {};
+function netrunSound() {
+  const N = netrunInfo();
+  if (!N) return null;
+  const on = N.jacks.find((j) => j.active) || null;
+  const lv = on ? NETRUN.sound(on.floor, on.n) : null;
+  const cur = on ? on.floors[on.floor - 1] : null;
+  const hits = [];
+  for (const j of N.jacks) {
+    if (j.since) hits.push({ key: `${j.id}:in:${j.since}`, t: j.since, sfx: 'jackin' });
+    if (j.at && j.at !== j.since) hits.push({ key: `${j.id}:floor:${j.at}`, t: j.at, sfx: j.floor >= 5 ? 'glitch' : 'floor' });
+    j.floors.forEach((f, i) => { if (f.dead && f.deadAt) hits.push({ key: `${j.id}:ice${i}:${f.deadAt}`, t: f.deadAt, sfx: 'icedeath' }); });
+  }
+  for (const o of N.outs) hits.push({ key: `${o.id}:out:${o.outAt}`, t: o.outAt, sfx: 'jackout' });
+  // (7 Dec 2026) techno (floors 7-10) and whispers (11-12) only once their loops are there
+  const has = (k) => { if (!(k in netLoopHas)) netLoopHas[k] = fs.existsSync(path.join(__dirname, 'renderer', 'sfx', `net_${k}.ogg`)); return netLoopHas[k]; };
+  return { on: !!on, map: lv ? lv.map : 1, lp: lv ? lv.lp : 20000, hum: lv ? lv.hum : 0, beeps: lv ? lv.beeps : 0, drone: lv ? lv.drone : 0, techno: lv && has('techno') ? lv.techno : 0, technodeep: lv && has('technodeep') ? lv.technodeep : 0, whisper: lv && has('whisper') ? lv.whisper : 0, ice: !!(cur && cur.k === 'ice' && !cur.dead), hits };
 }
 let lastSound = '';
 function sendSound() {
@@ -1828,6 +1989,35 @@ function prepFor(win, prep, v) {
   prepSent.set(win, { sig });
   return forWindow(win, prep);
 }
+// (6 Dec 2026, Cyberpunk RED) the live map's jack-in points with a runner. On the runner's turn (or, without a turn order
+// on this map, when the GM shows it) the TV shows the NET: active. What the players may not know yet is "?" (NETRUN.shown)
+function netrunInfo() {
+  const live = store.map(state.liveMapId);
+  if (!live || FXDATA.rulesOf(settings.rules).id !== 'cpred') return null;
+  // (7 Dec 2026) several runners in one architecture. The TV follows the one whose turn it is, else the one the GM follows
+  const runsOf = (m) => (Array.isArray(m.runners) && m.runners.length ? m.runners : m.runner ? [{ id: m.runner }] : [])
+    .filter((r) => live.layers.some((l) => l.id === r.id))
+    .map((r) => (r.id === m.runner ? { id: r.id, floor: m.floor, meat: !!m.meat } : { id: r.id, floor: r.floor || 1, meat: !!r.meat }));
+  const jacks = (live.marks || []).filter((m) => m.kind === 'jack' && runsOf(m).length);
+  const outs = (live.marks || []).filter((m) => m.kind === 'jack' && !m.runner && m.outAt && Date.now() - m.outAt < 4000).map((m) => ({ id: m.id, outAt: m.outAt }));
+  if (!jacks.length && !outs.length) return null;
+  const I = state.init;
+  const fight = !!(I && I.running && I.mapId === live.id);
+  let turn = [];
+  if (fight) { const u = initUnits(I).find((x) => x.list.some((e) => e.id === I.turn)); turn = u ? u.list.flatMap((e) => e.tokens) : []; }
+  return {
+    mapId: live.id, outs,
+    sec: (live.marks || []).filter((m) => m.kind === 'sec' && SECD.wired(m.sec)).map((m) => ({ id: m.id, k: { dome: 'camera', sentry: 'turret' }[m.sec] || m.sec, x: m.x, y: m.y, a: m.a || 0 })), // (7 Dec 2026: cameras, turrets, sensors: the TV shows them in the NET. 8 Dec: what a Control Node runs; not cover, not traps)
+    allies: live.layers.filter((l) => l.role === 'token' && playerOf(live.id, l)).map((l) => l.id), // (the players' tokens: a green mark in the NET)
+    jacks: jacks.map((m) => {
+      const R = runsOf(m); const cur = (fight && R.find((r) => turn.includes(r.id))) || R.find((r) => r.id === m.runner) || R[0];
+      return {
+        id: m.id, x: m.x, y: m.y, runner: cur.id, floor: cur.floor, n: m.floors.length, floors: NETRUN.shown(m), runners: R, meat: cur.meat,
+        active: !cur.meat && (m.view === true || (fight && turn.includes(cur.id))), since: m.since || 0, at: m.at || 0, // (in Meatspace the table shows the map)
+      };
+    }),
+  };
+}
 function tableState() {
   const live = store.map(state.liveMapId);
   const edit = store.map(state.editMapId);
@@ -1856,18 +2046,20 @@ function tableState() {
     styles: stylesNow(), // Prototype 7: the look and variant of a new map, Talk, the turn order, the round's banner
     quality: qualityFor(state.liveMapId),
     spellGpu: settings.spellGpu !== false, // Second Builder (second-spell-warmup)
+    rules: FXDATA.rulesOf(settings.rules).id, // (5 Dec 2026: the campaign's ruleset: 5 ft or 2 m a square)
     animDraw: settings.animDraw === 'gpu' ? 'gpu' : 'cpu',
     soundOut: settings.soundOut || '', // background videos with sound play there too
     talk: talkInfo(),
     show: state.show, // Beta 3.2
-    handout: handoutInfo(),
-    handouts: handoutsInfo(),
+    handout: handoutInfoTv(), // (6 Dec 2026: a text handout comes as its text and a key, never with its file's name)
+    handouts: handoutsTv(),
     atlas: atlasForTable(), // Beta 3.11
     handoutStyle: TABLE_STYLES[settings.tableStyle] ? settings.tableStyle : 'ink', // Beta 3.6: they burn in and out in the table style's colour
     join: state.join, // Prototype 1
     calib: state.calib, // Prototype 2
     trails: Players ? Players.trails() : [], // Prototype 6
     brk: state.brk,
+    netrun: netrunInfo(), // (6 Dec 2026)
     init: initInfo(false),
     sfx: {
       on: settings.sfxOn, volume: settings.sfxVolume,
@@ -2171,7 +2363,7 @@ function needCol(kind) {
   if (!c) return null;
   let col = initCols().find((x) => x.kind === kind);
   if (!col) {
-    col = { id: `c${Date.now().toString(36)}${(initSeq++).toString(36)}`, kind, name: INIT_COLS[kind] }; c.meta.initCols = [...initCols(), col];
+    col = { id: `c${Date.now().toString(36)}${(initSeq++).toString(36)}`, kind, name: kind === 'ac' ? cardRules().ac : INIT_COLS[kind] }; c.meta.initCols = [...initCols(), col]; // (5 Dec 2026, the review: SP under Cyberpunk RED)
     if (state.init) for (const e of state.init.entries) if (e.pc) { const k = knownVals(pcStats(e.name)); if (col.id in k) e.vals[col.id] = k[col.id]; } // (4.2.2) the players' AC / HP fill the new column
   }
   return col;
@@ -2215,8 +2407,9 @@ function autoSort(I, missingBefore) {
 function rollFor(I, ids) {
   for (const u of initUnits(I)) {
     if (!u.list.some((e) => ids.has(e.id))) continue;
-    const d20 = randomInt(1, 21); const bonus = u.list[0].bonus || 0;
-    for (const e of u.list) { e.init = d20 + bonus; e.roll = { d20, bonus }; }
+    const die = FXDATA.rulesOf(settings.rules).turn.die; // (5 Dec 2026: a d10 under Cyberpunk RED; the field keeps its name)
+    const d20 = randomInt(1, die + 1); const bonus = u.list[0].bonus || 0;
+    for (const e of u.list) { e.init = d20 + bonus; e.roll = { d20, bonus, die }; }
   }
 }
 // preparing: the players here today and the tokens on the fight map join, the ones gone leave
@@ -2604,7 +2797,7 @@ function devtoolsShortcut(win) {
 // =====================================================================
 // (25 Nov: the three exceptions are the trigger's only. Written as "no .look at all" on 24 Nov, it also kept bg.look
 // from the map: the Map panel's looks and colour sliders did nothing, and the self-test's "Grim" check failed.)
-const MAP_CMD = /^(?!trigger\.(?:run|undo|look)$)(bg|view|layer|grid|fog|fx|light|weather|wind|live|spell|draw|mark|round|wall|vision|area|scene|atlasmap|os|trigger)\./; // (I7: trigger.run, .undo and .look are main's)
+const MAP_CMD = /^(?!trigger\.(?:run|undo|look)$)(bg|ground|view|layer|grid|fog|fx|light|weather|wind|live|spell|draw|mark|round|wall|vision|area|scene|atlasmap|os|trigger)\./; // (I7: trigger.run, .undo and .look are main's)
 
 // ---------- walls from files, and what the party has seen ----------
 const sightLast = new Map(); // mapId -> Map(eyeId -> what was last recorded into the fog)
@@ -2742,7 +2935,9 @@ function campPreview(meta, dir, live) {
   if (pick) cover = pick;
   else if (live) { const first = store.allMapIds().map((id) => store.map(id)).find((m) => m && m.bg && m.bg.path && !store.isAtlas(m.id)); cover = first ? mapPic(first.bg) : null; }
   else cover = meta.cover ? mapPic(meta.cover) : null;
-  return { party, cont, recent: maps.filter((m) => m !== cont).slice(0, 4), cover, coverPick: meta.coverPick ? { path: pick ? pick.path : null, name: meta.coverPick.name || null } : null };
+  // (7 Dec 2026, Glinn: "change the theme right away in the menu") rules: the game it plays by, for the home screen's colours
+  return { party, cont, recent: maps.filter((m) => m !== cont).slice(0, 4), cover, coverPick: meta.coverPick ? { path: pick ? pick.path : null, name: meta.coverPick.name || null } : null,
+    rules: FXDATA.rulesOf(live ? settings.rules : meta.table && meta.table.rules).id };
 }
 
 // 4.4: the map moving (a drag, Alt + wheel): only the new place goes to the TV while it moves; your screen shows it
@@ -2772,11 +2967,11 @@ function liveView(map, p) {
 const SOFT = {
   'layer.update': { kind: 'layers', keys: ['x', 'y', 'scale', 'w', 'size', 'rotation', 'opacity', 'flip', 'stretch', 'hue', 'pic', 'shadow', 'dark'] },
   'layer.many': { kind: 'layers', keys: ['x', 'y', 'scale', 'w', 'size', 'rotation', 'opacity', 'flip', 'stretch', 'hue', 'pic', 'shadow', 'dark'] },
-  'fx.update': { kind: 'fx', keys: ['x', 'y', 'r', 'angle', 'rotation', 'intensity', 'density', 'speed', 'color', 'sat', 'bright', 'dim', 'hs', 'stretch', 'dust', 'critter', 'height', 'cone'] },
+  'fx.update': { kind: 'fx', keys: ['x', 'y', 'r', 'angle', 'rotation', 'intensity', 'density', 'speed', 'color', 'sat', 'bright', 'dim', 'hs', 'stretch', 'dust', 'critter', 'height', 'cone', 'fps', 'shade', 'hop', 'fade'] },
   'spell.update': { kind: 'spells', keys: ['x', 'y', 'angle', 'size', 'width'] },
   // (stage 3) the map's own sliders: the part of the map they belong to goes as it is now (it is small)
   'light.update': { part: 'light', keys: ['darkness', 'tint'] },
-  'weather.update': { part: 'weather', keys: ['amount', 'opacity', 'size', 'speed', 'color', 'dir', 'gust'], sound: true },
+  'weather.update': { part: 'weather', keys: ['amount', 'opacity', 'size', 'speed', 'color', 'dir', 'gust', 'haze', 'streak', 'flare'], sound: true },
   'wind.set': { part: 'wind', keys: ['dir', 'strength', 'lean', 'branches', 'rustle'], sound: true },
   'live.set': { part: 'live', keys: ['fx', 'set'] },
   'grid.update': { part: 'grid', keys: ['size', 'angle', 'ox', 'oy', 'opacity', 'color', 'width'] },
@@ -2785,6 +2980,7 @@ const SOFT = {
   // (XA7) the same change to several effects or lights: those go, not the map
   'fx.many': { kind: 'fx', many: true },
   'fx.stroke': { kind: 'fx', grow: true },
+  'fx.sign': { kind: 'fx', keys: ['q', 'text'] }, // (7 Dec 2026: a corner of a neon sign of letters in the hand, or the sign itself)
   'draw.stroke': { kind: 'draw', grow: true },
 };
 const SOFT_REST = 250;
@@ -2807,7 +3003,7 @@ function softLive(map, type, p, res) {
   bumpRev(map.id);
   if (map.light.memory) mapstate.recordSeen(map);
   store.touch(map.id);
-  let msg = S.part ? { mapId: map.id, kind: S.part, value: map[S.part] } : { mapId: map.id, kind: S.kind, items };
+  let msg = S.part ? { mapId: map.id, kind: S.part, value: map[S.part] } : { mapId: map.id, kind: S.kind, items: S.kind === 'layers' ? dressToks(map, items) : items }; // (11 Dec 2026: and in its fight picture)
   if (S.grow) {
     // the piece this command added: the last points of the stroke. A stroke (or an area, or a pen line) that began
     // with this very piece is not known to the windows yet: then the whole thing goes, to be added
@@ -3203,6 +3399,7 @@ function handleCmd(type, p = {}) {
     // ----- dice, the wheel of luck, death saves -----
     case 'dice.roll': case 'wheel.spin': case 'death.roll': {
       let r;
+      if (type === 'death.roll' && FXDATA.rulesOf(settings.rules).dice.death === false) return { ok: false, error: 'No death saves in this game' }; // (5 Dec 2026, the review: Pathfinder and Cyberpunk RED)
       if (type === 'dice.roll') r = rollDice(p);
       else if (type === 'wheel.spin') r = spinWheel(p);
       else { const value = randomInt(1, 21); r = { ok: true, roll: { kind: 'death', value, good: value >= 10, label: value >= 10 ? 'Success' : 'Failure', stops: [REEL.death], reveal: REEL.death + REEL.after } }; }
@@ -3805,8 +4002,9 @@ function handleCmd(type, p = {}) {
       if (!p.path) return { ok: false };
       if (hoShown(p.path)) { state.handouts = state.handouts.filter((h) => h.path !== p.path); broadcast(); return { ok: true, shown: false }; }
       if (p.add && state.handouts.length >= HO_MAX) return { ok: false, error: `${HO_MAX} handouts lie on the table: put one away first` };
+      if (hoIsText(p.path)) { const T = hoText(p.path); if (T.error) return { ok: false, error: T.error }; } // (6 Dec 2026: a text; too long or gone: refused)
       const m = library.media(p.path);
-      const it = { path: m.path, url: m.url, name: m.name, t: Date.now() };
+      const it = { path: m.path, url: hoIsText(m.path) ? null : m.url, name: m.name, t: Date.now(), ...(hoIsText(m.path) ? { page: 0 } : {}) };
       // (Beta 3.6) the first time, or dropped at a place: it gets its place now and remembers it
       if (p.at && Number.isFinite(Number(p.at.x))) hoKeep(m.path, { ...(hoStored(m.path) || hoToss()), x: p.at.x, y: p.at.y });
       else if (!hoStored(m.path)) hoKeep(m.path, hoToss());
@@ -3831,8 +4029,31 @@ function handleCmd(type, p = {}) {
       if ('size' in patch) next.size = hoSize(patch.size, cur.size);
       if ('rot' in patch) next.rot = hoRot(patch.rot);
       hoKeep(p.path, next, !p.live);
-      if (p.live) { if (player && !player.isDestroyed()) player.webContents.send('event', { kind: 'handout', path: p.path, lay: hoLayout(p.path) }); previewChanged('event'); } else broadcast();
+      if (p.live) { if (player && !player.isDestroyed()) player.webContents.send('event', { kind: 'handout', path: hoTv(p.path), lay: hoLayout(p.path) }); previewChanged('event'); } else broadcast();
       return { ok: true, layout: hoLayout(p.path) };
+    }
+    // (6 Dec 2026) a text handout's look (holo, up, wide), kept for it like its layout
+    case 'handout.look': {
+      if (!p.path || !hoIsText(p.path) || !HO_LOOKS.includes(p.look)) return { ok: false };
+      const all = settings.handoutLook || {};
+      if (p.look === 'holo') delete all[hoKey(p.path)]; else all[hoKey(p.path)] = p.look;
+      const keys = Object.keys(all);
+      if (keys.length > 400) for (const old of keys.slice(0, keys.length - 400)) delete all[old];
+      settings.handoutLook = all;
+      saveSettings();
+      broadcast();
+      return { ok: true, look: hoLook(p.path) };
+    }
+    // a long text's page on the TV (from 0). pages: how many the GM's screen counted (the TV lays it out alike)
+    case 'handout.page': {
+      const i = (state.handouts || []).findIndex((h) => h.path === p.path);
+      if (i < 0 || !hoIsText(p.path)) return { ok: false };
+      const cur = state.handouts[i].page || 0;
+      let n = Number.isFinite(Number(p.page)) ? Math.round(Number(p.page)) : cur + (Number(p.by) || 0);
+      const max = Number.isFinite(Number(p.pages)) && Number(p.pages) >= 1 ? Math.round(Number(p.pages)) - 1 : 99;
+      n = Math.max(0, Math.min(max, n));
+      if (n !== cur) { state.handouts = state.handouts.map((h, k) => (k === i ? { ...h, page: n } : h)); broadcast(); }
+      return { ok: true, page: n };
     }
     case 'handout.front': { // the one touched lies on top
       const i = state.handouts.findIndex((h) => h.path === p.path);
@@ -3863,7 +4084,8 @@ function handleCmd(type, p = {}) {
         if (!fs.existsSync(file)) { missing++; continue; }
         const m = library.media(file);
         hoKeep(m.path, it, false);
-        list.push({ path: m.path, url: m.url, name: m.name, t: Date.now() });
+        if (hoIsText(m.path) && hoText(m.path).error) { missing++; continue; }
+        list.push({ path: m.path, url: hoIsText(m.path) ? null : m.url, name: m.name, t: Date.now(), ...(hoIsText(m.path) ? { page: 0 } : {}) });
       }
       if (!list.length) return { ok: false, error: 'Its handouts are no longer in the library' };
       saveSettings();
@@ -4318,6 +4540,7 @@ function handleCmd(type, p = {}) {
       if (!m || !I.entries.length) return { ok: false, error: 'Nobody in the turn order yet' };
       I.mapId = m.id;
       I.running = true;
+      clearLooks(m.id); // (11 Dec 2026: every player token in its fight picture, whatever was set by hand)
       if ('show' in p) I.show = p.show !== false;
       const first = initUnits(I).find((u) => !unitOut(u)) || initUnits(I)[0];
       I.turn = first.list[0].id;
@@ -4357,6 +4580,7 @@ function handleCmd(type, p = {}) {
       if (!I) return { ok: false };
       snapInit();
       state.init = null;
+      clearLooks(I.mapId); // (11 Dec 2026: back to the normal pictures)
       if (store.map(I.mapId)) handle('round.set', { mapId: I.mapId, n: null });
       broadcast();
       return { ok: true, label: 'The fight is over', undo: { type: 'init.restore', payload: {} } };
@@ -4369,7 +4593,7 @@ function handleCmd(type, p = {}) {
       if (p.add && INIT_COLS[p.add.kind]) {
         if (!['num', 'text'].includes(p.add.kind) && cols.some((x) => x.kind === p.add.kind)) return { ok: false, error: 'That column is there already' };
         if (cols.length >= 8) return { ok: false, error: 'Eight columns at most' };
-        cols.push({ id: `c${Date.now().toString(36)}${(initSeq++).toString(36)}`, kind: p.add.kind, name: String(p.add.name || INIT_COLS[p.add.kind]).trim().slice(0, 24) || INIT_COLS[p.add.kind] });
+        cols.push({ id: `c${Date.now().toString(36)}${(initSeq++).toString(36)}`, kind: p.add.kind, name: String(p.add.name || (p.add.kind === 'ac' ? cardRules().ac : INIT_COLS[p.add.kind])).trim().slice(0, 24) || INIT_COLS[p.add.kind] });
         c.meta.initCols = cols;
         // players get their saved AC and max HP
         if (state.init) for (const e of state.init.entries) if (e.pc) Object.assign(e.vals, { ...knownVals(pcStats(e.name)), ...e.vals });
@@ -4741,6 +4965,13 @@ let lastMissingSig = '';
 let spellsGm = 'idle'; // how far the GM screen's spell program is (spell-gl.js): idle, building, ready, slow, off, failed
 ipcMain.handle('app', async (e, action, arg = {}) => {
   switch (action) {
+    case 'tv.snap': { // (Cyberpunk, 5 Dec 2026) Glitch tears the TV's own picture into bands: the TV asks for it as a map change starts
+      if (!player || player.isDestroyed() || e.sender !== player.webContents) return null;
+      const img = await Promise.race([player.webContents.capturePage(), new Promise((r) => setTimeout(() => r(null), 600))]).catch(() => null);
+      if (!img || img.isEmpty()) return null;
+      const width = Math.round(Math.min(1920, Math.max(160, Number(arg && arg.width) || 960)));
+      return `data:image/jpeg;base64,${img.resize({ width, quality: 'good' }).toJPEG(84).toString('base64')}`;
+    }
     case 'about': return { version: PKG.version, label: LABEL, electron: process.versions.electron, log: applog.file, update: state.update, test: !!TEST_DIR };
     case 'update.check': return checkUpdates(true); // Prototype 20
     case 'note': applog.log.info(String((arg && arg.text) || '').slice(0, 400)); return true; // Second Builder (second-spell-warmup): a line from a window
@@ -4900,6 +5131,7 @@ ipcMain.handle('settings', (e, patch) => {
   }
   if ('boardVolume' in patch) settings.boardVolume = Math.min(1, Math.max(0, Number(patch.boardVolume) || 0));
   if (patch.weatherPresets) settings.weatherPresets = patch.weatherPresets.slice(0, 24);
+  if (patch.wetLooks) settings.wetLooks = cleanWetLooks(patch.wetLooks);
   if ('askNotes' in patch) settings.askNotes = !!patch.askNotes;
   if ('joinMsg' in patch) { settings.joinMsg = String(patch.joinMsg || '').replace(/\r/g, '').split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3).join('\n').slice(0, 160); if (state.join) state.join = { ...state.join, msg: joinMsg() }; } // (F1: the line on the join card, e.g. the Wi-Fi)
   if (patch.roundPos) settings.roundPos = { x: Math.min(1, Math.max(0, Number(patch.roundPos.x) || 0)), y: Math.min(1, Math.max(0, Number(patch.roundPos.y) || 0)) };
@@ -4910,6 +5142,7 @@ ipcMain.handle('settings', (e, patch) => {
   if ('initFoes' in patch) settings.initFoes = patch.initFoes === 'enemy' ? 'enemy' : 'names';
   if ('initCount' in patch) settings.initCount = [0, 2, 3, 4, 6].includes(Number(patch.initCount)) ? Number(patch.initCount) : 0;
   if ('initShow' in patch) { settings.initShow = !!patch.initShow; if (state.init) state.init.show = settings.initShow; }
+  if ('rules' in patch) { settings.rules = FXDATA.RULES[patch.rules] ? patch.rules : 'dnd2014'; FXDATA.setRules(settings.rules); } // 5 Dec 2026: Campaign settings → Rules (the review: mapstate's undo labels follow)
   if (patch.mapTransition) settings.mapTransition = TRANSITIONS.includes(patch.mapTransition) ? patch.mapTransition : 'ink';
   if (patch.mapTransition && TRANSITIONS.includes(patch.mapTransition)) settings.looks = { ...(settings.looks || {}), map: patch.mapTransition }; // (the old key still works: that part gets a style of its own)
   if (patch.talk && TALK_LOOKS.includes(patch.talk.look)) settings.looks = { ...(settings.looks || {}), talk: patch.talk.look };
@@ -5012,6 +5245,7 @@ const FILTERS = {
   overlay: [{ name: 'Overlays', extensions: ['webm', 'mp4', 'mov', 'png', 'webp', 'gif'] }],
   token: [{ name: 'Tokens', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'webm'] }],
   audio: [{ name: 'Audio', extensions: ['mp3', 'ogg', 'opus', 'wav', 'flac', 'm4a'] }],
+  handout: [{ name: 'Handouts: pictures and texts', extensions: ['png', 'jpg', 'jpeg', 'webp', 'gif', 'webm', 'md', 'markdown', 'txt'] }], // (6 Dec 2026: a .md or .txt is a text handout)
 };
 ipcMain.handle('pick-file', async (e, role) => {
   const r = await dialog.showOpenDialog(gm, { defaultPath: library.root, properties: ['openFile'], filters: FILTERS[role] || [] });
@@ -5020,7 +5254,7 @@ ipcMain.handle('pick-file', async (e, role) => {
 
 // Add from PC: files from anywhere are copied into the right library folder (a walls file with the
 // same name comes along); files already in the library are used where they are.
-const IMPORT_FILTER = { maps: 'map', tokens: 'token', assets: 'token', overlays: 'overlay', sounds: 'audio', portraits: 'token', party: 'token', handouts: 'token' };
+const IMPORT_FILTER = { maps: 'map', tokens: 'token', assets: 'token', overlays: 'overlay', sounds: 'audio', portraits: 'token', party: 'token', handouts: 'handout' };
 async function importToLibrary(arg) {
   let files = Array.isArray(arg.files) ? arg.files.filter((f) => typeof f === 'string') : null;
   if (!files) {
@@ -5839,6 +6073,7 @@ function startApp() {
     settings = { ...settings, demoCreated: true, migrated01: true };
     setTimeout(() => sendEvent({ kind: 'toast', text: 'Your settings file could not be read, so the settings are back to their defaults (TV, size, sound outputs). The damaged file is kept next to it.', level: 'error', ms: 15000 }), 4000);
   } else settings = { ...settings, ...(saved === BAD ? {} : saved || {}) };
+  FXDATA.setRules(settings.rules); // (5 Dec 2026, the review: mapstate's words follow the game)
   if (!TEST_DIR && !settings.demoCreated && !settings.libraryRoot && !library.isPortable(app)) askLibraryRoot();
   // (bug hunt MA4, 30 Nov 2026) the chosen library cannot be reached: ask, instead of silently starting an empty one in Documents
   if (!TEST_DIR && library.chosenLost(app, settings.libraryRoot)) {
@@ -5924,7 +6159,7 @@ function startApp() {
   Remote.start(); // listens only when switched on
   if (process.env.TS_PERF === '1') perfLog();
   Players = createPlayers({
-    store, state, settings: () => settings, save: saveSettings, handle, charOf, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, combatRound: () => (combatInfo() || {}).n,
+    store, state, settings: () => settings, save: saveSettings, handle, charOf, rules: () => FXDATA.rulesOf(settings.rules) /* (5 Dec 2026: the ruleset's unit and movement rule) */, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, combatRound: () => (combatInfo() || {}).n,
     turnName: () => { const b = remoteBase(); if (!b.player) b.player = remotePlayers(); const f = b.player.fight; const c = f && f.cards.find((x) => x.cur); return c ? c.name : 'someone else'; }, // (Prototype 3: as the players' screen names it)
     say: (text) => sendEvent({ kind: 'toast', text, ms: 8000 }), // (a word on the GM screen: a character changed phones)
     faceUrl: (f) => Remote.faceUrl(f), faceFor, ping: pingAll, calib: setCalib, devices: () => settings.remote.devices || [], connected: (d) => Remote.connected(d), log: (m) => applog.log.warn(m),

@@ -17,7 +17,7 @@ const Oldschool = (() => {
   const byId = new Map(DATA.tiles.map((t) => [t.id, t]));
   const FLOORS = DATA.tiles.filter((t) => t.kind === 'floor');
   const MATERIALS = DATA.tiles.filter((t) => t.kind === 'material');
-  const EDGES = ['walls', 'rock', 'ledge', 'cliff', 'fade']; // (Beta 3.28: Fade, the floor fading into the dark)
+  const EDGES = ['walls', 'rock', 'ledge', 'cliff', 'fade']; // (Beta 3.28: Fade, the floor fading into the dark. 10 Dec 2026, Glinn: Drop and Rise were edges for a day or two: Rise "not needed and unnecessarily complicated", Drop "We can remove that one too. Given we only draw with the effect": the Drop and Rise tiles (Effects → Nature) do it on a drawn map as on a picture; mapstate.js makes such a floor a ledge)
   const EDGE_CODE = { ledge: 1, walls: 2, rock: 3, cliff: 4, fade: 5 };
   const DEFAULT_MAT = { walls: 'stone_wall', rock: 'rock', cliff: 'cliff', ledge: 'stone_wall', fade: 'stone_wall' };
   const relOf = (t) => `Tiles/Tablescape/${t.label}.webp`;
@@ -26,6 +26,10 @@ const Oldschool = (() => {
   // five material places. gain: how much darker than rendered they are painted (scripts/make_tiles.py)
   const WALLKITS = DATA.tiles.filter((t) => t.kind === 'wallkit');
   const KIT_ONLY = new Map(WALLKITS.map((t) => [t.id, t]));
+  // (5 Dec 2026) the fences: kits whose pieces are see-through (chain-link, razor wire, the palisades: posts and a line from
+  // above, the floor between them). Where such a wall lies, the kit canvas is first marked a little (FENCE_MARK) and the
+  // pieces laid over it: where a piece shows nothing the mark stays, and the light step makes no wall there at all.
+  const FENCE = new Set(WALLKITS.filter((t) => t.fence).map((t) => t.id)); const FENCE_MARK = 'rgba(0,0,0,0.3)';
   const PX = 80; // dots per square in the picture (the TV shows about this many per inch)
   const MAX_PX = 12e6; // dots in the picture at most (a huge map gets fewer per square)
   const MARGIN = 3; // squares around what was drawn (rock and cliffs reach out)
@@ -259,6 +263,7 @@ const Oldschool = (() => {
   const LIVE_FX = [
     { id: 'grass', label: 'Grass', icon: 'plant', color: 'rgba(96,160,60,0.5)', tip: 'Blades that wave in the map\'s wind, in the colour of the floor under them or one you pick' },
     { id: 'water', label: 'Water', icon: 'droplet', color: 'rgba(50,140,170,0.5)', tip: 'The floor becomes the bed of moving water' },
+    { id: 'wet', label: 'Wet floor', icon: 'droplet-half-2', color: 'rgba(70,120,160,0.45)', tip: 'Water stands in the joints between the tiles and floods some of them' }, // (6 Dec 2026, see wetMask)
     { id: 'lava', label: 'Ember glow', icon: 'flame', color: 'rgba(230,90,20,0.5)', pic: 'ember', tip: 'What is red-hot in the floor glows, pulses and throws embers' }, // (Beta 3.65: one name with Effects → Elements; pic: its picture there, where it differs from the id)
     { id: 'shimmer', label: 'Shimmer', icon: 'sparkles', color: 'rgba(120,220,255,0.45)', tip: 'Bright spots in the floor shine, each in its own rhythm' },
     { id: 'pulse', label: 'Pulse', icon: 'activity-heartbeat', color: 'rgba(200,120,255,0.45)', tip: 'Bright spots shine and breathe together, all over the map' },
@@ -326,10 +331,16 @@ const Oldschool = (() => {
       const ux = (d.x2 - d.x1) / L; const uy = (d.y2 - d.y1) / L; const nx = -uy; const ny = ux;
       const cx = (d.x1 + d.x2) / 2 + nx * pl.off; const cy = (d.y1 + d.y2) / 2 + ny * pl.off;
       if (d.kind === 'window') { // (a sill on the room's side; a wall line: both sides)
-        for (const sd of pl.line ? [1, -1] : [-pl.side]) {
-          const o = pl.thick / 2 + 0.05 * g;
-          add({ kind: 'block', c: [cx + nx * sd * o, cy + ny * sd * o], u: [ux, uy], a: L / 2 + 0.06 * g, b: 0.06 * g, mat: pl.mat, h: 0.35, piece: 'sill' });
+        // (Glinn, 5 Dec 2026, mockup B) the sill inside as before; outside a smaller lip, so a window shows from
+        // there too; and at each end a block from lip to sill, the window's stops, so the three read as one piece
+        const SILL = 0.12; const LIP = 0.07; const inSd = pl.line ? 0 : -pl.side;
+        for (const sd of pl.line ? [1, -1] : [-pl.side, pl.side]) {
+          const th = pl.line || sd === inSd ? SILL : LIP;
+          const o = pl.thick / 2 - 0.01 * g + (th / 2) * g;
+          add({ kind: 'block', c: [cx + nx * sd * o, cy + ny * sd * o], u: [ux, uy], a: L / 2 + (th === SILL ? 0.06 : 0.03) * g, b: (th / 2) * g, mat: pl.mat, h: 0.35, piece: 'sill' });
         }
+        const span = pl.thick / 2 + (pl.line ? SILL : (SILL + LIP) / 2) * g; const mid = pl.line ? 0 : inSd * ((SILL - LIP) / 2) * g;
+        for (const sd of [-1, 1]) add({ kind: 'block', c: [cx + ux * sd * (L / 2 + 0.05 * g) + nx * mid, cy + uy * sd * (L / 2 + 0.05 * g) + ny * mid], u: [ux, uy], a: 0.05 * g, b: span, mat: pl.mat, h: 1.1, piece: 'jamb' });
         continue;
       }
       const ja = 0.11 * g; // (half the block, along)
@@ -355,12 +366,35 @@ const Oldschool = (() => {
   // its run laid as courses a square high (kitSquare). A material's number in the paintings: 40 to 200 for the five,
   // 208 and up in steps of 3 for a kit's layer. A drawing without a kit on rock or a cliff has no number above 200
   // and is painted as before. Which layer a kit has changes no picture, so a tile's key need not know.
-  function slotsOf(os) {
+  // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too. Why set limits") The stack holds every picture
+  // beyond the five that this drawing's walls, rock, cliffs, wall lines and pillars are made of: a kit on rock or a
+  // cliff (its courses), any floor and the GM's own tiles (the tile repeated at its own size; kitSq says each layer's
+  // squares). A kit on a wall keeps its pieces (paintKit), it needs no layer.
+  function needsLayer(id, onWall) {
+    if (typeof id !== 'string' || !id) return false;
+    if (id.startsWith('own:')) return true;
+    const t = byId.get(id); if (!t) return false;
+    return t.kind === 'floor' || (!onWall && KIT_ONLY.has(id));
+  }
+  // the picture an own tile or a floor is (null: not known here, as an own tile not in the library)
+  function layerSrc(id, lib) {
+    if (id.startsWith('own:')) {
+      const r = id.slice(4); const it = lib && lib.find((x) => x.rel === r || x.path === r);
+      return it ? { url: it.url || UI.pathToUrl(it.path), squares: it.squares > 0 ? it.squares : 4, off: it.off || [0, 0] } : null;
+    }
+    const t = byId.get(id); if (!t || t.kind !== 'floor') return null;
+    return tileInfo({ rel: relOf(t) }, lib);
+  }
+  function slotsOf(os, lib) {
     const kits = [];
     for (const it of (os && os.items) || []) {
-      if (it.kind === 'area' && (it.edge === 'rock' || it.edge === 'cliff') && KIT_ONLY.has(it.mat) && !kits.includes(it.mat) && kits.length < 15) kits.push(it.mat);
+      let mat = null; let onWall = false;
+      if (it.kind === 'area' && (it.edge === 'rock' || it.edge === 'cliff' || it.edge === 'walls')) { mat = it.mat || DEFAULT_MAT[it.edge]; onWall = it.edge === 'walls'; }
+      else if (it.kind === 'line' || it.kind === 'pillar') { mat = it.mat; onWall = true; }
+      if (needsLayer(mat, onWall) && !kits.includes(mat) && kits.length < 15) kits.push(mat);
     }
-    return { kits, sig: kits.join(',') };
+    const sig = kits.map((id) => (id.startsWith('own:') ? `${id}@${(layerSrc(id, lib) || {}).url || '?'}` : id)).join(',');
+    return { kits, sig, lib };
   }
   let slotNow = slotsOf(null); // (the drawing whose picture is being made)
   const matCodeOf = (id) => {
@@ -451,7 +485,7 @@ const Oldschool = (() => {
       // its floor the light draws a dark seam over the first tenth of the wall, and a rail along the run's edge was
       // lost in it (a wall line shows both of its rails). For the kits of 25 Nov the run is laid a second time from
       // there outward, a little narrower. Stone and Dark stone stay as they were.
-      if (!centred && piece === 'run' && KIT_ONLY.has(mat)) {
+      if (!centred && piece === 'run' && KIT_ONLY.has(mat) && !FENCE.has(mat)) {
         const y1 = KIT_SEAM * th; const p2 = kg.createPattern(im, 'repeat-x');
         p2.setTransform(new DOMMatrix().translate(-(shift % 1) * im.width, y1).scale(1, (th - y1) / im.height));
         kg.fillStyle = p2; kg.fillRect(0, y1, len, th - y1);
@@ -469,6 +503,7 @@ const Oldschool = (() => {
     for (const it of os.items) {
       if (clip && !clip.only.has(it)) continue;
       if (it.kind === 'area' && it.edge === 'walls' && KIT_ONLY.has(it.mat)) { // (the bond under the pieces, half a square around the floor)
+        if (FENCE.has(it.mat)) paintHalo(kg, it, T, k, FENCE_MARK, 0.5 * g * k);
         const bond = kitBond(loaded, pats, it.mat, Math.max(2, Math.round(0.45 * g * k)));
         if (bond) { const [gx, gy] = T(0, 0); const pat = kg.createPattern(bond, 'repeat'); pat.setTransform(new DOMMatrix().translate(gx, gy)); paintHalo(kg, it, T, k, pat, 0.5 * g * k); }
       }
@@ -483,6 +518,7 @@ const Oldschool = (() => {
         });
       } else if (it.kind === 'line') {
         if (!KITS.has(it.mat || 'stone_wall')) { off(it); continue; }
+        if (FENCE.has(it.mat)) paintSolid(kg, it, T, k, FENCE_MARK, false);
         let run = 0; const pts = it.pts;
         for (let i = 0; i + 1 < pts.length; i++) {
           const [a, b] = [pts[i], pts[i + 1]]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!L) continue;
@@ -493,12 +529,14 @@ const Oldschool = (() => {
         for (const [e, nb] of ends) { if (!nb) continue; const L = Math.hypot(e[0] - nb[0], e[1] - nb[1]); if (!L) continue; block(it.mat || 'stone_wall', 'end', e, [(e[0] - nb[0]) / L, (e[1] - nb[1]) / L], it.w / 2, it.w / 2); }
       } else if (it.kind === 'pillar') {
         if (!KITS.has(it.mat || 'stone_wall')) { off(it); continue; }
+        if (FENCE.has(it.mat)) paintSolid(kg, it, T, k, FENCE_MARK, false);
         block(it.mat || 'stone_wall', 'cap', it.pts[0], [1, 0], it.r, it.r, it.round);
       }
     }
     for (const b of wallDecor(os, g)) {
       if (clip && !blockNear(b, clip)) continue;
       if (!KITS.has(b.mat)) { off(b); continue; }
+      if (FENCE.has(b.mat)) paintSolid(kg, b, T, k, FENCE_MARK, false);
       if (b.piece === 'sill') { const [ux, uy] = b.u; strip(b.mat, [b.c[0] - ux * b.a, b.c[1] - uy * b.a], [b.c[0] + ux * b.a, b.c[1] + uy * b.a], -uy, ux, 2 * b.b, true, 0, 0, 'sill', 768 / 72); }
       else block(b.mat, b.piece, b.c, b.u, b.a, b.b);
     }
@@ -562,6 +600,8 @@ const Oldschool = (() => {
   const tileKeys = (items, lib) => {
     const tiles = new Set();
     for (const it of items) if (it.tile) { const t = tileInfo(it.tile, lib); tiles.add(`${it.tile.rel || it.tile.path}=${t ? `${t.squares}@${t.off}` : '?'}`); }
+    // (9 Dec 2026) walls and the like made of a floor or an own tile: that tile's picture and size too
+    for (const it of items) if (typeof it.mat === 'string' && (it.mat.startsWith('own:') || (byId.get(it.mat) || {}).kind === 'floor')) { const t = layerSrc(it.mat, lib); tiles.add(`mat:${it.mat}=${t ? `${t.url}@${t.squares}@${t.off}` : '?'}`); }
     return [...tiles].sort();
   };
   function hash(map, lib) {
@@ -829,12 +869,12 @@ void main(){
   const FS_HEIGHT = `#version 300 es
 precision highp float; in vec2 v_uv; out vec4 o;
 uniform sampler2D floorT, attrT, solidT, stairsT, outJ, inJ, solJ, kitT, mtl0, mtl1, mtl2, mtl3, mtl4;
-uniform highp sampler2DArray kitA; uniform float kitSq;
+uniform highp sampler2DArray kitA; uniform float kitSq[15];
 uniform vec2 size; uniform float P; uniform vec2 org; uniform float matSq[5]; uniform float hasKit;
 int matIx(float b){ float v = b * 255.0; if (v > 204.0) return 5 + int(floor((v - 208.0) / 3.0 + 0.5)); return clamp(int(floor(v / 40.0 + 0.5)) - 1, 0, 4); } // (5 and up: a kit's layer)
 vec2 dec(vec4 c){ c = floor(c * 255.0 + 0.5); return vec2(c.r*256.0 + c.g, c.b*256.0 + c.a); }
 float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
-vec3 matCol(int i, vec2 px){ if (i >= 5) return texture(kitA, vec3((px - org) / (kitSq * P), float(i - 5))).rgb;
+vec3 matCol(int i, vec2 px){ if (i >= 5) return texture(kitA, vec3((px - org) / (kitSq[min(i - 5, 14)] * P), float(i - 5))).rgb;
   vec2 uv = (px - org) / (matSq[i] * P);
   if (i == 0) return texture(mtl0, uv).rgb; if (i == 1) return texture(mtl1, uv).rgb; if (i == 2) return texture(mtl2, uv).rgb; if (i == 3) return texture(mtl3, uv).rgb; return texture(mtl4, uv).rgb; }
 vec4 encH(float h, float kind, float m){ float v = clamp(h + 32768.0, 0.0, 65535.0); return vec4(floor(v/256.0)/255.0, mod(floor(v),256.0)/255.0, kind/255.0, m/255.0); }
@@ -845,6 +885,7 @@ void main(){
   vec2 px = floor(v_uv * size); ivec2 ip = ivec2(px);
   vec2 q = (px + 0.5 - org) / P; // (in squares from the grid's origin: the rock's roughness lies the same on every tile)
   vec4 fl = texelFetch(floorT, ip, 0); vec4 at = texelFetch(attrT, ip, 0); vec4 so = texelFetch(solidT, ip, 0); vec4 st = texelFetch(stairsT, ip, 0);
+  vec4 kt = hasKit > 0.5 ? texelFetch(kitT, ip, 0) : vec4(0.0); bool gap = kt.a > 0.1 && kt.a < 0.5; // (5 Dec 2026: a fence stands here and its piece shows nothing: no wall)
   float LV = 0.35 * P;                       // one level up or down
   float inside = fl.a;
   vec2 so2 = dec(texelFetch(outJ, ip, 0)); float dOut = so2.x > 65000.0 ? 1e5 : length(so2 - px); // to the nearest floor
@@ -870,7 +911,7 @@ void main(){
     }
   } else if (edge == 2) { // built walls: a band outside the floor
     float T = 0.45 * P;
-    if (dOut < T) { float bev = min(smoothstep(0.0, 0.07 * P, dOut + 0.5), smoothstep(0.0, 0.07 * P, T - dOut)); h = base + 1.6 * P * (0.82 + 0.18 * bev); kind = 2.0; }
+    if (dOut < T && !gap) { float bev = min(smoothstep(0.0, 0.07 * P, dOut + 0.5), smoothstep(0.0, 0.07 * P, T - dOut)); h = base + 1.6 * P * (0.82 + 0.18 * bev); kind = 2.0; }
     else { h = base - 2.0 * P; kind = 0.0; }
   } else if (edge == 3) { // solid rock around the floor, rough where it meets it and where it ends in darkness
     vec3 c = matCol(mi, px);
@@ -890,7 +931,7 @@ void main(){
   } else { // ledge: nothing beyond it but darkness
     h = base - 3.0 * P; kind = 0.0;
   }
-  if (so.r > 0.5) { // wall lines and pillars
+  if (so.r > 0.5 && !gap) { // wall lines and pillars
     vec2 ss = dec(texelFetch(solJ, ip, 0)); float ds = ss.x > 65000.0 ? 1e5 : length(ss - px);
     float bev = smoothstep(0.0, 0.07 * P, ds);
     float sh = so.g * 255.0 / 100.0; // its height (1 = a full wall)
@@ -898,7 +939,7 @@ void main(){
     m = float(matIx(so.b));
   }
   // (Beta 3.36) a wall kit's stones: their joints and worn edges lie lower
-  if (hasKit > 0.5 && (kind == 2.0 || kind == 5.0)) { vec4 kt = texelFetch(kitT, ip, 0); if (kt.a > 0.5) h += (lum(kt.rgb) - 0.42) * 0.2 * P; }
+  if (hasKit > 0.5 && (kind == 2.0 || kind == 5.0) && kt.a > 0.5) h += (lum(kt.rgb) - 0.42) * 0.2 * P;
   o = encH(h, kind, m);
 }`;
 
@@ -948,7 +989,7 @@ float fadeOut(vec2 q, float dOut, float P){
   const FS_SHADE = `#version 300 es
 precision highp float; in vec2 v_uv; layout(location = 0) out vec4 o; layout(location = 1) out vec4 o2;
 uniform sampler2D hT, floorT, attrT, haloT, outJ, inJ, nearS, kitT, mtl0, mtl1, mtl2, mtl3, mtl4;
-uniform highp sampler2DArray kitA; uniform float kitSq;
+uniform highp sampler2DArray kitA; uniform float kitSq[15];
 uniform float hasKit;
 uniform vec2 size; uniform float P; uniform vec2 org; uniform float matSq[5]; uniform vec3 L; uniform vec3 voidC; uniform float shT; uniform float shK; uniform float shA;
 vec2 dec(vec4 c){ c = floor(c * 255.0 + 0.5); return vec2(c.r*256.0 + c.g, c.b*256.0 + c.a); }
@@ -956,7 +997,7 @@ ${LOOK}
 float K(vec2 p){ p = clamp(p, vec2(0.0), size - 1.0); return floor(texelFetch(hT, ivec2(p), 0).b * 255.0 + 0.5); }
 float H(vec2 p){ p = clamp(p, vec2(0.0), size - 1.0); vec4 c = texelFetch(hT, ivec2(p), 0); return floor(c.r*255.0+0.5)*256.0 + floor(c.g*255.0+0.5) - 32768.0; }
 float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
-vec3 matCol(int i, vec2 px){ if (i >= 5) return texture(kitA, vec3((px - org) / (kitSq * P), float(i - 5))).rgb;
+vec3 matCol(int i, vec2 px){ if (i >= 5) return texture(kitA, vec3((px - org) / (kitSq[min(i - 5, 14)] * P), float(i - 5))).rgb;
   vec2 uv = (px - org) / (matSq[i] * P);
   if (i == 0) return texture(mtl0, uv).rgb; if (i == 1) return texture(mtl1, uv).rgb; if (i == 2) return texture(mtl2, uv).rgb; if (i == 3) return texture(mtl3, uv).rgb; return texture(mtl4, uv).rgb; }
 void main(){
@@ -1058,7 +1099,7 @@ void main(){
   const FS_SHARP = `#version 300 es
 precision highp float; in vec2 v_uv; out vec4 o;
 uniform sampler2D floorH, solidH, haloH, outJ, inJ, attrT, lightT, kitH, mtl0, mtl1, mtl2, mtl3, mtl4;
-uniform highp sampler2DArray kitA; uniform float kitSq;
+uniform highp sampler2DArray kitA; uniform float kitSq[15];
 uniform float hasKit;
 int matIx(float b){ float v = b * 255.0; if (v > 204.0) return 5 + int(floor((v - 208.0) / 3.0 + 0.5)); return clamp(int(floor(v / 40.0 + 0.5)) - 1, 0, 4); } // (5 and up: a kit's layer)
 uniform vec2 size; uniform vec2 tileO; uniform vec2 loSize; uniform vec2 orgLo; uniform float s; uniform float P; uniform float matSq[5]; uniform vec3 voidC; uniform vec3 L;
@@ -1072,7 +1113,7 @@ float kitRel(vec2 px, float P, vec3 L){
   float sx = 0.16 * (KL(px + vec2(e, 0.0)) - KL(px - vec2(e, 0.0))) / d; float sy = 0.16 * (KL(px + vec2(0.0, e)) - KL(px - vec2(0.0, e))) / d;
   vec3 n = normalize(vec3(-sx, -sy, 1.0 / 0.9)); return mix(1.0, 0.5 + 0.5 * max(dot(n, L), 0.0) / L.z, 0.35);
 }
-vec3 matCol(int i, vec2 q){ if (i >= 5) return texture(kitA, vec3(q / kitSq, float(i - 5))).rgb;
+vec3 matCol(int i, vec2 q){ if (i >= 5) return texture(kitA, vec3(q / kitSq[min(i - 5, 14)], float(i - 5))).rgb;
   vec2 uv = q / matSq[i];
   if (i == 0) return texture(mtl0, uv).rgb; if (i == 1) return texture(mtl1, uv).rgb; if (i == 2) return texture(mtl2, uv).rgb; if (i == 3) return texture(mtl3, uv).rgb; return texture(mtl4, uv).rgb; }
 void main(){
@@ -1097,7 +1138,8 @@ void main(){
   // outside the floors: what the edge makes of it (as in the heights)
   vec3 cOut = voidC; float aOut = 0.0; float rel = 1.0;
   vec4 kt = hasKit > 0.5 ? texelFetch(kitH, ip, 0) : vec4(0.0);
-  if (edge == 2) { if (dOut < 0.45 * P) { cOut = wallLook(kt.a > 0.5 ? kt.rgb : matCol(mi, q), dOut, P); aOut = 1.0; if (kt.a > 0.5) rel = kitRel(px, P, L); } }
+  bool gap = kt.a > 0.1 && kt.a < 0.5; // (a fence's piece shows nothing here: no wall)
+  if (edge == 2) { if (dOut < 0.45 * P && !gap) { cOut = wallLook(kt.a > 0.5 ? kt.rgb : matCol(mi, q), dOut, P); aOut = 1.0; if (kt.a > 0.5) rel = kitRel(px, P, L); } }
   else if (edge == 3) {
     float R = 2.3 * P + (noise(q / 0.7) - 0.5) * 0.9 * P + (noise(q / 0.2) - 0.5) * 0.25 * P;
     if (dOut <= R) {
@@ -1135,7 +1177,7 @@ void main(){
     for (int i = 0; i < 12; i++) { float an = float(i) * 0.5236; vec2 d = vec2(cos(an), sin(an)); occ += SA(px + d * r2 * 0.45) * 0.6 + SA(px + d * r2) * 0.4; }
     col *= 1.0 - 0.42 * occ / 12.0;
   }
-  if (so.a > 0.0) { vec3 sc = (kt.a > 0.5 ? kt.rgb * kitRel(px, P, L) : matCol(ms, q)) * li; if (nIn < 0.5) sc *= 0.5; col = mix(col, sc, so.a); a = max(a, so.a); }
+  if (so.a > 0.0 && !gap) { vec3 sc = (kt.a > 0.5 ? kt.rgb * kitRel(px, P, L) : matCol(ms, q)) * li; if (nIn < 0.5) sc *= 0.5; col = mix(col, sc, so.a); a = max(a, so.a); }
   o = vec4(clamp(col, 0.0, 1.0), a);
 }`;
 
@@ -1394,6 +1436,183 @@ void main(){
   }
   const round4 = (v) => Math.round(v * 1e4) / 1e4;
 
+  // ---------- 6 Dec 2026: Wet floor (Glinn: water in the joints between the tiles, some tiles flooded) ----------
+  // Where the joints of a floor's picture lie, worked out once per picture: per direction how many tiles a square holds
+  // (1 to 4), where the joints lie on the grid (j: a fraction of one tile) and how clear they are (s: 0 none, a floor
+  // of earth, sand or snow; 1 clear). On each row of the picture a joint is darker than the tile a fifth of a tile to
+  // either side; that is counted for every place a joint could lie, and the best place against the usual one says
+  // how clear the joints are. Measured over the app's 110 floors: 0.02 to 0.10 without joints, 0.15 to 0.7 with.
+  // Of 1, 2, 3 or 4 tiles a square the most that are still nearly as clear as one wins (two tiles a square show as
+  // clear at one a square too: every other joint). Black glossy and grey ceramic tiles: one a square; worn grey
+  // tiles and grey mosaic: four.
+  const JOINTS = new Map();
+  function jointsOf(t, img) {
+    const S = t.squares || 4; const off = t.off || [0, 0]; const key = `${t.url}|${S}|${off}`;
+    let J = JOINTS.get(key); if (J) return J;
+    J = { kx: 1, ky: 1, jx: 0, jy: 0, sx: 0, sy: 0, score: [0, 0] };
+    if (img) {
+      try {
+        const N = 256; const c = canvas(N, N); const g = c.getContext('2d', CPU); g.drawImage(img, 0, 0, N, N);
+        const d = g.getImageData(0, 0, N, N).data; c.width = c.height = 0;
+        const L = new Float32Array(N * N); for (let i = 0; i < N * N; i++) L[i] = (d[i * 4] * 0.3 + d[i * 4 + 1] * 0.59 + d[i * 4 + 2] * 0.11) / 255;
+        for (const ax of [0, 1]) {
+          const at = ax ? (x, y) => L[x * N + y] : (x, y) => L[y * N + x]; // (ax 1: the joints that run across)
+          const per = []; // [k, how clear, where (picture squares)]
+          for (let kk = 1; kk <= 4; kk++) {
+            const Pp = N / S / kk; if (Pp < 6) break;
+            const dd = Math.max(2, Math.round(Pp * 0.22)); const n = Math.round(S * kk); const fr = [];
+            for (let o = 0; o < Pp; o++) {
+              let hit = 0; let cnt = 0;
+              for (let j = 0; j < n; j++) {
+                const x = Math.round(o + j * Pp) % N; const xl = (x - dd + N) % N; const xr = (x + dd) % N;
+                for (let y = 0; y < N; y += 2) { cnt++; if (Math.min(at(xl, y), at(xr, y)) - at(x, y) > 0.01) hit++; }
+              }
+              fr.push(hit / cnt);
+            }
+            const best = fr.indexOf(Math.max(...fr)); const med = [...fr].sort((a, b) => a - b)[fr.length >> 1];
+            per.push([kk, fr[best] - med, (best / N) * S]);
+          }
+          if (!per.length) continue;
+          let pick = per[0]; for (const p of per) if (p[1] >= per[0][1] * 0.8) pick = p;
+          const kk = pick[0]; const jj = (((pick[2] - off[ax]) * kk) % 1 + 1) % 1; // (the pattern is laid shifted by off: its joints on the grid)
+          const s = Math.min(1, Math.max(0, (pick[1] - 0.1) / 0.12)); const sm = s * s * (3 - 2 * s);
+          if (ax) { J.ky = kk; J.jy = jj; J.sy = sm; } else { J.kx = kk; J.jx = jj; J.sx = sm; }
+          J.score[ax] = Math.round(pick[1] * 1000) / 1000;
+        }
+      } catch (err) { console.error(err); }
+    }
+    JOINTS.set(key, J);
+    return J;
+  }
+  // The wet floor's mask, as joints2.py of the approved mock-up (6 Dec 2026): the water lies where the floor is low.
+  //   every tile its own height: most a little up or down, about one in six clearly lower (they flood); each leans its
+  //   own way a little and is a little higher in its middle (water creeps in from the joints, a dry island can stay);
+  //   soft noise, so the water's edge is round
+  //   the joints are grooves, deep in one place and hardly there in the next, wide here and thin there (noise along
+  //   each joint line, as the Tiled blending's joints)
+  //   a slow wave over several squares lifts and lowers it all, so the wet places cluster
+  //   the water's level from what was painted: low at its soft rim (only the deepest joints fill), high in its middle
+  // A floor without clear joints has puddles in its low places only. Where floors meet, each one's heights count as
+  // much as that floor shows there (a soft line where it was drawn mixing). What is kept per dot is how far under the
+  // water line it lies (the Amount card moves that line in living.js): 0.5 + depth / 1.2, 0 for dry whatever the
+  // Amount (outside the shape or no floor). In the grid's own dots, about as many a square as the living map has;
+  // kept in MASKS by the shape, the floors under it and their pictures, so an edit elsewhere does not make it again.
+  function wetMaskOf(it, before, T, k, P, org, lib, loaded, fil) {
+    const tm0 = performance.now();
+    const g = P / k; const t00 = T(0, 0); const ox = (org[0] - t00[0]) / k; const oy = (org[1] - t00[1]) / k;
+    let sq0;
+    if (fil) { const [a, b, c2, d2] = fil.box.map((v, i) => (v / fil.k - org[i % 2]) / P); sq0 = [a, b, c2, d2]; } else { const q = itemBox(it); sq0 = [(q[0] - ox) / g, (q[1] - oy) / g, (q[2] - ox) / g, (q[3] - oy) / g]; }
+    let DQ = Math.min(24, Math.max(10, Math.ceil(P * 0.5))); // (the living map's dots a square: no finer than it can show)
+    while (DQ > 6 && (sq0[2] - sq0[0] + 2) * (sq0[3] - sq0[1] + 2) * DQ * DQ > 6e6) DQ -= 2;
+    const lx = Math.floor(sq0[0] * DQ) - Math.ceil(0.5 * DQ); const ly = Math.floor(sq0[1] * DQ) - Math.ceil(0.5 * DQ);
+    const nw = Math.ceil(sq0[2] * DQ) + Math.ceil(0.5 * DQ) - lx; const nh = Math.ceil(sq0[3] * DQ) + Math.ceil(0.5 * DQ) - ly;
+    if (nw < 1 || nh < 1) return null;
+    const X0 = ox + (lx / DQ) * g; const Y0 = oy + (ly / DQ) * g; const X1 = X0 + (nw / DQ) * g; const Y1 = Y0 + (nh / DQ) * g;
+    // the floors drawn before it here (grouped by their picture), and what stands on them
+    const prior = []; const solids = [];
+    for (let n = 0; n < before.n; n++) {
+      const o = before.items[n];
+      if (o.kind !== 'area' && o.kind !== 'paint' && o.kind !== 'cut' && o.kind !== 'line' && o.kind !== 'pillar') continue;
+      const b = itemBox(o); if (!(b[0] < X1 && b[2] > X0 && b[1] < Y1 && b[3] > Y0)) continue;
+      if (o.kind === 'line' || o.kind === 'pillar') solids.push(o); else prior.push(o);
+    }
+    const tileOf = (o) => (o.kind === 'cut' ? null : tileInfo(o.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) }));
+    const tkey = (t) => `${t.url}|${t.squares || 4}|${t.off || [0, 0]}`;
+    const key = fil ? null : fingerprint(JSON.stringify(['wet1', shapeKey(it), prior.map((o) => [shapeKey(o), o.kind === 'cut' ? 0 : tkey(tileOf(o))]), solids.map((o) => [o.kind, o.pts, o.w, o.r, !!o.round]), round4(g), round4(ox), round4(oy), DQ]));
+    const had = key && MASKS.get(key);
+    if (had) { MASKS.delete(key); MASKS.set(key, had); prof.wetKept++; return had; }
+    const mk = (cw, ch) => { const c = document.createElement('canvas'); c.width = Math.max(1, cw); c.height = Math.max(1, ch); return c; };
+    const kq = DQ / g; const Tl0 = (x, y) => [(x - ox) * kq - lx, (y - oy) * kq - ly];
+    // what was painted: its shape (soft where it was drawn soft) and, blurred, how deep inside it a dot lies
+    const Sc = mk(nw, nh); const sgc = Sc.getContext('2d', CPU);
+    if (fil) { const s = DQ / (P * fil.k); sgc.setTransform(s, 0, 0, s, -org[0] * (DQ / P) - lx, -org[1] * (DQ / P) - ly); sgc.imageSmoothingEnabled = true; sgc.drawImage(fil.rc, 0, 0); sgc.setTransform(1, 0, 0, 1, 0, 0); } else {
+      if (it.mixW > 0) sgc.filter = `blur(${(LIVE_SOFT * DQ).toFixed(2)}px)`;
+      paintArea(sgc, it, Tl0, kq, '#fff', false); sgc.filter = 'none';
+    }
+    const half = fil ? Math.min(sq0[2] - sq0[0], sq0[3] - sq0[1]) / 2 : it.shape === 'path' || it.shape === 'brush' ? it.r / g : Math.min(sq0[2] - sq0[0], sq0[3] - sq0[1]) / 2;
+    const sig = Math.min(0.9, Math.max(0.25, 0.45 * half)) * DQ;
+    const Bc = mk(nw, nh); { const bg2 = Bc.getContext('2d', CPU); bg2.filter = `blur(${sig.toFixed(2)}px)`; bg2.drawImage(Sc, 0, 0); bg2.filter = 'none'; }
+    const sd = sgc.getImageData(0, 0, nw, nh).data; const bd = Bc.getContext('2d', CPU).getImageData(0, 0, nw, nh).data;
+    // each floor picture's share of the floor at each dot: later floors cover earlier ones, cuts take them away
+    const groups = new Map();
+    for (const o of prior) {
+      if (o.kind === 'cut') { for (const gr of groups.values()) paintArea(gr.g, o, Tl0, kq, null, true); continue; }
+      const t = tileOf(o); const tk = tkey(t);
+      let gr = groups.get(tk);
+      if (!gr) { const c = mk(nw, nh); gr = { c, g: c.getContext('2d', CPU), t }; groups.set(tk, gr); }
+      const blur = `blur(${Math.max(0.4, (o.mixW > 0 ? Math.min(0.35, 0.2 * o.mixW) : 0.03) * DQ).toFixed(2)}px)`;
+      for (const [k2, g2] of groups) { g2.g.filter = blur; paintArea(g2.g, o, Tl0, kq, '#fff', k2 !== tk); g2.g.filter = 'none'; }
+    }
+    if (solids.length) for (const gr of groups.values()) for (const o of solids) paintSolid(gr.g, o, Tl0, kq, '#000', true);
+    const G = [...groups.values()].map((gr) => { const a = gr.g.getImageData(0, 0, nw, nh).data; gr.c.width = gr.c.height = 0; const J = jointsOf(gr.t, loaded.get(gr.t.url)); return { a, J, js: Math.max(J.sx, J.sy) }; });
+    for (const c of [Sc, Bc]) c.width = c.height = 0;
+    const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
+    const ss = (a0, b0, x) => { const t = clamp((x - a0) / (b0 - a0), 0, 1); return t * t * (3 - 2 * t); };
+    const waveAt = (gx, gy) => (vq(gx / 2.4 + 3.1, gy / 2.4 + 7.7) - 0.5) * 2 + (vq(gx / 0.9 + 1.3, gy / 0.9 + 4.2) - 0.5) * 0.6;
+    const JS = 0.085;
+    // (its own value noise, on the integer hash of the jagged brush: a third of the time of vnoise's sines, which this
+    // asks for some ten times a dot)
+    const vq = (x, y) => { const i = Math.floor(x); const j = Math.floor(y); let fx = x - i; let fy = y - j; fx = fx * fx * (3 - 2 * fx); fy = fy * fy * (3 - 2 * fy); const a = rhash(i, j); const b = rhash(i + 1, j); const c = rhash(i, j + 1); const d = rhash(i + 1, j + 1); return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy; };
+    // a tile's own numbers (salted, so they are not the Tiled blending's squares)
+    let ltx = NaN; let lty = NaN; let off0 = 0; let ca = 0; let sa = 0; let lean = 0;
+    const tileNums = (tx, ty) => {
+      if (tx === ltx && ty === lty) return; ltx = tx; lty = ty;
+      const r1 = h2(tx + 5.37, ty + 3.71); const r2 = h2(tx + 2.91, ty + 6.17); const r3 = h2(tx + 7.13, ty + 1.29); const r4 = h2(tx + 4.55, ty + 8.43);
+      off0 = r3 < 0.17 ? -(0.2 + 0.36 * r1) : (r1 - 0.5) * 0.12; const ang = r2 * 6.2832; ca = Math.cos(ang); sa = Math.sin(ang); lean = 0.04 + 0.2 * r4;
+    };
+    const img = new ImageData(nw, nh); const o8 = img.data; let wetN = 0;
+    // (the slow wave on a coarse grid, every fourth dot, and in between from it; a joint's own numbers kept along a row)
+    const WS = 4; const gw = Math.ceil(nw / WS) + 2; const gh = Math.ceil(nh / WS) + 2; const WG = new Float32Array(gw * gh);
+    for (let b = 0; b < gh; b++) for (let a = 0; a < gw; a++) WG[b * gw + a] = waveAt((lx + a * WS + 0.5) / DQ, (ly + b * WS + 0.5) / DQ);
+    const waveOf = (u, v) => { const a = u / WS; const b = v / WS; const a0 = Math.floor(a); const b0 = Math.floor(b); const fa = a - a0; const fb = b - b0; const i0 = b0 * gw + a0; return (WG[i0] * (1 - fa) + WG[i0 + 1] * fa) * (1 - fb) + (WG[i0 + gw] * (1 - fa) + WG[i0 + gw + 1] * fa) * fb; };
+    const xj = G.map(() => ({ ru: NaN, tv: NaN, sv: 0, wd: 0 }));
+    for (let v = 0; v < nh; v++) {
+      const Y = (ly + v + 0.5) / DQ;
+      for (let u = 0; u < nw; u++) {
+        const i = v * nw + u; o8[i * 4 + 3] = 255;
+        const s = sd[i * 4 + 3] / 255; if (s < 0.004) continue;
+        let tot = 0; for (const q of G) tot += q.a[i * 4 + 3]; tot /= 255; if (tot < 0.02) continue;
+        const X = (lx + u + 0.5) / DQ;
+        const wave = waveOf(u, v);
+        const f = clamp(ss(0.42, 0.97, bd[i * 4 + 3] / 255) + wave * 0.12, 0, 1);
+        let h = 0;
+        for (let gi = 0; gi < G.length; gi++) {
+          const q = G[gi]; const w = q.a[i * 4 + 3] / 255; if (w < 0.004) continue;
+          const J = q.J; let ht = 0; let hn = 0;
+          if (q.js > 0) { // a tiled floor: its tiles and the grooves between them
+            const tu = X * J.kx - J.jx; const tv = Y * J.ky - J.jy; const tx = Math.floor(tu); const ty = Math.floor(tv); const mu = tu - tx - 0.5; const mv = tv - ty - 0.5;
+            tileNums(tx, ty);
+            const de = 0.5 - Math.max(Math.abs(mu), Math.abs(mv));
+            const blob = (vq(tu / 0.42 + 5.1, tv / 0.42 + 2.3) - 0.5) * 0.22 + (vq(tu / 0.16 + 1.1, tv / 0.16 + 8.3) - 0.5) * 0.05;
+            const hT = 0.2 + wave * 0.13 + off0 + (mu * ca + mv * sa) * lean + 0.2 * ss(0, 0.34, de) + blob;
+            const minW = (0.6 / DQ) * Math.max(J.kx, J.ky); // (a groove never thinner than about a dot of the living map)
+            let gr = 0;
+            const ru = Math.round(tu); const du = Math.abs(tu - ru);
+            if (J.sx > 0 && du < 0.35) { const c = xj[gi]; if (c.ru !== ru || c.tv !== tv) { c.ru = ru; c.tv = tv; c.sv = ss(0.25, 0.72, vq(ru * 7.3 + 1.7, tv / 1.1 + ru * 3.1)); c.wd = c.sv > 0 ? Math.max(minW, JS * (0.7 + 0.9 * vq(ru * 3.3, tv / 1.7))) : 1; } if (c.sv > 0) gr = J.sx * c.sv * Math.exp(-((du / c.wd) ** 2)); }
+            const rv = Math.round(tv); const dv = Math.abs(tv - rv);
+            if (J.sy > 0 && dv < 0.35) { const sv = ss(0.25, 0.72, vq(tu / 1.1 + rv * 3.1, rv * 7.3 + 1.7)); if (sv > 0) gr = Math.max(gr, J.sy * sv * Math.exp(-((dv / Math.max(minW, JS * (0.7 + 0.9 * vq(tu / 1.7, rv * 3.3)))) ** 2))); }
+            const hJ = 0.3 + wave * 0.13 - 0.62 * gr;
+            ht = Math.min(hT, hJ + (1 - gr) * 0.5);
+          }
+          if (q.js < 1) hn = 0.27 + wave * 0.16 + (vq(X / 0.9 + 3.7, Y / 0.9 + 1.9) - 0.5) * 0.5 + (vq(X / 0.33 + 7.1, Y / 0.33 + 2.2) - 0.5) * 0.1; // (no joints: puddles in the low places)
+          h += w * (q.js * ht + (1 - q.js) * hn);
+        }
+        h /= Math.max(tot, 1e-3);
+        const d = -0.32 + 0.45 * f ** 0.8 - h - 0.8 * (1 - Math.min(1, f / 0.08)) - 0.8 * (1 - s) - 0.8 * (1 - Math.min(1, tot));
+        const val = Math.round(clamp(0.5 + d / 1.2, 0, 1) * 255);
+        o8[i * 4] = val; if (val > 128) wetN++;
+      }
+    }
+    const cv = mk(nw, nh); cv.getContext('2d').putImageData(img, 0, 0);
+    const M = { cv, lx, ly, nw, nh, dq: DQ, px: nw * nh, wetN, groups: G.map((q) => q.J) };
+    prof.wetMade++; prof.wetMs += performance.now() - tm0;
+    if (key) {
+      MASKS.set(key, M); maskPx += M.px;
+      for (const [k0, m0] of MASKS) { if (maskPx <= MASK_MAX || k0 === key) break; MASKS.delete(k0); maskPx -= m0.px; }
+    }
+    return M;
+  }
+
   // ---------- making the picture ----------
   // The drawing painted flat: floors with their tiles (fg), what each area is (ag: edge, level, material), wall lines and
   // pillars (sg), stairs (tg). T: map inches → dots, k: dots an inch, P: dots a square, org: the grid's origin in dots.
@@ -1419,9 +1638,12 @@ void main(){
     //   c  green: the glow's rhythm (85 each spot on its own, 170 the map's shared pulse, 255 rings); blue: how far
     //      from the middle of its ripple a dot is (255 = RIPPLE_MAX squares). Sharp, and a little wider than b
     //   d  the colour picked for the grass (black: the colour of the floor under it). Sharp
+    //   c  red (6 Dec 2026): Wet floor, how far under its water line a dot lies (wetMask; 0 = dry whatever the
+    //      Amount, 128 = just at the line at the default Amount). Kept in a painting of its own while painting (lv.w)
+    //      and put into c's red at the end, so the glows that paint c leave it alone
     // What is drawn later covers what lies under it, as on the map: a floor, a wall or a bridge over an effect takes
-    // it away there; one effect of a kind replaces another (water, lava and grass are one kind, the glows the other).
-    const lvAll = lv ? [lv.a, lv.b, lv.c, lv.d] : [];
+    // it away there; one effect of a kind replaces another (water, wet floor, lava and grass are one kind, the glows the other).
+    const lvAll = lv ? [lv.a, lv.b, lv.c, lv.d, ...(lv.w ? [lv.w] : [])] : [];
     const blurOf = (g2, R) => `blur(${Math.max(1, R * g2.getTransform().a).toFixed(1)}px)`;
     const liveOff = (it, soft) => { // something real lies here now: nothing lives under it
       const reach = it.kind === 'area' ? (it.edge === 'walls' ? 0.5 : it.edge === 'rock' ? 1.0 : it.edge === 'cliff' ? 0.6 : 0) : 0; // (what it builds beyond its edge lies on the floors around it)
@@ -1466,16 +1688,17 @@ void main(){
           if (y < hh - 1 && !seen[i + w] && floorAt(i + w, g0)) { seen[i + w] = 1; stack[n++] = i + w; }
         }
         const rc = canvas(w, hh); rc.getContext('2d').putImageData(img, 0, 0);
-        return { rc, w, hh, mid: [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2], k: LSk };
+        return { rc, w, hh, mid: [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2], k: LSk, box: [x0, y0, x1 + 1, y1 + 1] };
       };
     }
-    const liveOn = (it) => {
+    const wetMask = (it, n, fil) => wetMaskOf(it, { items: os.items, n }, T, k, P, org, lib, loaded, fil); // (6 Dec 2026)
+    const liveOn = (it, n) => {
       if (!lv) return;
       const R = it.mixW > 0 ? LIVE_SOFT * P : 0;
       // how this effect is put into one of the paintings: softly, sharp (and as wide as the soft one), or just so
-      let soft; let hard; let plain; let mid; let done = () => {};
+      let soft; let hard; let plain; let mid; let done = () => {}; let fil = null;
       if (it.shape === 'fill') {
-        const f = fillOf && fillOf(it);
+        const f = fillOf && fillOf(it); fil = f;
         if (!f) return;
         const stamp = (g2, style) => { // (the poured shape in this colour; a gradient is given in the small painting's own dots)
           const t2 = canvas(f.w, f.hh); const q = t2.getContext('2d'); q.drawImage(f.rc, 0, 0); q.globalCompositeOperation = 'source-in'; q.fillStyle = style; q.fillRect(0, 0, f.w, f.hh);
@@ -1489,11 +1712,17 @@ void main(){
         plain = (g2, style) => paintArea(g2, it, T, k, style, false);
         mid = () => { const b = itemBox(it); const [mx, my] = T((b[0] + b[2]) / 2, (b[1] + b[3]) / 2); return [mx, my, 1]; };
       }
-      if (it.fx === 'none') { soft(lv.a, '#000000'); soft(lv.b, '#000000'); plain(lv.c, '#000000'); plain(lv.d, '#000000'); done(); return; }
+      if (it.fx === 'none') { soft(lv.a, '#000000'); soft(lv.b, '#000000'); plain(lv.c, '#000000'); plain(lv.d, '#000000'); if (lv.w) plain(lv.w, '#000000'); done(); return; }
       lv.any = true;
+      if (lv.w && (it.fx === 'water' || it.fx === 'lava' || it.fx === 'grass')) soft(lv.w, '#000000'); // (they take a wet floor's place)
       if (it.fx === 'water') { soft(lv.a, '#ff0000'); hard(lv.d, it.tint || '#000000'); } // (3.46: a water of its own colour)
       else if (it.fx === 'lava') soft(lv.a, '#00ff00');
       else if (it.fx === 'grass') { soft(lv.a, '#0000ff'); hard(lv.d, it.tint || '#000000'); }
+      else if (it.fx === 'wet') { // (6 Dec 2026) it takes the place of water, lava or grass; its water lines go into lv.w
+        soft(lv.a, '#000000'); hard(lv.d, '#000000');
+        const M = wetMask(it, n, fil);
+        if (M) { const g2 = lv.w; g2.save(); g2.globalCompositeOperation = 'lighten'; g2.imageSmoothingEnabled = true; g2.imageSmoothingQuality = 'high'; g2.drawImage(M.cv, org[0] + (M.lx / M.dq) * P, org[1] + (M.ly / M.dq) * P, (M.nw / M.dq) * P, (M.nh / M.dq) * P); g2.restore(); lv.wet = true; }
+      }
       else if (it.fx === 'shimmer' || it.fx === 'pulse' || it.fx === 'ripple') {
         soft(lv.b, '#ff0000');
         let style = it.fx === 'pulse' ? 'rgb(0,170,0)' : 'rgb(0,85,0)';
@@ -1540,7 +1769,7 @@ void main(){
         mixArea(fg, it, T, k, P, org, patOf(t), it.mixW != null ? Math.max(0.05, it.mixW) * P : it.r * k, true, before); // (Beta 3.38: a soft edge of its own width; before: as wide as the brush)
         liveOff(it, true);
       } else if (it.kind === 'live') { // (Beta 3.43) an effect: only the living map knows of it
-        liveOn(it);
+        liveOn(it, n);
       } else if (it.kind === 'ground') { // (Beta 3.25) a pool of water, lava, acid or swamp; magical darkness is the effect alone
         if (it.preset !== 'darkness') paintGround(fg, it, T, k, P, org);
         if (ag) { ag.save(); ag.globalCompositeOperation = 'destination-over'; paintArea(ag, it, T, k, `rgb(${EDGE_CODE.ledge * 40},128,${matCode('stone_wall')})`, false); ag.restore(); } // (on nothing: a pool in the dark)
@@ -1639,7 +1868,7 @@ void main(){
   // ({ P, ts, tiles: [{ c, r, h }] }): those whose key is the same are kept. Resolves to { empty } or
   // { blob, x, y, scale, nw, nh, walls, sharp: { P, ts, tiles: [{ c, r, h, blob? }] } | null }.
   const stats = { last: null }; // (how long the last picture took, and its tiles: for the self-test and the log)
-  const prof = { mix: 0, mixN: 0, maskMade: 0, maskKept: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }; // (Beta 3.31: where the time goes, in ms)
+  const prof = { mix: 0, mixN: 0, maskMade: 0, maskKept: 0, wetMade: 0, wetKept: 0, wetMs: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }; // (Beta 3.31: where the time goes, in ms)
   // Speed 1 (WA1): how long the screen stood still while the picture was made: the longest gap between two of its frames
   // (stats.last.gap, ms). opt.stale: asked between the steps; true: the drawing has changed meanwhile and this picture
   // is given up (WA5: it was always finished, saved and shown first). opt.have: keys of tiles still on the disk (WA8).
@@ -1658,14 +1887,14 @@ void main(){
     const check = () => { if (opt.stale && opt.stale()) { const e = new Error('the drawing changed meanwhile'); e.stale = true; throw e; } };
     decorMemo = new WeakMap();
     const os = map.os;
-    slotNow = slotsOf(os);
+    slotNow = slotsOf(os, lib);
     const bx = boxOf(map);
     if (!bx) return { empty: true, walls: [] };
     // (Beta 3.32) how far along it is, 0 to 1, for the GM's progress pill: painting, light and shade, the sharp tiles
     const ph = bx.sharp ? [0.08, 0.3, 0.97] : [0.2, 0.95, 0.95];
     const say = (k) => { if (onProgress) try { onProgress(Math.min(1, Math.max(0, k))); } catch { /* */ } };
     say(0.01);
-    const t0 = performance.now(); Object.assign(prof, { gl: null, mix: 0, mixN: 0, maskMade: 0, maskKept: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }); bakeNo++; const kept0 = { ...kept };
+    const t0 = performance.now(); Object.assign(prof, { gl: null, mix: 0, mixN: 0, maskMade: 0, maskKept: 0, wetMade: 0, wetKept: 0, wetMs: 0, tPaint: 0, tGl: 0, tEnc: 0, tThings: 0, rises: [], breaths: 0 }); bakeNo++; const kept0 = { ...kept };
     const { g, ox, oy, sx0, sy0, sx1, sy1, nsx, nsy, P } = bx;
     const W = nsx * P; const Hh = nsy * P;
     const X0 = ox + sx0 * g; const Y0 = oy + sy0 * g; const k = P / g;
@@ -1699,12 +1928,13 @@ void main(){
     // packed again with every picture of the drawing, also for a room drawn at the other end of the map. It depends
     // on the effects and on the shapes of what lies near them (all shapes, where an effect is poured: it runs over
     // every floor joined to its spot): with those unchanged, the bytes of the last one are handed on.
-    const liveKey = anyLive ? liveKeyOf(os, [X0, Y0, nsx, nsy, g, P, LS]) : null;
+    const liveKey = anyLive ? liveKeyOf(os, [X0, Y0, nsx, nsy, g, P, LS], lib) : null;
     const liveWas = liveKey && liveMemo && liveMemo.key === liveKey ? liveMemo : null;
     let lv = null;
     if (anyLive && !liveWas) {
       lv = { any: false, cvs: [] };
       for (const n of ['a', 'b', 'c', 'd']) { const c2 = canvas(lw, lh); const g2 = c2.getContext('2d'); g2.fillStyle = '#000000'; g2.fillRect(0, 0, lw, lh); g2.setTransform(LS, 0, 0, LS, 0, 0); lv[n] = g2; lv.cvs.push(c2); }
+      if (os.items.some((it) => it.kind === 'live' && it.fx === 'wet')) { const c2 = canvas(lw, lh); const g2 = c2.getContext('2d'); g2.fillStyle = '#000000'; g2.fillRect(0, 0, lw, lh); g2.setTransform(LS, 0, 0, LS, 0, 0); lv.w = g2; lv.wc = c2; } // (6 Dec 2026: the wet floor's own painting, see paint)
     }
     await paint(os, lib, T, k, P, org, loaded, { lv, fg: floorC.getContext('2d'), ag: attrC.getContext('2d', CPU), sg: solidC.getContext('2d'), tg: stairsC.getContext('2d'), hg: anyFade ? haloC.getContext('2d') : null, kg: kits.size ? kitC.getContext('2d') : null }, pats);
     const tm = { paint: Math.round(performance.now() - t0), mixBase: Math.round(prof.mix) }; let tl = performance.now();
@@ -1761,11 +1991,15 @@ void main(){
     const sw = await sightKept(os, map, lib, { X0, Y0, nsx, nsy, g }); const walls = sw.walls;
     say((ph[2] + 1) / 2); // (the walls for sight are found: the pill stood still at its last number through this)
     tm.sight = Math.round(performance.now() - tw0); tm.sightKept = sw.kept;
-    stats.last = { ms: Math.round(performance.now() - t0), ...tm, mix: Math.round(prof.mix), mixN: prof.mixN, maskMade: prof.maskMade, maskKept: prof.maskKept, tilePaint: Math.round(prof.tPaint), tileGl: Math.round(prof.tGl), tileEnc: Math.round(prof.tEnc), dots: W * Hh, P, sharpP: sharp ? sharp.P : 0, made: sharp ? sharp.tiles.filter((x) => x.blob).length : 0, kept: sharp ? sharp.tiles.filter((x) => !x.blob).length : 0, tileThings: prof.tThings, scaledMade: kept.scaledMade - kept0.scaledMade, scaledKept: kept.scaled - kept0.scaled, matsMade: kept.matsMade - kept0.matsMade, matsKept: kept.mats - kept0.mats };
+    stats.last = { ms: Math.round(performance.now() - t0), ...tm, mix: Math.round(prof.mix), mixN: prof.mixN, maskMade: prof.maskMade, maskKept: prof.maskKept, wetMade: prof.wetMade, wetKept: prof.wetKept, wetMs: Math.round(prof.wetMs), tilePaint: Math.round(prof.tPaint), tileGl: Math.round(prof.tGl), tileEnc: Math.round(prof.tEnc), dots: W * Hh, P, sharpP: sharp ? sharp.P : 0, made: sharp ? sharp.tiles.filter((x) => x.blob).length : 0, kept: sharp ? sharp.tiles.filter((x) => !x.blob).length : 0, tileThings: prof.tThings, scaledMade: kept.scaledMade - kept0.scaledMade, scaledKept: kept.scaled - kept0.scaled, matsMade: kept.matsMade - kept0.matsMade, matsKept: kept.mats - kept0.mats };
     // (Beta 3.43) the living map goes along as a file of its own (exact, not squeezed with losses): a b over c d
     let live = null;
     if (liveWas) live = liveWas.blob;
     if (lv) {
+      if (lv.wc) { // (6 Dec 2026) the wet floor into c's red: c without its red, then the wet floor's added
+        if (lv.wet) { const g2 = lv.c; g2.save(); g2.setTransform(1, 0, 0, 1, 0, 0); g2.globalCompositeOperation = 'multiply'; g2.fillStyle = '#00ffff'; g2.fillRect(0, 0, lw, lh); g2.globalCompositeOperation = 'lighter'; g2.drawImage(lv.wc, 0, 0); g2.restore(); }
+        lv.wc.width = lv.wc.height = 0;
+      }
       if (lv.any) {
         const all = canvas(lw * 2, lh * 2); const g2 = all.getContext('2d');
         lv.cvs.forEach((c2, n) => g2.drawImage(c2, (n % 2) * lw, Math.floor(n / 2) * lh));
@@ -1870,10 +2104,29 @@ void main(){
     return keptScaled(key, () => {
       const run = dimmed(scaledTo(img, w, th), gain);
       const c = document.createElement('canvas'); c.width = c.height = w; const q = c.getContext('2d');
+      if (FENCE.has(id)) { q.fillStyle = '#3c3a38'; q.fillRect(0, 0, w, w); } // (a fence as rock: dark ground between its posts)
       for (let r = 0; r < 8; r++) { if (r % 2) { q.drawImage(run, -w / 2, r * th); q.drawImage(run, w / 2, r * th); } else q.drawImage(run, 0, r * th); }
       run.width = run.height = 0;
       return c;
     });
+  }
+  // (9 Dec 2026) a floor or an own tile as a layer: the tile repeated, th * 8 dots across, spanning its own squares, its
+  // joints where the grid has them (its off). Not found: a grey stone
+  async function tileSquare(id, th, lib) {
+    const w = th * 8; const src = layerSrc(id, lib);
+    let img = null; if (src) try { img = await image(src.url); } catch { img = null; }
+    if (!img) { const c = document.createElement('canvas'); c.width = c.height = w; const q = c.getContext('2d'); q.fillStyle = '#6b6863'; q.fillRect(0, 0, w, w); return { cv: c, squares: 4 }; }
+    const s = src.squares || 4; const off = src.off || [0, 0];
+    const key = `${src.url}@layer@${w}@${s}@${off[0]},${off[1]}`;
+    if (!SCALED.has(key) && img.decode) await img.decode().catch(() => {});
+    return { squares: s, cv: keptScaled(key, () => {
+      const pic = scaledTo(img, w, w);
+      const c = document.createElement('canvas'); c.width = c.height = w; const q = c.getContext('2d');
+      const fx = (((off[0] || 0) / s) % 1 + 1) % 1; const fy = (((off[1] || 0) / s) % 1 + 1) % 1;
+      for (const dx of [0, w]) for (const dy of [0, w]) q.drawImage(pic, dx - fx * w, dy - fy * w);
+      pic.width = pic.height = 0;
+      return c;
+    }) };
   }
   // the kits this drawing uses on rock and cliffs (slotNow.kits), as one stack of pictures; none: a stack of one dot
   // (the light step must have one to look at). Kept with the graphics context for the four used last.
@@ -1882,7 +2135,11 @@ void main(){
     const key = kits.length ? `${th}|${slotNow.sig}` : 'none';
     C.kitA = C.kitA || new Map();
     const was = C.kitA.get(key); if (was) { C.kitA.delete(key); C.kitA.set(key, was); return was; }
-    const cvs = []; for (const id of kits) cvs.push(await kitSquare(id, th));
+    const cvs = []; const sq = new Array(15).fill(KIT_SQ);
+    for (let n = 0; n < kits.length; n++) {
+      if (KIT_ONLY.has(kits[n])) { cvs.push(await kitSquare(kits[n], th)); continue; }
+      const L = await tileSquare(kits[n], th, slotNow.lib); cvs.push(L.cv); sq[n] = L.squares;
+    }
     const { gl } = C; const w = kits.length ? th * 8 : 1; const T3 = gl.TEXTURE_2D_ARRAY;
     const t = gl.createTexture(); gl.bindTexture(T3, t);
     gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
@@ -1892,7 +2149,7 @@ void main(){
     if (kits.length) gl.generateMipmap(T3);
     gl.texParameteri(T3, gl.TEXTURE_MIN_FILTER, kits.length ? gl.LINEAR_MIPMAP_LINEAR : gl.NEAREST); gl.texParameteri(T3, gl.TEXTURE_MAG_FILTER, kits.length ? gl.LINEAR : gl.NEAREST);
     gl.bindTexture(T3, null);
-    const A = { array: t, sq: KIT_SQ };
+    const A = { array: t, sq };
     C.kitA.set(key, A);
     while (C.kitA.size > 4) { const [k0, old] = C.kitA.entries().next().value; C.kitA.delete(k0); gl.deleteTexture(old.array); }
     return A;
@@ -2065,7 +2322,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // a window's niche in the wall (Glinn's sketch, 19 November 2026): across the wall's whole thickness, a stop at each
   // end; the wall there darker, and the wall around it casts its shadow in, away from the sun
   function windowNiche(o, S, bd, P, sx, sy) {
-    const e = NICHE.stop * P; const h = Math.min(bd * 0.75, NICHE.stopW * P) / 2; const t = bd / 2;
+    const e = 0; const h = Math.min(bd * 0.75, NICHE.stopW * P) / 2; const t = bd / 2; // (5 Dec 2026: the stops are blocks of the wall now, wallDecor; the niche is the opening alone)
     const niche = new Path2D();
     niche.moveTo(-e, -t); niche.lineTo(S + e, -t); niche.lineTo(S + e, -h); niche.lineTo(S, -h); niche.lineTo(S, h); niche.lineTo(S + e, h);
     niche.lineTo(S + e, t); niche.lineTo(-e, t); niche.lineTo(-e, h); niche.lineTo(0, h); niche.lineTo(0, -h); niche.lineTo(-e, -h); niche.closePath();
@@ -2102,8 +2359,34 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // of every thing whose box comes within a square and a half of an effect's box (a floor's edge reaches a square, a
   // soft rim a fifth). With a poured effect on the map: every shape.
   let liveMemo = null; // { key, blob }: the last one made
-  function liveKeyOf(os, box) {
+  // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too. Why set limits") The walls going down a painted
+  // Drop and up a painted Rise are made of any tile: a wall (its run laid in courses), a floor, or the GM's own ("own:"
+  // and its library rel). Their Edge: a building's storeys and windows, a wall's courses and arrow slits, a cliff's
+  // ledges, the tile alone, or (Rise) a slope. Water and lava flow down. (10 Dec 2026: a drawing had an edge Drop of its
+  // own for a day, and painted its floors' places into the living map; gone, the Drop tile does it)
+  const DROP_FACES = ['building', 'wall', 'cliff', 'plain', 'slope']; // (10 Dec 2026: Slope, a bank of the ground all round it: the Rise tile's alone, see faceRow)
+  const LIQUID = { clear_water: 1, blue_pool: 1, lagoon: 1, deep_sea: 1, deep_water: 1, sandy_shallows: 1, lava_field: 2, lava_flow: 2 }; // (1 water, 2 lava)
+  // (10 Dec 2026) a rise's heights, feet: the Rise tile's card (Effects → Nature)
+  const RISE_FT = [5, 10, 15, 20, 30, 50];
+  // what the engine lays on walls made of mat: { url, squares, kit, gain, liquid, label } (null: not known here)
+  function wallTex(mat, lib) {
+    const m = typeof mat === 'string' && mat ? mat : 'concrete_slabs';
+    if (m.startsWith('own:')) {
+      const rel = m.slice(4); const it = lib && lib.find((x) => x.rel === rel || x.path === rel);
+      return it ? { url: it.url || UI.pathToUrl(it.path), squares: it.squares > 0 ? it.squares : 4, label: it.name } : null;
+    }
+    const t = byId.get(m); if (!t) return null;
+    if (t.kind === 'wallkit') return { url: kitUrl(m, 'run'), squares: 4, kit: true, gain: kitGain(m), label: t.label };
+    // (11 Dec 2026, Glinn's fronts) a set of fronts: a Building's walls take one of them for each building (fronts, with
+    // what glows at night in each); any other Edge is made of the one named as its plain tile
+    if (t.kind === 'fronts') return { url: DIR + t.file, squares: t.squares || 4, label: t.label, fronts: t.fronts.map((f) => ({ url: DIR + f.file, glow: f.glow ? DIR + f.glow : null, squares: f.squares, cells: f.cells, off: f.off, dark: f.dark })) };
+    return { url: DIR + t.file, squares: t.squares || 4, liquid: LIQUID[m] || 0, label: t.label };
+  }
+  // (6 Dec 2026) A wet floor depends on the floors under it too: their pictures (where the joints lie) and how softly
+  // they were drawn.
+  function liveKeyOf(os, box, lib) {
     const fx = os.items.filter((it) => it.kind === 'live');
+    const wet = fx.some((it) => it.fx === 'wet'); const tl = (it) => { if (!wet || !(it.kind === 'area' || it.kind === 'paint')) return null; const t = tileInfo(it.tile, lib); return t ? [t.url, t.squares, t.off, it.mixW] : null; };
     const all = fx.some((it) => it.shape === 'fill'); const pad = 1.6 * box[4];
     const fb = fx.map(itemBox);
     const near = (it) => { const b = itemBox(it); return fb.some((q) => b[0] - pad < q[2] && b[2] + pad > q[0] && b[1] - pad < q[3] && b[3] + pad > q[1]); };
@@ -2111,7 +2394,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     for (const it of os.items) {
       if (it.kind === 'live') list.push(it);
       else if (it.kind === 'ground') continue; // (it paints nothing into the living map)
-      else if (all || near(it)) list.push([it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.level, it.mixW > 0, it.rough || 0]);
+      else if (all || near(it)) list.push([it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.level, it.mixW > 0, it.rough || 0, ...(wet ? [tl(it)] : [])]);
     }
     return fingerprint(JSON.stringify([VERSION, box, list]));
   }
@@ -2521,9 +2804,9 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
 
   // (noSharp: the self-test's software graphics are slow; it switches the sharp tiles off where they are not the point.
   // noPill: and the progress pill, whose running maid would keep its window drawing all the while)
-  const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, findJoints, matInfo, bounds, hash, bake, areaAt, doorPlace, WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
+  const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, findJoints, jointsOf, matInfo, bounds, hash, bake, areaAt, doorPlace, WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
     // (Speed 2, WB9) what a door's place depends on: the floors, the cuts and the wall lines, not the picture
-    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(map); return b && b.sharp; }, supported: () => !!gl2(), DEFAULT_MAT,
+    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(map); return b && b.sharp; }, supported: () => !!gl2(), DEFAULT_MAT, DROP_FACES, RISE_FT, LIQUID, wallTex,
     // (for the self-test: the key of every sharp tile of a drawing, without making a picture)
     tileKeysOf: (map, lib) => {
       const bx = boxOf(map); if (!bx || !bx.sharp) return null;

@@ -107,7 +107,7 @@ class SceneView {
     this.mapA3.append(this.assetsFrontEl);
     // Prototype 23: assets above the tokens (tree tops, roofs, bridges): on the TV see-through where a token stands under
     // them, on your screen half see-through
-    this.mapA4 = div('sv-map');
+    this.mapA4 = div('sv-map sv-overmap');
     this.assetsOverEl = div('sv-assets sv-assets-over');
     this.mapA4.append(this.assetsOverEl);
     this.mapB = div('sv-map');
@@ -127,6 +127,9 @@ class SceneView {
       veil: layerCanvas('sv-veil', 1280), // magical darkness: above the grid, under the tokens
       light: layerCanvas('sv-light', 960),
       glow: layerCanvas('sv-glow', 960), // the colour lights throw on the map, blended in 'color' mode
+      sec: layerCanvas('sv-sec', 1920), // (8 Dec 2026) CPRED security pieces and cover: the pictures, under the tokens
+      secg: layerCanvas('sv-secg', 1280), // their camera cones, laser beams and lamps, blended in 'screen' mode above the light
+      wet: layerCanvas('sv-wet', 1280), // (6 Dec 2026) the lights mirrored in a wet floor, and Neon fog over them (8 Dec), blended in 'screen' mode
       dv: layerCanvas('sv-dv', 640), // (Prototype 14) where only darkvision sees: grey, blended in 'saturation' mode
       spell: layerCanvas('sv-spell', 1600),
       weather: layerCanvas('sv-weather', 1280),
@@ -174,7 +177,7 @@ class SceneView {
     // Beta 3.20: living trees: one canvas per level that has any (made when the first tree comes), see drawTrees
     this.tcv = {}; this.treeN = 0; this.treeAt = 0; this.treeWindNow = null; this.treeShadows = true;
     this.unTrees = typeof Trees === 'object' ? Trees.onChange(() => { if (this.map && !this.dead) { this.renderLayers(); this.redrawSoon(); this.updateAnimation(); } }) : null;
-    this.world.append(this.mapA, this.cv.sway.el, this.mapA2, this.cv.atmo.el, this.cv.crit.el, this.cv.grid.el, this.mapA3, this.cv.veil.el, this.cv.dv.el, this.mapB, this.mapA4, this.cv.fly.el, this.cv.light.el, this.cv.glow.el, this.cv.spell.el,
+    this.world.append(this.mapA, this.cv.sway.el, this.mapA2, this.cv.atmo.el, this.cv.crit.el, this.cv.grid.el, this.mapA3, this.cv.veil.el, this.cv.dv.el, this.cv.sec.el, this.mapB, this.mapA4, this.cv.fly.el, this.cv.light.el, this.cv.glow.el, this.cv.wet.el, this.cv.secg.el, this.cv.spell.el,
       this.mapC, this.mapT, this.annoEl, this.glassEl, this.labelsEl, this.fogEl, this.offEl, this.wallsEl, this.areasEl, this.tableOv, this.cv.weather.el, this.cv.moment.el, this.inkEl, this.cv.edge.el, this.handlesEl, this.gizmoEl, this.marks);
     this.root.appendChild(this.world);
     host.appendChild(this.root);
@@ -327,6 +330,7 @@ class SceneView {
       this.world.style.width = `${this.W}px`;
       this.world.style.height = `${this.H}px`;
       this.layoutLayers(true);
+      if (this.map) this.renderGround();
       this.inkSvg.setAttribute('width', this.W);
       this.inkSvg.setAttribute('height', this.H);
       this.gridSig = '';
@@ -345,6 +349,7 @@ class SceneView {
     FogCache.set(map.id, map.fog);
     const switched = !this.map || this.map.id !== map.id;
     this.map = map;
+    if (switched && this.lcv && this.lcv.L.sharpDrop) this.lcv.L.sharpDrop(); // (10 Dec 2026: the sharp tiles under the other map's rises are not this one's)
     if (switched) { this.fogSig = ''; this.gridSig = ''; this.geoCache.clear(); this.pinned = null; const keep = new Set(); for (const v of SceneView.alive) for (const f of (v.map && v.map.fx) || []) keep.add(f.id); /* (Speed 9, WI7: every view's map counts: the hidden view of the map you edit threw away the picture copies of the live map's Sway and Swirl, which were then made anew) */ FX.forget(keep); if (typeof Creatures === 'object' && Creatures.forget) Creatures.forget(keep); } // (Q3)
     if (this.live) this.endLive(); // 4.4: the map stopped moving: everything is drawn anew for where it is
     const t = `translate(${this.v.x * this.ppi}px, ${this.v.y * this.ppi}px) scale(${this.v.zoom})`;
@@ -363,6 +368,7 @@ class SceneView {
     // 4.8: the Map tool is in hand: the fog keeps its wide margin (ready for a move)
     if (this.keepWide && !this.live && this.map.fog && this.map.fog.enabled && this.fogM !== this.wideM()) { this.fogM = this.wideM(); this.fogSig = ''; }
     this.renderBg();
+    this.renderGround();
     this.renderLook();
     this.renderLayers();
     this.renderRest();
@@ -558,16 +564,19 @@ class SceneView {
 
   destroy() {
     this.dead = true;
+    if (this.net) { this.net.destroy(); this.net = null; } // (6 Dec 2026: the NET)
     this.setPlaying(false);
     clearInterval(this.inkTimer);
     this.ro.disconnect();
     if (this.io) this.io.disconnect();
     if (this.unAnim) this.unAnim();
     if (this.unTrees) this.unTrees();
+    if (this.unGlint) this.unGlint(); // (7 Dec 2026, wet-glint.js)
     cancelAnimationFrame(this.treeRaf); this.treeRaf = 0;
     for (const c of Object.values(this.tcv)) { c.L.free(); c.el.remove(); }
     this.tcv = {};
     if (this.lcv) { this.lcv.L.destroy(); this.lcv.el.remove(); this.lcv = null; } // (Beta 3.42: the living tiles)
+    this.dropGlow(null); // (9 Dec 2026: and Drop's lit windows with them)
     cancelAnimationFrame(this.bakedRaf); this.bakedRaf = 0;
     for (const n of this.nodes.values()) { this.dropSheet(n); if (n.media) { n.media.removeAttribute('src'); n.media.load?.(); } }
     // (WC1: every picture of the map lets go of its file, the sharp tiles too, and the view of its map)
@@ -708,11 +717,11 @@ class SceneView {
     const L = this.peek ? null : SceneView.lookOf(this.map && this.map.look);
     const sig = L ? L.join(',') : '';
     if (sig === this.lookSig) return;
-    this.lookSig = sig;
+    this.lookSig = sig; this.lookM = L; // (5 Dec 2026: the engine layer takes it in its shaders, see drawLiving; a CSS filter on its canvas wiped the light of Ember glow, Shimmer, Pulse and Ripple)
     // (Beta 3.28: the living trees take it in their own drawing; standing still, they are drawn again once)
     if (this.treeN && !this.treeRaf) requestAnimationFrame(() => { if (!this.dead && !this.treeRaf && this.map) this.drawTrees(); });
     // (Beta 3.2: the Sway layer too: it shows the map picture moving, and showed it without the look)
-    if (!L) { this.bgLayer.style.filter = ''; this.cv.sway.el.style.filter = ''; if (this.lcv) this.lcv.el.style.filter = ''; this.assetsEl.style.filter = ''; this.assetsFrontEl.style.filter = ''; this.assetsOverEl.style.filter = ''; return; }
+    if (!L) { this.bgLayer.style.filter = ''; this.cv.sway.el.style.filter = ''; this.assetsEl.style.filter = ''; this.assetsFrontEl.style.filter = ''; this.assetsOverEl.style.filter = ''; return; }
     if (!this.lookEl) {
       SceneView.lookN = (SceneView.lookN || 0) + 1;
       this.lookId = `sv-look-${SceneView.lookN}`;
@@ -729,10 +738,12 @@ class SceneView {
     }
     this.lookEl.setAttribute('values', L.join(' '));
     const url = `url(#${this.lookId})`;
-    this.bgLayer.style.filter = url; this.cv.sway.el.style.filter = url; if (this.lcv) this.lcv.el.style.filter = url; this.assetsEl.style.filter = url; this.assetsFrontEl.style.filter = url; this.assetsOverEl.style.filter = url;
+    this.bgLayer.style.filter = url; this.cv.sway.el.style.filter = url; this.assetsEl.style.filter = url; this.assetsFrontEl.style.filter = url; this.assetsOverEl.style.filter = url;
   }
   // hold to see the map without its look (the Map tool's "Original" button)
-  setPeek(on) { this.peek = !!on; this.renderLook(); }
+  // (5 Dec 2026: letting go of Original left the engine layer off until the next change arrived: Ember glow and the
+  // others stood dark. The loops are asked again, as after any change)
+  setPeek(on) { if (this.peek === !!on) return; this.peek = !!on; this.renderLook(); this.redrawSoon(); this.updateAnimation(); }
   // the colour matrix for a look (null when it changes nothing)
   static lookOf(look) {
     if (!look) return null;
@@ -828,14 +839,15 @@ class SceneView {
       if (e && e.next && e.next.h === t.h && e.next.td === TD) continue; // (already coming)
       const img = document.createElement('img'); img.draggable = false; img.alt = '';
       img.style.cssText = `left:${t.c * TD}px;top:${t.r * TD}px;width:${TD}px;height:${TD}px;visibility:hidden`;
-      const n = { el: img, h: t.h, td: TD };
+      const n = { el: img, h: t.h, td: TD, ts: sh.ts }; // (10 Dec 2026: ts: the squares it spans, sharpFor)
       if (e) { if (e.next) e.next.el.remove(); e.next = n; } else { e = { el: null, h: null, td: 0, next: n }; this.sharpTiles.set(pos, e); }
       img.addEventListener('load', async () => {
         if (img.decode) await img.decode().catch(() => {});
         const cur = this.sharpTiles && this.sharpTiles.get(pos);
         if (!cur || cur.next !== n) return; // (replaced meanwhile)
         img.style.visibility = '';
-        const old = cur.el; Object.assign(cur, { el: img, h: n.h, td: n.td, next: null });
+        const old = cur.el; Object.assign(cur, { el: img, h: n.h, td: n.td, ts: n.ts, next: null });
+        if (this.lcv && this.map && this.anyRise(this.map)) { this.redrawSoon(); this.updateAnimation(); } // (10 Dec 2026: a rise's top takes it, sharpFor)
         if (old) requestAnimationFrame(() => requestAnimationFrame(() => old.remove()));
       });
       img.addEventListener('error', () => { const cur = this.sharpTiles && this.sharpTiles.get(pos); if (cur && cur.next === n) { cur.next = null; img.remove(); } });
@@ -858,6 +870,42 @@ class SceneView {
     if (was && S.x - S.w / 2 >= was.x && S.y - S.h / 2 >= was.y && S.x + S.w * 1.5 <= was.x + was.w && S.y + S.h * 1.5 <= was.y + was.h && was.w <= S.w * 4.5 && was.h <= S.h * 4.5) return was;
     this.sharpBox = { x: S.x - S.w, y: S.y - S.h, w: S.w * 3, h: S.h * 3 };
     return this.sharpBox;
+  }
+  // (10 Dec 2026, Glinn: "The top Textures are blurry") the sharp tiles a rise's top needs, for the engine (living.js
+  // sharpOf): a rise's top is the map picture there, standing up toward the eye, and the picture under the tiles has
+  // half their dots at best. Those this screen has loaded that lie under a painted Rise and in what the screen shows
+  // (a tenth more on every side), the ones nearest its middle first. L: a tile's dots a side on the graphics card: its
+  // own, halved while the canvas shows fewer on a top (which stands up to two thirds bigger than the ground; kept
+  // while that is within 15 %: no change at every small zoom). At most 128 MB of them at Effects quality High (82 at
+  // Medium, 46 at Low): as many as fit, the nearest; halved once more where far more are wanted than fit
+  sharpFor(m, c) {
+    const bg = m.bg; const sh = bg && bg.kind === 'image' && bg.sharp;
+    if (!sh || !(sh.ts > 0) || !(sh.P > 0) || !this.sharpTiles || !this.sharpTiles.size || this.bgTurn()) return null;
+    const g0 = m.grid || {}; const g = g0.size || 1; const ox = g0.ox || 0; const oy = g0.oy || 0; const s = g * sh.ts; const TD = sh.ts * sh.P;
+    const boxes = this.riseAreas(m).map((f) => riseBox(f, g)).filter(Boolean);
+    if (!boxes.length) return null;
+    const v = this.v; const V = this.gm ? this.windowRect() : { x: 0, y: 0, w: this.W, h: this.H }; // (table pixels)
+    const A = { x: (V.x / this.ppi - v.x) / v.zoom, y: (V.y / this.ppi - v.y) / v.zoom, w: V.w / this.ppi / v.zoom, h: V.h / this.ppi / v.zoom };
+    const mg = Math.max(g, 0.1 * Math.max(A.w, A.h)); const S = { x: A.x - mg, y: A.y - mg, w: A.w + 2 * mg, h: A.h + 2 * mg }; const mx = A.x + A.w / 2; const my = A.y + A.h / 2;
+    const hit = (x, y, B) => x < B.x + B.w && x + s > B.x && y < B.y + B.h && y + s > B.y;
+    let tiles = []; let n = 0; // (n: with those that are still coming)
+    for (const [pos, e] of this.sharpTiles) {
+      const [tc, tr] = pos.split(',').map(Number); const x = ox + tc * s; const y = oy + tr * s;
+      if (!hit(x, y, S) || !boxes.some((B) => hit(x, y, B))) continue;
+      n++;
+      if (e.el && e.td === TD && e.ts === sh.ts) tiles.push({ c: tc, r: tr, h: e.h, img: e.el, d: Math.hypot(x + s / 2 - mx, y + s / 2 - my) }); // (else not there yet, or of a drawing with other dots or other squares a tile)
+    }
+    if (!tiles.length) return null;
+    tiles = tiles.sort((a, b) => a.d - b.d || a.r - b.r || a.c - b.c).slice(0, 64);
+    const need = this.ppi * v.zoom * c.res * g * 1.67; // (the canvas's dots a square on a top)
+    const pick = (n) => { let L = TD; while (L / 2 / sh.ts >= n && L / 2 >= 128) L = Math.round(L / 2); return L; };
+    let L = pick(need); const was = this.shL;
+    if (was && was.TD === TD && was.L !== L && was.L >= pick(need * 0.85) && was.L <= pick(need * 1.15)) L = was.L;
+    this.shL = { TD, L };
+    const fit = (n) => Math.floor((128e6 * (this.qres || 1) ** 2) / (n * n * 5.34));
+    while (n > fit(L) * 1.5 && L > 128) L = Math.round(L / 2);
+    const most = Math.max(1, Math.min(64, fit(L))); tiles = tiles.slice(0, most);
+    return { key: `${L}|${sh.ts}|${ox},${oy},${g}|${n}|${tiles.map((t) => `${t.c},${t.r},${t.h}`).join(';')}`, L, ts: sh.ts, ox: ox / g, oy: oy / g, n: Math.min(n, most), tiles };
   }
   // WC1: the view moved (the GM's pan and zoom, the table's view): tiles that came near are loaded, far ones let go
   sharpFollow() {
@@ -957,6 +1005,90 @@ class SceneView {
       if (u < 1) requestAnimationFrame(step);
     };
     requestAnimationFrame(step);
+  }
+
+  // ---------- (9 Dec 2026) the Ground: what lies under and around the map ----------
+  // A Draw tile or a picture, repeated (one repeat w map units wide, one starting at x, y). It lies at the bottom of the
+  // map picture's own layer (so the map's colours colour it too), over the table and one table more on every side: it
+  // shows where a drawn map has no floor and past a picture's edge. With Drop on the map it is not shown flat: the
+  // ground lies far below, and the engine draws it there (Living, dropPass)
+  // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too") what the walls going down are made of: place 0
+  // the Drop card's (10 Dec 2026: a drawing's floors had places of their own while Draw had an edge Drop). The GM's own
+  // tiles are found in the library (asked again now and then while one is not there)
+  // (10 Dec 2026) rise: painted Rises alone (place 0 a 20 ft cliff); both: Drop and Rises (place 0 the Drop card's). Then
+  // the painted Rises'
+  dropWalls(m, rise, both) {
+    if (typeof Oldschool !== 'object' || !Oldschool.wallTex) return [];
+    const d = (m.live && m.live.drop) || {};
+    const list = [rise ? { face: 'cliff', mat: 'cliff', h: 4 } : { face: d.face || 'building', mat: d.mat || 'concrete_slabs' }, ...(rise || both ? this.riseSlots(m).looks : [])];
+    rise = rise || both;
+    const g = (m.grid && m.grid.size) || 1;
+    const out = list.map((s) => {
+      const o = { face: s.face, style: dropStyle(s.mat), h: s.h || 0 };
+      if (s.face === 'slope') return o; // (10 Dec 2026: a painted Rise's slope: the map's own ground goes on down its bank)
+      const t = Oldschool.wallTex(s.mat, this.tileLib); return t ? { ...t, ...o, ...(t.fronts ? { style: 'fronts' } : {}) } : o; // (11 Dec 2026: a set of fronts is a style of its own)
+    });
+    const lost = list.some((s, i) => String(s.mat).startsWith('own:') && !out[i].url);
+    if (lost && !this.tileLibAsk && Date.now() - (this.tileLibAt || 0) > 10000 && window.ts && window.ts.library) {
+      this.tileLibAsk = true; this.tileLibAt = Date.now();
+      window.ts.library('list').then((l) => { this.tileLib = (l || []).filter((x) => x.cat === 'tiles'); }).catch(() => {}).finally(() => { this.tileLibAsk = false; });
+    }
+    return out;
+  }
+  // (10 Dec 2026) Rise: painted Rises (the Rise tile), ground that stands up. anyRise: with a Drop on the map or not;
+  // hasRise: rises alone; bothDrop (10 Dec 2026, Glinn: "I cannot use rise and drop together"): Drop and rises, the pits
+  // drawn first and the rises over them (living.js dropPass)
+  anyRise(m) { return !!(m && this.livingOn() && this.riseAreas(m).length); }
+  hasRise(m) { return this.anyRise(m) && !this.hasDrop(m); }
+  bothDrop(m) { return this.anyRise(m) && this.hasDrop(m); }
+  // (10 Dec 2026, Glinn: the Rise tile, Effects → Nature) a painted Rise: each area its own height, walls and Made of, as
+  // a drawn floor's. riseSlots: each different look a place after the drawing's own (at most 8 in all), and which
+  // place each area takes
+  riseAreas(m) { return ((m && m.fx) || []).filter((f) => f.kind === 'region' && f.preset === 'rise' && f.strokes && f.strokes.length && this.shown(f)); }
+  riseSlots(m) {
+    const first = 1;
+    const looks = []; const keys = []; const of = new Map();
+    for (const f of this.riseAreas(m)) {
+      const L = riseLook(f); const key = `${L.face}|${L.face === 'slope' ? '' : L.mat}|${L.h}`;
+      let i = keys.indexOf(key);
+      if (i < 0) { if (first + looks.length >= 8) i = looks.length - 1; else { i = looks.length; keys.push(key); looks.push(L); } }
+      of.set(f.id, Math.max(0, first + i));
+    }
+    return { looks, of, first };
+  }
+  hasDrop(m) {
+    if (!m || !this.livingOn()) return false;
+    return (m.fx || []).some((f) => f.kind === 'region' && LIVE_FX[f.preset] === 'drop' && f.strokes && f.strokes.length && this.shown(f));
+  }
+  // (11 Dec 2026, Glinn: "We don't need the ground option here anymore ... You can leave it for the oldschool tool") a
+  // drawn map's Ground; a picture map has none (one set before is kept with it, not drawn)
+  groundOf(m) { return m && m.os && m.ground ? m.ground : null; }
+  renderGround() {
+    const m = this.map; const gd = this.groundOf(m);
+    const show = !!(gd && gd.url && !gd.missing && gd.w > 0 && !this.hasDrop(m));
+    let e = this.groundEl;
+    if (gd && gd.kind === 'scene') { if (e) e.hidden = true; if (!this.lcv || this.hasDrop(m)) this.stats.ground = null; return; } // (9 Dec 2026: a scene: the engine draws it, drawLiving)
+    if (!show) { if (e) e.hidden = true; this.stats.ground = null; return; }
+    if (!e) { e = this.groundEl = document.createElement('div'); e.className = 'sv-ground'; }
+    if (this.bgLayer.firstChild !== e) this.bgLayer.insertBefore(e, this.bgLayer.firstChild);
+    e.hidden = false;
+    if (!this.groundPic || this.groundPic.url !== gd.url) {
+      const gp = this.groundPic = { url: gd.url, nw: 0, nh: 0 }; const img = new Image();
+      img.onload = () => { if (this.groundPic !== gp) return; gp.nw = img.naturalWidth; gp.nh = img.naturalHeight; this.renderGround(); this.emit('render'); };
+      img.onerror = () => { if (this.groundPic === gp) { this.broken.add('ground'); this.emit('broken'); } };
+      img.src = gd.url; this.broken.delete('ground');
+      e.style.backgroundImage = `url("${String(gd.url).replace(/"/g, '%22')}")`;
+    }
+    const gp = this.groundPic; const ppi = this.ppi; const tr = this.tableRectInMap();
+    const X = tr.x - tr.w; const Y = tr.y - tr.h; const W = tr.w * 3; const H = tr.h * 3;
+    const w = gd.w; const h = gp.nw ? (gd.w * gp.nh) / gp.nw : gd.w;
+    const md = (a, b) => ((a % b) + b) % b;
+    e.style.transform = `translate(${X * ppi}px, ${Y * ppi}px)`;
+    e.style.width = `${W * ppi}px`; e.style.height = `${H * ppi}px`;
+    e.style.backgroundSize = `${w * ppi}px ${h * ppi}px`;
+    e.style.backgroundPosition = `${md(gd.x - X, w) * ppi}px ${md(gd.y - Y, h) * ppi}px`;
+    e.style.visibility = gp.nw ? '' : 'hidden';
+    this.stats.ground = { kind: gd.kind, w, h, shown: !!gp.nw };
   }
 
   // Placement in map inches. scale = map inches per source pixel.
@@ -1130,45 +1262,98 @@ class SceneView {
       this.world.insertBefore(this.cv.grid.el, under ? this.mapA2 : this.mapA3);
     }
     const v = this.v;
-    const sig = JSON.stringify([g, v, this.W, this.H, this.ppi, this.rectSig]);
+    const G = this.map.grid; const by = this.gridBy(G);
+    const sig = JSON.stringify([g, v, this.W, this.H, this.ppi, this.rectSig, by ? by.key : 0]);
     if (!force && sig === this.gridSig) return;
     this.gridSig = sig;
     const c = this.cv.grid;
     const ctx = c.ctx;
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.clearRect(0, 0, c.el.width, c.el.height);
-    if (!g.show && !this.gridPreview) return;
+    const pre = !!this.gridPreview;
+    // (11 Dec 2026) Auto: the lines take the opposite of what lies under them, light on dark ground, dark on light
+    const blend = !pre && g.color === 'auto' ? 'difference' : '';
+    if (c.el.style.mixBlendMode !== blend) c.el.style.mixBlendMode = blend;
+    if (!g.show && !pre) return;
     if (g.size * v.zoom * this.ppi < 4) return;
     if (this.wideOn && g.size * v.zoom * this.ppi * this.cam.s < 5) return; // (wide and far out: the lines would be a grey film)
     this.mapXform(ctx, c.res);
     const r = this.wideOn ? this.layerRectInMap() : this.tableRectInMap();
-    ctx.beginPath();
-    if (!Geom.isHex(g)) {
-      const cs = [Geom.toLocal(g, r.x, r.y), Geom.toLocal(g, r.x + r.w, r.y), Geom.toLocal(g, r.x, r.y + r.h), Geom.toLocal(g, r.x + r.w, r.y + r.h)];
-      const u0 = Math.min(...cs.map((q) => q.u)); const u1 = Math.max(...cs.map((q) => q.u));
-      const v0 = Math.min(...cs.map((q) => q.v)); const v1 = Math.max(...cs.map((q) => q.v));
-      const s = g.size;
-      for (let i = Math.floor(u0 / s); i <= Math.ceil(u1 / s); i++) {
-        const a = Geom.fromLocal(g, i * s, v0); const b = Geom.fromLocal(g, i * s, v1);
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-      }
-      for (let j = Math.floor(v0 / s); j <= Math.ceil(v1 / s); j++) {
-        const a = Geom.fromLocal(g, u0, j * s); const b = Geom.fromLocal(g, u1, j * s);
-        ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y);
-      }
-    } else {
-      // three edges per hex, so every shared edge is drawn exactly once
-      Geom.eachCell(g, r.x, r.y, r.x + r.w, r.y + r.h, (cell) => {
-        const p = cell.poly;
-        ctx.moveTo(p[0], p[1]); ctx.lineTo(p[2], p[3]); ctx.lineTo(p[4], p[5]); ctx.lineTo(p[6], p[7]);
-      });
-    }
-    ctx.globalAlpha = this.gridPreview ? Math.max(0.75, g.opacity) : g.opacity;
-    ctx.strokeStyle = this.gridPreview ? '#e3963e' : g.color;
-    ctx.lineWidth = Math.max(0.5, g.width || 1) * (this.gridPreview ? 2 : 1) / (this.ppi * v.zoom);
-    ctx.lineCap = 'round';
-    ctx.stroke();
+    const px = 1 / (this.ppi * v.zoom); // (one pixel of the table, in map units)
+    drawGridLook(ctx, g, r, {
+      look: pre ? 'lines' : g.look || 'lines', color: pre ? '#e3963e' : g.color === 'auto' ? '#ffffff' : g.color,
+      alpha: pre ? Math.max(0.75, g.opacity) : g.opacity, width: Math.max(0.5, g.width || 1) * (pre ? 2 : 1), px, dev: this.ppi * v.zoom * c.res,
+    });
     ctx.globalAlpha = 1;
+    if (pre) return;
+    // (11 Dec 2026) where it shows: painted on and off, and not on what hides it by itself. The GM's screen shows it
+    // as the TV does (Glinn: "Still having lines when you erase it is confusing while working")
+    const mask = this.gridMask(G, by, c);
+    if (!mask) return;
+    ctx.setTransform(1, 0, 0, 1, 0, 0);
+    ctx.globalCompositeOperation = 'destination-in'; ctx.drawImage(mask, 0, 0);
+    ctx.globalCompositeOperation = 'source-over';
+  }
+  // (self-test, 11 Dec 2026) the strongest grid line within a part of a square round a map point: 0 (none) … 255
+  gridAlphaAt(x, y, part = 0.6) {
+    const c = this.cv.grid; const v = this.v; const res = c.res || 1; const R = this.R || { x: 0, y: 0 };
+    const k = this.ppi * v.zoom * res; const X = (v.x * this.ppi - R.x) * res + x * k; const Y = (v.y * this.ppi - R.y) * res + y * k;
+    const r = Math.max(2, Math.round(part * ((this.map && this.map.grid.size) || 1) * k));
+    const d = c.ctx.getImageData(Math.round(X - r), Math.round(Y - r), 2 * r, 2 * r).data;
+    let m = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > m) m = d[i];
+    return m;
+  }
+  gridScratch(name, w, h) {
+    const S = this.gridScr || (this.gridScr = {});
+    let e = S[name]; if (!e) { const c = document.createElement('canvas'); e = S[name] = { c, ctx: c.getContext('2d') }; }
+    if (e.c.width !== w || e.c.height !== h) { e.c.width = w; e.c.height = h; } else { e.ctx.setTransform(1, 0, 0, 1, 0, 0); e.ctx.clearRect(0, 0, w, h); }
+    e.ctx.filter = 'none'; e.ctx.globalCompositeOperation = 'source-over'; e.ctx.globalAlpha = 1;
+    return e;
+  }
+  // (11 Dec 2026) By itself: what the grid is not drawn on: the trees among the assets (a round as wide as the tree),
+  // painted Roofs, Drop's pits. key: what it is made of (renderGrid draws again when it changes)
+  gridBy(G) {
+    const B = G.by; const m = this.map;
+    if (!B || !m) return null;
+    const trees = B.trees ? m.layers.filter((l) => l.role === 'asset' && !l.hidden && Number.isFinite(l.x) && (l.tree || /tree|oak|pine|willow|birch|palm|canopy/i.test(`${l.name || ''} ${l.label || ''} ${l.url || ''}`))) : [];
+    const roofs = B.roofs ? m.fx.filter((f) => f.kind === 'region' && f.preset === 'roof' && this.shown(f) && f.strokes && f.strokes.length) : [];
+    const pits = B.pits ? m.fx.filter((f) => f.kind === 'region' && LIVE_FX[f.preset] === 'drop' && this.shown(f) && f.strokes && f.strokes.length) : [];
+    if (!trees.length && !roofs.length && !pits.length) return null;
+    const r3 = (x) => Math.round(x * 1000) / 1000;
+    const key = [trees.map((l) => [r3(l.x), r3(l.y), r3(l.w || 1)].join(',')).join(';'), [...roofs, ...pits].map((f) => `${f.id}:${FX.strokeSig(f)}`).join(';')].join('|');
+    return { trees, areas: [...roofs, ...pits], key };
+  }
+  // the mask of where the grid shows, in the grid layer's pixels (null: everywhere). The strokes before the last are
+  // kept as a picture while the last one grows under the brush
+  gridMask(G, by, c) {
+    const P = G.paint && Array.isArray(G.paint.ops) ? G.paint : null;
+    if (!by && !(P && (P.base === 'none' || P.ops.length))) return null;
+    const W = c.el.width; const H = c.el.height; const v = this.v;
+    const k = this.ppi * v.zoom * c.res; const cell = G.size || 1;
+    const ops = P ? P.ops : [];
+    const view = `${W}x${H}|${JSON.stringify(v)}|${this.rectSig}|${c.res}`;
+    const baseKey = `${view}|${P ? P.base : 'all'}|${JSON.stringify(ops.slice(0, -1))}`;
+    const M = this.gridScratch('mask', W, H); const m = M.ctx;
+    const C = this.gridMaskBase;
+    if (C && C.key === baseKey) m.drawImage(C.c, 0, 0);
+    else {
+      if (!P || P.base !== 'none') { m.fillStyle = '#fff'; m.fillRect(0, 0, W, H); }
+      this.mapXform(m, c.res);
+      for (const op of ops.slice(0, -1)) gridOp(m, op, k, cell);
+      const keep = this.gridScratch('maskBase', W, H); keep.ctx.drawImage(M.c, 0, 0);
+      this.gridMaskBase = { key: baseKey, c: keep.c };
+    }
+    this.mapXform(m, c.res);
+    if (ops.length) gridOp(m, ops[ops.length - 1], k, cell);
+    if (by) {
+      m.globalCompositeOperation = 'destination-out'; m.fillStyle = '#000'; m.strokeStyle = '#000'; m.lineCap = 'round'; m.lineJoin = 'round';
+      m.filter = `blur(${Math.max(0.5, cell * 0.12 * k)}px)`;
+      for (const l of by.trees) { m.beginPath(); m.arc(l.x, l.y, (l.w || cell) * 0.46, 0, Math.PI * 2); m.fill(); }
+      for (const f of by.areas) FX.drawStrokes(m, f.strokes || []);
+      m.filter = 'none'; m.globalCompositeOperation = 'source-over';
+    }
+    m.setTransform(1, 0, 0, 1, 0, 0);
+    return M.c;
   }
 
   // ---------- layers: tokens and overlays in map space, sounds ----------
@@ -1181,6 +1366,7 @@ class SceneView {
     for (const f of this.map.fx) {
       if (!f.holder) continue;
       const d = LIGHT_DATA.lights.find((x) => x.id === f.holder);
+      if (d && !d.file) continue; // (5 Dec 2026: a holder whose picture is still to come: only its light shows)
       if (!d) continue;
       out.push({ id: `h-${f.id}`, role: 'asset', kind: 'image', url: new URL(`lights/${d.file}`, document.baseURI).href, x: f.x, y: f.y, w: d.w * g * (f.hs || 1), rotation: f.rotation || 0, hidden: !!f.hidden, opacity: 1, holder: f.id });
     }
@@ -1195,6 +1381,7 @@ class SceneView {
       seen.add(l.id);
       let n = this.nodes.get(l.id);
       const parent = l.role === 'overlay' ? (l.anchor === 'table' ? this.tableOv : this.overlaysEl) : l.role === 'asset' ? this.assetParent(l) : null; // (Prototype 18: in front of the effects; 23: above the tokens)
+      if (n && l.role === 'token' && n.role === 'token' && n.url !== l.url && !!n.fightLook !== !!l.fightLook && n.media && n.media.tagName === 'IMG' && l.kind !== 'video') this.flipTok(n, l); // (11 Dec 2026)
       if (n && (n.url !== l.url || n.role !== l.role || (parent && n.el.parentNode !== parent) || (l.role === 'asset' && !!n.tree !== this.liveTree(l)))) { this.dropNode(n); this.nodes.delete(l.id); n = null; }
       if (!n) n = this.createNode(l);
       if (n) this.updateNode(l, n);
@@ -1312,7 +1499,7 @@ class SceneView {
       const conds = div('sv-conds'); // D3: the token's conditions as small animations (drawConds), above the darkness as the name
       tagBox.append(conds, tag);
       this.tagsEl.appendChild(tagBox);
-      n = { el: wrap, box, media: m, url: l.url, role: l.role, badge, tag, tagBox, conds };
+      n = { el: wrap, box, media: m, url: l.url, role: l.role, badge, tag, tagBox, conds, fightLook: !!l.fightLook };
       // 4.10: (GM) how far the picture's visible part reaches, so the selection ring goes round the creature, not its margin
       if (m.tagName === 'IMG') { // (Prototype 15: on the TV too: the name follows the picture's rim)
         const nn = n;
@@ -1321,6 +1508,27 @@ class SceneView {
     }
     this.nodes.set(l.id, n);
     return n;
+  }
+
+  // (11 Dec 2026, Glinn: a player token's fight picture, from Start fight to its end, main.js tokLooks) the token turns
+  // over like a coin: it narrows to a line, the other picture comes, it widens again with a short glint. The node stays
+  // (its ring, name tag, conditions and place are the same token's)
+  flipTok(n, l) {
+    n.url = l.url; n.fightLook = !!l.fightLook;
+    const m = n.media; const box = n.box;
+    if (n.flip) { n.flip.cancel(); n.flip = null; }
+    if (!box.animate) { m.src = l.url; return; }
+    const a = box.animate([{ scale: '1 1' }, { scale: '0.04 1' }], { duration: 210, easing: 'ease-in' });
+    n.flip = a;
+    a.onfinish = () => {
+      m.src = l.url;
+      const g = document.createElement('i'); g.className = 'sv-flip-glint'; n.el.appendChild(g);
+      g.animate([{ opacity: 0, scale: '0.6' }, { opacity: 1, scale: '1', offset: 0.35 }, { opacity: 0, scale: '1.25' }], { duration: 520, easing: 'ease-out' }).onfinish = () => g.remove();
+      const b = box.animate([{ scale: '0.04 1' }, { scale: '1 1' }], { duration: 260, easing: 'ease-out' });
+      n.flip = b;
+      b.onfinish = () => { if (n.flip === b) n.flip = null; };
+    };
+    a.oncancel = () => { m.src = n.url; };
   }
 
   updateNode(l, n) {
@@ -1428,15 +1636,17 @@ class SceneView {
   // D3 (open point): a token's conditions as small looping animations on it (CSS, styles.css .cd-*), on both screens.
   // They are built to sit together; some change the picture itself (grey, lying down, shaking, see-through)
   drawConds(n, l, pic) {
-    const list = this.tokLook.conds ? (l.cond || []).filter((c) => COND_FX[c]) : [];
+    // (5 Dec 2026: Pathfinder's valued conditions come as "Clumsy 2": the name's drawing, the value as a badge in its colour)
+    const list = this.tokLook.conds ? (l.cond || []).map((c) => ({ c, ...FXDATA.condParts(c) })).filter((x) => COND_FX[x.name]) : [];
+    if (list.length && !document.getElementById('cd-defs')) document.body.insertAdjacentHTML('beforeend', COND_DEFS);
     const fs = `${Math.round(pic * 0.2 * 10) / 10}px`;
     if (n.conds.style.fontSize !== fs) n.conds.style.fontSize = fs;
-    const sig = list.join('|');
+    const sig = list.map((x) => x.c).join('|');
     if (n.conds.dataset.sig === sig) return;
     n.conds.dataset.sig = sig;
     for (const k of COND_CLASSES) n.el.classList.remove(k);
-    for (const c of list) for (const k of COND_FX[c].on || []) n.el.classList.add(k);
-    n.conds.innerHTML = list.map((c) => COND_FX[c].html || '').join('');
+    for (const x of list) for (const k of COND_FX[x.name].on || []) n.el.classList.add(k);
+    n.conds.innerHTML = list.map((x) => (COND_FX[x.name].html || '') + (x.value ? COND_BADGE(x.value, COND_FX[x.name].badge || '#5a5a62') : '')).join('');
   }
   // Prototype 15: the name written along the token's rim on a thin band, centred under it. The TV writes it twice:
   // along the bottom for the near long side and upside down along the top for the far side (one side only: once).
@@ -1613,6 +1823,16 @@ class SceneView {
     }
     this.fogShown();
     this.composeFog();
+  }
+  // (9 Dec 2026, the map's wheel) is the fog the GM laid still over this spot of the screen? null: no fog on this map
+  fogCoveredAt(cx, cy) {
+    const f = this.map && this.map.fog; const o = this.fogOps;
+    if (!f || !f.enabled || !o || !o.width) return null;
+    const r = this.fogEl.getBoundingClientRect();
+    if (!r.width || !r.height) return null;
+    const x = Math.floor(((cx - r.left) / r.width) * o.width); const y = Math.floor(((cy - r.top) / r.height) * o.height);
+    if (x < 0 || y < 0 || x >= o.width || y >= o.height) return null;
+    return o.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
   }
   fogShown() {
     const on = !!(this.map && this.map.fog && this.map.fog.enabled);
@@ -1910,7 +2130,7 @@ class SceneView {
     const c = this.cv.edge;
     const list = this.gm && this.map && this.areasOf ? this.map.fx.filter((f) => f.kind === 'region' && (f.strokes || []).length && this.areasOf(f)) : [];
     if (!list.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); this.edgeSig = ''; return; }
-    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.fxPickSig, this.hoverArea]);
+    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden, f.sign ? f.sign.q : 0]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.fxPickSig, this.hoverArea]);
     if (sig === this.edgeSig) return;
     this.edgeSig = sig;
     showLayer(c, true);
@@ -1919,6 +2139,15 @@ class SceneView {
     const fam = (f) => { const e = FXDATA.ELEMENTS.find((x) => x.kind === 'region' && x.id === f.preset); const m = e && FXDATA.FAMILIES.find((x) => x.id === e.family); return m ? m.color : '#96beff'; };
     for (const f of list) {
       const on = this.fxPicked(f.id); const hov = f.id === this.hoverArea;
+      if (f.sign) { // (7 Dec 2026) a sign of letters: the box its four corners span
+        const m = ctx.getTransform(); const q = f.sign.q; const col = on ? '#ffd27a' : fam(f);
+        ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.beginPath();
+        for (let i = 0; i < 8; i += 2) ctx[i ? 'lineTo' : 'moveTo'](m.a * q[i] + m.c * q[i + 1] + m.e, m.b * q[i] + m.d * q[i + 1] + m.f);
+        ctx.closePath();
+        if (on || hov) { ctx.globalAlpha = on ? 0.08 : 0.12; ctx.fillStyle = col; ctx.fill(); }
+        ctx.globalAlpha = on || hov ? 1 : f.hidden ? 0.4 : 0.75; ctx.strokeStyle = col; ctx.lineWidth = on || hov ? 2.5 : 1.5; ctx.setLineDash(on ? [] : [7, 5]); ctx.stroke();
+        ctx.restore(); continue;
+      }
       FX.edge(ctx, f, { color: on ? '#ffd27a' : fam(f), w: on || hov ? 2.5 : 1.5, alpha: on || hov ? 1 : f.hidden ? 0.4 : 0.75, fill: on ? 0.1 : hov ? 0.14 : 0 });
     }
   }
@@ -2256,6 +2485,8 @@ class SceneView {
     if (!m || !this.playing || this.dark) return false;
     if (this.gm && this.fxMode === 'still') return false; // (Prototype 19: standing still on the GM screen)
     if (this.momentsOn()) return true;
+    if (this.net && this.net.moving()) return true; // (6 Dec 2026: a runner jacked in, netrun-view.js)
+    if (typeof Security === 'object' && Security.moving(m.marks || [], Date.now())) return true; // (8 Dec 2026: a turret's shot)
     if (FX.weatherOn(m.weather)) return true;
     if (this.strikeAt && Date.now() - this.strikeAt < 1200) return true;
     if (m.spells.some((s) => this.shown(s)) || this.ghost) return true;
@@ -2269,11 +2500,14 @@ class SceneView {
     this.updateTreeLoop();
     const on = !this.dead && this.hasAnimation();
     if (on && !this.raf) this.raf = requestAnimationFrame(this.loop);
-    if (!on && this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; if (this.map) this.drawMoments(Date.now()); }
+    if (!on && this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; if (this.map) this.drawMoments(Date.now()); this.wetWhole(); }
   }
+  // (7 Dec 2026) the loop has stopped: a wet floor's mirror whose three pictures were drawn in turn (drawWetGlint) is
+  // drawn once more, all three of one moment
+  wetWhole() { if (this.map && !this.dead && this.wetRot && this.wetRot.part) this.redrawSoon(); }
   loop(ms) {
     this.raf = 0;
-    if (!this.hasAnimation()) { this.drawMoments(Date.now()); return; } // a moment that just ended lets go of the picture
+    if (!this.hasAnimation()) { this.drawMoments(Date.now()); this.wetWhole(); return; } // a moment that just ended lets go of the picture
     this.raf = requestAnimationFrame(this.loop);
     const base = this.gm ? (this.fxMode === 'smooth' ? 0 : 80) : 0; // (Prototype 19: Full speed, or about 12 a second on the GM screen)
     // (Speed 6, WF1: on the TV at most about 60 a second. It drew as often as the screen shows a picture: 144 times a
@@ -2299,11 +2533,53 @@ class SceneView {
     this.drawCrit(t); // (second-ground-life)
     this.drawFly(t); // (second-birds)
     this.drawLight(t);
+    this.drawSec(t, real); // (8 Dec 2026: CPRED security pieces and cover)
     this.drawSpells(ms);
     this.drawWeather(t);
     this.drawMoments(real);
+    if (this.net && this.net.moving()) this.net.draw(t); // (6 Dec 2026)
+    this.stats.net = this.net ? this.net.stats : null;
     if (!this.treeRaf) this.drawTrees(); // (while they move they draw themselves, see treeLoop)
     this.stats.frames++;
+  }
+
+  // (8 Dec 2026) CPRED security pieces and cover (security.js): marks of kind 'sec', drawn at map scale. The GM sees the
+  // hidden ones faint; the TV draws only the revealed ones. Their cones stop at walls.
+  drawSec(t, now) {
+    const b = this.cv.sec; const gl = this.cv.secg; const m = this.map;
+    const list = typeof Security === 'object' ? (m.marks || []).filter((x) => x.kind === 'sec' && (this.gm || !x.hidden)) : [];
+    // (Traffic, 8 Dec 2026) the cars' head and tail lights share the glow layer, when it is dark
+    const cars = this.stats.traffic && typeof Traffic === 'object' ? m.fx.filter((f) => f.kind === 'region' && f.preset === 'traffic' && this.shown(f)) : [];
+    const dark = cars.length ? Vision.lightNow(m.light).darkness : 0; const lit = cars.length && dark > 0.12;
+    const k = this.cellK();
+    if (!list.length) {
+      clearCanvas(b); showLayer(b, false); this.stats.sec = 0;
+      if (!lit) { clearCanvas(gl); showLayer(gl, false); this.stats.carLights = 0; return; }
+      showLayer(gl, true); startCanvas(gl); this.mapXform(gl.ctx, gl.res);
+      this.stats.carLights = Traffic.glow(gl.ctx, cars, { k, dark });
+      return;
+    }
+    for (const c of [b, gl]) { showLayer(c, true); startCanvas(c); this.mapXform(c.ctx, c.res); }
+    this.stats.carLights = lit ? Traffic.glow(gl.ctx, cars, { k, dark }) : 0;
+    const cb = this.secCb || (this.secCb = () => { if (!this.dead && this.map) { this.annoSig = ''; this.renderAnno(); this.drawFrame(); } });
+    const px = 1 / Math.max(1e-6, this.ppi * ((this.v && this.v.zoom) || 1)); // (one pixel on the screen, in map units: the thinnest a line gets)
+    const mps = Geom.metresPerCell(m.grid); // (8 Dec 2026: real sizes by the metres of one square)
+    const n = Security.drawBodies(b.ctx, list, { k, gm: this.gm, cb, px, mps });
+    const segs = (m.walls || []).length ? Vision.blockers(m) : null;
+    const s2 = Security.drawGlow(gl.ctx, list, { k, gm: this.gm, t, now, segs, wsig: segs ? Vision.wallSig(m) : '', px, mps });
+    this.stats.sec = { n, ...s2 };
+    this.blinkSoon(list, t);
+  }
+  // (8 Dec 2026) the lamps' flashes (Security.blink): when nothing else moves, only the pieces' layers are drawn again,
+  // just when the next lamp turns on or off (a few times a second), not the whole map sixty times a second
+  blinkSoon(list, t) {
+    clearTimeout(this.blinkTimer); this.blinkTimer = 0;
+    if (!list.length || this.dead || !this.playing || this.dark || this.freezeAt || (this.gm && this.fxMode === 'still')) return;
+    const w = Security.nextBlink(list, t, this.gm); if (!Number.isFinite(w)) return;
+    this.blinkTimer = setTimeout(() => {
+      this.blinkTimer = 0; if (this.raf || this.dead || !this.map) return; // (the loop draws them anyway)
+      const real = Date.now(); this.drawSec(real / 1000 - T0, real);
+    }, Math.max(16, Math.ceil(w * 1000) + 5));
   }
 
   // ---------- living trees (Beta 3.20) ----------
@@ -2336,12 +2612,15 @@ class SceneView {
   // the grid, the assets and the tokens, drawn in the trees' loop and in their wind.
   livingOn() {
     const m = this.map; const b = m && m.bg;
-    if (!b || this.peek || this.livingDead || (m.live && m.live.on === false) || typeof Living !== 'object' || !Living.supported() || this.bgTurn()) return false;
+    if (!b || this.peek || this.livingDead || (m.live && m.live.on === false) || typeof Living !== 'object' || !Living.supported()) return false; // (5 Dec 2026: a turned map picture is drawn turned, see drawLiving; it switched the layer off, and Ember glow, Shimmer, Pulse and Ripple have no other drawing)
     if (b.os && b.live && b.live.url) return true;
+    if (this.groundScene() && (b.os || b.kind === 'image')) return true; // (9 Dec 2026: a moving scene as the Ground, drawn by the engine)
     return (b.os || b.kind === 'image' || b.kind === 'video') && this.livingAreas().length > 0; // (Beta 3.58: grass painted in Effects → Paint, on any map; Beta 3.65: every painted surface of the engine)
   }
   // Beta 3.58 (Glinn): the grass areas painted in Effects → Paint; with a graphics card they grow living blades (the
   // ones of Oldschool maps) instead of the waves of light FX draws for them
+  // (9 Dec 2026, Glinn: "premade Grounds") the map's Ground when it is a moving scene: { kind: 'scene', scene, busy }
+  groundScene() { const gd = this.groundOf(this.map); return gd && gd.kind === 'scene' && gd.scene ? gd : null; }
   grassAreas() { const m = this.map; return m ? m.fx.filter((f) => f.kind === 'region' && f.preset === 'grass' && f.strokes && f.strokes.length && this.shown(f)) : []; }
   bladesOn() { return this.livingOn() && this.grassAreas().length > 0; }
   // Beta 3.65: every painted area the engine draws: grass, and the surfaces that move the map's own picture (water,
@@ -2355,7 +2634,7 @@ class SceneView {
   // which painted areas the engine draws right now (so fx.js leaves them alone): the map's own light effects always;
   // grass and Water where the living layer runs (Water: over a still picture; else it is drawn as before)
   engineTest() {
-    const failed = !!(this.lcv && /^failed/.test(String(this.lcv.L.state || ''))); // (the layer could not show this map: drawn as before)
+    const failed = !!(this.lcv && (/^failed/.test(String(this.lcv.L.state || '')) || this.lcv.L.lost)); // (the layer could not show this map, or its context is lost: drawn as before)
     const on = this.livingOn() && !failed; const still = this.stillBg();
     return (f) => f.kind === 'region' && (LIVE_ONLY.has(f.preset) || (on && (f.preset === 'grass' || (f.preset === 'water' && still))));
   }
@@ -2363,33 +2642,56 @@ class SceneView {
   livingSource(c, m, p, g) {
     const P = g / (m.bg.scale || 1); const baked = m.bg.os && m.bg.live && m.bg.live.url ? m.bg.live.url : null;
     const areas = this.livingAreas();
+    const ground = !!this.groundScene(); // (9 Dec 2026: the engine also reads where the picture is, for the Ground's scene)
     // (WC2: maskKey: the living map by what is in it and where it lies. The same as before: the layer takes the new
     // picture and keeps its masks and, where the floor under the grass is the same, its blades)
-    if (!areas.length) return { key: `${m.bg.url}|${baked}`, pic: m.bg.url, mask: baked, maskKey: baked && m.bg.live.key ? `${m.bg.live.key}|${[p.x, p.y, p.w, p.h, g, P].map((n) => Math.round(n * 1000)).join(',')}` : null, x: p.x, y: p.y, w: p.w, h: p.h, g, P };
-    const key = `${m.bg.url}|${baked || ''}|${areas.map((f) => `${f.id}:${f.preset}:${FX.strokeSig(f)}:${f.color || ''}`).join(';')}|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}`;
+    if (!areas.length && baked) return { key: `${m.bg.url}|${baked}|${ground ? 'g' : ''}`, pic: m.bg.url, mask: baked, maskKey: m.bg.live.key ? `${m.bg.live.key}|${[p.x, p.y, p.w, p.h, g, P].map((n) => Math.round(n * 1000)).join(',')}` : null, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground };
+    if (!areas.length) { // (a Ground scene alone: an empty living map of the picture)
+      const key = `${m.bg.url}|ground|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}`;
+      if (c.src && c.src.key === key) return c.src;
+      return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: () => Living.paint({ pic: m.bg.url, baked: null, regions: [], x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn: this.bgTurn() }) };
+    }
+    const turn = this.bgTurn(); // (5 Dec 2026: the areas lie on the table where they were painted; the picture under them may be turned, so they go into its living map unturned)
+    // (7 Dec 2026, Glinn: "we want to have the water follow the grid") a painted Wet floor's water lies along the map's
+    // square grid (living.js puddles), unless its card says Puddles; made again when the grid is moved
+    const g0 = m.grid || {}; const wetGrid = areas.some((f) => f.preset === 'wet') && (g0.type || 'square') === 'square' && g0.size > 0 ? { ox: g0.ox || 0, oy: g0.oy || 0, size: g0.size, angle: g0.angle || 0, on: !(m.live && m.live.wet && m.live.wet.lies === 'puddles') } : null;
+    const cliff = ((m.live && m.live.drop && m.live.drop.face) || 'building') === 'cliff'; // (9 Dec 2026: a Drop's Edge a cliff: its rim ragged)
+    const rs = areas.some((f) => f.preset === 'rise') ? (this.anyRise(m) ? this.riseSlots(m) : null) : null; // (10 Dec 2026: Rise: each area's place; with a Drop on the map too)
+    const riseKey = (f) => (f.preset !== 'rise' ? '' : rs ? `:${rs.of.get(f.id)}${riseLook(f).face === 'cliff' ? 'c' : ''}` : ':off');
+    const key = `${m.bg.url}|${baked || ''}|${cliff ? 'cliff|' : ''}${areas.map((f) => `${f.id}:${f.preset}:${FX.strokeSig(f)}:${f.color || ''}${riseKey(f)}`).join(';')}|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}|${turn}|${wetGrid && wetGrid.on ? [wetGrid.ox, wetGrid.oy, wetGrid.size, wetGrid.angle].map((n) => Math.round(n * 1000)).join(',') : wetGrid ? 'puddles' : ''}|${ground ? 'g' : ''}`;
     if (c.src && c.src.key === key) return c.src;
     // (while a stroke is being painted: grown again at most every 300 ms)
-    if (c.src && c.src.make && performance.now() - (c.srcAt || 0) < 300) return c.src;
+    // (10 Dec 2026: and looked at again when that time is up. A stroke now comes in one piece: nothing came after it
+    // to ask again, so a second one within the 300 ms would have waited for the next thing to move)
+    if (c.src && c.src.make && performance.now() - (c.srcAt || 0) < 300) {
+      clearTimeout(c.srcT); c.srcT = setTimeout(() => { if (!this.dead) { this.redrawSoon(); this.updateAnimation(); } }, 310 - (performance.now() - (c.srcAt || 0)));
+      return c.src;
+    }
     const el = this.bgNode && this.bgNode.url === m.bg.url ? this.bgNode.el : null;
     const pic = m.bg.kind === 'video' ? el : m.bg.url;
     if (!pic) return null;
-    const regions = areas.map((f) => ({ strokes: f.strokes, color: f.color || null, fx: LIVE_FX[f.preset] || 'grass' }));
+    const regions = areas.filter((f) => f.preset !== 'rise' || rs).map((f) => ({ strokes: f.strokes, color: f.color || null, fx: LIVE_FX[f.preset] || 'grass', ...(cliff && LIVE_FX[f.preset] === 'drop' ? { cliff: true } : {}), ...(f.preset === 'rise' ? { slot: rs.of.get(f.id) || 0, cliff: riseLook(f).face === 'cliff' } : {}) }));
     c.srcAt = performance.now();
-    return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, make: () => Living.paint({ pic, baked, regions, x: p.x, y: p.y, w: p.w, h: p.h, g, P }) };
+    return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: () => Living.paint({ pic, baked, regions, x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn, wetGrid }) };
   }
   drawLiving(dt) {
-    const st = { on: false, blades: 0, kinds: null }; this.stats.living = st;
+    // (10 Dec 2026) keyN: counts up whenever another living map is wanted (gm-play waits for a painted cliff by it)
+    const st = { on: false, blades: 0, kinds: null, keyN: this.livingKeyN || 0 }; this.stats.living = st;
     const on = this.livingOn(); const p = on ? this.bgPlacement() : null;
-    if (!on) { if (this.lcv) { this.lcv.L.clear(); this.lcv.L.source(null); } return; }
+    if (!on) { if (this.livingKey) { this.livingKey = ''; st.keyN = this.livingKeyN = (this.livingKeyN || 0) + 1; } if (this.lcv) { this.lcv.L.clear(); this.lcv.L.source(null); } this.dropGlow(null); return; }
     // (WC2: wanted, but the map picture is being changed for a new one: nothing to draw on for a moment. What the
     // layer holds stays: letting it go here made the TV read the living map and grow the grass again at every edit)
-    if (!p || !this.bgNode) { if (this.lcv) this.lcv.L.clear(); return; }
+    if (!p || !this.bgNode) { if (this.lcv) this.lcv.L.clear(); this.dropGlow(null); return; }
     if (!this.lcv) {
       const el = document.createElement('canvas'); el.className = 'sv-canvas sv-living';
-      const L = Living.layer(el, () => { if (!this.dead) { this.redrawSoon(); this.updateTreeLoop(); } });
+      // (5 Dec 2026) a context the graphics card took away and did not give back within a few seconds: the layer goes,
+      // and the next picture makes a new one (a new canvas gets a new context). Meanwhile Water and grass are drawn as
+      // without the engine (engineTest)
+      const gone = () => { const c0 = this.lcv; if (this.dead || !c0 || c0.L !== L) return; this.stats.livingLost = (this.stats.livingLost || 0) + 1; c0.L.destroy(); c0.el.remove(); this.lcv = null; this.dropGlow(null); this.redrawSoon(); this.updateAnimation(); };
+      const L = Living.layer(el, () => { if (!this.dead) { this.redrawSoon(); this.updateAnimation(); } }, gone);
       if (!L) { this.livingDead = true; this.redrawSoon(); return; } // (Beta 3.58: no living layer after all: painted grass shows its waves)
+      L.onDropGlow = (src, r) => this.dropGlow(src, r); // (9 Dec 2026: Drop's lit windows and neon, over the night's darkness)
       this.world.insertBefore(el, this.cv.sway.el.nextSibling);
-      el.style.filter = this.cv.sway.el.style.filter;
       this.lcv = { el, L, res: 1 }; this.sizeTrees(this.lcv);
     }
     const c = this.lcv; const m = this.map; const v = this.v;
@@ -2397,18 +2699,67 @@ class SceneView {
     const g = m.grid && m.grid.size > 0 ? m.grid.size : 1;
     const src = this.livingSource(c, m, p, g);
     if (!src) { c.L.clear(); return; }
+    if (src.key !== this.livingKey) { this.livingKey = src.key; st.keyN = this.livingKeyN = (this.livingKeyN || 0) + 1; }
     c.src = src; c.L.source(src);
     const k = this.ppi * v.zoom * c.res; const R = c.rect;
+    // (5 Dec 2026) the picture's turn: the layer is placed turned about the picture's centre, as the picture is (layoutBg).
+    // Map units → canvas dots, as a canvas setTransform takes it; the whirlpools go to the shader in the picture's own,
+    // unturned space, since it reads the bed there
+    const E = (v.x * this.ppi - R.x) * c.res; const F = (v.y * this.ppi - R.y) * c.res;
+    const th = (this.bgTurn() * Math.PI) / 180; const cs = Math.cos(th); const sn = Math.sin(th); const cx = p.x + p.w / 2; const cy = p.y + p.h / 2;
+    const M = th ? [k * cs, k * sn, -k * sn, k * cs, E + k * (cx - cs * cx + sn * cy), F + k * (cy - sn * cx - cs * cy)] : [k, 0, 0, k, E, F];
+    const toDots = (x, y) => ({ x: k * x + E, y: k * y + F }); // (a point of the table, in map units, to canvas dots: the turn is the picture's alone)
+    const unturn = (x, y) => (th ? { x: cx + (x - cx) * cs + (y - cy) * sn, y: cy - (x - cx) * sn + (y - cy) * cs } : { x, y });
     // (Beta 3.65) whirlpools that swirl the water: under the engine's water the map picture turned on the Sway layer is
     // covered, so the water itself is drawn turned there (the same turn at the same moment, see Creatures.swirl)
     const tNow = (this.freezeAt || Date.now()) / 1000 - T0;
     const whirls = c.L.kinds && c.L.kinds.water && typeof Creatures === 'object' ? m.fx.filter((f) => f.kind === 'emitter' && f.preset === 'whirl' && f.swirl !== false && !f.hidden && this.shown(f)).slice(0, 4).map((f) => {
-      const q = this.fxPos(f); return { x: q.x, y: q.y, r: f.r || 1, twist: Creatures.twistOf(f, tNow) };
+      const q0 = this.fxPos(f); const q = unturn(q0.x, q0.y); return { x: q.x, y: q.y, r: f.r || 1, twist: Creatures.twistOf(f, tNow) };
     }) : [];
-    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: [k, (v.x * this.ppi - R.x) * c.res, (v.y * this.ppi - R.y) * c.res], set: m.live || {}, few: (this.qres || 1) < 0.75, whirls });
+    // (9 Dec 2026) Drop looks down from straight above the middle of the TV, on both screens
+    const tr = this.tableRectInMap(); const vc = unturn(tr.x + tr.w / 2, tr.y + tr.h / 2);
+    const g0 = this.groundOf(m); const gd = g0 && ((g0.url && !g0.missing) || g0.kind === 'scene') ? g0 : null; // (9 Dec 2026: the Ground, far below; or its scene, round the map)
+    // (9 Dec 2026, Glinn) its walls in the sun: a drawn map's Sun, else the Drop card's; the scene's light (where it goes)
+    const lt = m.light || {}; const dsun = m.os ? m.os.sun ?? 135 : (m.live && m.live.drop && m.live.drop.sun) ?? 135;
+    // (10 Dec 2026, Glinn: "The top floats true combined with the old setting for the drop would be best") one eye over the
+    // middle of the TV for Drop and Rise alike: the ground stays on its squares, Drop's pits sink below it, Rise's tops
+    // stand up toward the eye (living.js). (For a day Rise looked from over the map's middle: "nothing moves anymore")
+    const rOnly = this.hasRise(m); const both = this.bothDrop(m);
+    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: M, set: m.live || {}, few: (this.qres || 1) < 0.75, sharp: rOnly || both ? this.sharpFor(m, c) : null, whirls, look: this.lookM || null, grainOn: this.stats.wetGL ? this.stats.wetGrain || 0 : 0, force: !!this.livingProbe, drop: { x: vc.x, y: vc.y, span: tr.w, ground: gd, rise: rOnly, both, walls: this.hasDrop(m) ? this.dropWalls(m, false, both) : rOnly ? this.dropWalls(m, true) : [], sun: dsun, dark: Math.round((Number(lt.darkness) || 0) * 20) / 20, mood: lt.mood || '', cyber: document.body.dataset.rules === 'cpred' } }); // (10 Dec 2026: the Ground's streets at night: neon in a Cyberpunk RED game)
+    if (!(ok && c.L.kinds && (c.L.kinds.drop || c.L.groundOn))) this.dropGlow(null);
+    st.drop = c.L.kinds && c.L.kinds.drop ? c.L.dropInfo || null : null;
+    st.ground = ok && c.L.groundOn ? c.L.groundInfo || null : null;
+    if (gd && gd.kind === 'scene') this.stats.ground = this.hasDrop(m) ? null : { kind: 'scene', scene: gd.scene, shown: !!st.ground };
     st.whirls = whirls.length;
     st.on = !!ok; st.state = c.L.state || ''; st.blades = c.L.shown || 0; st.kinds = ok ? { ...c.L.kinds } : null; st.time = c.L.time;
-    if (ok && this.livingProbe) st.px = [].concat(this.livingProbe).map((q) => c.L.read(q.x * k + (v.x * this.ppi - R.x) * c.res, q.y * k + (v.y * this.ppi - R.y) * c.res)); // (the self-test: the layer's colour at some spots)
+    if (ok && this.livingProbe) st.px = [].concat(this.livingProbe).map((q) => { const d = toDots(q.x, q.y); return c.L.read(d.x, d.y); }); // (the self-test: the layer's colour at some spots)
+  }
+  // (9 Dec 2026, Glinn: the night city) Drop's lit windows and neon: the engine hands what glows of its walls (its canvas,
+  // drawn alone) once for each drawing of them; it is kept here in a canvas over the darkness, blended in 'screen' mode,
+  // as strong as the night is (dropGlowLevel). null: none (by day, the view moved, no Drop). r: { w, h }, only that much of
+  // its lower left corner (9 Dec 2026: what moves, a glowing fog, drawn each frame at half the size; stretched to fit)
+  dropGlow(src, r) {
+    let c = this.dgl;
+    if (!src) { if (c && c.on) { c.on = false; c.el.style.display = 'none'; } return; }
+    const L = this.lcv; if (!L) return;
+    if (!c) {
+      const el = document.createElement('canvas'); el.className = 'sv-canvas sv-dropglow';
+      this.cv.glow.el.after(el);
+      c = this.dgl = { el, ctx: el.getContext('2d'), on: false };
+    }
+    const el = c.el; const w = r ? r.w : src.width; const h = r ? r.h : src.height;
+    if (el.width !== w || el.height !== h) { el.width = w; el.height = h; }
+    if (el.style.cssText !== L.el.style.cssText) el.style.cssText = L.el.style.cssText;
+    el.style.display = '';
+    c.ctx.clearRect(0, 0, w, h); c.ctx.drawImage(src, 0, src.height - h, w, h, 0, 0, w, h);
+    c.on = true; c.lvl = -1; this.dropGlowLevel();
+    this.stats.dropGlow = (this.stats.dropGlow || 0) + 1;
+  }
+  dropGlowLevel(level) {
+    const c = this.dgl; if (!c || !c.on || !this.map) return;
+    const v = level ?? Vision.lightNow(this.map.light).darkness;
+    const k = Math.round(Math.min(1, Math.max(0, (v - 0.08) / 0.5)) * (this.gm ? 0.6 : 1) * 100) / 100;
+    if (k !== c.lvl) { c.lvl = k; c.el.style.opacity = String(k); }
   }
   treeCanvas(lev) {
     if (this.tcv[lev]) return this.tcv[lev];
@@ -2524,8 +2875,14 @@ class SceneView {
     const sc = list.length ? Moments.screen(list, now) : { x: 0, y: 0, filter: '', freeze: null };
     if (!this.gm) {
       const k = this.ppi * this.cam.s;
+      // (7 Dec 2026) a grenade, a charge or a blast that goes off jolts the picture for a moment (Grenades.shake); its zoom
+      // is only as large as the jolt, so it comes and goes with it and nothing jumps
+      const gs = typeof Grenades === 'object' && Grenades.shake && this.map ? Grenades.shake(this.map.spells.filter((s) => this.shown(s)), now) : null;
+      if (gs && gs.k > 0) { sc.x += gs.x; sc.y += gs.y; }
+      this.stats.jolt = gs ? gs.k : 0;
+      const zoom = Math.max(list.length && Math.abs(sc.x - (gs ? gs.x : 0)) + Math.abs(sc.y - (gs ? gs.y : 0)) > 0.002 ? 1.04 : 1, gs && gs.k > 0 ? 1 + (2.6 * gs.k * k) / Math.max(200, Math.min(this.W, this.H)) : 1);
       const shaking = Math.abs(sc.x) + Math.abs(sc.y) > 0.002;
-      const tf = shaking ? `translate(${round3(sc.x * k)}px, ${round3(sc.y * k)}px) scale(1.04)` : '';
+      const tf = shaking ? `translate(${round3(sc.x * k)}px, ${round3(sc.y * k)}px) scale(${round3(zoom)})` : '';
       if (this.root.style.transform !== tf) this.root.style.transform = tf;
       if (this.root.style.filter !== sc.filter) this.root.style.filter = sc.filter;
       this.setFreeze(sc.freeze);
@@ -2646,13 +3003,37 @@ class SceneView {
   // Second Builder (second-ground-life): Critters on their own sharp layer (painted areas, in squares like the effects)
   drawCrit(t) {
     const c = this.cv.crit;
-    const items = typeof Creatures === 'object' ? this.map.fx.filter((f) => f.kind === 'region' && f.preset === 'critters' && this.shown(f)) : [];
-    this.stats.critters = items.length;
-    if (!items.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); return; }
+    const items = typeof Creatures === 'object' ? this.map.fx.filter((f) => f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon') && this.shown(f)) : [];
+    this.stats.critters = items.filter((f) => f.preset === 'critters').length;
+    this.stats.crowd = items.filter((f) => f.preset === 'crowd').length; // (Crowd, 6 Dec 2026: people on the same sharp layer)
+    this.stats.traffic = items.filter((f) => f.preset === 'traffic').length; // (Traffic, 8 Dec 2026: cars on the same sharp layer)
+    this.stats.neon = items.length - this.stats.critters - this.stats.crowd - this.stats.traffic; // (6 Dec 2026: neon signs too, their tubes sharp)
+    if (!items.length) { this.stats.crowdPeople = 0; if (!c.empty) clearCanvas(c); showLayer(c, false); return; }
     showLayer(c, true);
     const ctx = startCanvas(c);
     this.mapXform(ctx, c.res);
-    for (const f of items) FX.region(ctx, f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f, t, this.cellK());
+    if (this.stats.crowd && typeof Crowd === 'object') { // (they make room where a token stands; in squares)
+      const g = this.map.grid.size || 1;
+      // (6 Dec 2026) and how much it rains here (a Rain layer in the weather, as it fades in and out): more umbrellas
+      const w = this.map.weather; const wnow = this.freezeAt || Date.now(); let rain = 0;
+      for (const L of (w && Array.isArray(w.layers) && w.layers) || []) if (L.type === 'rain' && !L.hidden) rain = Math.max(rain, FX.layerAlpha({ ...L, opacity: 1 }, wnow, ((w && w.fade) || 0) * 1000)); // (8 Dec 2026: how far it has faded in, not how see-through it is drawn: Rain starts at 50 % opacity since 7 Dec)
+      this.stats.crowdRain = rain;
+      Crowd.scene({ rain, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && (!l.hidden || this.gm)).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) });
+    }
+    if (this.stats.traffic && typeof Traffic === 'object') { // (Traffic: a token on the road stops the cars; in squares)
+      const g = this.map.grid.size || 1;
+      Traffic.scene({ dark: Vision.lightNow(this.map.light).darkness, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && (!l.hidden || this.gm)).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) });
+    }
+    const order = (f) => (f.preset === 'neon' ? 3 : f.preset === 'crowd' ? 2 : f.preset === 'traffic' ? 1 : 0);
+    items.sort((a, b) => order(a) - order(b)); // (critters under the cars, the cars under the people, signs over them)
+    const emps = this.stats.neon ? this.empAreas() : []; const now = this.freezeAt || Date.now();
+    for (const f of items) {
+      let fx = f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f;
+      if (emps.length && f.preset === 'neon') { const q = (f.strokes || []).find((st) => !st.cut && st.pts && st.pts.length >= 2); if (q) { const e = Grenades.empK(emps, q.pts[0], q.pts[1], now, FX.seedOf(f.id)); if (e !== 1) fx = { ...fx, intensity: (fx.intensity ?? 1) * Math.min(1.3, e) }; } } // (an EMP puts a sign out too)
+      FX.region(ctx, fx, t, this.cellK());
+    }
+    if (this.stats.traffic && typeof Traffic === 'object') { this.stats.trafficCars = Traffic.stats.cars; this.stats.trafficWaiting = Traffic.stats.waiting; this.stats.trafficLanes = Traffic.stats.lanes; }
+    if (this.stats.crowd && typeof Crowd === 'object') { this.stats.crowdPeople = Crowd.stats.people; this.stats.crowdGroups = Crowd.stats.groups; this.stats.crowdFaded = Crowd.stats.faded; this.stats.crowdUmbrellas = Crowd.stats.umbrellas; }
   }
   // Second Builder (second-bats-insects): the lit lights moths circle (not a token's own sight, not a resting marker)
   mothLights() {
@@ -2663,7 +3044,7 @@ class SceneView {
     this._lo = this.myMoments(Date.now()).find((m) => m.id === 'lightsout') || null;
     if (typeof Creatures === 'object') Creatures.wind(Trees.windOf(this.map)); // Second Builder (second-water-works): steam and gas drift with the map's wind
     const eng = this.engineTest(); // (Beta 3.58: painted grass grows blades on the living layer instead; Beta 3.65: Water and the map's light effects are drawn there too)
-    const all = this.map.fx.filter((f) => f.kind !== 'light' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || FLY_AREAS.has(f.preset)))); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
+    const all = this.map.fx.filter((f) => f.kind !== 'light' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon' || FLY_AREAS.has(f.preset)))); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
     all.sort((a, b) => (b.preset === 'fish') - (a.preset === 'fish')); // (second-ground-life: fish first, under any water painted here today. Fish look submerged by themselves; once Water is on the living layer this has no effect) // (Sway has a layer of its own; Roof only cuts the weather; Beta 3.54: a light put out has no flame)
     this.stats.emitters = all.filter((f) => f.kind === 'emitter').length;
     this.stats.regions = all.filter((f) => f.kind === 'region').length;
@@ -2765,6 +3146,7 @@ class SceneView {
     const now = Vision.lightNow(this.map.light); // eases over some seconds after a change of mood
     let level = now.darkness;
     this.stats.darkness = Math.round(level * 1000) / 1000;
+    this.dropGlowLevel(level); // (9 Dec 2026: Drop's lit windows, as strong as the night)
     const g = this.map.grid;
     // lights, plus flames (torches, campfires, candles) that carry their own light, in their own colour
     const idle = Vision.markersIdle(this.map); // (Prototype 17: the party marker rests while player tokens see for themselves)
@@ -2790,7 +3172,7 @@ class SceneView {
         lights.push({ x: p.x, y: p.y, B: mask.reach * 0.55, D: mask.reach, color: f.color || (sun ? '#ffe2ae' : '#fff1c9'), sat: f.color ? 0.6 : sun ? 0.3 : 0.25, flicker: false, strength: (f.intensity ?? 1) * this.outK(f), s: FX.seedOf(f.id), poly: null, mask });
       } else if (GLOWS[f.preset]) { // magic that glows: it shows in the dark
         const G = GLOWS[f.preset]; const r = f.r || 1;
-        lights.push({ x: p.x, y: p.y, B: r * G.b, D: r * G.d, color: f.color || G.color, sat: 0.6, flicker: !!G.flicker, strength: G.k * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null });
+        lights.push({ x: p.x, y: p.y, B: r * G.b, D: r * G.d, color: f.color || G.color, sat: 0.6, flicker: !!G.flicker, strength: G.k * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null, twin: FXDATA.givesLight(f) }); // (twin: it is in the list as a light already; the wet floor mirrors it once, neon.js)
       } else if (f.preset === 'vent' && f.variant === 'fire') {
         const v = FX.ventLevel(f, t);
         if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 1.6 * v, D: r * 3.2 * v + 0.3, color: f.color || '#ff8a2a', sat: 0.5, flicker: true, strength: v * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
@@ -2798,6 +3180,8 @@ class SceneView {
     }
     // Beta 2: lava and burning ground light up a dark map along where they are painted
     for (const f of this.map.fx) if (f.kind === 'region' && (f.preset === 'lava' || f.preset === 'burning' || f.preset === 'glow') && this.shown(f)) lights.push(...FX.regionLights(f, this.cellK()));
+    // (6 Dec 2026) a neon sign lights the map along its tubes, as bright as they are now (neon.js)
+    if (typeof Neon === 'object') for (const f of this.map.fx) if (f.kind === 'region' && f.preset === 'neon' && this.shown(f)) lights.push(...this.neonPolys(f, Neon.lights(f, t, this.cellK())));
     // darkvision: around the party the dark lifts to a cool, colourless dim light
     for (const f of this.map.fx) {
       if (f.kind !== 'light' || f.preset !== 'party' || !(f.darkvision > 0) || !this.shown(f) || Vision.idleMarker(f, idle)) continue;
@@ -2806,6 +3190,10 @@ class SceneView {
       // (Prototype 14: brighter than before, colourless (the grey layer below) and fading dark towards its edge)
       lights.push({ x: p.x, y: p.y, B: D * 0.55, D, color: '#9aa3b0', sat: 0, flicker: false, strength: 0.72, s: 0, poly: Vision.lightPoly(this.map, p.x, p.y, D * 1.02), dv: true });
     }
+    // (6 Dec 2026) an EMP's ring puts out the lights it passes for a moment (grenades.js)
+    const emps = this.empAreas();
+    if (emps.length) { const now = this.freezeAt || Date.now(); for (const L of lights) if (!L.dv) { const f = Grenades.empK(emps, L.x, L.y, now, L.s); if (f !== 1) L.strength = (L.strength ?? 1) * f; } }
+    this.stats.empCut = emps.length ? lights.filter((L) => !L.dv && L.strength < 0.05).length : 0;
     this.drawDarkvision(lights, level);
     // the colour the lights throw on the map (also in daylight, more gently)
     const gc = this.cv.glow;
@@ -2813,6 +3201,8 @@ class SceneView {
     this.stats.glows = coloured.length;
     if (coloured.length) FX.glow(startCanvas(gc), gc.el.width, gc.el.height, level, coloured, t, () => this.mapXform(gc.ctx, gc.res));
     else clearCanvas(gc);
+    this._wetLights = lights; // (the rain near a light takes its colour, drawWeather)
+    this.drawWet(lights, level, t);
     // Lights out: the whole scene sinks a little darker too
     const lo = this._lo ? Moments.level(this._lo, Date.now()) : 0;
     if (lo > 0) level = Math.min(1, level + (1 - level) * 0.28 * lo);
@@ -2824,6 +3214,311 @@ class SceneView {
     const L = this.map.light;
     FX.darkness(ctx, c.el.width, c.el.height, level, lights, t, () => this.mapXform(ctx, c.res),
       { tint: now.tint, seen: L.memory && L.seen && L.seen.length ? this.seenMask(c) : null });
+  }
+
+  // (6 Dec 2026, Glinn: "the wet floor effect from neon rain goes beyond walls") With line of sight a neon sign's light
+  // stops at walls and closed doors as a lamp's does, and so do its mirror in a wet floor, its haze in Neon fog and its tinted drops: every point
+  // of its tube gets its lit shape (a little longer than its light, for the mirror), kept until the sign or the walls change.
+  neonPolys(f, L) {
+    if (!L.length || !Vision.on(this.map)) return L;
+    const m = this.map; const k = this.cellK();
+    const sig = `${m.id}|${Vision.wallSig(m)}|${Vision.rockOf(m)}|${k}|${L.length}|${L.reduce((a, x) => a + x.x * 31 + x.y * 17 + x.D, 0)}`;
+    const C = this._neonPolys || (this._neonPolys = new Map());
+    let e = C.get(f.id);
+    if (!e || e.sig !== sig) {
+      if (C.size > 64) C.clear();
+      e = { sig, polys: L.map((x) => Vision.lightPoly(m, x.x, x.y, Math.max(x.D * 1.04, x.D + 3 * k))) };
+      C.set(f.id, e);
+    }
+    for (let i = 0; i < L.length; i++) L[i].poly = e.polys[i];
+    return L;
+  }
+  // 6 Dec 2026: the EMPs shown on this map, where they are (Grenades.empK)
+  empAreas() {
+    if (typeof Grenades !== 'object' || !this.map) return [];
+    return this.map.spells.filter((s) => s.skin === 'emp' && this.shown(s)).map((s) => { const g = this.spellGeom(s); const T = g.tpl; return { id: s.id, t0: s.t0, skin: 'emp', _O: { x: T.cx ?? T.origin.x, y: T.cy ?? T.origin.y }, _R: T.R || T.extent / 2 }; });
+  }
+  // 8 Dec 2026 (Glinn: "They collide in their function at the moment. I want them to be sepperated"): Draw's Wet floor
+  // mirrors the lights by itself, whatever the weather (drawWetFloor). Neon fog, the weather layer that was Wet ground
+  // (6 Dec), lays its haze, streaks and flares over that on the same layer (neon.js fog): it mirrors nothing
+  fogLayer() { const w = this.map.weather; return w && Array.isArray(w.layers) ? w.layers.find((l) => l.type === 'neon' && !l.hidden) || null : null; }
+  drawWet(lights, level, t) {
+    const c = this.cv.wet; const L = this.fogLayer(); const w = this.map.weather; const neon = typeof Neon === 'object';
+    const A = L && neon && lights.length ? FX.layerAlpha(L, Date.now(), (w.fade || 0) * 1000) : 0;
+    this.stats.fog = 0; this.stats.wetFloor = 0; this.stats.wetCut = 0; this.stats.wetCutSec = 0; this.stats.wetCutCars = 0; this.stats.wetCutPeople = 0;
+    const floor = neon && (lights.length || this.mapGlowGrain()) && this.drawWetFloor(lights, level, t);
+    if (A <= 0.003) { if (!floor) { if (!c.empty) clearCanvas(c); showLayer(c, false); } if (this.fogPic && this.fogPic.sig) { this.fogPic.el.width = this.fogPic.el.height = 1; this.fogPic.sig = ''; this.fogPic.n = 0; } return; } // (no fog: its kept picture is let go)
+    let ctx;
+    if (floor) { ctx = c.ctx; ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; } // (over the floor's mirror, which is drawn)
+    else { showLayer(c, true); ctx = startCanvas(c); }
+    // (8 Dec 2026) the fog stands still: its picture is kept and laid over each frame, and drawn anew only when the view,
+    // the layer, the darkness or a light changed. A light's strength counts from 0.04 on: a slow flicker draws it now and
+    // then, a stutter at once
+    const F = this.fogPic || (this.fogPic = { el: document.createElement('canvas'), g: null, sig: '', s: [], n: 0 }); if (!F.g) F.g = F.el.getContext('2d');
+    const v = this.v; const R = this.R; const fo = { A: Math.round(A * 100) / 100, amt: L.amount ?? 1, size: L.size ?? 1, haze: L.haze, streak: L.streak, flare: L.flare, level: Math.round(level * 100) / 100, k: this.cellK() };
+    let sum = 0; for (const x of lights) { sum += x.x * 31 + x.y * 17 + x.D * 7 + (x.neon ? 3 : 0); if (typeof x.color === 'string') for (let i = 0; i < x.color.length; i++) sum += x.color.charCodeAt(i) * (i + 1); if (x.poly) for (let i = 0; i < x.poly.length; i++) sum += x.poly[i] * ((i & 7) + 1); }
+    const sig = [c.el.width, c.el.height, c.res, v.x, v.y, v.zoom, this.ppi, R ? R.x : 0, R ? R.y : 0, fo.A, fo.amt, fo.size, fo.haze, fo.streak, fo.flare, fo.level, fo.k, lights.length, sum].join('|');
+    let anew = sig !== F.sig || F.s.length !== lights.length;
+    if (!anew) for (let i = 0; i < lights.length; i++) if (Math.abs((lights[i].strength ?? 1) - F.s[i]) > 0.04) { anew = true; break; }
+    if (anew) {
+      if (F.el.width !== c.el.width || F.el.height !== c.el.height) { F.el.width = c.el.width; F.el.height = c.el.height; }
+      F.g.setTransform(1, 0, 0, 1, 0, 0); F.g.globalAlpha = 1; F.g.globalCompositeOperation = 'source-over'; F.g.clearRect(0, 0, F.el.width, F.el.height);
+      this.mapXform(F.g, c.res);
+      F.n = Neon.fog(F.g, lights, fo); F.sig = sig; F.s = lights.map((x) => x.strength ?? 1);
+      this.stats.fogDrawn = (this.stats.fogDrawn || 0) + 1;
+    }
+    this.stats.fog = F.n;
+    if (F.n) { ctx.globalCompositeOperation = 'screen'; ctx.drawImage(F.el, 0, 0); ctx.globalCompositeOperation = 'source-over'; } // (laid over as its pieces were drawn: 'screen', which gives the same whether piece by piece or all at once)
+    this.mapXform(ctx, c.res);
+    this.wetUnderTokens(ctx);
+  }
+  // (7 Dec 2026, Glinn: "Effect is on top of token") The mirror lies on the ground, but its layer is above the tokens
+  // (it must stay bright in the dark, so it is blended over the light): a token standing in it was covered by the streaks
+  // of the light it carries. Where a token's picture is, the mirror is cut out, with a soft edge (the token glides to a
+  // new place, the cut jumps there). ctx: the wet layer's, in map units.
+  // (8 Dec 2026, Glinn: "Rain effect is on top of a placed car") the same round the pieces of Tactical (devices, traps,
+  // cover, vehicles, wrecks: security.js places, where drawBodies draws them; a hidden one only on the GM screen, where
+  // it is drawn) and, unless cars is false, round Traffic's cars where they are this frame (wetUnderCars)
+  wetUnderTokens(ctx, cars = true) {
+    const g = this.map.grid.size || 1; let n = 0; let shaped = 0;
+    ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
+    for (const l of this.map.layers) {
+      if (l.role !== 'token' || (l.hidden && !this.gm)) continue;
+      const d = (l.size || 1) * g * this.picOf(l); // (the side of its picture's box: a round token fills its circle, a square one all of it)
+      // (8 Dec 2026, Glinn: a square showed round a see-through token) cut by the picture's own outline, soft and a
+      // little wider; a picture not loaded yet (or a video) as before: a soft rounded square
+      const nd = this.nodes.get(l.id); const im = nd && nd.media && nd.media.tagName === 'IMG' && nd.media.complete && nd.media.naturalWidth ? nd.media : null;
+      const cut = im ? tokenCut(im) : null;
+      if (cut) {
+        const f = im.naturalWidth / im.naturalHeight; const w = f >= 1 ? d : d * f; const hh = f >= 1 ? d / f : d; // (object-fit: contain)
+        ctx.globalAlpha = 1; ctx.save(); ctx.translate(l.x, l.y); if (l.rotation) ctx.rotate((l.rotation * Math.PI) / 180);
+        ctx.drawImage(cut.c, -w / 2 - cut.px * w, -hh / 2 - cut.py * hh, w * (1 + 2 * cut.px), hh * (1 + 2 * cut.py));
+        ctx.restore(); shaped++;
+      } else for (const [k, a] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { ctx.globalAlpha = a; ctx.beginPath(); ctx.roundRect(l.x - (d * k) / 2, l.y - (d * k) / 2, d * k, d * k, d * k * 0.3); ctx.fill(); }
+      n++;
+    }
+    let ns = 0;
+    const marks = typeof Security === 'object' && Security.places ? (this.map.marks || []).filter((x) => x.kind === 'sec' && (this.gm || !x.hidden)) : [];
+    if (marks.length) for (const p of Security.places(marks, { k: this.cellK(), gm: this.gm, mps: Geom.metresPerCell(this.map.grid) })) { picCut(ctx, p.im, p.x, p.y, p.rot, p.w, p.h, 1); ns++; }
+    ctx.restore();
+    this.stats.wetCut = n; this.stats.wetCutShaped = shaped; this.stats.wetCutSec = ns;
+    if (cars) this.wetUnderCars(ctx);
+  }
+  // (8 Dec 2026) Traffic's cars drive on while the mirror's pictures are kept (drawWetGlint): they are cut from the wet
+  // layer's finished picture every frame, where drawCrit has just drawn them (Traffic.shownCars), as faint as they show.
+  // ctx: the wet layer's, in map units
+  wetUnderCars(ctx) {
+    let n = 0;
+    if (this.stats.traffic && typeof Traffic === 'object' && Traffic.shownCars) {
+      const list = Traffic.shownCars(this.map.fx.filter((f) => f.kind === 'region' && f.preset === 'traffic' && this.shown(f)));
+      const k = this.cellK(); // (the cars are in squares)
+      if (list.length) {
+        ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
+        for (const c of list) if (c.a > 0.01) { picCut(ctx, c.im, c.x * k, c.y * k, c.ang - Math.PI / 2, c.wid * k, c.len * k, c.a); n++; } // (a picture's front faces down)
+        ctx.restore();
+      }
+    }
+    this.stats.wetCutCars = n;
+    // (8 Dec 2026, Glinn: "Yes, fix Crowd") Crowd's people too, where drawCrit has just drawn them
+    let np = 0;
+    if (this.stats.crowd && typeof Crowd === 'object' && Crowd.cutPeople) {
+      ctx.save(); ctx.globalCompositeOperation = 'destination-out';
+      np = Crowd.cutPeople(ctx, this.map.fx.filter((f) => f.kind === 'region' && f.preset === 'crowd' && this.shown(f)), this.cellK());
+      ctx.restore();
+    }
+    this.stats.wetCutPeople = np;
+  }
+
+  // (6 Dec 2026) Draw's Wet floor (living.js) mirrors the lights as the wet street does, but only in its water: the same
+  // streaks (Neon.wet), kept where the wet floor stands at the map's Amount, whatever the weather (8 Dec 2026:
+  // the weather has no mirror of its own any more). false: there is no wet floor to show them in
+  // (7 Dec 2026) a wet floor with Grain on a map whose own lights it mirrors (living.js makeGlow): its mirror is drawn
+  // though no light is placed on the map, for those lights to glitter in the grain
+  mapGlowGrain() { const L = this.lcv && this.lcv.L; const Wf = this.map && this.map.live && this.map.live.wet; return !!(L && L.glowCv && L.kinds && L.kinds.wet && Wf && Wf.grain > 0 && Wf.sees !== 'colour'); }
+  drawWetFloor(lights, level, t) {
+    const c = this.cv.wet; const L0 = this.lcv && this.lcv.L; const s = L0 && L0.src;
+    if (!s || !L0.kinds || !L0.kinds.wet || typeof L0.wetMask !== 'function' || !this.livingOn()) return false;
+    const Wf = (this.map.live && this.map.live.wet) || {}; const rr = Math.max(0, Math.min(1, Wf.refl ?? 0.4)) / 0.4;
+    const th = (this.bgTurn() * Math.PI) / 180; const cx = s.x + s.w / 2; const cy = s.y + s.h / 2;
+    const turn = (g) => { if (th) { g.translate(cx, cy); g.rotate(th); g.translate(-cx, -cy); } }; // (a turned map picture: its wet floor turns with it, the lights stay where they are)
+    // (7 Dec 2026) the streaks as strong as the floor's Reflection (0.85 at its default, as before), and the longer the
+    // more it mirrors; with Reflects Lights they are all it shows, so a third stronger. Ripples shake them as they bend
+    // the picture under them (the streaks are drawn here and do not bend with it)
+    // (7 Dec 2026, Glinn: "Ripple speed didn't seem to do anything") the streaks move by the floor's own clock, which
+    // runs at Ripple speed (living.js clock.wet: time added up at that speed, never time times the speed); they had a
+    // clock of their own at one speed, and with Reflects Lights they are nearly all that moves
+    const wt = L0.clock && Number.isFinite(L0.clock.wet) ? L0.clock.wet : t % 6283.2;
+    const o = { A: 0.85 * rr ** 0.85 * (Wf.sees === 'lights' ? 1.35 : 1), amt: 1, size: 0.9 * (0.75 + 0.25 * rr), ts: wt * 0.35, wob: 1 + 3 * Math.max(0, Math.min(1, Wf.ripple || 0)), calm: Math.max(0, rr - 1) / 1.5, pool: Math.max(0, rr - 1.1) / 1.4, level, k: this.cellK() };
+    // (7 Dec 2026, a wet street at night) its length, width, way and bars (Neon.wet: not handed at their defaults, so it
+    // draws as before); with Grain, a Damp film or another Glow the mirror is drawn by its own small program (wet-glint.js)
+    const W = wetLookOf(Wf); Object.assign(o, W.geo);
+    o.bands = W.bands; // (8 Dec 2026, Glinn: "We lost the moving stripe in the floor function") Moving bands: how deep the bands are that travel down each streak, at Ripple speed; they are the floor's own, with or without Ripples
+    // (8 Dec 2026, Glinn: the mirror itself should ripple) Wobble: the plain streaks wave sideways as the old Neon streets
+    // did, by the floor's clock (Neon.wet); with its own program they are bent in the program instead (drawWetGlint)
+    // (8 Dec 2026, Glinn: "Add a Speed slider for the wobble") by Wobble's own clock instead, at its Speed (living.js
+    // clock.wob; at 1× and Ripple speed 1× the floor's, as before), as the map's mirror is
+    W.clock = L0.clock && Number.isFinite(L0.clock.wob) ? L0.clock.wob : wt;
+    o.mwob = W.mwob; o.mts = W.clock * 0.35;
+    this.stats.wetGL = false; this.stats.wetTs = o.ts; this.stats.wetWobT = W.clock; this.stats.wetBent = 0; this.stats.wetGrain = W.grain; this.stats.wetMwob = W.mwob;
+    if (W.gl && typeof WetGlint === 'object' && typeof L0.wetMasks === 'function') {
+      if (!this.unGlint) this.unGlint = WetGlint.on(() => { if (!this.dead && this.map) this.redrawSoon(); });
+      if (WetGlint.ready()) {
+        const M2 = L0.wetMasks(this.map.live || {});
+        if (!M2 || !M2.n) return false;
+        if (this.drawWetGlint(lights, t, s, turn, M2, o, W)) return true;
+      }
+    }
+    if (!lights.length) return false; // (no light placed: the plain streaks have nothing to draw)
+    const M = L0.wetMask(this.map.live || {});
+    if (!M || !M.n) return false;
+    if (W.gl) o.A *= Math.min(1.5, W.glow); // (no program for it here: the plain streaks, as bright as Glow says)
+    showLayer(c, true);
+    const ctx = startCanvas(c);
+    this.mapXform(ctx, c.res);
+    const m0 = ctx.getTransform();
+    ctx.save(); // (only over the map picture: what is drawn into it is then cut to the wet floor)
+    turn(ctx); ctx.beginPath(); ctx.rect(s.x, s.y, s.w, s.h); ctx.clip(); ctx.setTransform(m0);
+    this.wetReach(lights);
+    // (7 Dec 2026, Glinn: "The reflection pattern here are very straight lines. Can we make them a bit wavy?") the lines
+    // are the seams where two slices of a streak overlap, each dead straight. The streaks are drawn aside and brought
+    // over in thin upright strips, each a little higher or lower than the one beside it: two slow waves across the map,
+    // travelling with the floor's clock. (Bending every slice by itself cost 10 to 50 ms a frame: measured, dropped.)
+    // Asphalt's mirror has no seams (its slices meet without overlap) and stays as it is
+    const amp = 0.07 * o.k * Math.abs(m0.d); let n = 0; // (the wave's height in the layer's dots)
+    if (amp >= 0.4) {
+      const W = c.el.width; const H = c.el.height; const B = this.wetWave || (this.wetWave = (() => { const el = document.createElement('canvas'); return { el, g: el.getContext('2d') }; })());
+      if (B.el.width !== W || B.el.height !== H) { B.el.width = W; B.el.height = H; }
+      const g = B.g; g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H); g.setTransform(m0);
+      n = Neon.wet(g, lights, o);
+      if (n) {
+        // only where streaks can be: from the leftmost light to the rightmost, and a streak's half width more
+        let xa = Infinity; let xb = -Infinity; for (const x of lights) if (x.color && !x.mask && !x.dv) { xa = Math.min(xa, x.x); xb = Math.max(xb, x.x); }
+        const far = 10 * o.k; const p0 = Math.max(0, Math.floor((xa - far) * m0.a + m0.e)); const p1 = Math.min(W, Math.ceil((xb + far) * m0.a + m0.e)); const sw = 3; // (3 dots: at 4 the steps from strip to strip showed as small teeth on the lines)
+        ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over'; ctx.imageSmoothingEnabled = true;
+        for (let px = p0; px < p1; px += sw) {
+          const u = (px + sw / 2 - m0.e) / (m0.a * o.k); // (where on the map, in squares: the waves stay with the map as the view moves)
+          const dy = amp * (0.7 * Math.sin(4.6 * u + 0.9 * o.ts) + 0.3 * Math.sin(-8.3 * u - 1.4 * o.ts + 1.7)); // (waves 1.4 and 0.75 squares long: a streak shows about one of them)
+          ctx.drawImage(B.el, px, 0, sw, H, px, dy, sw, H);
+          this.stats.wetBent++;
+        }
+        ctx.setTransform(m0);
+      }
+    } else n = Neon.wet(ctx, lights, o); // (too small to see on this screen: drawn straight in)
+    ctx.globalCompositeOperation = 'destination-in'; ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = true;
+    turn(ctx); ctx.drawImage(M.c, s.x, s.y, s.w, s.h);
+    ctx.restore();
+    this.wetUnderTokens(ctx);
+    this.stats.wetFloor = n;
+    return true;
+  }
+  // (7 Dec 2026, a wet street at night) the mirror with grain, a damp film and Glow: the streaks in the standing water
+  // (sharp) and on the damp film (broad), each drawn at half the layer's dots, cut to where it lies, at the picture's edge
+  // and round the tokens, then made into the layer's picture by WetGlint. false: it could not draw (the caller draws
+  // the plain streaks)
+  drawWetGlint(lights, t, s, turn, M2, o, W) {
+    const c = this.cv.wet; const v = this.v; const R = this.R;
+    const w2 = Math.max(1, Math.ceil(c.el.width / 2)); const h2 = Math.max(1, Math.ceil(c.el.height / 2));
+    const B = this.wetBufs || (this.wetBufs = [0, 1, 2].map(() => { const el = document.createElement('canvas'); return { el, ctx: el.getContext('2d') }; }));
+    const dr = typeof Living === 'object' && Living.wetDrops ? Living.wetDrops(W.drip) : { rain: 0, drip: 0 }; const rain = dr.rain; // (8 Dec 2026: the floor's own Drops, not the weather's rain)
+    const mv = Math.min(1, 2.5 * W.ripple + 0.6 * Math.min(1, rain)); // (how much the water moves: it shakes the streaks sideways; how deep their bands are is Moving bands, o.bands)
+    // (8 Dec 2026) Wobble: the program bends the mirror (the three pictures as one, every frame, as living.js bends the
+    // map's), so the pictures are drawn without it; bent, they would reach past the floor and over the tokens, so they
+    // are cut there afterwards instead (below)
+    const wob = W.mwob > 0.001;
+    this.wetReach(lights);
+    const into = (b, mask, opts) => {
+      if (b.el.width !== w2 || b.el.height !== h2) { b.el.width = w2; b.el.height = h2; }
+      const g = b.ctx; g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w2, h2);
+      this.mapXform(g, c.res / 2);
+      const m0 = g.getTransform();
+      g.save(); turn(g); g.beginPath(); g.rect(s.x, s.y, s.w, s.h); g.clip(); g.setTransform(m0);
+      const n = Neon.wet(g, lights, opts);
+      // (7 Dec 2026) the map's own lights (living.js makeGlow) glitter in the grain as the placed lights do: laid into
+      // the standing water's picture, the more the grainier (the engine shows the rest of them smooth)
+      if (opts.mapGlow > 0.01 && glowPic) { g.save(); g.globalCompositeOperation = 'lighter'; g.imageSmoothingEnabled = true; turn(g); const times = Math.ceil(opts.mapGlow); g.globalAlpha = opts.mapGlow / times; for (let i = 0; i < times; i++) g.drawImage(glowPic, s.x, s.y, s.w, s.h); g.restore(); }
+      if (mask) { g.globalCompositeOperation = 'destination-in'; g.globalAlpha = 1; g.imageSmoothingEnabled = true; turn(g); g.drawImage(mask, s.x, s.y, s.w, s.h); }
+      g.restore();
+      if (!wob) this.wetUnderTokens(g, false); // (Traffic's cars move on: they are cut from the finished picture, below)
+      return n;
+    };
+    // (at half strength: the program doubles it, so where streaks overlap they can add up past their colour to white)
+    const sees = (this.map.live && this.map.live.wet && this.map.live.wet.sees) || 'map';
+    const glowPic = sees !== 'colour' && this.lcv && this.lcv.L.glowCv ? this.lcv.L.glowCv : null; const rr0 = Math.max(0, Math.min(1, (this.map.live && this.map.live.wet && this.map.live.wet.refl) ?? 0.4)) / 0.4;
+    const mapGlow = 1.6 * rr0 * Math.max(0, Math.min(1, W.grain)) * Math.min(1.5, W.glow);
+    // (7 Dec 2026, Glinn: "Many lights cause bad framedrops"; measured on his alley, 33 lights: these three pictures took
+    // 21 of a frame's 21.4 ms, about 13,700 slices a frame.) While the view's own loop draws and nothing but time moves,
+    // only one of the three is drawn anew a frame, in turn: their slow wobble (seconds a wave) does not show the
+    // difference, the grain and the rings are the program's and move every frame as before. All three at once when the
+    // view, the look or a light's place or colour changed, and when no loop draws on (a single picture must be whole).
+    // A light's strength (flicker, an EMP), the tokens' cuts and the floor's own edits follow within two frames
+    const hue = (h) => { let a = 0; for (let i = 0; i < h.length; i++) a = (a * 31 + h.charCodeAt(i)) % 65521; return a; };
+    const hasFilm = W.film > 0; const act = hasFilm ? [0, 1, 2] : [0, 2];
+    const sig = [w2, h2, c.res, v.x, v.y, v.zoom, this.ppi, R ? R.x : 0, R ? R.y : 0, this.bgTurn(), s.x, s.y, s.w, s.h, o.A, o.size, o.len, o.wid, o.dir, o.broken, o.pool, o.wob, o.bands, W.film, W.grain, W.glow, W.mwob, sees, lights.length,
+      lights.reduce((a, x) => a + x.x * 31 + x.y * 17 + x.D * 7 + (typeof x.color === 'string' ? hue(x.color) : 0), 0)].join('|');
+    const rot = this.wetRot || (this.wetRot = { sig: null, i: 0, n: 0, part: false });
+    const all = !this.raf || rot.sig !== sig;
+    const pick = all ? -1 : act[rot.i % act.length];
+    rot.sig = sig; rot.i = all ? 0 : (rot.i + 1) % act.length; rot.part = !all;
+    const due = (i) => all || pick === i;
+    if (due(0)) rot.n = into(B[0], M2.water, { ...o, mwob: 0, A: o.A * 0.5, move: mv, seamless: true, mapGlow });
+    if (hasFilm && due(1)) into(B[1], M2.film, { ...o, mwob: 0, A: o.A * 0.5, film: true, pool: 0, move: mv, seamless: true, mapGlow: mapGlow * W.film }); // (the damp film glitters most: the map's lights lie in it too, or the water's would be held down to its darkness)
+    if (due(2)) into(B[2], null, { ...o, mwob: 0, A: o.A * 1.6, core: true, pool: 0, move: mv, seamless: true }); // (each streak's narrow middle: where it burns out white; the program keeps it to the wet floor)
+    const n = rot.n; this.stats.wetPart = all ? act.length : 1;
+    // the layer's dots → map squares, and one grain: about 1.7 dots of the screen, at least one of the layer, a power of
+    // the square root of two of a square (so it changes only now and then as the zoom changes)
+    const dpu = this.ppi * v.zoom * c.res; const g0 = this.cellK(); const dps = dpu * g0;
+    const e = (v.x * this.ppi - (R ? R.x : 0)) * c.res; const f = (v.y * this.ppi - (R ? R.y : 0)) * c.res;
+    const screen = ((this.cam && this.cam.s) || 1) * (window.devicePixelRatio || 1) / (c.res || 1); // (screen dots a layer's dot)
+    const want = Math.max(1, 1.7 / screen) / dps; const cell = 2 ** (Math.round(2 * Math.log2(Math.max(1e-4, want))) / 2);
+    showLayer(c, true);
+    const ctx = startCanvas(c);
+    const ok = WetGlint.draw(ctx, { water: B[0].el, filmC: W.film > 0 ? B[1].el : null, cores: B[2].el, w: c.el.width, h: c.el.height, half: [w2, h2], map: [dps, e, f], cell, glow: W.glow, grain: W.grain, film: W.film, rain, tw: t % 6283.2, ringT: (this.lcv && this.lcv.L.time) || 0, drops: dr.drip, drop: W.drop, dropStr: W.dropStr, wob: W.mwob, wobT: W.clock || 0, who: this, fresh: [due(0), hasFilm && due(1), due(2)] });
+    if (!ok) { clearCanvas(c); rot.sig = null; return false; }
+    if (wob) { // (bent by Wobble: cut to the wet floor, water and damp film, and round the tokens where they are now)
+      ctx.save(); this.mapXform(ctx, c.res); const m0 = ctx.getTransform();
+      ctx.globalCompositeOperation = 'destination-in'; ctx.globalAlpha = 1; ctx.imageSmoothingEnabled = true;
+      turn(ctx); ctx.drawImage(this.wetAll(M2), s.x, s.y, s.w, s.h); ctx.setTransform(m0);
+      this.wetUnderTokens(ctx);
+      ctx.restore();
+    } else if (this.stats.traffic || this.stats.crowd) { ctx.save(); this.mapXform(ctx, c.res); this.wetUnderCars(ctx); ctx.restore(); } // (the tokens and pieces were cut in the pictures, the cars where they are now)
+    this.stats.wetFloor = n; this.stats.wetGL = true;
+    return true;
+  }
+  // (8 Dec 2026) where a wet floor's mirror may lie: its standing water and its damp film together, as good as whole
+  // inside (the mirror was cut to each already: cut once more, it would fade twice), kept while the masks are the same
+  wetAll(M2) {
+    const u = this.wetAllMem;
+    if (u && u.m === M2) return u.c;
+    const c = (u && u.c) || document.createElement('canvas');
+    c.width = M2.water.width; c.height = M2.water.height;
+    const g = c.getContext('2d'); g.globalCompositeOperation = 'lighter';
+    for (let i = 0; i < 8; i++) { g.drawImage(M2.water, 0, 0); g.drawImage(M2.film, 0, 0); } // (alpha added up: whole from an eighth on)
+    this.wetAllMem = { m: M2, c };
+    return c;
+  }
+  // (6 Dec 2026) A light without a lit shape (line of sight is off, or it is a glow, a vent, lava …) shines through walls,
+  // but its mirror in the wet street must not run through a wall into the next room: it ends at the first wall straight
+  // above and straight below the light (Neon.wet fades it out there). A wall the light sits on is not counted. Kept per
+  // place until the walls change.
+  wetReach(lights) {
+    const m = this.map; if (!m.walls || !m.walls.length) return;
+    const sig = Vision.wallSig(m); const S = Vision.blockers(m, sig); const eps = 0.02 * this.cellK();
+    const C = this._wetReach && this._wetReach.sig === sig ? this._wetReach : (this._wetReach = { sig, at: new Map() });
+    if (C.at.size > 600) C.at.clear();
+    for (const x of lights) {
+      if (x.poly && x.poly.length >= 6) continue;
+      const key = `${Math.round(x.x * 64)}|${Math.round(x.y * 64)}`;
+      let r = C.at.get(key);
+      if (!r) {
+        let up = Infinity; let dn = Infinity;
+        for (let i = 0; i < S.length; i += 4) {
+          const a = Vision.raySeg(x.x, x.y, 0, 1, S[i], S[i + 1], S[i + 2], S[i + 3]); if (a > eps && a < dn) dn = a;
+          const b = Vision.raySeg(x.x, x.y, 0, -1, S[i], S[i + 1], S[i + 2], S[i + 3]); if (b > eps && b < up) up = b;
+        }
+        r = { up, dn }; C.at.set(key, r);
+      }
+      x.reach = r;
+    }
   }
 
   // Prototype 14: darkvision sees in shades of grey. Where only darkvision reaches, a grey layer in 'saturation' mode
@@ -2902,6 +3597,7 @@ class SceneView {
       const geo = this.spellGeom(sp);
       FX.spell(ctx, sp, geo.tpl, geo.cells, ms, {
         squares: sp.squares, px, selected: this.gm && sp.id === this.selectedSpell, alpha: sp.hidden ? 0.4 : 1, cell: this.cellK(), // (Second Builder: the shader's patterns are sized in squares)
+        dark: this.stats.darkness || 0, // (6 Dec 2026: smoke is darker on a dark map, grenades.js)
       });
     }
     if (this.ghost) FX.ghost(ctx, this.ghost.sp, this.ghost.geo.tpl, this.ghost.geo.cells, px);
@@ -2921,7 +3617,13 @@ class SceneView {
     const k = this.ppi * c.res;
     ctx.setTransform(k, 0, 0, k, 0, 0);
     const W = (this.wideOn && this.R ? this.R.w : this.W) / this.ppi; const H = (this.wideOn && this.R ? this.R.h : this.H) / this.ppi;
-    FX.weather(ctx, w, W, H, t, now);
+    FX.weather(ctx, w, W, H, t, now, layers.length ? this.weatherGround() : null);
+    const wetL = this.fogLayer(); // (6 Dec 2026: with Neon fog the weather's drops near a light take on its colour)
+    if (wetL && this._wetLights && this._wetLights.length && typeof Neon === 'object') {
+      this.mapXform(ctx, c.res);
+      this.stats.wetTint = Neon.tint(ctx, this._wetLights, FX.layerAlpha(wetL, now, ((w && w.fade) || 0) * 1000));
+      ctx.setTransform(k, 0, 0, k, 0, 0);
+    }
     if (roofs.length) {
       this.mapXform(ctx, c.res);
       for (const f of roofs) FX.roof(ctx, f, this.cellK(), this.gm && this.showHandles === 'all'); // (the tint only while effects are being edited)
@@ -2937,6 +3639,53 @@ class SceneView {
         this.emit('thunder', f);
       }
     }
+  }
+  // (11 Dec 2026, Glinn: "we also have to look at effects that affect ground. Like rain. It's hitting an invisible floor
+  // right now") with Drop or Rise on the map (drawn by the engine) the weather lands where the ground is: at the bottom
+  // of a pit, on a rise's top. Seen from their eye, over the middle of the TV on both screens (FX.weather's own height:
+  // 1.1 times the TV's longer side); a pit is as deep and a top as high as the engine draws them (its D and Z, Living's
+  // dropPass). What lies where, kept in map space (pits -1, a rise its height in squares), made again only when the
+  // painted areas change; looked up in the weather's units (inches of the table). null: the ground is flat, as before
+  weatherGround() {
+    this.stats.wxGround = null;
+    const m = this.map; const L = this.stats.living; const d = L && L.on && L.drop;
+    if (!m || !d || !(this.hasDrop(m) || this.anyRise(m))) return null;
+    const drop = d.rise ? null : d; const rise = d.rise ? d : d.both || null;
+    const pits = drop ? m.fx.filter((f) => f.kind === 'region' && LIVE_FX[f.preset] === 'drop' && f.strokes && f.strokes.length && this.shown(f)) : [];
+    const rises = rise ? this.riseAreas(m) : [];
+    if (!pits.length && !rises.length) return null;
+    const key = [...pits, ...rises].map((f) => `${f.id}:${FX.strokeSig(f)}:${f.preset === 'rise' ? riseLook(f).h : ''}`).join(';');
+    let K = this.wxGround;
+    if (!K || K.key !== key) {
+      // the areas' box, in squares; four cells a square, at most 640 across
+      const g = (m.grid && m.grid.size) || 1; let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+      for (const f of [...pits, ...rises]) for (const st of f.strokes) { if (st.cut || st.nm) continue; for (let i = 0; i < st.pts.length; i += 2) { const r = st.r || 0; x0 = Math.min(x0, st.pts[i] - r); x1 = Math.max(x1, st.pts[i] + r); y0 = Math.min(y0, st.pts[i + 1] - r); y1 = Math.max(y1, st.pts[i + 1] + r); } }
+      if (!(x1 > x0 && y1 > y0)) return null;
+      const ck = Math.min(4 / g, 640 / (x1 - x0), 640 / (y1 - y0)); const gw = Math.max(1, Math.ceil((x1 - x0) * ck)); const gh = Math.max(1, Math.ceil((y1 - y0) * ck));
+      const c = this.wxGroundCv || (this.wxGroundCv = document.createElement('canvas')); c.width = gw; c.height = gh;
+      const gx = c.getContext('2d', { willReadFrequently: true }); const el = new Float32Array(gw * gh);
+      const paint = (list, val) => {
+        gx.setTransform(1, 0, 0, 1, 0, 0); gx.clearRect(0, 0, gw, gh); gx.globalCompositeOperation = 'source-over';
+        gx.setTransform(ck, 0, 0, ck, -x0 * ck, -y0 * ck); gx.fillStyle = '#fff'; gx.strokeStyle = '#fff'; gx.lineCap = 'round'; gx.lineJoin = 'round';
+        for (const f of list) FX.drawStrokes(gx, f.strokes || []);
+        const a = gx.getImageData(0, 0, gw, gh).data; for (let i = 0; i < el.length; i++) if (a[i * 4 + 3] > 127) el[i] = val;
+      };
+      if (pits.length) paint(pits, -1);
+      for (const f of [...rises].sort((a, b) => riseLook(a).h - riseLook(b).h)) paint([f], riseLook(f).h); // (the higher over the lower)
+      K = this.wxGround = { key, el, gw, gh, x0, y0, ck, hMax: rises.length ? Math.max(...rises.map((f) => riseLook(f).h)) : 0 };
+    }
+    // the weather's units (inches of the layer) to map units; the TV's middle; the eye; how deep a pit, how high a top
+    const v = this.v; const ppi = this.ppi; const R = this.wideOn && this.R ? this.R : null; const ox = R ? R.x / ppi : 0; const oy = R ? R.y / ppi : 0;
+    const tw = this.W / ppi; const th = this.H / ppi; const eye = 1.1 * Math.max(tw, th);
+    const pit = drop ? -drop.D * eye : 0; const Dg = rise ? rise.D / (1 + rise.D) : 0; const upK = rise ? (eye * Dg) / Math.max(1, rise.Z || 1) : 0;
+    const { el, gw, gh, x0, y0, ck } = K;
+    const at = (x, y) => {
+      const i = Math.floor((((x + ox - v.x) / v.zoom) - x0) * ck); const j = Math.floor((((y + oy - v.y) / v.zoom) - y0) * ck);
+      if (i < 0 || j < 0 || i >= gw || j >= gh) return 0;
+      const e = el[j * gw + i]; return e < 0 ? pit : e * upK;
+    };
+    this.stats.wxGround = { pit: Math.round(pit * 100) / 100, top: Math.round(K.hMax * upK * 100) / 100, eye: Math.round(eye * 100) / 100, cells: [gw, gh] };
+    return { eye, cx: tw / 2 - ox, cy: th / 2 - oy, zHi: K.hMax * upK, at };
   }
   // "Strike now": one lightning flash, whatever the weather
   strike(seed) {
@@ -2965,6 +3714,7 @@ class SceneView {
     for (const el of this.overlaysEl.querySelectorAll('img, video, canvas')) draw(el, getComputedStyle(el).mixBlendMode === 'screen' ? 'screen' : 'source-over');
     for (const k of ['atmo', 'veil', 'light']) draw(this.cv[k].el);
     draw(this.cv.glow.el, 'color');
+    draw(this.cv.wet.el, 'screen');
     draw(this.cv.dv.el, 'saturation');
     draw(this.cv.spell.el);
     draw(this.fogEl);
@@ -3009,6 +3759,14 @@ class SceneView {
     const m = (this.nodes.get(id) || {}).media;
     return m ? Math.max(m.naturalWidth || m.videoWidth || 0, m.naturalHeight || m.videoHeight || 0) : 0;
   }
+  // (6 Dec 2026, Cyberpunk RED) the jack-in points with a runner on this map, as main.js sends them (netrunInfo)
+  setNet(info) {
+    if (!info && !this.net) return;
+    if (!this.net) this.net = new NetView(this);
+    this.net.set(info);
+    this.updateAnimation();
+    if (this.map && !this.raf && !this.net.moving()) this.net.clearDrawn();
+  }
   setTurn(ids, ribbon) {
     this.turnIds = new Set(ids || []);
     for (const [id, n] of this.nodes) if (n.role === 'token') n.el.classList.toggle('is-turn', this.turnIds.has(id));
@@ -3045,7 +3803,7 @@ class SceneView {
     const g = this.map.grid;
     const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.map.fx;
     const idle = Vision.markersIdle(this.map); // (Prototype 17)
-    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle]);
+    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle]);
     if (sig === this.handleSig) return;
     this.handleSig = sig;
     this.handlesEl.innerHTML = '';
@@ -3065,7 +3823,14 @@ class SceneView {
     for (const f of list) {
       let p = this.fxPos(f);
       if (f.kind === 'region') { const a0 = FX.anchor(f); if (!a0) continue; p = a0; } // (Beta 3.41: not where it was erased)
-      const at = this.mapToPx(p.x, p.y);
+      let at = this.mapToPx(p.x, p.y);
+      if (f.sign) { // (7 Dec 2026) a sign of letters: its marker above the middle of its upper side; picked, its four corners to pull
+        const C = [0, 2, 4, 6].map((i) => this.mapToPx(f.sign.q[i], f.sign.q[i + 1]));
+        const mid = { x: (C[0].x + C[1].x) / 2, y: (C[0].y + C[1].y) / 2 }; const low = { x: (C[2].x + C[3].x) / 2, y: (C[2].y + C[3].y) / 2 };
+        const d = Math.hypot(mid.x - low.x, mid.y - low.y) || 1;
+        at = { x: mid.x + ((mid.x - low.x) / d) * 22, y: mid.y + ((mid.y - low.y) / d) * 22 };
+        if (this.fxPicked(f.id) && this.selectedFx === f.id) C.forEach((c, i) => { const el = div('sv-handle sign-corner'); el.dataset.id = f.id; el.dataset.corner = String(i); el.style.left = `${c.x}px`; el.style.top = `${c.y}px`; this.handlesEl.append(el); });
+      }
       if ((f.kind === 'light' && this.showHandles === 'all') || (f.kind === 'emitter' && f.bright > 0 && this.fxPicked(f.id))) {
         for (const [ft, cls] of [[f.dim, 'dim'], [f.bright, 'bright']]) {
           const d = 2 * Geom.ftToIn(g, ft || 0) * scale;
@@ -3087,7 +3852,7 @@ class SceneView {
     }
   }
   static fxIcon(f) {
-    if (f.holder) return f.preset === 'torch' || f.preset === 'campfire' || f.preset === 'candle' ? { torch: 'flame', campfire: 'campfire', candle: 'candle' }[f.preset] : 'bulb'; // (Beta 3.54: a light of the app)
+    if (f.holder) { const e = FXDATA.EMITTERS.find((x) => x.id === f.preset); return e && e.light ? e.icon : 'bulb'; } // (Beta 3.54: a light of the app: its flame's icon, else a bulb)
     if (f.kind === 'light') return f.preset === 'party' ? 'users-group' : f.preset === 'moon' ? 'moon' : 'bulb';
     const list = f.kind === 'region' ? FXDATA.REGIONS : FXDATA.EMITTERS;
     const d = list.find((x) => x.id === f.preset);
@@ -3265,7 +4030,7 @@ class SceneView {
       const half = Math.max(0.5, (l && l.size) || 1) * cell / 2;
       const tag = div('sv-trail-total');
       if (t.color) tag.style.setProperty('--pcc', t.color);
-      tag.textContent = `${t.total} ft`;
+      tag.textContent = `${t.total} ${t.unit || 'ft'}`;
       Object.assign(tag.style, { left: `${at.x + half * 0.8}px`, top: `${at.y - half * 0.95}px`, fontSize: `${Math.max(11, cell * 0.3)}px` });
       this.trailBox.append(tag);
     }
@@ -3356,8 +4121,8 @@ class SceneView {
   renderAnno() {
     if (!this.map) return;
     const texts = this.map.draw.filter((d) => d.kind === 'text' && (this.gm || !d.hidden));
-    const marks = this.map.marks.filter((m) => m.kind !== 'note' && (this.gm || !m.hidden));
-    const sig = JSON.stringify([texts, marks, this.v, this.ppi, this.W, this.selectedMark, marks.some((m) => m.kind === 'route') ? this.map.grid : 0]);
+    const marks = this.map.marks.filter((m) => m.kind !== 'note' && (this.gm || !m.hidden) && (this.gm || m.kind !== 'sec')); // (8 Dec 2026: a security piece is drawn on the map layers; the TV has nothing to click)
+    const sig = JSON.stringify([texts, marks, this.v, this.ppi, this.W, this.selectedMark, marks.some((m) => m.kind === 'route' || m.kind === 'sec') ? this.map.grid : 0]);
     if (sig === this.annoSig) return;
     this.annoSig = sig;
     this.annoEl.innerHTML = '';
@@ -3381,6 +4146,16 @@ class SceneView {
       if (m.kind === 'pin') el.innerHTML = PIN_SVG;
       else if (m.kind === 'x') el.innerHTML = X_SVG;
       else if (m.kind === 'dot') { const b = document.createElement('b'); b.textContent = String(m.n ?? ''); el.append(b); }
+      else if (m.kind === 'sec') { // (8 Dec 2026) a security piece or cover: an empty box over its picture, to pick and drag it
+        if (typeof Security === 'object') {
+          const bx = Security.box(m, this.cellK(), Geom.metresPerCell(this.map.grid)); const o = this.mapToPx(0, 0); const e = this.mapToPx(1, 0); const s = e.x - o.x;
+          const c = this.mapToPx(bx.cx, bx.cy);
+          el.classList.add('piece');
+          Object.assign(el.style, { left: `${c.x}px`, top: `${c.y}px`, width: `${round3(Math.max(14, bx.w * s))}px`, height: `${round3(Math.max(14, bx.h * s))}px` });
+          el.style.setProperty('--rot', `${round3(bx.rot)}deg`);
+        } else el.innerHTML = icon('device-cctv');
+      }
+      else if (m.kind === 'jack') { el.innerHTML = icon('plug-connected'); el.classList.toggle('live', !!m.runner); const t = document.createElement('span'); t.className = 'sv-mark-cap'; t.textContent = m.title || 'Jack-in point'; el.append(t); } // (6 Dec 2026: the GM's jack-in point; the TV never sees it, see netrun-view.js)
       else if (m.kind === 'counter') {
         const label = document.createElement('span');
         label.className = 'sv-counter-label';
@@ -3563,7 +4338,7 @@ class SceneView {
     if (!m || !this.map) { if (g) g.remove(); this.measureEl.style.display = 'none'; return; }
     if (!g) { g = svgEl('g', { class: 'sv-ruler' }); this.inkSvg.append(g); }
     const a = this.mapToPx(m.a.x, m.a.y); const b = this.mapToPx(m.b.x, m.b.y);
-    const ring = m.ring ? Geom.ftToIn(this.map.grid, m.ft) * this.v.zoom * this.ppi : 0;
+    const ring = m.ring ? Geom.distToIn(this.map.grid, m.ft) * this.v.zoom * this.ppi : 0;
     const k = this.gm ? 1 : Math.max(1, this.ppi / 40);
     g.innerHTML = `${ring > 2 ? `<circle cx="${round3(a.x)}" cy="${round3(a.y)}" r="${round3(ring)}" class="ring"/>` : ''}`
       + `<line x1="${round3(a.x)}" y1="${round3(a.y)}" x2="${round3(b.x)}" y2="${round3(b.y)}" class="under" stroke-width="${round3(7 * k)}"/>`
@@ -3572,7 +4347,7 @@ class SceneView {
     g.style.opacity = m.done ? '0.85' : '1';
     const el = this.measureEl;
     el.style.display = 'block';
-    el.textContent = m.label || `${m.ft} ft`;
+    el.textContent = m.label || `${m.ft} ${m.unit || 'ft'}`;
     el.style.left = `${round3(b.x)}px`;
     el.style.top = `${round3(b.y)}px`;
     el.style.fontSize = this.gm ? '' : `${round3(this.ppi * 0.42)}px`;
@@ -3721,26 +4496,53 @@ function fillRings(ctx, rings) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 // Prototype 15: measuring a name for its band along the rim
 // D3: what each condition adds to a token (styles.css .cd-*): elements over it (html) and classes on it (on)
-const COND_UP = (cls, x, d) => `<i class="cd-up ${cls}" style="--x:${x}%;--d:${d}s"></i>`;
-const COND_FX = {
-  Blinded: { html: '<i class="cd-blind"></i>' },
-  Charmed: { html: [30, 52, 72].map((x, i) => `<i class="cd-up cd-heart" style="--x:${x}%;--d:${i * 0.8}s">♥</i>`).join('') },
-  Concentrating: { html: '<i class="cd-conc"></i>' },
-  Deafened: { html: '<i class="cd-deaf"></i><i class="cd-deaf" style="--d:1s"></i>' },
-  Exhausted: { html: '<i class="cd-exh"></i><i class="cd-drop"></i>' },
-  Frightened: { on: ['cd-shake'], html: COND_UP('cd-wisp', 20, 0) + COND_UP('cd-wisp', 80, 0.9) },
-  Grappled: { html: '<i class="cd-grap"></i>' },
-  Incapacitated: { on: ['cd-grey'], html: '<i class="cd-dots">···</i>' },
-  Invisible: { on: ['cd-invis'] },
-  Paralyzed: { html: '<i class="cd-para"></i>' },
-  Petrified: { on: ['cd-stone'], html: '<svg class="cd-crack" viewBox="0 0 100 100"><path d="M30 16 L44 42 L35 62 M69 24 L59 47 L73 74 M44 42 L56 46"/></svg>' },
-  Poisoned: { html: COND_UP('cd-bub', 32, 0) + COND_UP('cd-bub cd-bub2', 52, 0.65) + COND_UP('cd-bub', 70, 1.3) },
-  Prone: { on: ['cd-prone'] },
-  Restrained: { html: '<i class="cd-chain"></i>' },
-  Stunned: { html: '<i class="cd-stars"><b>★</b><b>★</b></i>' },
-  Unconscious: { on: ['cd-grey'], html: '<i class="cd-z">z</i><i class="cd-z" style="--d:1.3s">z</i>' },
+const COND_DEFS = '<svg id="cd-defs" width="0" height="0" style="position:absolute"><defs><filter id="cd-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="0.9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="cd-blur"><feGaussianBlur stdDeviation="0.8"/></filter><filter id="cd-stone"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="3"/><feColorMatrix type="matrix" values="0 0 0 0 0.56  0 0 0 0 0.53  0 0 0 0 0.48  0 0 0 1 0"/><feComposite in2="SourceGraphic" operator="in"/></filter></defs></svg>';
+const COND_SVG = (inner) => `<svg class="cd-ov" viewBox="0 0 100 100">${inner}</svg>`;
+const COND_FX = { // (5 Dec 2026, Glinn: "most of the ones used are pretty basic"; the mock-up in notes/mockups/conditions) each a drawing in a
+  // 100 x 100 box over the token (the token a circle of r 36 at 50 50), on: classes on the token that change its picture
+  Blinded: { on: ['cd-dim'], html: COND_SVG('<path d="M15 41 Q50 33 85 41 L84 52 Q50 46 16 52 Z" fill="#17130f" stroke="#4a3f33" stroke-width="0.8"/><path class="cd-tail" d="M84 44 q9 -5 13 3 q-6 0 -7 9 q-1 -6 -6 -7z" fill="#1d1813" stroke="#4a3f33" stroke-width="0.6"/><path d="M16 50 q-4 3 -2 6" stroke="#4a3f33" stroke-width="0.8" fill="none"/>') },
+  Charmed: { on: ['cd-rose'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,120,190,0.4)"/><circle cx="50" cy="50" r="37.5" fill="none" stroke="#ff8fc0" stroke-width="1.6" opacity="0.85" filter="url(#cd-glow)"/><g transform="translate(30 24) scale(1.1)"><path class="cd-rise" style="--d:0s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(52 16) scale(1.4)"><path class="cd-rise" style="--d:0.8s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(73 26) scale(0.9)"><path class="cd-rise" style="--d:1.6s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g>') },
+  Concentrating: { on: [], html: COND_SVG('<circle class="cd-rune" cx="50" cy="50" r="39.5" fill="none" stroke="#9fc3ff" stroke-width="1.5" stroke-dasharray="7 2.5 2 2.5 11 2.5 3 2.5" opacity="0.9" filter="url(#cd-glow)"/><g class="cd-rune"><line x1="89.6" y1="62.3" x2="92.5" y2="63.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="72.5" y1="84.9" x2="74.1" y2="87.4" stroke="#cfe4ff" stroke-width="1.1"/><line x1="44.8" y1="91.2" x2="44.4" y2="94.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="19.6" y1="78.2" x2="17.4" y2="80.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="8.5" y1="52.0" x2="5.6" y2="52.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="16.9" y1="24.9" x2="14.5" y2="23.1" stroke="#cfe4ff" stroke-width="1.1"/><line x1="40.8" y1="9.5" x2="40.1" y2="6.6" stroke="#cfe4ff" stroke-width="1.1"/><line x1="69.0" y1="13.1" x2="70.3" y2="10.4" stroke="#cfe4ff" stroke-width="1.1"/><line x1="88.3" y1="33.9" x2="91.0" y2="32.7" stroke="#cfe4ff" stroke-width="1.1"/></g><path d="M50 3 l4.5 6 -4.5 6 -4.5 -6z" fill="#e8f2ff" stroke="#6ea0ff" stroke-width="0.8" filter="url(#cd-glow)"/><g class="cd-orbit"><circle cx="83" cy="24" r="1.4" fill="#e8f2ff"/><circle cx="14" cy="60" r="1.1" fill="#e8f2ff"/></g>') },
+  Deafened: { on: [], html: COND_SVG('<path class="cd-arc" style="--d:0s" d="M12 40 q7 10 0 20 M7 36 q11 14 0 28" fill="none" stroke="#efe6d4" stroke-width="1.7" stroke-linecap="round"/><path d="M22 34 L4 66" stroke="#e24a3a" stroke-width="2.6" stroke-linecap="round"/><path class="cd-arc" style="--d:1s" d="M88 40 q-7 10 0 20 M93 36 q-11 14 0 28" fill="none" stroke="#efe6d4" stroke-width="1.7" stroke-linecap="round"/><path d="M78 34 L96 66" stroke="#e24a3a" stroke-width="2.6" stroke-linecap="round"/>') },
+  Exhausted: { on: ['cd-tired'], html: COND_SVG('<path d="M14 22 Q50 8 86 22 L86 44 Q74 50 62 44 Q50 50 38 44 Q26 50 14 44 Z" fill="rgba(16,18,30,0.55)"/><g transform="translate(76 30)"><path class="cd-drop" style="--d:0s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#9fd0ff" stroke="#2a4a70" stroke-width="0.5"/></g><g transform="translate(24 38)"><path class="cd-drop" style="--d:1.3s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#9fd0ff" stroke="#2a4a70" stroke-width="0.5"/></g>') },
+  Frightened: { on: ['cd-shake'], html: COND_SVG('<polygon class="cd-aura" points="87.0,50.0 91.4,57.3 84.8,62.7 86.4,71.0 78.3,73.8 77.0,82.2 68.5,82.0 64.4,89.5 56.4,86.4 50.0,92.0 43.6,86.4 35.6,89.5 31.5,82.0 23.0,82.2 21.7,73.8 13.6,71.0 15.2,62.7 8.6,57.3 13.0,50.0 8.6,42.7 15.2,37.3 13.6,29.0 21.7,26.2 23.0,17.8 31.5,18.0 35.6,10.5 43.6,13.6 50.0,8.0 56.4,13.6 64.4,10.5 68.5,18.0 77.0,17.8 78.3,26.2 86.4,29.0 84.8,37.3 91.4,42.7" fill="none" stroke="#b48cff" stroke-width="1.6" stroke-linejoin="round" opacity="0.9" filter="url(#cd-glow)"/><ellipse class="cd-rise" style="--d:0s" cx="20" cy="28" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:0.9s" cx="82" cy="34" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:1.6s" cx="70" cy="14" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/>') },
+  Grappled: { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#e08a3c" stroke-width="1.2" opacity="0.6"/><g transform="translate(23 66) rotate(-28)"><g class="cd-hand"><rect x="-9" y="-2" width="18" height="15" rx="6"/><rect x="-8.5" y="-13" width="3.7" height="14" rx="1.8"/><rect x="-4.1" y="-13" width="3.7" height="14" rx="1.8"/><rect x="0.3000000000000007" y="-13" width="3.7" height="14" rx="1.8"/><rect x="4.700000000000001" y="-13" width="3.7" height="14" rx="1.8"/><rect x="8" y="-4" width="3.7" height="11" rx="1.8" transform="rotate(-35 8 -4)"/></g></g><g transform="translate(77 66) rotate(28)"><g class="cd-hand"><rect x="-9" y="-2" width="18" height="15" rx="6"/><rect x="-8.5" y="-13" width="3.7" height="14" rx="1.8"/><rect x="-4.1" y="-13" width="3.7" height="14" rx="1.8"/><rect x="0.3000000000000007" y="-13" width="3.7" height="14" rx="1.8"/><rect x="4.700000000000001" y="-13" width="3.7" height="14" rx="1.8"/><rect x="8" y="-4" width="3.7" height="11" rx="1.8" transform="rotate(-35 8 -4)"/></g></g>') },
+  Incapacitated: { on: ['cd-grey'], html: COND_SVG('<path class="cd-spiral" d="M50.0 12.0 L50.1 12.0 L50.3 12.1 L50.3 12.3 L50.4 12.5 L50.3 12.7 L50.2 12.9 L50.0 13.0 L49.7 13.2 L49.3 13.2 L49.0 13.1 L48.6 12.9 L48.3 12.7 L48.1 12.3 L47.9 11.8 L47.9 11.3 L47.9 10.8 L48.2 10.2 L48.6 9.7 L49.1 9.3 L49.7 9.0 L50.4 8.9 L51.2 8.9 L51.9 9.1 L52.6 9.5 L53.2 10.1 L53.7 10.9 L54.0 11.7 L54.1 12.7 L54.0 13.7 L53.6 14.6 L53.0 15.5 L52.2 16.3 L51.2 16.8 L50.1 17.1 L48.9 17.1 L47.7 16.9 L46.6 16.3 L45.5 15.5 L44.7 14.5 L44.1 13.2 L43.9 11.9 L43.9 10.4 L44.3 9.0 L45.0 7.7 L46.0 6.5 L47.3 5.6 L48.8 5.0 L50.5 4.8 L52.1 5.0 L53.8 5.5 L55.2 6.4 L56.5 7.7 L57.5 9.2 L58.0 11.0 L58.2 12.9 L57.9 14.8 L57.2 16.6 L56.1 18.2 L54.6 19.6 L52.8 20.6" fill="none" stroke="#efe6d4" stroke-width="1.8" stroke-linecap="round" filter="url(#cd-glow)"/><path d="M28 14 l-3 -5 M72 14 l3 -5" stroke="#efe6d4" stroke-width="1.4" stroke-linecap="round"/>') },
+  Invisible: { on: ['cd-invis'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#bfe3ff" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.75"/><polygon class="cd-wink" style="--d:0s" points="30.0,18.8 30.7,21.3 33.2,22.0 30.7,22.7 30.0,25.2 29.3,22.7 26.8,22.0 29.3,21.3" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:0.5s" points="78.0,33.6 78.5,35.5 80.4,36.0 78.5,36.5 78.0,38.4 77.5,36.5 75.6,36.0 77.5,35.5" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:1.1s" points="64.0,77.2 64.6,79.4 66.8,80.0 64.6,80.6 64.0,82.8 63.4,80.6 61.2,80.0 63.4,79.4" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:1.6s" points="18.0,60.0 18.4,61.6 20.0,62.0 18.4,62.4 18.0,64.0 17.6,62.4 16.0,62.0 17.6,61.6" fill="#e8f6ff"/>') },
+  Paralyzed: { on: ['cd-frost'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(120,190,255,0.16)"/><polygon points="86.0,50.0 77.9,51.7 85.4,56.4" class="cd-ice"/><polygon points="84.5,60.1 76.3,59.5 82.2,66.2" class="cd-ice"/><polygon points="80.3,69.5 72.6,66.5 76.3,74.6" class="cd-ice"/><polygon points="73.6,77.2 67.0,72.2 68.3,81.0" class="cd-ice"/><polygon points="65.0,82.7 60.1,76.1 58.9,84.9" class="cd-ice"/><polygon points="55.1,85.6 52.3,77.9 48.7,86.0" class="cd-ice"/><polygon points="44.9,85.6 44.4,77.4 38.6,84.1" class="cd-ice"/><polygon points="35.0,82.7 36.9,74.7 29.4,79.5" class="cd-ice"/><polygon points="26.4,77.2 30.4,70.0 21.9,72.5" class="cd-ice"/><polygon points="19.7,69.5 25.6,63.7 16.7,63.7" class="cd-ice"/><polygon points="15.5,60.1 22.7,56.3 14.2,53.8" class="cd-ice"/><polygon points="14.0,50.0 22.1,48.3 14.6,43.6" class="cd-ice"/><polygon points="15.5,39.9 23.7,40.5 17.8,33.8" class="cd-ice"/><polygon points="19.7,30.5 27.4,33.5 23.7,25.4" class="cd-ice"/><polygon points="26.4,22.8 33.0,27.8 31.7,19.0" class="cd-ice"/><polygon points="35.0,17.3 39.9,23.9 41.1,15.1" class="cd-ice"/><polygon points="44.9,14.4 47.7,22.1 51.3,14.0" class="cd-ice"/><polygon points="55.1,14.4 55.6,22.6 61.4,15.9" class="cd-ice"/><polygon points="65.0,17.3 63.1,25.3 70.6,20.5" class="cd-ice"/><polygon points="73.6,22.8 69.6,30.0 78.1,27.5" class="cd-ice"/><polygon points="80.3,30.5 74.4,36.3 83.3,36.3" class="cd-ice"/><polygon points="84.5,39.9 77.3,43.7 85.8,46.2" class="cd-ice"/><g transform="translate(60 2)"><path class="cd-bolt" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8" filter="url(#cd-glow)"/></g><g transform="translate(26 62) scale(0.7)"><path class="cd-bolt" style="--d:0.5s" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8"/></g>') },
+  Petrified: { on: ['cd-stone'], html: COND_SVG('<circle cx="50" cy="50" r="36.3" fill="#8e877b" filter="url(#cd-stone)" opacity="0.38"/><circle cx="50" cy="50" r="36.5" fill="none" stroke="#5e584f" stroke-width="2.2"/><circle cx="50" cy="50" r="35" fill="none" stroke="#b5aea2" stroke-width="0.7" opacity="0.7"/><path d="M31 15 L43 40 L36 60 M68 22 L59 46 L72 74 M43 40 L55 45 M59 46 L50 56" fill="none" stroke="#17140f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 15.5 L44 40.5 L37 60.5 M69 22.5 L60 46.5 L73 74.5" fill="none" stroke="#c3bcae" stroke-width="0.8" opacity="0.8"/><polygon points="22,82 28,86 20,88" fill="#7d766a" stroke="#3b362f" stroke-width="0.5"/><polygon points="72,84 79,83 76,89" fill="#7d766a" stroke="#3b362f" stroke-width="0.5"/><circle cx="36" cy="72" r="1.2" fill="#6f9a3a"/><circle cx="62" cy="31" r="0.9" fill="#6f9a3a"/>') },
+  Poisoned: { on: ['cd-sick'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.2)"/><path class="cd-drip" style="--d:0s" d="M34 15 q0 11 -3 13 q-3 -2 -3 -13z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="30.4" cy="22.4" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><path class="cd-drip" style="--d:1s" d="M47 15 q0 17 -3 19 q-3 -2 -3 -19z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="43.4" cy="24.8" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><path class="cd-drip" style="--d:2s" d="M62 15 q0 9 -3 11 q-3 -2 -3 -11z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="58.4" cy="21.6" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><g class="cd-bub cd-rise" style="--d:0s"><circle cx="28" cy="38" r="2.6" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="27.09" cy="37.09" r="0.78" fill="#dfffd0"/></g><g class="cd-bub cd-rise" style="--d:0.65s"><circle cx="78" cy="48" r="3.4" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="76.81" cy="46.81" r="1.02" fill="#dfffd0"/></g><g class="cd-bub cd-rise" style="--d:1.3s"><circle cx="70" cy="26" r="2" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="69.3" cy="25.3" r="0.6" fill="#dfffd0"/></g>') },
+  Prone: { on: ['cd-prone'], html: COND_SVG('<ellipse cx="50" cy="80" rx="35" ry="6.5" fill="rgba(0,0,0,0.5)" filter="url(#cd-blur)"/><path d="M42 6 l8 7 8 -7 M42 15 l8 7 8 -7" fill="none" stroke="#f0c060" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/><circle cx="12" cy="74" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="8" cy="70" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="88" cy="76" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="92" cy="71" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/>') },
+  Restrained: { on: [], html: COND_SVG('<g class="cd-chain cd-chainring"><ellipse cx="89.0" cy="50.0" rx="4.6" ry="1.4" transform="rotate(180 89.0 50.0)" class="cd-lk"/><ellipse cx="87.9" cy="59.3" rx="4.6" ry="2.4" transform="rotate(104 87.9 59.3)" class="cd-lk"/><ellipse cx="84.5" cy="68.1" rx="4.6" ry="1.4" transform="rotate(208 84.5 68.1)" class="cd-lk"/><ellipse cx="79.2" cy="75.9" rx="4.6" ry="2.4" transform="rotate(132 79.2 75.9)" class="cd-lk"/><ellipse cx="72.2" cy="82.1" rx="4.6" ry="1.4" transform="rotate(235 72.2 82.1)" class="cd-lk"/><ellipse cx="63.8" cy="86.5" rx="4.6" ry="2.4" transform="rotate(159 63.8 86.5)" class="cd-lk"/><ellipse cx="54.7" cy="88.7" rx="4.6" ry="1.4" transform="rotate(263 54.7 88.7)" class="cd-lk"/><ellipse cx="45.3" cy="88.7" rx="4.6" ry="2.4" transform="rotate(187 45.3 88.7)" class="cd-lk"/><ellipse cx="36.2" cy="86.5" rx="4.6" ry="1.4" transform="rotate(291 36.2 86.5)" class="cd-lk"/><ellipse cx="27.8" cy="82.1" rx="4.6" ry="2.4" transform="rotate(215 27.8 82.1)" class="cd-lk"/><ellipse cx="20.8" cy="75.9" rx="4.6" ry="1.4" transform="rotate(318 20.8 75.9)" class="cd-lk"/><ellipse cx="15.5" cy="68.1" rx="4.6" ry="2.4" transform="rotate(242 15.5 68.1)" class="cd-lk"/><ellipse cx="12.1" cy="59.3" rx="4.6" ry="1.4" transform="rotate(346 12.1 59.3)" class="cd-lk"/><ellipse cx="11.0" cy="50.0" rx="4.6" ry="2.4" transform="rotate(270 11.0 50.0)" class="cd-lk"/><ellipse cx="12.1" cy="40.7" rx="4.6" ry="1.4" transform="rotate(374 12.1 40.7)" class="cd-lk"/><ellipse cx="15.5" cy="31.9" rx="4.6" ry="2.4" transform="rotate(298 15.5 31.9)" class="cd-lk"/><ellipse cx="20.8" cy="24.1" rx="4.6" ry="1.4" transform="rotate(402 20.8 24.1)" class="cd-lk"/><ellipse cx="27.8" cy="17.9" rx="4.6" ry="2.4" transform="rotate(325 27.8 17.9)" class="cd-lk"/><ellipse cx="36.2" cy="13.5" rx="4.6" ry="1.4" transform="rotate(429 36.2 13.5)" class="cd-lk"/><ellipse cx="45.3" cy="11.3" rx="4.6" ry="2.4" transform="rotate(353 45.3 11.3)" class="cd-lk"/><ellipse cx="54.7" cy="11.3" rx="4.6" ry="1.4" transform="rotate(457 54.7 11.3)" class="cd-lk"/><ellipse cx="63.8" cy="13.5" rx="4.6" ry="2.4" transform="rotate(381 63.8 13.5)" class="cd-lk"/><ellipse cx="72.2" cy="17.9" rx="4.6" ry="1.4" transform="rotate(485 72.2 17.9)" class="cd-lk"/><ellipse cx="79.2" cy="24.1" rx="4.6" ry="2.4" transform="rotate(408 79.2 24.1)" class="cd-lk"/><ellipse cx="84.5" cy="31.9" rx="4.6" ry="1.4" transform="rotate(512 84.5 31.9)" class="cd-lk"/><ellipse cx="87.9" cy="40.7" rx="4.6" ry="2.4" transform="rotate(436 87.9 40.7)" class="cd-lk"/></g><g class="cd-chain"><ellipse cx="24.3" cy="26.2" rx="4.4" ry="1.4" transform="rotate(43 24.3 26.2)" class="cd-lk"/><ellipse cx="29.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(43 29.0 30.5)" class="cd-lk"/><ellipse cx="33.7" cy="34.8" rx="4.4" ry="1.4" transform="rotate(43 33.7 34.8)" class="cd-lk"/><ellipse cx="38.3" cy="39.2" rx="4.4" ry="2.4" transform="rotate(43 38.3 39.2)" class="cd-lk"/><ellipse cx="43.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(43 43.0 43.5)" class="cd-lk"/><ellipse cx="47.7" cy="47.8" rx="4.4" ry="2.4" transform="rotate(43 47.7 47.8)" class="cd-lk"/><ellipse cx="52.3" cy="52.2" rx="4.4" ry="1.4" transform="rotate(43 52.3 52.2)" class="cd-lk"/><ellipse cx="57.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(43 57.0 56.5)" class="cd-lk"/><ellipse cx="61.7" cy="60.8" rx="4.4" ry="1.4" transform="rotate(43 61.7 60.8)" class="cd-lk"/><ellipse cx="66.3" cy="65.2" rx="4.4" ry="2.4" transform="rotate(43 66.3 65.2)" class="cd-lk"/><ellipse cx="71.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(43 71.0 69.5)" class="cd-lk"/><ellipse cx="75.7" cy="73.8" rx="4.4" ry="2.4" transform="rotate(43 75.7 73.8)" class="cd-lk"/><ellipse cx="75.7" cy="26.2" rx="4.4" ry="1.4" transform="rotate(137 75.7 26.2)" class="cd-lk"/><ellipse cx="71.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(137 71.0 30.5)" class="cd-lk"/><ellipse cx="66.3" cy="34.8" rx="4.4" ry="1.4" transform="rotate(137 66.3 34.8)" class="cd-lk"/><ellipse cx="61.7" cy="39.2" rx="4.4" ry="2.4" transform="rotate(137 61.7 39.2)" class="cd-lk"/><ellipse cx="57.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(137 57.0 43.5)" class="cd-lk"/><ellipse cx="52.3" cy="47.8" rx="4.4" ry="2.4" transform="rotate(137 52.3 47.8)" class="cd-lk"/><ellipse cx="47.7" cy="52.2" rx="4.4" ry="1.4" transform="rotate(137 47.7 52.2)" class="cd-lk"/><ellipse cx="43.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(137 43.0 56.5)" class="cd-lk"/><ellipse cx="38.3" cy="60.8" rx="4.4" ry="1.4" transform="rotate(137 38.3 60.8)" class="cd-lk"/><ellipse cx="33.7" cy="65.2" rx="4.4" ry="2.4" transform="rotate(137 33.7 65.2)" class="cd-lk"/><ellipse cx="29.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(137 29.0 69.5)" class="cd-lk"/><ellipse cx="24.3" cy="73.8" rx="4.4" ry="2.4" transform="rotate(137 24.3 73.8)" class="cd-lk"/></g>') },
+  Stunned: { on: [], html: COND_SVG('<ellipse cx="50" cy="14" rx="22" ry="6" fill="none" stroke="#ffd75e" stroke-width="0.9" stroke-dasharray="2 2.5" opacity="0.6"/><polygon class="cd-star" style="--d:0s" points="0.0,-5.5 1.5,-2.0 5.2,-1.7 2.4,0.8 3.2,4.4 0.0,2.5 -3.2,4.4 -2.4,0.8 -5.2,-1.7 -1.5,-2.0" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-0.7s" points="0.0,-4.0 1.1,-1.5 3.8,-1.2 1.7,0.6 2.4,3.2 0.0,1.8 -2.4,3.2 -1.7,0.6 -3.8,-1.2 -1.1,-1.5" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-1.4s" points="0.0,-6.0 1.6,-2.2 5.7,-1.9 2.6,0.8 3.5,4.9 0.0,2.7 -3.5,4.9 -2.6,0.8 -5.7,-1.9 -1.6,-2.2" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-2.1s" points="0.0,-3.2 0.8,-1.2 3.0,-1.0 1.4,0.4 1.9,2.6 0.0,1.4 -1.9,2.6 -1.4,0.4 -3.0,-1.0 -0.8,-1.2" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/>') },
+  Unconscious: { on: ['cd-out'], html: COND_SVG('<text class="cd-z" style="--d:0s" x="66" y="32" font-size="9">Z</text><text class="cd-z" style="--d:0.9s" x="74" y="22" font-size="12">Z</text><text class="cd-z" style="--d:1.8s" x="84" y="12" font-size="15">Z</text><path d="M36 52 q5 -3 10 0 M54 52 q5 -3 10 0" fill="none" stroke="#17130f" stroke-width="1.6" stroke-linecap="round" opacity="0.75"/>') },
+  // 5 Dec 2026: Pathfinder 2e (fx-data.js CONDS_PF2; the mock-up in notes/mockups/conditions-pf2). badge: the colour of the value
+  Clumsy: { on: ['cd-tilt'], badge: '#c8641e', html: COND_SVG('<path d="M14 66 q4 6 10 7 M10 75 q6 7 14 8" stroke="#f0a050" fill="none" stroke-width="1.7" stroke-linecap="round"/><polygon points="24,88 26,84 28,88 32,86 29,90 32,94 28,92 26,96 24,92 20,94 23,90 20,86" fill="#f0a050" stroke="#5a2e08" stroke-width="0.6"/>') },
+  Drained: { on: ['cd-pale'], badge: '#8a1a2a', html: COND_SVG('<g transform="translate(40 84)"><path class="cd-drop" style="--d:0s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(52 88)"><path class="cd-drop" style="--d:0.9s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(64 84)"><path class="cd-drop" style="--d:1.7s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g>') },
+  Enfeebled: { on: ['cd-squash'], badge: '#4a4a52', html: COND_SVG('<path d="M44 76 q6 -9 12 0" fill="none" stroke="#8a8a90" stroke-width="2.2" stroke-linecap="round"/><rect x="36" y="76" width="28" height="15" rx="3.5" fill="#26262b" stroke="#8a8a90" stroke-width="0.9"/><path d="M50 79 v8 m-3.5 -3.5 l3.5 3.5 3.5 -3.5" fill="none" stroke="#c0c0c6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>') },
+  Stupefied: { on: [], badge: '#6a3fb0', html: COND_SVG('<path class="cd-spiral" d="M50.0 12.0 L50.1 12.0 L50.3 12.1 L50.3 12.3 L50.4 12.5 L50.3 12.7 L50.2 12.9 L50.0 13.0 L49.7 13.2 L49.3 13.2 L49.0 13.1 L48.6 12.9 L48.3 12.7 L48.1 12.3 L47.9 11.8 L47.9 11.3 L47.9 10.8 L48.2 10.2 L48.6 9.7 L49.1 9.3 L49.7 9.0 L50.4 8.9 L51.2 8.9 L51.9 9.1 L52.6 9.5 L53.2 10.1 L53.7 10.9 L54.0 11.7 L54.1 12.7 L54.0 13.7 L53.6 14.6 L53.0 15.5 L52.2 16.3 L51.2 16.8 L50.1 17.1 L48.9 17.1 L47.7 16.9 L46.6 16.3 L45.5 15.5 L44.7 14.5 L44.1 13.2 L43.9 11.9 L43.9 10.4 L44.3 9.0 L45.0 7.7 L46.0 6.5 L47.3 5.6 L48.8 5.0 L50.5 4.8 L52.1 5.0 L53.8 5.5 L55.2 6.4 L56.5 7.7 L57.5 9.2 L58.0 11.0 L58.2 12.9 L57.9 14.8 L57.2 16.6 L56.1 18.2 L54.6 19.6 L52.8 20.6" fill="none" stroke="#c89cff" stroke-width="1.8" stroke-linecap="round" filter="url(#cd-glow)"/><circle class="cd-rise" style="--d:0s" cx="26" cy="30" r="2" fill="#c89cff" opacity="0.8"/><circle class="cd-rise" style="--d:1.2s" cx="76" cy="26" r="1.6" fill="#c89cff" opacity="0.8"/>') },
+  Slowed: { on: [], badge: '#3d5f8a', html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#7a9ac0" stroke-width="1.3" stroke-dasharray="8 4" opacity="0.65"/><g transform="translate(50 12)"><path d="M-6 -10 h12 M-6 10 h12" stroke="#8aa0c0" stroke-width="1.8" stroke-linecap="round"/><path d="M-5.5 -9 h11 l-5 8.5 l5 8.5 h-11 l5 -8.5z" fill="#e4edf7" stroke="#4a6a90" stroke-width="0.8"/><path d="M-3 -7.5 h6 l-3 4.5z" fill="#d9a441"/><path d="M-4 7 h8 l-4 -3.5z" fill="#d9a441"/></g>') },
+  Doomed: { on: [], badge: '#6a0d1c', html: COND_SVG('<circle cx="50" cy="50" r="37" fill="none" stroke="#7a0f22" stroke-width="2.2" opacity="0.85"/><g transform="translate(50 12)" filter="url(#cd-glow)"><circle r="7.5" fill="#15090c" stroke="#c0203a" stroke-width="0.9"/><circle cx="-2.7" cy="-1.2" r="1.8" fill="#ff3d5a"/><circle cx="2.7" cy="-1.2" r="1.8" fill="#ff3d5a"/><path d="M-3.2 4 h6.4 v3.2 h-6.4z" fill="#15090c" stroke="#c0203a" stroke-width="0.6"/><path d="M-1.1 4 v3.2 M1.1 4 v3.2" stroke="#c0203a" stroke-width="0.5"/></g>') },
+  Dying: { on: ['cd-dim'], badge: '#b0142c', html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(180,20,40,0.22)"/><g transform="translate(28 10)"><path class="cd-thump" d="M0 3 C-5 -3 -12 1 -5 8 L0 13 L5 8 C12 1 5 -3 0 3Z" fill="#e0304a" stroke="#4a0a14" stroke-width="0.8"/></g><path d="M40 16 h8 l3 -7 l4 14 l3 -7 h26" fill="none" stroke="#ffd0d8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/>') },
+  Wounded: { on: [], badge: '#a0202a', html: COND_SVG('<g transform="translate(70 24) rotate(-35)"><rect x="-14" y="-4" width="28" height="8" rx="2" fill="#efe3c8" stroke="#8a7a5a" stroke-width="0.7"/><rect x="-4" y="-14" width="8" height="28" rx="2" fill="#efe3c8" stroke="#8a7a5a" stroke-width="0.7"/><circle r="2.4" fill="#c0203a" opacity="0.85"/></g>') },
+  Concealed: { on: ['cd-dim'], html: COND_SVG('<g class="cd-drift" opacity="0.72" filter="url(#cd-blur)"><ellipse cx="38" cy="40" rx="21" ry="9" fill="#cfd6dc"/><ellipse cx="62" cy="56" rx="23" ry="10" fill="#c3ccd3"/><ellipse cx="44" cy="70" rx="19" ry="8" fill="#cfd6dc"/></g>') },
+  Hidden: { on: ['cd-silhouette'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#9fb3c8" stroke-width="1.4" stroke-dasharray="2 4" opacity="0.8"/><text x="50" y="19" font-size="17" font-weight="700" fill="#dfe8f2" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text>') },
+  Confused: { on: [], html: COND_SVG('<g class="cd-orbit"><text x="50" y="16" font-size="14" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text><text x="83" y="70" font-size="12" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text><text x="17" y="70" font-size="12" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text></g>') },
+  Controlled: { on: ['cd-dim'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#a070ff" stroke-width="1.4" opacity="0.7"/><path d="M32 3 h36 M50 -3 v12" stroke="#c9b48a" stroke-width="2.2" stroke-linecap="round"/><path d="M36 3 L38 48 M50 7 L50 50 M64 3 L62 48" stroke="#e8dcc0" stroke-width="0.8" opacity="0.9"/>') },
+  Dazzled: { on: ['cd-bright'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#fff6d0" stroke-width="1.6" opacity="0.7" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:0s" points="36.0,35.0 37.8,40.3 43.0,42.0 37.8,43.8 36.0,49.0 34.3,43.8 29.0,42.0 34.3,40.3" fill="#ffffff" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:0.6s" points="64.0,35.0 65.8,40.3 71.0,42.0 65.8,43.8 64.0,49.0 62.3,43.8 57.0,42.0 62.3,40.3" fill="#ffffff" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:1.1s" points="52.0,16.0 53.0,19.0 56.0,20.0 53.0,21.0 52.0,24.0 51.0,21.0 48.0,20.0 51.0,19.0" fill="#ffffff" filter="url(#cd-glow)"/>') },
+  Fascinated: { on: [], html: COND_SVG('<g transform="translate(50 12)" class="cd-pulse"><circle r="9.5" fill="none" stroke="#e070ff" stroke-width="1.2" opacity="0.5"/><circle r="5.8" fill="none" stroke="#e070ff" stroke-width="1.2" opacity="0.75"/><circle r="2.2" fill="#e070ff"/></g>') },
+  Fleeing: { on: ['cd-run'], html: COND_SVG('<path d="M-2 40 h18 M-6 50 h22 M-2 60 h18" stroke="#ffd36a" stroke-width="2.3" stroke-linecap="round" opacity="0.9"/><circle cx="8" cy="76" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="3" cy="71" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/>') },
+  Immobilized: { on: [], html: COND_SVG('<path d="M21.5 72 A36 36 0 0 0 78.5 72 Z" fill="#4e4a44" stroke="#2a2824" stroke-width="1"/><path d="M30 76.5 h40 M27 81 h28 M44 86 h20" stroke="#2a2824" stroke-width="0.9" stroke-linecap="round"/><path d="M34 72 v-6 M50 72 v-8 M66 72 v-6" stroke="#8a847a" stroke-width="2" stroke-linecap="round"/>') },
+  'Off-Guard': { on: [], html: COND_SVG('<g transform="translate(76 22)"><path d="M0 -10 L9 -6 V2 Q9 9 0 13 Q-9 9 -9 2 V-6 Z" fill="#3b4a6a" stroke="#c9d3e8" stroke-width="1"/><path d="M-2 -9.5 L1.5 -3 L-2 2 L2 9.5" fill="none" stroke="#ffcf5a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/></g>') },
+  'Persistent Damage': { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,110,30,0.16)"/><g transform="translate(34 88) scale(0.9)"><path class="cd-rise" style="--d:0s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(50 92) scale(1.15)"><path class="cd-rise" style="--d:0.8s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ffb03a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(66 88) scale(0.85)"><path class="cd-rise" style="--d:1.6s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g>') },
+  Quickened: { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#ffd75e" stroke-width="1.2" opacity="0.6"/><path d="M76 38 l8 12 -8 12 M85 38 l8 12 -8 12" fill="none" stroke="#ffd75e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/>') },
 };
-const COND_CLASSES = ['cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone'];
+COND_FX.Grabbed = COND_FX.Grappled; COND_FX.Fatigued = COND_FX.Exhausted; // (the same drawings under their Pathfinder names)
+COND_FX.Sickened = { on: ['cd-sick'], badge: '#3f8a24', html: COND_SVG(`<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.2)"/>${COND_FX.Poisoned.html.match(/<g class="cd-bub[\s\S]*(?=<\/svg>)/)[0]}`) }; // (Poisoned's green and bubbles, without the drips)
+const COND_BADGE = (v, fill) => COND_SVG(`<g class="cd-val"><circle cx="80" cy="80" r="9.5" fill="${fill}" stroke="#000" stroke-width="0.9"/><text x="80" y="84" font-size="12" font-weight="700" text-anchor="middle" fill="#fff">${v}</text></g>`);
+// (5 Dec 2026) the Cyberpunk RED ruleset's own markers (rules-cpred.js condFx), drawn the same way
+if (typeof RULES_CPRED !== 'undefined' && RULES_CPRED.condFx) for (const [k, v] of Object.entries(RULES_CPRED.condFx)) COND_FX[k] = { on: v.on, html: COND_SVG(v.inner) };
+const COND_CLASSES = ['cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone', 'cd-dim', 'cd-rose', 'cd-tired', 'cd-frost', 'cd-sick', 'cd-out', 'cd-tilt', 'cd-pale', 'cd-squash', 'cd-silhouette', 'cd-bright', 'cd-run', 'cd-warm', 'cd-dark', 'cd-wobble'];
 const TAG_M = document.createElement('canvas').getContext('2d');
 let TAG_UID = 0; let TAG_FONT = null;
 function tagFont(el) { if (!TAG_FONT) TAG_FONT = (getComputedStyle(el).getPropertyValue('--display') || '').trim() || 'serif'; return TAG_FONT; }
@@ -3770,9 +4572,120 @@ function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
 // Second Builder (second-birds): the effects that fly (fx-data.js fly: true): drawn on the fly layer, not the effects layer
 const FLY = new Set(FXDATA.EMITTERS.filter((d) => d.fly).map((d) => d.id));
 // Beta 3.65: painted areas the engine draws (living.js), and as what. They have no drawing in fx.js
-const LIVE_FX = { water: 'water', ember: 'lava', shimmer: 'shimmer', pulse: 'pulse', ripple: 'ripple' };
+// (9 Dec 2026, Glinn: "Automatic, mixed") a building's look from what its walls are Made of: metal and neon the cyber
+// look (balconies, fire escapes, neon signs), old stone, brick and wood an old town's (shutters); the rest a city's mix
+const DROP_CYBER = new Set(['glowing_blue', 'neon_pads', 'light_grid', 'lit_checkerboard', 'prism_glass', 'neon_lit_slabs', 'circuit_floor', 'circuit_tiles', 'glowing_steel_deck', 'steel_checkerboard', 'teal_glass', 'iron_plates', 'riveted_plates', 'diamond_plate', 'bolted_panels', 'hex_steel', 'hull_panels', 'tech_panels', 'hazard_deck', 'painted_steel_deck', 'radiation_bay', 'rusted_plates', 'scrap_plates', 'scrapyard_deck', 'cable_wreckage', 'cable_nest', 'black_glossy_tiles', 'rubber_tiles', 'grimy_metal_wall', 'bulkhead_wall', 'lab_panel_wall', 'tech_panel_wall', 'scrap_metal_wall', 'corrugated_wall', 'chrome_wall', 'frosted_glass_wall', 'carbon_wall', 'neon_panel_wall']);
+const DROP_OLD = new Set(['stone_wall', 'dark_stone_wall', 'fieldstone_wall', 'brick_wall', 'sandstone_wall', 'marble_wall', 'mossy_ruin_wall', 'dwarven_wall', 'wood_wall', 'timber_frame_wall', 'old_cobblestone', 'dark_cobblestone', 'sandstone_tiles', 'white_stone', 'fieldstone', 'gravel_cobbles', 'mossy_cobbles', 'mossy_flagstones', 'grassy_flagstones', 'overgrown_flagstones', 'wood_parquet', 'oak_parquet', 'wood_panels', 'parquet_panels', 'desert_stone', 'white_marble', 'polished_marble', 'dark_marble', 'slate', 'teal_stone']);
+const dropStyle = (mat) => (DROP_CYBER.has(mat) ? 'cyber' : DROP_OLD.has(mat) ? 'old' : 'city');
+// (10 Dec 2026) a painted Rise's look: its walls, what they are made of, its height in squares (feet / 5; 20 ft by itself)
+// (10 Dec 2026) the box a painted Rise lies in (map units), with room around it: a slope's bank reaches out
+const riseBox = (f, g) => {
+  let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+  for (const st of f.strokes || []) {
+    if (st.cut || !st.pts) continue; const r = st.r || 0;
+    for (let i = 0; i + 1 < st.pts.length; i += 2) { const x = st.pts[i]; const y = st.pts[i + 1]; if (x - r < x0) x0 = x - r; if (x + r > x1) x1 = x + r; if (y - r < y0) y0 = y - r; if (y + r > y1) y1 = y + r; }
+  }
+  const pad = ((f.face || 'cliff') === 'slope' ? 7 : 1.5) * g;
+  return x1 >= x0 ? { x: x0 - pad, y: y0 - pad, w: x1 - x0 + 2 * pad, h: y1 - y0 + 2 * pad } : null;
+};
+const riseLook = (f) => ({ face: f.face || 'cliff', mat: f.mat || 'cliff', h: ([5, 10, 15, 20, 30, 50].includes(f.rise) ? f.rise : 20) / 5 });
+// (11 Dec 2026, Glinn: "more options for grid visuals") the grid's lines in one of eight looks, in map units under the
+// layer's transform. r: the part of the map to cover; o: { look, color, alpha, width (pixels of the table), px (one such
+// pixel in map units), dev (device pixels per map unit) }. A hex grid has no "every 5th": its lines are plain
+const GRID_WOB = (k, t) => Math.sin(t * 0.9 + k * 1.7) * 0.6 + Math.sin(t * 2.3 + k * 4.1) * 0.35 + Math.sin(t * 5.1 + k) * 0.15;
+function drawGridLook(ctx, g, r, o) {
+  const hex = Geom.isHex(g); const s = g.size; const L = o.look; const w = o.width * o.px; const a = o.alpha;
+  const lim = (x) => Math.min(1, x);
+  // the lines' ends and the corners, in the grid's own axes (u along, v across), whole squares so dashes fall alike
+  let u0 = 0; let u1 = 0; let v0 = 0; let v1 = 0;
+  if (!hex) {
+    const cs = [Geom.toLocal(g, r.x, r.y), Geom.toLocal(g, r.x + r.w, r.y), Geom.toLocal(g, r.x, r.y + r.h), Geom.toLocal(g, r.x + r.w, r.y + r.h)];
+    u0 = Math.floor(Math.min(...cs.map((q) => q.u)) / s) * s; u1 = Math.ceil(Math.max(...cs.map((q) => q.u)) / s) * s;
+    v0 = Math.floor(Math.min(...cs.map((q) => q.v)) / s) * s; v1 = Math.ceil(Math.max(...cs.map((q) => q.v)) / s) * s;
+  }
+  const P = (u, v) => Geom.fromLocal(g, u, v);
+  // every line as one path (only = 5: every fifth)
+  const lines = (only) => {
+    ctx.beginPath();
+    if (!hex) {
+      for (let i = Math.round(u0 / s); i <= Math.round(u1 / s); i++) { if (only && ((i % only) + only) % only) continue; const p = P(i * s, v0); const q = P(i * s, v1); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); }
+      for (let j = Math.round(v0 / s); j <= Math.round(v1 / s); j++) { if (only && ((j % only) + only) % only) continue; const p = P(u0, j * s); const q = P(u1, j * s); ctx.moveTo(p.x, p.y); ctx.lineTo(q.x, q.y); }
+    } else Geom.eachCell(g, r.x, r.y, r.x + r.w, r.y + r.h, (cell) => { const p = cell.poly; ctx.moveTo(p[0], p[1]); ctx.lineTo(p[2], p[3]); ctx.lineTo(p[4], p[5]); ctx.lineTo(p[6], p[7]); }); // (three edges per hex, so every shared edge is drawn once)
+  };
+  const stroke = (width, color, alpha) => { ctx.lineWidth = width; ctx.strokeStyle = color; ctx.globalAlpha = alpha; ctx.stroke(); };
+  const corners = (each) => {
+    if (!hex) { for (let i = Math.round(u0 / s); i <= Math.round(u1 / s); i++) for (let j = Math.round(v0 / s); j <= Math.round(v1 / s); j++) each(i * s, j * s); return; }
+    Geom.eachCell(g, r.x, r.y, r.x + r.w, r.y + r.h, (cell) => { const p = cell.poly; for (let q = 0; q < 8; q += 2) each(null, null, p[q], p[q + 1]); });
+  };
+  ctx.save(); ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (L === 'dots' || L === 'crosses') {
+    const rr = L === 'dots' ? Math.max(1.6 * o.px * o.width, s * 0.05) : s * 0.14;
+    ctx.beginPath();
+    corners((u, v, X, Y) => {
+      if (L === 'dots') { const p = u == null ? { x: X, y: Y } : P(u, v); ctx.moveTo(p.x + rr, p.y); ctx.arc(p.x, p.y, rr, 0, Math.PI * 2); return; }
+      if (u == null) { ctx.moveTo(X - rr, Y); ctx.lineTo(X + rr, Y); ctx.moveTo(X, Y - rr); ctx.lineTo(X, Y + rr); return; }
+      const a1 = P(u - rr, v); const a2 = P(u + rr, v); const b1 = P(u, v - rr); const b2 = P(u, v + rr);
+      ctx.moveTo(a1.x, a1.y); ctx.lineTo(a2.x, a2.y); ctx.moveTo(b1.x, b1.y); ctx.lineTo(b2.x, b2.y);
+    });
+    if (L === 'dots') { ctx.fillStyle = o.color; ctx.globalAlpha = lim(a * 2.2); ctx.fill(); } else stroke(w * 1.3, o.color, lim(a * 2.2));
+  } else if (L === 'ink' && !hex) {
+    // drawn by hand: each line a little uneven in where it runs and how thick it is
+    ctx.strokeStyle = o.color; ctx.globalAlpha = lim(a * 1.7);
+    const run = (k, a0, a1, at) => {
+      ctx.beginPath(); const n = Math.max(2, Math.ceil(((a1 - a0) / s) * 6));
+      for (let q = 0; q <= n; q++) { const t = a0 + (q / n) * (a1 - a0); const p = at(t, GRID_WOB(k, t / s) * s * 0.05); if (q) ctx.lineTo(p.x, p.y); else ctx.moveTo(p.x, p.y); }
+      ctx.lineWidth = w * (1.1 + 0.5 * Math.sin(k * 2.7)); ctx.stroke();
+    };
+    for (let i = Math.round(u0 / s); i <= Math.round(u1 / s); i++) run(i, v0, v1, (t, d) => P(i * s + d, t));
+    for (let j = Math.round(v0 / s); j <= Math.round(v1 / s); j++) run(j + 50, u0, u1, (t, d) => P(t, j * s + d));
+  } else {
+    lines();
+    if (L === 'shadow') { stroke(w * 3, '#000000', lim(a * 1.5)); stroke(w, o.color, lim(a * 1.8)); }
+    else if (L === 'dashes') { ctx.setLineDash([s * 0.22, s * 0.28]); ctx.lineDashOffset = s * 0.11; stroke(w * 1.2, o.color, lim(a * 1.5)); ctx.setLineDash([]); }
+    else if (L === 'neon') { ctx.shadowColor = o.color; ctx.shadowBlur = Math.min(40, s * 0.35 * o.dev); stroke(w * 1.6, o.color, lim(a * 1.8)); ctx.shadowBlur = 0; stroke(w * 0.7, '#ffffff', lim(a * 1.4)); }
+    else stroke(w, o.color, a); // (Lines, and Hand drawn on hexes)
+    if (L === 'bold5' && !hex) { lines(5); stroke(w * 2.6, o.color, lim(a * 1.7)); }
+  }
+  ctx.restore();
+}
+// one stroke of the grid painted on or off, on the mask (white: the grid shows). k: device pixels per map unit
+function gridOp(m, op, k, cell) {
+  m.globalCompositeOperation = op.mode === 'paint' ? 'source-over' : 'destination-out';
+  const soft = op.soft || 0; const reach = op.shape === 'brush' ? op.r || cell : cell;
+  m.filter = soft > 0 ? `blur(${Math.max(0.5, soft * reach * 0.5 * k)}px)` : 'none';
+  m.fillStyle = '#fff'; m.strokeStyle = '#fff'; m.lineCap = 'round'; m.lineJoin = 'round';
+  if (op.shape === 'brush') {
+    const q = op.pts || []; if (q.length < 2) { m.filter = 'none'; return; }
+    // (a soft brush paints a little narrower, so its edge fades where the ring shows it)
+    const rr = op.r * (1 - soft * 0.35);
+    if (q.length === 2) { m.beginPath(); m.arc(q[0], q[1], rr, 0, Math.PI * 2); m.fill(); } else {
+      m.beginPath(); m.moveTo(q[0], q[1]); for (let i = 2; i < q.length; i += 2) m.lineTo(q[i], q[i + 1]);
+      m.lineWidth = 2 * rr; m.stroke();
+    }
+  } else {
+    m.beginPath();
+    for (const ring of op.rings || []) { if (ring.length < 6) continue; m.moveTo(ring[0], ring[1]); for (let i = 2; i < ring.length; i += 2) m.lineTo(ring[i], ring[i + 1]); m.closePath(); }
+    m.fill();
+  }
+  m.filter = 'none'; m.globalCompositeOperation = 'source-over';
+}
+const LIVE_FX = { water: 'water', ember: 'lava', shimmer: 'shimmer', pulse: 'pulse', ripple: 'ripple', wet: 'wet', drop: 'drop', rise: 'rise' }; // (7 Dec 2026: Wet floor; 9 Dec 2026: Drop; 10 Dec 2026: Rise)
+// (7 Dec 2026, a wet street at night) what of a Wet floor's settings (map.live.wet) its mirror of the lights needs: geo,
+// the options Neon.wet takes for the streak's length, width, way and bars (none at their defaults: drawn as before);
+// gl, whether its own small program draws it (Grain, a Damp film or a Glow other than 100 %)
+function wetLookOf(Wf) {
+  const n = (k, d, a, b) => { const v = Number(Wf[k]); return Wf[k] != null && Number.isFinite(v) ? Math.min(b, Math.max(a, v)) : d; };
+  const L = { glow: n('glow', 1, 0, 2), grain: n('grain', 0, 0, 1), film: n('film', 0, 0, 1), ripple: n('ripple', 0, 0, 1), drop: n('drop', 0.3, 0.15, 0.9), dropStr: n('dropStr', 1, 0, 2), drip: n('drip', 0, 0, 1), bands: n('bands', 0.6, 0, 1), mwob: n('mwob', 0, 0, 1), geo: {} }; // (8 Dec 2026: mwob, Wobble: the mirror's own wave and rings)
+  const len = n('len', 1, 0.5, 3); const wid = n('width', 1, 0.5, 2.5); const brk = n('broken', 0, 0, 1); const dir = Wf.streaks === 'both' || Wf.streaks === 'round' ? Wf.streaks : 'down';
+  if (len !== 1) L.geo.len = len;
+  if (wid !== 1) L.geo.wid = wid;
+  if (brk > 0) L.geo.broken = brk;
+  if (dir !== 'down') L.geo.dir = dir;
+  L.gl = L.grain > 0 || L.film > 0 || L.glow !== 1;
+  return L;
+}
 const FLY_AREAS = new Set(['batflight', 'birdflight']); // (Beta 3.66) painted areas drawn on the fly layer
-const LIVE_ONLY = new Set(['ember', 'shimmer', 'pulse', 'ripple']); // (these light up the map picture itself: without the engine there is nothing to draw)
+const LIVE_ONLY = new Set(['ember', 'shimmer', 'pulse', 'ripple', 'wet', 'drop', 'rise']); // (these light up the map picture itself: without the engine there is nothing to draw; 7 Dec 2026: nor for a wet floor)
 function layerCanvas(cls, maxW) {
   const el = document.createElement('canvas');
   el.className = `sv-canvas ${cls}`;
@@ -3821,6 +4734,35 @@ function startCanvas(c) {
 // 4.10: how far a token picture's visible part reaches from its middle, as a share of half its width (0..1): a picture
 // with an empty or glowing margin reaches less than 1. Measured once per picture (on a small copy).
 const ART = new Map();
+// (8 Dec 2026) a token's outline for cutting the wet floor's mirror under it: the picture's alpha, a little wider and soft
+// at its rim (the old rounded square's three rings, 100 %, 107 %, 114 %), small and made once a picture. null when its
+// pixels cannot be used (a canvas they would taint must not reach the graphics card)
+const CUTS = new Map();
+function tokenCut(img) {
+  const key = img.currentSrc || img.src; if (CUTS.has(key)) return CUTS.get(key);
+  let out = null;
+  try {
+    const f = Math.min(1, 128 / Math.max(img.naturalWidth, img.naturalHeight));
+    const w = Math.max(1, Math.round(img.naturalWidth * f)); const h = Math.max(1, Math.round(img.naturalHeight * f)); const pad = Math.ceil(Math.max(w, h) * 0.1);
+    const c = document.createElement('canvas'); c.width = w + 2 * pad; c.height = h + 2 * pad;
+    const g = c.getContext('2d', { willReadFrequently: true }); g.filter = `blur(${Math.max(0.5, pad / 4).toFixed(1)}px)`;
+    for (const [k, a] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { g.globalAlpha = a; g.drawImage(img, pad + (w * (1 - k)) / 2, pad + (h * (1 - k)) / 2, w * k, h * k); }
+    g.filter = 'none'; g.globalAlpha = 1; g.globalCompositeOperation = 'source-in'; g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height);
+    g.getImageData(0, 0, 1, 1); // (throws when the picture would taint it)
+    out = { c, px: pad / w, py: pad / h };
+  } catch { out = null; }
+  CUTS.set(key, out); if (CUTS.size > 120) CUTS.delete(CUTS.keys().next().value);
+  return out;
+}
+// (8 Dec 2026) a picture's outline cut from the wet floor's mirror as a token's (ctx in map units, 'destination-out'
+// set): its box w × h at x, y turned rot (radians), a how much; a picture that cannot be used: a soft rounded box
+function picCut(ctx, im, x, y, rot, w, h, a) {
+  const cut = tokenCut(im);
+  ctx.save(); ctx.translate(x, y); if (rot) ctx.rotate(rot);
+  if (cut) { ctx.globalAlpha = a; ctx.drawImage(cut.c, -w / 2 - cut.px * w, -h / 2 - cut.py * h, w * (1 + 2 * cut.px), h * (1 + 2 * cut.py)); }
+  else for (const [k, b] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { ctx.globalAlpha = a * b; ctx.beginPath(); ctx.roundRect((-w * k) / 2, (-h * k) / 2, w * k, h * k, Math.min(w, h) * k * 0.3); ctx.fill(); }
+  ctx.restore();
+}
 function artReach(img) {
   const key = img.currentSrc || img.src;
   if (ART.has(key)) return ART.get(key);

@@ -540,6 +540,7 @@ class CampaignStore {
 
 function hydrateMap(m) {
   if (m.bg) library.hydrate(m.bg);
+  if (m.ground) library.hydrate(m.ground); // (9 Dec 2026: the Ground under the map)
   if (m.bg && m.bg.hm) delete m.bg.hm; // (the heights of the depth view, Beta 3.23; gone in 3.25)
   if (m.bg && m.bg.sharp && Array.isArray(m.bg.sharp.tiles)) for (const t of m.bg.sharp.tiles) library.hydrate(t); // (Beta 3.25: an Oldschool map's sharp tiles)
   for (const l of m.layers) library.hydrate(l);

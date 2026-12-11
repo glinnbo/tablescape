@@ -1,5 +1,5 @@
 // Characters (Beta 4.2): a card for each player character, filled in once on the campaign page, GM only.
-//   card     who plays it, portrait, Talk sprite, map token, colour, AC, max HP, passive Perception,
+//   card     who plays it, portrait, Talk sprite, map token (and its fight picture), colour, AC, max HP, passive Perception,
 //            Insight, Investigation, darkvision and other senses, languages, notes (Characters.openEditor)
 //   panel    Toolbox → Characters (Shift + I): the party at a glance, live from the turn order: HP, conditions;
 //            inspiration, exhaustion, death saves; a passive check (DC 15: who notices it)
@@ -71,11 +71,28 @@ const Characters = (() => {
     const d = dialog('Character card', body, { wide: true });
     d.el.classList.add('ch-dlg');
     const cur = () => chars().find((c) => c.name === name) || { name };
+    const K = () => cur().card || {}; // (5 Dec 2026: the card's fields under the campaign's ruleset, from main.js cardRules: SP for AC, a MOVE stat, no passives … under Cyberpunk RED)
     const field = (label, input, hint) => h('label', { class: 'ch-f' }, h('span', {}, label), input, hint ? h('small', {}, hint) : null);
     const num = (key, value, min, max, ph = '') => {
       const i = h('input', { type: 'number', min, max, value: value ?? '', placeholder: ph, 'aria-label': key });
       i.addEventListener('change', () => set(name, { [key]: i.value === '' ? null : Number(i.value) }));
       return i;
+    };
+    // (5 Dec 2026: under Cyberpunk RED the card speaks metres; the engine keeps feet, a square 5 ft there and 2 m here, so
+    // m = ft / 5 × 2 and a metre typed is 2.5 ft; the darkvision there is one switch, "Sees in the dark", FXDATA.DARK_FAR)
+    const metres = () => K().unit === 'm';
+    const unitWord = () => (metres() ? 'metres' : 'feet');
+    const mOf = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) / 2.5));
+    const dist = (key, value, min, max, ph = '') => {
+      if (!metres()) return num(key, value, min, max, ph);
+      const i = h('input', { type: 'number', min: mOf(min), max: mOf(max), value: mOf(value) ?? '', placeholder: mOf(ph), 'aria-label': key });
+      i.addEventListener('change', () => set(name, { [key]: i.value === '' ? null : Math.round(Number(i.value) * 2.5) }));
+      return i;
+    };
+    const sw = (key, on, value) => { // one switch: on keeps value, off nothing
+      const i = h('input', { type: 'checkbox', role: 'switch', 'aria-label': key }); i.checked = !!on;
+      i.addEventListener('change', () => set(name, { [key]: i.checked ? value : null }));
+      return h('span', { class: 'ctl-toggle ch-sw' }, i, h('span', { class: 'switch' }));
     };
     const text = (key, value, ph, max) => {
       const i = h('input', { type: 'text', value: value || '', placeholder: ph, maxLength: max, spellcheck: 'false', 'aria-label': key });
@@ -94,8 +111,24 @@ const Characters = (() => {
           h('div', { class: 'ctl-row' }, h('button', { class: 'btn small', onclick: () => choosePic(key, label, cats) }, iconEl('photo'), 'Choose …'),
             v ? h('button', { class: 'btn small ghost', onclick: async () => { await set(name, { [key]: null }); setTimeout(draw, 150); } }, iconEl('x')) : null)));
     }
+    // (11 Dec 2026, Glinn: "a second token option in the character card", menu A) the Map token's two looks side by side:
+    // Normal, and Fight, which the screens show while the fight runs (main.js tokLooks). A click on one chooses it
+    function tokSlot() {
+      const c = cur();
+      const look = (key, label, tip) => {
+        const v = c[key];
+        return h('figure', { class: `ch-look ${key}` },
+          h('button', { class: `ch-look-pic ${v ? '' : 'empty'}`, 'data-tip': tip, 'aria-label': `${label}: choose a picture`, onclick: () => choosePic(key, key === 'fight' ? 'Fight token' : 'Map token', ['party', 'tokens']) },
+            v ? h('img', { src: v.url, alt: '' }) : iconEl(key === 'fight' ? 'plus' : 'circle-dashed')),
+          v ? h('button', { class: 'ch-look-x', 'data-tip': 'Remove', 'aria-label': `Remove the ${label.toLowerCase()} picture`, onclick: async () => { await set(name, { [key]: null }); setTimeout(draw, 150); } }, iconEl('x')) : null,
+          h('figcaption', {}, label));
+      };
+      return h('div', { class: 'ch-pic ch-pic-tok' },
+        h('div', { class: 'ch-looks' }, look('token', 'Normal', c.token ? c.token.path.split(/[\\/]/).pop() : 'Choose the map token'), look('fight', 'Fight', c.fight ? `${c.fight.path.split(/[\\/]/).pop()}: from Start fight to its end` : 'A picture for the fight: from Start fight to its end')),
+        h('div', { class: 'ch-pic-txt' }, h('b', {}, 'Map token'), h('small', {}, 'On the map it joins this character\'s turn')));
+    }
     // Prototype 8: extra moves (Cunning Action, Step of the Wind …): a name and the feet it adds
-    const MOVES = [['Cunning Action', null], ['Step of the Wind', null], ['Expeditious Retreat', null], ['Haste', null], ['Longstrider', 10], ['Mobile', 10]];
+    const MOVES = () => FXDATA.rulesOf(S().settings && S().settings.rules).move.extras || []; // (5 Dec 2026, the review: the ruleset's; none under Pathfinder or Cyberpunk RED)
     function movesList(c) {
       let list = (c.moves || []).map((x) => ({ name: x.name, ft: x.ft ?? null }));
       // (bug hunt PA9, 30 Nov 2026: the card is not drawn anew under a field that is being typed in. Name changed, Tab,
@@ -118,7 +151,7 @@ const Characters = (() => {
         return h('div', { class: 'ch-mv' }, nm, ft, h('small', {}, 'ft'), h('button', { class: 'icon-btn', 'aria-label': `Remove ${x.name}`, 'data-tip': 'Remove', onclick: () => save(list.filter((_, j) => j !== i)) }, iconEl('x')));
       });
       const add = list.length >= 6 ? null : h('button', { class: 'btn small', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); UI.openMenu(r.left, r.bottom + 4, [
-        ...MOVES.filter(([n]) => !list.some((y) => y.name === n)).map(([n, f]) => ({ icon: 'bolt', label: f ? `${n} (+${f} ft)` : `${n} (the speed again)`, action: () => save([...list, { name: n, ft: f }]) })), '-',
+        ...MOVES().filter(([n]) => !list.some((y) => y.name === n)).map(([n, f]) => ({ icon: 'bolt', label: f ? `${n} (+${f} ${metres() ? 'm' : 'ft'})` : `${n} (the speed again)`, action: () => save([...list, { name: n, ft: f }]) })), ...(MOVES().length ? ['-'] : []),
         { icon: 'pencil', label: 'Your own …', action: async () => { const n = await UI.askText('An extra move', '', { ok: 'Add', placeholder: 'Its name on the phone' }); if (n) save([...list, { name: n.slice(0, 30), ft: null }]); } }]); } }, iconEl('plus'), 'Add a move');
       return [...rows, add].filter(Boolean);
     }
@@ -136,20 +169,22 @@ const Characters = (() => {
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Pictures'), h('div', { class: 'ch-pics' },
           picSlot('portrait', 'Portrait', ['party', 'portraits', 'tokens'], 'Turn order, phones, button deck'), // 4.7: the Party folder first
           picSlot('sprite', 'Cut-out', ['party', 'portraits'], 'Stands in a Conversation on the table'),
-          picSlot('token', 'Map token', ['party', 'tokens'], 'On the map it joins this character\'s turn'))),
+          tokSlot())), // (11 Dec 2026: Normal and Fight)
         h('div', { class: 'ch-cols' },
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Initiative'), h('div', { class: 'ch-row' }, field('AC', num('ac', c.ac, 0, 40)), field('Max HP', num('hp', c.maxHp, 1, 999)))),
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Passives'), h('div', { class: 'ch-row' }, ...PASSIVES.map(([k, l]) => field(l, num(k, c[k], 0, 40)))))),
+          h('div', { class: 'ch-sec' }, h('h3', {}, 'Combat'), h('div', { class: 'ch-row' }, field(K().ac || 'AC', num('ac', c.ac, 0, 40)), field('Max HP', num('hp', c.maxHp, 1, 999)))), // (5 Dec 2026, the review: Combat, a word every game has)
+          // (5 Dec 2026: the ruleset's: 5e the three passives; PF2 Perception alone, the modifier; Cyberpunk RED none)
+          (() => { const R = FXDATA.rulesOf(S().settings && S().settings.rules).card; const ps = PASSIVES.filter(([k]) => R.passives.includes(k)); return ps.length ? h('div', { class: 'ch-sec' }, h('h3', {}, ps.length > 1 ? 'Passives' : R.pp), h('div', { class: 'ch-row' }, ...ps.map(([k, l]) => field(ps.length > 1 ? l : 'DC (10 + the modifier)', num(k, c[k], 0, 40))))) : null; })()),
         h('div', { class: 'ch-cols' },
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Senses'), h('div', { class: 'ch-row' }, field('Darkvision', num('dark', c.dark, 0, 300, '0'), 'feet: the Party marker takes it'),
-            field('How far they see', num('sight', c.sight || null, 0, 600, 'to the walls'), 'feet'), field('Other senses', text('senses', c.senses, 'Blindsight 10 ft', 200)))), // (Beta 3.68: from the player panel, which is gone)
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Languages'), text('languages', c.languages, 'Common, Elvish, Thieves\' cant', 200))),
+          h('div', { class: 'ch-sec' }, h('h3', {}, 'Senses'), h('div', { class: 'ch-row' }, K().dark === false ? null : K().dark === 'switch' ? field('Sees in the dark', sw('dark', c.dark > 0, FXDATA.DARK_FAR)) : field('Darkvision', dist('dark', c.dark, 0, 300, '0'), `${unitWord()}: the Party marker takes it`),
+            field('How far they see', dist('sight', c.sight || null, 0, 600, 'to the walls'), unitWord()), field('Other senses', text('senses', c.senses, metres() ? 'Thermal sight, radar' : 'Blindsight 10 ft', 200)))), // (Beta 3.68: from the player panel, which is gone)
+          h('div', { class: 'ch-sec' }, h('h3', {}, 'Languages'), text('languages', c.languages, K().langs || 'Common, Elvish, Thieves\' cant', 200))),
         // Beta 3.68: their own light (the token sheet's light chip → Own light), from the player panel, which is gone
-        h('div', { class: 'ch-sec' }, h('h3', {}, 'Own light'), h('div', { class: 'ch-row' }, field('Bright', num('bright', c.bright ?? 20, 0, 120, '20'), 'feet'), field('Dim to', num('dim', c.dim ?? 40, 0, 240, '40'), 'feet'))),
+        h('div', { class: 'ch-sec' }, h('h3', {}, 'Own light'), h('div', { class: 'ch-row' }, field('Bright', dist('bright', c.bright ?? 20, 0, 120, '20'), unitWord()), field('Dim to', dist('dim', c.dim ?? 40, 0, 240, '40'), unitWord()))),
         // Prototype 8: for the players' phones: how far they walk in a turn, and moves that add to it once a turn
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Movement'), h('div', { class: 'ch-row ch-move' },
-          field('Speed', num('speed', c.speed, 5, 120, '30'), 'feet a turn, on the phone'), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
-          h('div', { class: 'ch-f ch-moves' }, h('span', {}, 'Extra moves'), ...movesList(c)))), // (H4: what they do is behind Character cards' "?")
+          K().stat ? field(K().stat, num('move', c.move, 1, 20, '4'), `squares of ${K().cell} ${K().unit} a turn, on the phone`) // (5 Dec 2026: the MOVE stat under Cyberpunk RED; Run is the same again)
+            : field('Speed', num('speed', c.speed, 5, 120, '30'), 'feet a turn, on the phone'), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
+          K().stat ? null : h('div', { class: 'ch-f ch-moves' }, h('span', {}, 'Extra moves'), ...movesList(c)))), // (H4: what they do is behind Character cards' "?")
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Notes'), notes)].filter(Boolean));
     }
     draw();
@@ -160,22 +195,30 @@ const Characters = (() => {
   function create(ctx) {
     const S = () => ctx.state();
     const check = { on: false, kind: 'pp', dc: 15 };
+    const cardOf = () => FXDATA.rulesOf(S().settings && S().settings.rules).card; // (5 Dec 2026: what the ruleset's card holds: fx-data.js RULES.card)
     function trackers(c, compact) {
-      const star = h('button', { class: `ch-star ${c.insp ? 'on' : ''}`, 'aria-label': `Inspiration ${c.insp ? 'on' : 'off'}`, 'data-tip': c.insp ? 'Inspiration (click: used)' : 'No inspiration (click: give it)', onclick: () => set(c.name, { insp: !c.insp }, true) }, iconEl('star'));
-      const exh = h('span', { class: `ch-exh ${c.exh ? 'on' : ''}`, 'data-tip': 'Exhaustion' },
+      const R = cardOf();
+      const insp = R.insp || 'Inspiration'; // (5 Dec 2026: the 2024 rules' name; PF2 has Hero Points instead)
+      const star = R.insp ? h('button', { class: `ch-star ${c.insp ? 'on' : ''}`, 'aria-label': `${insp} ${c.insp ? 'on' : 'off'}`, 'data-tip': c.insp ? `${insp} (click: used)` : `No ${insp.toLowerCase()} (click: give it)`, onclick: () => set(c.name, { insp: !c.insp }, true) }, iconEl('star')) : null;
+      const hero = R.hero ? h('span', { class: `ch-exh ch-hero ${c.hero ? 'on' : ''}`, 'data-tip': `${R.hero} (up to 3)` },
+        h('button', { class: 'icon-btn', 'aria-label': `Fewer ${R.hero}`, disabled: !c.hero, onclick: () => set(c.name, { hero: c.hero - 1 }, true) }, iconEl('minus')),
+        h('span', {}, iconEl('star'), ` ${c.hero || 0}`),
+        h('button', { class: 'icon-btn', 'aria-label': `More ${R.hero}`, disabled: c.hero >= 3, onclick: () => set(c.name, { hero: (c.hero || 0) + 1 }, true) }, iconEl('plus'))) : null;
+      const exh = R.exh ? h('span', { class: `ch-exh ${c.exh ? 'on' : ''}`, 'data-tip': 'Exhaustion' },
         h('button', { class: 'icon-btn', 'aria-label': 'Less exhaustion', disabled: !c.exh, onclick: () => set(c.name, { exh: c.exh - 1 }, true) }, iconEl('minus')),
         h('span', {}, `Exh. ${c.exh}`),
-        h('button', { class: 'icon-btn', 'aria-label': 'More exhaustion', disabled: c.exh >= 6, onclick: () => set(c.name, { exh: c.exh + 1 }, true) }, iconEl('plus')));
-      const showDs = c.down || c.ds.s || c.ds.f;
+        h('button', { class: 'icon-btn', 'aria-label': 'More exhaustion', disabled: c.exh >= 6, onclick: () => set(c.name, { exh: c.exh + 1 }, true) }, iconEl('plus'))) : null;
+      const showDs = R.ds && (c.down || c.ds.s || c.ds.f);
       const tick = (kind, i) => h('button', { class: `ch-ds ${kind} ${c.ds[kind] > i ? 'on' : ''}`, 'aria-label': `${kind === 's' ? 'Success' : 'Failure'} ${i + 1}`,
         onclick: () => set(c.name, { ds: { ...c.ds, [kind]: c.ds[kind] > i ? i : i + 1 } }, true) });
       const ds = showDs ? h('span', { class: 'ch-dss', 'data-tip': 'Death saves: successes, failures (click to tick)' }, iconEl('heart'), tick('s', 0), tick('s', 1), tick('s', 2), h('i', { class: 'sep' }), iconEl('skull'), tick('f', 0), tick('f', 1), tick('f', 2),
         h('button', { class: 'link-btn', onclick: () => set(c.name, { ds: { s: 0, f: 0 } }, true) }, 'Clear')) : null;
-      return h('div', { class: `ch-track ${compact ? 'compact' : ''}` }, star, exh, ds);
+      return h('div', { class: `ch-track ${compact ? 'compact' : ''}` }, star, hero, exh, ds);
     }
     function cardEl(c) {
       const hp = c.hp ? `${dash(c.hp.cur)} / ${dash(c.hp.max)}` : c.maxHp ? `${c.maxHp}` : '–';
-      const pass = PASSIVES.map(([k, l]) => {
+      const K = c.card || cardOf(); // (5 Dec 2026: what the ruleset's card holds (main.js cardRules adds the MOVE stat and the unit): SP for AC, a MOVE stat, Perception alone under PF2, none under Cyberpunk RED)
+      const pass = PASSIVES.filter(([k]) => K.passives.includes(k)).map(([k, l]) => {
         const v = c[k];
         const hit = check.on && check.kind === k && v != null ? (v >= check.dc ? 'yes' : 'no') : '';
         return h('span', { class: `ch-pass ${check.on && check.kind === k ? 'chk' : ''} ${hit}` }, h('small', {}, l === 'Perception' ? 'Perc.' : l === 'Insight' ? 'Ins.' : 'Inv.'), h('b', {}, dash(v)), hit ? iconEl(hit === 'yes' ? 'check' : 'x') : null);
@@ -184,10 +227,11 @@ const Characters = (() => {
       return h('div', { class: `ch-card ${c.down ? 'down' : ''}`, style: c.color ? `--cc:${c.color}` : '' },
         h('div', { class: 'ch-head' }, face(c, 'ch-face'),
           h('div', { class: 'grow ch-who' }, h('b', {}, c.name), c.player ? h('small', {}, c.player) : null),
-          h('span', { class: 'ch-ac', 'data-tip': 'Armour class' }, iconEl('shield'), h('b', {}, dash(c.ac))),
+          h('span', { class: 'ch-ac', 'data-tip': K.acTip || 'Armour class' }, iconEl('shield'), K.ac && K.ac !== 'AC' ? h('small', {}, K.ac) : null, h('b', {}, dash(c.ac))),
           h('span', { class: `ch-hp ${c.down ? 'zero' : ''}`, 'data-tip': c.hp ? 'HP now (from the turn order)' : 'Max HP' }, iconEl('heart'), h('b', {}, hp)),
           h('button', { class: 'icon-btn', 'aria-label': `Card of ${c.name}`, 'data-tip': 'Edit the card', onclick: () => openEditor({ state: S, name: c.name }) }, iconEl('pencil'))),
-        h('div', { class: 'ch-line' }, ...pass, c.dark ? h('span', { class: 'ch-sense' }, iconEl('eye'), `${c.dark} ft`) : null, c.speed ? h('span', { class: 'ch-sense', 'data-tip': 'Speed' }, iconEl('walk'), `${c.speed} ft`) : null, c.senses ? h('span', { class: 'ch-sense' }, iconEl('ear'), c.senses) : null),
+        h('div', { class: 'ch-line' }, ...pass, c.dark && K.dark !== false ? h('span', { class: 'ch-sense' }, iconEl('eye'), K.dark === 'switch' ? 'Sees in the dark' : `${c.dark} ft`) : null, // (5 Dec 2026: one switch under Cyberpunk RED)
+          K.stat ? h('span', { class: 'ch-sense', 'data-tip': `${K.stat}: squares of ${K.cell} ${K.unit} a turn` }, iconEl('walk'), `${K.stat} ${dash(c.move)}`) : c.speed ? h('span', { class: 'ch-sense', 'data-tip': 'Speed' }, iconEl('walk'), `${c.speed} ft`) : null, c.senses ? h('span', { class: 'ch-sense' }, iconEl('ear'), c.senses) : null),
         c.languages ? h('div', { class: 'ch-lang' }, iconEl('language'), c.languages) : null,
         c.cond.length ? h('div', { class: 'ch-cond' }, ...c.cond.map((x) => h('span', {}, x))) : null,
         trackers(c), notes);
@@ -202,7 +246,8 @@ const Characters = (() => {
       dc.addEventListener('input', () => { check.dc = Math.max(1, Math.min(40, Number(dc.value) || 0)); check.on = true; redraw(); });
       ctx.ctl.bind(() => {
         // (Speed 9, WI8: both were built anew four times a second: a press that began on the old one and ended on the new did nothing)
-        if (kinds.dataset.sig !== String(check.kind)) { kinds.dataset.sig = String(check.kind); kinds.replaceChildren(...PASSIVES.map(([k, l]) => h('button', { class: `seg-btn ${check.kind === k ? 'on' : ''}`, onclick: () => { check.kind = k; check.on = true; redraw(); } }, h('span', {}, l)))); }
+        const ks = PASSIVES.filter(([k]) => cardOf().passives.includes(k)); if (ks.length && !ks.some(([k]) => k === check.kind)) check.kind = ks[0][0]; // (5 Dec 2026: PF2 has Perception alone)
+        if (kinds.dataset.sig !== `${check.kind}/${ks.length}`) { kinds.dataset.sig = `${check.kind}/${ks.length}`; kinds.classList.toggle('seg-3', ks.length === 3); kinds.replaceChildren(...ks.map(([k, l]) => h('button', { class: `seg-btn ${check.kind === k ? 'on' : ''}`, onclick: () => { check.kind = k; check.on = true; redraw(); } }, h('span', {}, l)))); }
         if (onBtn.dataset.sig !== String(!!check.on)) { onBtn.dataset.sig = String(!!check.on); onBtn.replaceChildren(iconEl(check.on ? 'x' : 'eye-check'), check.on ? 'Done' : 'Check'); }
         onBtn.onclick = () => { check.on = !check.on; redraw(); };
         const cs = S().chars || [];
@@ -223,7 +268,7 @@ const Characters = (() => {
       ctx.ctl.bind(() => { const n = (S() && S().partyLoose) || 0; if (gather.dataset.n === String(n)) return; gather.dataset.n = String(n); gather.replaceChildren(...[gatherNote(S)].filter(Boolean)); });
       return h('div', { class: 'stack ch-panel' },
         gather,
-        h('div', { class: 'ch-check' }, h('span', { class: 'ctl-label' }, 'Passive check'), kinds, h('label', { class: 'ch-dc' }, 'DC', dc), onBtn),
+        !FXDATA.rulesOf(S().settings && S().settings.rules).card.passives.length ? null : h('div', { class: 'ch-check' }, h('span', { class: 'ctl-label' }, 'Passive check'), kinds, h('label', { class: 'ch-dc' }, 'DC', dc), onBtn), // (5 Dec 2026: no passives under Cyberpunk RED)
         list, away,
         ctx.ctl.row(ctx.ctl.btn('Character cards …', 'id-badge-2', () => openEditor({ state: S }), { kind: 'small', tip: 'Fill in or change the cards (also on the home screen → Players)' })));
     }

@@ -45,13 +45,13 @@ const App = (() => {
       const bad = set().spellGpu !== false && ['slow', 'off', 'failed'].includes(st.state);
       line.hidden = !bad;
       if (!bad) return;
-      line.append(iconEl('gauge'), h('span', { class: 'grow' }, `Simple spells on this computer: ${st.why}`));
+      line.append(iconEl('gauge'), h('span', { class: 'grow' }, `Simple ${FXDATA.areaWord()} on this computer: ${st.why}`));
       if (st.state !== 'off') line.append(h('button', { class: 'btn small', onclick: () => SpellGL.retry().then(() => { line.dataset.sig = ''; show(); }) }, 'Try again'));
     };
     bind(show);
     if (typeof SpellGL === 'object') SpellGL.warm().then(() => { line.dataset.sig = ''; show(); });
     return h('div', { class: 'stack' },
-      toggleCtl(bind, { label: 'Realistic spell areas (graphics card)', get: () => set().spellGpu !== false, set: (v) => ts.settings({ spellGpu: v }) }),
+      toggleCtl(bind, { label: `Realistic ${FXDATA.areaWord()} (graphics card)`, get: () => set().spellGpu !== false, set: (v) => ts.settings({ spellGpu: v }) }),
       line);
   }
 
@@ -402,6 +402,11 @@ const App = (() => {
     { id: 'campaign', label: 'Campaign', icon: 'building-castle',
       tips: ['A backup is made each time the campaign opens: the last 10 are kept, and one a day for two weeks and one a week for three months. Restoring keeps a copy of how it is now.', 'Export: one file with the campaign and its pictures, to share or keep. As an adventure it goes as prepared, with its looks; your remote\'s buttons, the phones\' rules and the seating stay here.',
         'Deleted campaigns wait under Recently deleted on the home screen until you empty it.'] },
+    { id: 'rules', label: 'Rules', icon: 'book', // 5 Dec 2026: the ruleset the campaign plays by
+      tips: ['D&D 5e (2024): the spell list of the SRD 5.2.1 (Sleet Storm 20 ft, the new area spells), the aura is called Emanation, inspiration is Heroic Inspiration. The rest of the table is the same game.',
+        'Pathfinder 2e / Starfinder 2e: the Player Core\'s area spells with their rank, bursts, emanations, the quarter-circle cone, the Remaster\'s damage names (electricity, void, vitality …); diagonals count 5-10-5; Stride instead of Dash on the phones; its own conditions; Hero Points instead of inspiration, Perception on the card, no death saves; Gargantuan tokens of 6 squares.',
+        'Cyberpunk RED: a square is 2 m, MOVE and Run on the phones, an Areas tool (grenades, cones, autofire, gas) instead of Spells, SP instead of AC, a d10 for the turn order and the dice. Unofficial content under the Homebrew Content Policy of R. Talsorian Games: the words are ours, nothing from the books.', // 5 Dec 2026
+        'Switching keeps the maps, tokens and placed areas as they are.'] },
     { id: 'screens', label: 'Screens', title: 'Screens on the table', icon: 'device-tv',
       tips: ['Title: the TV shows it when the session starts, until the first map.', 'Break: a clock and a line of text; the music goes on.', 'Show it on the table tries the open tab on the TV.'] },
     { id: 'looks', label: 'Looks', icon: 'sparkles',
@@ -426,6 +431,7 @@ const App = (() => {
     screen: ['Size of everything in this window', 'Corners', 'Hotbar', 'Show a tool\'s keys when you pick it', 'Phones and tablets can connect'],
     library: ['Your library', 'Move the library…', 'Demo campaign'],
     campaign: ['Rename', 'Cover picture', 'Show in folder', 'Backups', 'Export', 'Delete campaign…'],
+    rules: ['Rules'],
     screens: ['Title', 'Line under it', 'Picture', 'Show it on the table'],
     looks: ['Table style', 'A new map arrives', 'Conversation', 'Initiative', 'New-round banner'],
     init: ['Initiative on the table', 'Initiative shows', 'Enemies in the turn order', 'Initiative sorts itself when the last number is in', 'Round on the table', 'Announce each new round with a banner'],
@@ -488,15 +494,22 @@ const App = (() => {
         { id: 'necro', label: 'Necrotic', pic: 'bones', bg: '#0c160e', tip: 'Crypts and the undead: green mist creeps in over bones, souls rise' },
         { id: 'bloodcrypt', label: 'Blood crypt', pic: 'bones', fx: 'hue-rotate(225deg) saturate(1.3)', bg: '#170b0b', tip: 'Necrotic, but red: for something more evil' },
         { id: 'forest', label: 'Forest', pic: 'forestfloor', bg: '#0f190d', tip: 'Woods: spruce and beech branches close over the table, needles and leaves fall' },
-        { id: 'jungle', label: 'Jungle', pic: 'jfloor', bg: '#0b180f', tip: 'Forest, but tropical: big leaves and lianas, petals and fireflies' }];
+        { id: 'jungle', label: 'Jungle', pic: 'jfloor', bg: '#0b180f', tip: 'Forest, but tropical: big leaves and lianas, petals and fireflies' },
+        // Cyberpunk (Glinn, 5 Dec 2026)
+        { id: 'neon', label: 'Neon rain', pic: 'neonframe', pos: 'center / auto 100%', bg: '#000', tip: 'Dark walls with neon signs slide in, rain falls' },
+        { id: 'glitch', label: 'Glitch', grad: 'linear-gradient(180deg, #000 0 30%, #ff1f3d 30% 38%, #000 38% 55%, #00ffff 55% 61%, #000 61% 77%, #f2f2f2 77% 81%, #000 81%)', tip: 'The picture tears into bands, splits into red, green and blue' },
+        { id: 'data', label: 'Data stream', pic: 'hudring', pos: 'center / auto 100%', bg: '#00141a', tip: 'A wireframe, then data writes walls over the table; portraits as holograms' },
+        { id: 'lockdown', label: 'Lockdown', pic: 'hazard', pos: 'left top / auto 200%', tip: 'Roller shutters slam down, hazard stripes and alarm lights' },
+        { id: 'crime', label: 'Crime scene', pic: 'tape', pos: 'center / auto 100%', bg: '#15171c', tip: 'Concrete barriers, red and blue lights, police tape pulled across' },
+        { id: 'corp', label: 'Corporate', grad: 'linear-gradient(135deg, #f4f7fa 0 46%, #c9a24a 46% 50%, #d6dee6 50%)', tip: 'Frosted glass glides in, a gold line, an etched emblem' }];
       const nameOf = (k) => (k === 'fade' ? 'Crossfade' : (STYLES.find((x) => x.id === k) || STYLES[0]).label);
       const styleNow = () => set().tableStyle || 'ink';
       const partNow = (part) => (set().looks && set().looks[part]) || 'style';
       const tryBtn = (what) => h('button', { class: 'btn small ghost try-look', 'data-tip': 'Plays it on the table over the map that is there; nothing changes',
         onclick: async () => { const r = await ts.cmd('look.try', { what }); if (r && r.why === 'no-tv') UI.toast('Open the table on the TV first'); } }, iconEl('player-play'), 'Try');
       const grid = h('div', { class: 'style-grid', role: 'radiogroup', 'aria-label': 'Table style' }, ...STYLES.map((x) => h('button', { class: 'style-card', role: 'radio', dataset: { v: x.id }, 'data-tip': x.tip, onclick: () => ts.settings({ tableStyle: x.id }) },
-        x.pic ? h('i', { class: 'sc-sw', style: `background:${x.crest ? 'url(looks/crest.webp) center / auto 80% no-repeat, ' : ''}url(looks/${x.pic}.webp) ${['grass', 'snowbank', 'dune', 'ashheap', 'garland', 'bones', 'forestfloor', 'jfloor'].includes(x.pic) ? 'center bottom / auto 150%' : 'center / 160%'} ${x.bg || ''};${x.fx ? `filter:${x.fx}` : ''}` })
-          : h('i', { class: 'sc-sw', style: `background:linear-gradient(135deg, ${x.sw[0]} 0 55%, ${x.sw[1]} 55% 100%)` }), h('span', {}, x.label))));
+        x.pic ? h('i', { class: 'sc-sw', style: `background:${x.crest ? 'url(looks/crest.webp) center / auto 80% no-repeat, ' : ''}url(looks/${x.pic}.webp) ${x.pos ? x.pos : ['grass', 'snowbank', 'dune', 'ashheap', 'garland', 'bones', 'forestfloor', 'jfloor'].includes(x.pic) ? 'center bottom / auto 150%' : 'center / 160%'} ${x.bg || ''};${x.fx ? `filter:${x.fx}` : ''}` })
+          : h('i', { class: 'sc-sw', style: `background:${x.grad || `linear-gradient(135deg, ${x.sw[0]} 0 55%, ${x.sw[1]} 55% 100%)`}` }), h('span', {}, x.label))));
       bind(() => { const v = styleNow(); for (const b of grid.children) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } });
       const part = (key, label, tip) => {
         const btn = h('button', { class: 'btn small part-pick', 'data-tip': tip, onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); UI.openMenu(r.left, r.bottom + 4, [
@@ -515,6 +528,12 @@ const App = (() => {
         part('init', 'Initiative', 'The ribbon along the long edges of the TV'),
         part('round', 'New-round banner', '"Round 4" sweeping across the table'),
         h('p', { class: 'hint' }, 'What the turn order shows, the round and its badge: ', h('button', { class: 'link-btn', onclick: () => openOptions('init') }, 'Initiative')));
+    }
+    // 5 Dec 2026: the ruleset the campaign plays by (fx-data.js RULES: the spell presets, the names)
+    if (id === 'rules') {
+      return h('div', { class: 'stack' },
+        segCtl(bind, { label: 'Rules', options: Object.values(FXDATA.RULES).map((r) => ({ value: r.id, label: r.label, tip: r.srd ? `Spells and names from the ${r.srd}` : r.tip || r.label })),
+          get: () => FXDATA.rulesOf(set().rules).id, set: (v) => ts.settings({ rules: v }) })); // (no words under it: the ? holds what changes)
     }
     // Prototype 7: everything about the turn order in one place (the Initiative panel's Options button opens this)
     if (id === 'init') {
@@ -639,7 +658,7 @@ const App = (() => {
     return tablePanel(st, bind, 'screen');
   }
   // 4.10: Options → Tokens: picture size per 5e size, what new tokens get, the selection ring, the TV (Beta 3.68: the token sheet's lines are in its More → Lines …)
-  const PIC_SIZES = [['tiny', 'Tiny'], ['medium', 'Small and Medium'], ['large', 'Large'], ['huge', 'Huge'], ['garg', 'Gargantuan']];
+  const PIC_SIZES = () => (FXDATA.current().squares ? [['medium', '1 × 1'], ['large', '2 × 2'], ['huge', '3 × 3'], ['garg', '4 × 4']] : [['tiny', 'Tiny'], ['medium', 'Small and Medium'], ['large', 'Large'], ['huge', 'Huge'], ['garg', 'Gargantuan']]); // (5 Dec 2026, the review: squares under Cyberpunk RED)
   function tokensSection(bind) {
     const tk = () => set().tokens || {};
     const T = (patch) => ts.settings({ tokens: patch });
@@ -649,12 +668,12 @@ const App = (() => {
     const picT = {};
     return h('div', { class: 'stack tok-opts' },
       h('h3', { class: 'opt-h', 'data-tip': 'How big a token\'s picture is drawn over its squares' }, 'Picture size'), // (R8: the note became the heading's tip)
-      ...PIC_SIZES.map(([k, label]) => sliderCtl(bind, { label, min: 0.7, max: 1.7, step: 0.05, get: () => (tk().pic || {})[k],
+      ...PIC_SIZES().map(([k, label]) => sliderCtl(bind, { label, min: 0.7, max: 1.7, step: 0.05, get: () => (tk().pic || {})[k],
         set: (v) => { clearTimeout(picT[k]); picT[k] = setTimeout(() => T({ pic: { [k]: v } }), 60); }, fmt: pct })),
       h('div', { class: 'ctl-row' }, h('button', { class: 'btn small ghost', onclick: () => T({ picReset: true }) }, iconEl('restore'), 'Back to the standard sizes')),
       optHead('New tokens'),
-      segCtl(bind, { label: 'Size', options: [['tiny', 'T', 'Tiny'], ['small', 'S', 'Small'], ['medium', 'M', 'Medium'], ['large', 'L', 'Large'], ['huge', 'H', 'Huge'], ['garg', 'G', 'Gargantuan']].map(([value, label, tip]) => ({ value, label, tip })),
-        get: () => pref('size', 'medium'), set: (v) => setPref('size', v) }),
+      segCtl(bind, { label: 'Size', options: (FXDATA.current().squares ? [['medium', '1', '1 × 1'], ['large', '2', '2 × 2'], ['huge', '3', '3 × 3'], ['garg', '4', '4 × 4']] : [['tiny', 'T', 'Tiny'], ['small', 'S', 'Small'], ['medium', 'M', 'Medium'], ['large', 'L', 'Large'], ['huge', 'H', 'Huge'], ['garg', 'G', 'Gargantuan']]).map(([value, label, tip]) => ({ value, label, tip })),
+        get: () => { const v = pref('size', 'medium'); return FXDATA.current().squares && ['tiny', 'small'].includes(v) ? 'medium' : v; }, set: (v) => setPref('size', v) }),
       toggleCtl(bind, { label: 'Place them hidden', tip: 'The players don\'t see them until you show them', get: () => pref('hidden', false), set: (v) => setPref('hidden', v) }), // (UI audit VJ10)
       toggleCtl(bind, { label: 'New copies get a number (Goblin 1, 2, 3)', get: () => pref('number', true), set: (v) => setPref('number', v) }), // (UI audit VJ9, Glinn)
       segCtl(bind, { label: 'Name tag', options: [{ value: 'off', label: 'Off' }, { value: 'gm', label: 'Only me', tip: 'Under the token on your screen' }, { value: 'all', label: 'Players too', tip: 'On the table as well (not while the token is hidden)' }],
@@ -700,10 +719,10 @@ const App = (() => {
       optHead('Music'),
       toggleCtl(bind, { label: 'Fight music starts and ends with a fight in Initiative', get: () => set().fightAuto, set: (v) => ts.settings({ fightAuto: v }) }),
       toggleCtl(bind, { label: 'Lower the ambience while effects play', get: () => set().duck, set: (v) => ts.settings({ duck: v }) }),
-      optHead('Spell sounds'),
-      toggleCtl(bind, { label: 'Play a sound when a spell is cast', get: () => set().sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
+      optHead(`${FXDATA.current().areas.one === 'spell' ? 'Spell' : 'Area'} sounds`), // (5 Dec 2026, the review: the ruleset's words)
+      toggleCtl(bind, { label: `Play a sound when ${FXDATA.current().areas.one === 'spell' ? 'a spell' : 'an area'} is ${FXDATA.current().areas.verbed}`, get: () => set().sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
       sliderCtl(bind, { label: 'Volume', min: 0, max: 1, step: 0.01, get: () => set().sfxVolume, set: (v) => { clearTimeout(volT); volT = setTimeout(() => ts.settings({ sfxVolume: v }), 120); }, fmt: pct }),
-      h('span', { class: 'ctl-label' }, 'Sound for each spell look'),
+      h('span', { class: 'ctl-label' }, `Sound for each ${FXDATA.current().areas.one} look`),
       perLook);
   }
 
@@ -891,7 +910,7 @@ const App = (() => {
     const SAME = '__same';
     const rows = [
       { which: 'music', label: 'Ambience and music play on', key: 'soundOut', labelKey: 'soundOutLabel' },
-      { which: 'fx', label: 'Sound effects play on', key: 'fxOut', labelKey: 'fxOutLabel', same: true, tip: 'Soundboard, spell sounds, thunder, countdown' },
+      { which: 'fx', label: 'Sound effects play on', key: 'fxOut', labelKey: 'fxOutLabel', same: true, get tip() { return `Soundboard, ${FXDATA.current().areas.one} sounds, thunder, countdown`; } },
     ];
     const sels = rows.map((r) => {
       const sel = h('select', { 'aria-label': r.label, class: 'sound-out', dataset: { which: r.which } });

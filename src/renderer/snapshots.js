@@ -278,7 +278,7 @@ const Snapshots = (() => {
       if (o.info) {
         box.append(h('div', { class: 'st-in' }, h('span', { class: 'st-cap' }, 'In the snapshot'),
           h('div', { class: 'snap-chips' }, ...chipsOf(o.info).map((x) => h('span', { class: 'snap-chip' }, x))),
-          h('span', { class: 'hint' }, 'Not in it: tokens, fog, doors, spell areas, drawings.')));
+          h('span', { class: 'hint' }, `Not in it: tokens, fog, doors, ${FXDATA.areaWord()}, drawings.`)));
       }
       const trans = () => ({ moment: t.moment, sound: t.sound, music: t.music, mood: t.mood, fade: t.fade });
       const nm = () => name.value.trim();
@@ -465,10 +465,10 @@ const Snapshots = (() => {
     let compactEl = null;
     // where the panel opens the first time: above the hotbar, in the middle
     // 4.3.1: the handy things behind the "?" in the title bar
-    const TIPS = ['Set the map up, then save it. Change it and save the next one.', 'In between you can add a transition: an explosion, a sound, music.',
-      'Tokens, fog, doors, spell areas and drawings are never part of a snapshot.', 'F1 to F8 play snapshot 1 to 8 of the map on the table.',
+    const TIPS = () => ['Set the map up, then save it. Change it and save the next one.', 'In between you can add a transition: an explosion, a sound, music.',
+      `Tokens, fog, doors, ${FXDATA.areaWord()} and drawings are never part of a snapshot.`, 'F1 to F8 play snapshot 1 to 8 of the map on the table.',
       'Changed a snapshot\'s map at the table? Playing another one asks whether to save the changes.', 'Next snapshot works on the hotbar and the button deck.'];
-    const def = () => ({ id: 'snaps', title: 'Snapshots', icon: 'camera', tips: TIPS, build: () => { const b = buildPanel(); compactEl = buildCompact(); return b; }, headExtra: () => compactEl,
+    const def = () => ({ id: 'snaps', title: 'Snapshots', icon: 'camera', tips: TIPS(), build: () => { const b = buildPanel(); compactEl = buildCompact(); return b; }, headExtra: () => compactEl,
       place: (r, el) => ({ x: Math.max(0, (r.width - el.offsetWidth) / 2), y: Math.max(12, r.height - 520) }) }); // its cards end above the hotbar
     function openFor(mapId) {
       ui.snapEdit = S().editMapId;

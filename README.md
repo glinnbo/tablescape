@@ -24,21 +24,25 @@ Tablescape's goal is to make battle maps dynamic and immersive for in-person pla
 
 ## What's in the box
 
+Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk RED.
+
 **On the TV**
 
 - Animated maps: water, lava, grass, trees, birds, bats. Works on drawn maps and on your own map pictures.
+- Drop and Rise: pits, cliffs and plateaus seen from above, a city or the sea far below.
 - Fog of war with line of sight. Walls and doors.
-- 49 D&amp;D spell areas.
-- Weather, time of day, light sources.
+- Spell areas for D&amp;D and Pathfinder; grenades, autofire and gas for Cyberpunk RED.
+- Weather, time of day, light sources, neon signs, wet streets, crowds and traffic.
+- Cyberpunk RED: netrunning on the map, security, vehicles.
 - Handouts, on the table and on the players' phones.
 - JRPG inspired Conversation feature: NPC portraits on the TV.
 - World and regional maps (Cartographer).
 
 **For you**
 
-- Draw your own dungeons on the grid. 60+ floor tiles, 20 wall types, walls for line of sight included.
+- Draw your own dungeons on the grid. 110 floor tiles, 28 wall types, walls for line of sight included.
 - Triggers: one click runs a prepared scene, a second click resets it.
-- Initiative, conditions, character cards, dice, soundboard, Spotify, snapshots.
+- Initiative, conditions, character cards (with a token for the fight), dice, soundboard, Spotify, snapshots.
 
 **Around the table**
 
@@ -46,7 +50,7 @@ Tablescape's goal is to make battle maps dynamic and immersive for in-person pla
 - Players move their tokens from their phones.
 - IKEA and Govee room lights follow the map.
 - Grid calibrated to real inches, once.
-- 23 table styles.
+- 29 table styles.
 
 ![A dungeon drawn on the grid: stone rooms, dirt corridors, the next room on its way](docs/draw.jpg)
 
@@ -82,7 +86,7 @@ It's a beta. Things will be rough in places. Tell me where.
 
 ## Support
 
-Tablescape is free and made by a forever DM. If it makes your table a little more magical, [toss a coin on Ko-fi](https://ko-fi.com/tablescape).
+Tablescape is free and made by a forever GM. If it makes your table a little more magical, [toss a coin on Ko-fi](https://ko-fi.com/tablescape).
 
 ## Open source
 
@@ -111,4 +115,10 @@ Icons: Tabler Icons (MIT). Display font: Alegreya (SIL Open Font License). Table
 
 This work includes material taken from the System Reference Document 5.1 ("SRD 5.1") by Wizards of the Coast LLC and available at https://dnd.wizards.com/resources/systems-reference-document. The SRD 5.1 is licensed under the Creative Commons Attribution 4.0 International License available at https://creativecommons.org/licenses/by/4.0/legalcode.
 
-Tablescape is an unofficial fan product, not made or endorsed by Wizards of the Coast. Dungeons &amp; Dragons and D&amp;D are trademarks of Wizards of the Coast.
+This work includes material from the System Reference Document 5.2.1 ("SRD 5.2.1") by Wizards of the Coast LLC, available at https://www.dndbeyond.com/srd. The SRD 5.2.1 is licensed under the Creative Commons Attribution 4.0 International License, available at https://creativecommons.org/licenses/by/4.0/legalcode.
+
+The Pathfinder 2e ruleset (spell names, areas, ranks, condition names) is licensed under the ORC License. The full ORC Notice is in [NOTICE.txt](NOTICE.txt) and in the app under Guide → About.
+
+The Cyberpunk RED ruleset is unofficial content provided under the Homebrew Content Policy of R. Talsorian Games and is not approved or endorsed by R. Talsorian Games. It refers to a game that is the property of R. Talsorian Games and its licensees; nothing in it is copied from their books.
+
+Tablescape is an unofficial fan product, not made or endorsed by Wizards of the Coast, Paizo or R. Talsorian Games. Dungeons &amp; Dragons and D&amp;D are trademarks of Wizards of the Coast. Pathfinder and Starfinder are trademarks of Paizo Inc. Cyberpunk RED is a trademark of R. Talsorian Games.

@@ -19,17 +19,18 @@ const DicePanel = (() => {
     const { ui, cmd } = ctx;
     const S = () => ctx.state();
     const c = () => ctx.ctl;
-    let prefs = { tab: 'dice', pool: { 20: 1 }, bonus: 0, adv: null, wheel: null };
+    let prefs = { tab: 'dice', pool: { 20: 1 }, bonus: 0, adv: null, wheel: null, rules: null };
     try { prefs = { ...prefs, ...JSON.parse(localStorage.getItem('dicePrefs') || '{}') }; } catch {}
     ui.dice = prefs;
     const D = ui.dice;
-    const save = () => { try { localStorage.setItem('dicePrefs', JSON.stringify({ tab: D.tab, pool: D.pool, bonus: D.bonus, adv: D.adv, wheel: D.wheel })); } catch {} };
+    const save = () => { try { localStorage.setItem('dicePrefs', JSON.stringify({ tab: D.tab, pool: D.pool, bonus: D.bonus, adv: D.adv, wheel: D.wheel, rules: D.rules })); } catch {} };
     const refresh = () => { save(); ctx.refresh(); };
 
     const wheels = () => (S().campaign && S().campaign.wheels) || [];
     const wheel = () => wheels().find((w) => w.id === D.wheel) || wheels()[0] || null;
     const poolCount = () => SIDES.reduce((a, s) => a + (D.pool[s] || 0), 0);
     const single20 = () => poolCount() === 1 && D.pool[20] === 1;
+    const RD = () => FXDATA.rulesOf((S().settings || {}).rules).dice; // (5 Dec 2026: Cyberpunk RED: no advantage, a lone d10 explodes, no death-save reel)
     const poolText = () => {
       const parts = SIDES.filter((s) => D.pool[s]).map((s) => `${D.pool[s]}d${s}`);
       return parts.length ? `${parts.join(' + ')}${D.bonus ? ` ${D.bonus > 0 ? '+' : '−'} ${Math.abs(D.bonus)}` : ''}` : 'No dice yet';
@@ -62,7 +63,7 @@ const DicePanel = (() => {
         if (kind === 'dice') {
           const kept = (r.dice || []).map((d) => h('span', { class: `dice-face ${d.dropped ? 'dropped' : ''}` }, String(d.value)));
           el.append(h('span', { class: `dice-total ${r.crit || ''}` }, String(r.total)),
-            h('span', { class: 'dice-detail' }, r.crit ? h('b', { class: `dice-crit ${r.crit}` }, r.crit === 'nat20' ? 'Natural 20' : 'Natural 1') : null, h('span', {}, r.label), h('span', { class: 'dice-faces' }, ...kept)));
+            h('span', { class: 'dice-detail' }, r.crit ? h('b', { class: `dice-crit ${r.crit}` }, r.critLabel || (r.crit === 'nat20' ? 'Natural 20' : 'Natural 1')) : null, h('span', {}, r.label), h('span', { class: 'dice-faces' }, ...kept)));
         } else if (kind === 'wheel') {
           el.append(h('span', { class: 'dice-total wheel' }, String(r.total)), h('span', { class: 'dice-detail' }, r.label));
         } else {
@@ -102,7 +103,7 @@ const DicePanel = (() => {
       const advSeg = c().seg({ cls: 'seg-3', options: [{ value: 'none', label: 'Normal' }, { value: 'adv', label: 'Advantage', tip: 'Two d20, the higher counts' }, { value: 'dis', label: 'Disadvantage', tip: 'Two d20, the lower counts' }],
         get: () => D.adv || 'none', set: (v) => { D.adv = v === 'none' ? null : v; refresh(); } });
       advBox.append(advSeg);
-      bind(() => { advBox.hidden = !single20(); });
+      bind(() => { advBox.hidden = !single20() || RD().adv === false; });
       const rollBtn = Hotbar.offer(btn('Roll on the table', 'dice', roll, { kind: 'primary wide', tip: 'Rolls it on the table (drag it onto the hotbar to keep this roll)' }),
         () => (poolCount() ? { kind: 'roll', ref: { pool: { ...D.pool }, bonus: D.bonus, adv: single20() ? D.adv : null }, label: `${poolText()}${single20() && D.adv ? (D.adv === 'adv' ? ' adv.' : ' disadv.') : ''}`, icon: 'dice' } : null));
       bind(() => { rollBtn.disabled = !poolCount(); });
@@ -299,10 +300,13 @@ const DicePanel = (() => {
     }
 
     function buildPanel() {
-      const tabs = c().seg({ cls: 'seg-3 dice-tabs', options: [
-        { value: 'dice', label: 'Dice', icon: 'dice' }, { value: 'wheel', label: 'Wheel', icon: 'chart-pie' }, { value: 'death', label: 'Death save', icon: 'heart-broken' }],
-      get: () => D.tab, set: (v) => { D.tab = v; save(); ctx.rebuild(); } });
-      const body = D.tab === 'wheel' ? wheelTab() : D.tab === 'death' ? deathTab() : diceTab();
+      const R = FXDATA.rulesOf((S().settings || {}).rules); // (5 Dec 2026, the review: another game → its die alone in the pool, no advantage)
+      if (D.rules !== R.id) { if (D.rules || JSON.stringify(D.pool) === '{"20":1}') { D.pool = { [R.turn.die]: 1 }; D.adv = null; } D.rules = R.id; save(); }
+      const death = RD().death !== false;
+      const tabs = c().seg({ cls: `${death ? 'seg-3' : 'seg-2'} dice-tabs`, options: [
+        { value: 'dice', label: 'Dice', icon: 'dice' }, { value: 'wheel', label: 'Wheel', icon: 'chart-pie' }, ...(death ? [{ value: 'death', label: 'Death save', icon: 'heart-broken' }] : [])],
+      get: () => (D.tab === 'death' && !death ? 'dice' : D.tab), set: (v) => { D.tab = v; save(); ctx.rebuild(); } });
+      const body = D.tab === 'wheel' ? wheelTab() : D.tab === 'death' && death ? deathTab() : diceTab();
       return h('div', { class: 'stack dice-panel' }, tabs, body);
     }
 

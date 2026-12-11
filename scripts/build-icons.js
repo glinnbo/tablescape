@@ -37,6 +37,7 @@ const NAMES = [
   'player-skip-forward', 'arrow-left', 'arrow-right', 'device-floppy', 'tornado', 'mist', 'wind', 'flower',
   'wall', 'door', 'door-enter', 'border-outer', 'vector', 'file-import', 'eye-check',
   'beach', 'flask', 'spiral', 'app-window',
+  'helmet', 'sun-high', 'lamp-2', 'car', 'barrel', 'line-dashed', 'sign-right', // 5 Dec 2026: the lights of Cyberpunk RED (a headlamp, a flashlight, a work light, headlights, a burning barrel, a neon strip; 6 Dec: Neon sign)
   'notes', 'clock-edit', 'file-export', 'sunrise', 'sunset', 'mountain', 'polygon', 'building-arch', 'transition-right', 'drag-drop-2', 'sun-moon', 'hand-move',
   'file-search', 'history', 'clipboard-copy', 'circle-check', 'info-circle', 'restore',
   'sun-low', // 4.9: window light
@@ -63,6 +64,9 @@ const NAMES = [
   'bat', 'butterfly', // Second Builder (second-bats-insects): Bats, Bat swarm, Insects
   'fish', 'paw', // Second Builder (second-ground-life): Fish, Critters
   'circle-dotted', // Second Builder (second-sun-sand-gears): Tumbleweeds
+  'topology-star', 'file-text', 'git-fork', 'plug-connected', 'plug-connected-x', // 6 Dec 2026: netrunning (Cyberpunk RED)
+  'device-cctv', 'crosshair', 'radar', // 7 Dec 2026: the security devices the NET shows
+  'truck', 'motorbike', 'plane', 'car-crash', // 8 Dec 2026: vehicles (Cyberpunk RED cover)
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', '@tabler', 'icons', 'icons', 'outline');

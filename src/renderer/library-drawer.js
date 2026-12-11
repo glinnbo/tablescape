@@ -225,13 +225,16 @@ const LibraryDrawer = (() => {
       talk: 'Pick a portrait to bring into the conversation',
       addToken: 'Pick a token to put in the middle of the map',
       tile: 'Pick a floor tile to draw with',
+      groundTile: 'Pick a tile for the ground under the map',
+      groundPic: 'Pick a picture for the ground under the map',
     };
-    const purposeText = (p) => (p && p.startsWith('sfx:') ? `Pick a sound for ${(FXDATA.SKINS[p.slice(4)] || {}).label || ''} spells`
+    const purposeText = (p) => (p && p.startsWith('sfx:') ? `Pick a sound for ${(FXDATA.SKINS[p.slice(4)] || {}).label || ''} ${FXDATA.current().areas.many}`
       : p && p.startsWith('moment:') ? `Pick a sound for the ${((Moments.BY[p.slice(7)] || {}).label || 'screen effect').toLowerCase()}` : PURPOSE[p]);
     // which section new files from the PC belong to, for what is being picked
     const catFor = (p) => {
       if (!p) return null;
-      if (p === 'newMap' || p === 'replace' || p === 'atlasMap') return 'maps';
+      if (p === 'newMap' || p === 'replace' || p === 'atlasMap' || p === 'groundPic') return 'maps';
+      if (p === 'groundTile') return 'tiles';
       if (p === 'place' || p === 'addToken' || p === 'tokenBrush') return 'tokens';
       if (p === 'brush' || p === 'atlasAsset') return 'assets';
       if (p === 'talk') return 'portraits';
@@ -836,6 +839,8 @@ const LibraryDrawer = (() => {
       if (purpose && purpose.startsWith('moment:')) return c === 'sounds' ? 'momentSound' : null;
       if (purpose === 'brush') return c === 'assets' ? 'brush' : null;
       if (purpose === 'tile') return c === 'tiles' ? 'tile' : null; // (Beta 3.22)
+      if (purpose === 'groundTile') return c === 'tiles' ? 'groundTile' : null; // (9 Dec 2026: the Ground under the map)
+      if (purpose === 'groundPic') return c === 'maps' && it.kind === 'image' ? 'groundPic' : null;
       if (purpose === 'atlasAsset') return c === 'assets' ? 'atlasAsset' : null;
       if (purpose === 'tokenBrush') return c === 'tokens' ? 'tokenBrush' : null;
       if (purpose === 'mapSound') return c === 'sounds' ? 'sound' : null;
@@ -887,6 +892,11 @@ const LibraryDrawer = (() => {
         case 'brush':
           done(null);
           ctx.setBrush(it);
+          break;
+        case 'groundTile': case 'groundPic': // (9 Dec 2026) the Ground under the map: a tile or a picture, repeated
+          if (!s.map) { noMap(); break; }
+          await ctx.setGround(it, action === 'groundTile' ? 'tile' : 'picture');
+          done('ground');
           break;
         case 'tile': // (Beta 3.22) a floor tile for the Draw tool of an Oldschool map
           if (!s.map || !s.map.os) { toast('Tiles are floors for Oldschool maps: Add map → Oldschool map', { ms: 3200 }); break; }
@@ -942,7 +952,7 @@ const LibraryDrawer = (() => {
         case 'sfx': {
           const skin = d.purpose.slice(4);
           await window.ts.settings({ sfxFor: { skin, path: it.path } });
-          toast(`${(FXDATA.SKINS[skin] || {}).label || skin} spells now play ${it.name}`);
+          toast(`${(FXDATA.SKINS[skin] || {}).label || skin} ${FXDATA.current().areas.many} now play ${it.name}`);
           done(`sfx:${skin}`);
           break;
         }

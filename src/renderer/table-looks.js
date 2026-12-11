@@ -1,13 +1,20 @@
 // 4.4: the looks of a map change and of Talk, besides Ink (table.js, table-overlays.js):
-//   Smoke      smoke rolls in from both long sides and clears again on the new map; Talk: portraits form out of smoke
+//   Smoke      smoke rolls in from both long sides and clears again on the new map (9 Dec 2026: slow swirls, Purple smoke
+//              in its own colours with motes of light); Talk: portraits form out of smoke that stays low round their feet
 //   Parchment  a sheet unrolls over the table, then rolls away (4.6.1: without the map's name); Talk: a parchment banner (4.5.1: without a name)
 //   Embers     the old map burns away from the long sides, the new one burns through the char; Talk: warm firelight
 //   Stone      (Prototype 9) two rock slabs grind in from the long sides and meet in a cloud of dust; Talk: a rock ledge
-//   Meadow     (Prototype 9) tall grass grows in from the long sides, the wind blows leaves across; Talk: grass, drifting leaves
+//   Meadow     (Prototype 9) tall grass grows in from the long sides, the wind blows leaves across (9 Dec 2026: closed, a
+//              whole field with flowers); Talk: grass, drifting leaves
 //   City       (Prototype 9) two heraldic banners with the crest slide in on brass rods; Talk: a banner of cloth
 //   Winter     (Prototype 10) mist rolls in from the long sides, snow falls; Talk: a snow bank, mist, snowflakes. Christmas: night blue, warm lights
 //   Sand       (Prototype 10) a sandstorm sweeps across from one end; Talk: a dune, blowing sand. Ash: grey ash falls, embers glow
 //   Dungeon    (Prototype 27) two iron gates with a portcullis along their front slam shut from the long sides, sparks and dust; Talk: an iron ledge, thin chains across the whole screen, the shadows of bars
+//   Cyberpunk  (5 Dec 2026, Glinn's pictures) Neon rain: dark walls with neon signs slide in, rain; Glitch: the TV's own
+//              picture torn into bands and split into red, green and blue; Data stream: a wireframe, then the data writes
+//              two walls; Lockdown: roller shutters slam down, hazard stripes, alarm lights; Crime scene: asphalt behind
+//              yellow barriers, red and blue lights, police tape pulled across; Corporate: frosted glass glides in, gold
+//              line, an etched emblem, a gleam. Conversation, the turn order and the round wear the same pictures
 //   Necrotic   (Prototype 27) green mist creeps in from the long sides over heaps of bones, wisps rise; Talk: bones, mist, wisps, a green light from below
 //   Forest     (Prototype 27) spruce and beech branches close over the table, needles and leaves fall; Talk: forest floor, the shadows of tall trunks, shafts of light.
 //              Jungle: big leaves and lianas, petals and fireflies
@@ -36,6 +43,9 @@ const Looks = (() => {
     stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'],
     winter: ['snow', 'snowbank', 'flakes', 'garland', 'moments/frost.webp'], sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'],
     necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
+    // (Cyberpunk, 5 Dec 2026)
+    neon: ['walldark', 'neonedge', 'ledgewet', 'neonframe'], glitch: ['ledgeblack'], data: ['hudring'], lockdown: ['shutter', 'hazard', 'ledgedark', 'lensred', 'lensamber'],
+    crime: ['barrier', 'tape', 'lensred', 'lensblue', 'tiles/weathered_slabs.webp'],
   };
   const TONES = { // (the puffs of mist, sand and ash, as weather() and necro() ask for them)
     necro: { '': { key: 'necro', rgb: [40, 84, 50], vary: 28, a: 0.9 }, bloodcrypt: { key: 'blood', rgb: [104, 20, 18], vary: 26, a: 0.9 } },
@@ -57,7 +67,7 @@ const Looks = (() => {
   const prepStats = { asked: 0, waited: 0, late: 0 };
   // the textures made here for `kind`, in the variant the table wears now
   function make(kind) {
-    if (kind === 'smoke') puffSprites();
+    if (kind === 'smoke') { const C = smokeTone(); puffSprites(C.puff); smokeTex(C.tex); }
     else if (kind === 'parchment') parchment(1024, 512);
     else if (TONES[kind]) puffSprites(TONES[kind][document.body.dataset.vMap || ''] || TONES[kind]['']);
   }
@@ -85,6 +95,27 @@ const Looks = (() => {
       const go = () => prepare(k, 4000);
       if (window.requestIdleCallback) requestIdleCallback(go, { timeout: 1200 }); else setTimeout(go, 200);
     }
+  }
+  // Cyberpunk, Glitch: the TV's own picture as it is (main.js captures the window), or null after 0.7 s
+  let snapImg = null;
+  function snapTable() {
+    if (typeof window === 'undefined' || !window.ts || !window.ts.app) return Promise.resolve(null);
+    const ask = window.ts.app('tv.snap', { width: Math.round(innerWidth / 2) }).catch(() => null);
+    return Promise.race([ask, new Promise((r) => setTimeout(() => r(null), 700))])
+      .then((url) => (url ? new Promise((res) => { const im = new Image(); im.onload = () => res(im); im.onerror = () => res(null); im.src = url; }) : null));
+  }
+  // a row of tiny alarm lights (Lockdown), n from one place to another in % of the width; one after the other
+  const tinyLights = (n, from, to, cls) => Array.from({ length: n }, (_, i) => `<i class="cy-beacon tiny ${cls(i)}" style="left:calc(${(from + (to - from) * i / (n - 1)).toFixed(2)}% - 0.85vh);--d:${(-i * 0.22).toFixed(2)}s"></i>`).join('');
+  // Cyberpunk, Neon rain: rain over the whole screen. Two layers of a tile of streaks, each moved down by one tile, over
+  // and over (a move of the layer, nothing is drawn again); the layer is slanted
+  let rainTile = '';
+  function cyRain() {
+    if (!rainTile) {
+      const R = rnd(91); let l = '';
+      for (let i = 0; i < 46; i++) { const x = (R() * 100).toFixed(1); const y = R() * 80; l += `<line x1='${x}' y1='${y.toFixed(1)}' x2='${x}' y2='${(y + 7 + R() * 13).toFixed(1)}'/>`; }
+      rainTile = `url(&quot;data:image/svg+xml,${encodeURIComponent(`<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100' width='100' height='100'><g stroke='rgb(205,228,255)' stroke-width='0.32' stroke-linecap='round'>${l}</g></svg>`)}&quot;)`; // (&quot;: it stands in a style attribute)
+    }
+    return `<div class="cy-rain"><i class="a" style="background-image:${rainTile}"></i><i class="b" style="background-image:${rainTile}"></i></div>`;
   }
   const LEAVES = 11; // leaves.webp: 11 leaves side by side, 96 px each
   const GREEN = [0, 1, 2, 4, 6, 9, 10]; const BROWN = [3, 7, 8]; // (5 is a broken one)
@@ -132,46 +163,67 @@ const Looks = (() => {
     paper.set(key, url);
     return url;
   }
-  // a soft, ragged puff of smoke (a few variants)
-  let puffs = null;
+  // a soft, ragged puff of smoke (a few variants), in the colour a look asks for (9 Dec 2026: Smoke too, SMOKE_TONES; the
+  // grey puffs of their own are gone)
   const tonePuffs = new Map(); // (Prototype 10) the same puffs in other colours: snow, sand, ash
-  function puffSprites(tone) {
-    if (tone) {
-      if (tonePuffs.has(tone.key)) return tonePuffs.get(tone.key);
-      const list = [];
-      for (let k = 0; k < 4; k++) {
-        const S = 256; const c = canvas(S, S); const g = c.getContext('2d');
-        const R = rnd(91 + k * 17);
-        g.filter = 'blur(10px)';
-        for (let i = 0; i < 16; i++) {
-          const a = R() * TAU; const d = R() * S * 0.22; const x = S / 2 + Math.cos(a) * d; const y = S / 2 + Math.sin(a) * d;
-          const r = S * (0.14 + R() * 0.16); const v = (R() - 0.5) * tone.vary;
-          const col = `${Math.round(tone.rgb[0] + v)}, ${Math.round(tone.rgb[1] + v)}, ${Math.round(tone.rgb[2] + v)}`;
-          const gr = g.createRadialGradient(x, y, 0, x, y, r);
-          gr.addColorStop(0, `rgba(${col}, ${tone.a})`); gr.addColorStop(1, `rgba(${col}, 0)`);
-          g.fillStyle = gr; g.fillRect(0, 0, S, S);
-        }
-        list.push(c);
-      }
-      tonePuffs.set(tone.key, list);
-      return list;
+  // (9 Dec 2026) Smoke and Purple smoke: the puffs that roll in, and the smoke itself: a field of slow swirls (noise,
+  // bent by more noise) drawn once at a small size and laid over the puffs
+  const SMOKE_TONES = {
+    smoke: { base: '#18191d', edge: 0.42, puff: { key: 'smk', rgb: [60, 63, 70], vary: 20, a: 0.92 }, tex: { key: 'smT', seed: 5, body: [68, 71, 78], lit: [192, 196, 204], dark: [21, 22, 26] } },
+    arcane: { base: '#14091f', edge: 0.5, puff: { key: 'arc', rgb: [66, 32, 106], vary: 22, a: 0.92 }, tex: { key: 'arT', seed: 6, body: [80, 40, 128], lit: [210, 170, 255], dark: [18, 7, 32] } },
+  };
+  const smokeTone = () => SMOKE_TONES[document.body.dataset.vMap === 'arcane' ? 'arcane' : 'smoke'];
+  const texCache = new Map();
+  function smokeTex(tone) {
+    if (texCache.has(tone.key)) return texCache.get(tone.key);
+    const R = rnd(tone.seed * 7919); const N = 64; const grid = new Float32Array(N * N); for (let i = 0; i < grid.length; i++) grid[i] = R();
+    const vn = (x, y) => {
+      const ix = Math.floor(x); const iy = Math.floor(y); const tx = x - ix; const ty = y - iy;
+      const sx = tx * tx * tx * (tx * (tx * 6 - 15) + 10); const sy = ty * ty * ty * (ty * (ty * 6 - 15) + 10);
+      const x0 = ((ix % N) + N) % N; const y0 = ((iy % N) + N) % N; const x1 = (x0 + 1) % N; const y1 = (y0 + 1) % N;
+      const a = grid[y0 * N + x0]; const b = grid[y0 * N + x1]; const c = grid[y1 * N + x0]; const d = grid[y1 * N + x1];
+      return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+    };
+    const ROT = Array.from({ length: 5 }, (_, o) => [Math.cos(0.5 + o * 1.1), Math.sin(0.5 + o * 1.1)]);
+    const fbm = (X, Y, oct) => { let v = 0; let amp = 0.5; let ws = 0; for (let o = 0; o < oct; o++) { const [c, s2] = ROT[o]; v += amp * vn(X * c - Y * s2 + o * 17.3, X * s2 + Y * c + o * 9.1); ws += amp; amp *= 0.5; X *= 2.03; Y *= 2.03; } return v / ws; };
+    const w = 320; const h = 180; const SC = 3.2 / w; const vals = new Float32Array(w * h);
+    for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
+      const X = i * SC; const Y = j * SC;
+      const qx = fbm(X, Y, 3); const qy = fbm(X + 5.2, Y + 1.3, 3);
+      vals[j * w + i] = fbm(X + 1.4 * qx, Y + 1.4 * qy, 4);
     }
-    if (puffs) return puffs;
-    puffs = [];
+    const sorted = Float32Array.from(vals).sort(); const lo = sorted[Math.floor(sorted.length * 0.02)]; const hi = sorted[Math.floor(sorted.length * 0.99)];
+    const ss = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); };
+    const small = canvas(w, h); const sg = small.getContext('2d'); const img = sg.createImageData(w, h); const D = img.data;
+    for (let k = 0; k < vals.length; k++) {
+      const v = clamp((vals[k] - lo) / (hi - lo), 0, 1); const d = ss(0, 0.75, v); const l = ss(0.45, 1.25, v);
+      for (let ch = 0; ch < 3; ch++) { const col = tone.dark[ch] * (1 - d) + tone.body[ch] * d; D[k * 4 + ch] = col * (1 - l) + tone.lit[ch] * l; }
+      D[k * 4 + 3] = 255;
+    }
+    sg.putImageData(img, 0, 0);
+    const big = canvas(640, 360); const bg = big.getContext('2d'); bg.filter = 'blur(3px)'; bg.drawImage(small, -6, -6, 652, 372);
+    texCache.set(tone.key, big);
+    return big;
+  }
+  function puffSprites(tone) {
+    if (tonePuffs.has(tone.key)) return tonePuffs.get(tone.key);
+    const list = [];
     for (let k = 0; k < 4; k++) {
       const S = 256; const c = canvas(S, S); const g = c.getContext('2d');
       const R = rnd(91 + k * 17);
       g.filter = 'blur(10px)';
       for (let i = 0; i < 16; i++) {
         const a = R() * TAU; const d = R() * S * 0.22; const x = S / 2 + Math.cos(a) * d; const y = S / 2 + Math.sin(a) * d;
-        const r = S * (0.14 + R() * 0.16); const l = 44 + Math.round(R() * 40); // grey smoke: it shows over dark maps too
+        const r = S * (0.14 + R() * 0.16); const v = (R() - 0.5) * tone.vary;
+        const col = `${Math.round(tone.rgb[0] + v)}, ${Math.round(tone.rgb[1] + v)}, ${Math.round(tone.rgb[2] + v)}`;
         const gr = g.createRadialGradient(x, y, 0, x, y, r);
-        gr.addColorStop(0, `rgba(${l}, ${l + 2}, ${l + 6}, 0.9)`); gr.addColorStop(1, `rgba(${l}, ${l + 2}, ${l + 6}, 0)`);
+        gr.addColorStop(0, `rgba(${col}, ${tone.a})`); gr.addColorStop(1, `rgba(${col}, 0)`);
         g.fillStyle = gr; g.fillRect(0, 0, S, S);
       }
-      puffs.push(c);
+      list.push(c);
     }
-    return puffs;
+    tonePuffs.set(tone.key, list);
+    return list;
   }
 
   // =====================================================================
@@ -185,13 +237,19 @@ const Looks = (() => {
     function finish() { stop(); phase = 'idle'; stats.reveals++; if (el) { el.className = ''; el.innerHTML = ''; } run = null; }
 
     // ---- smoke (canvas, half resolution: smoke is soft anyway) ----
+    // (9 Dec 2026, Glinn: closed, the smoke was a flat grey) the puffs that roll in carry the smoke's swirls (smokeTex, laid
+    // only over them), the swirls drift and turn slowly while the table is covered, the table's edges darker. Purple smoke
+    // draws its own colours (before: the grey smoke, turned purple by a filter) and motes of light rise in it.
     function smoke() {
       const W = Math.round(innerWidth / 2); const H = Math.round(innerHeight / 2);
       const c = canvas(W, H); c.className = 'ml-canvas';
       ensure().replaceChildren(c);
       const g = c.getContext('2d');
       const R = rnd(1 + Math.floor(Math.random() * 1e6));
-      const sp = puffSprites();
+      const arc = document.body.dataset.vMap === 'arcane';
+      const C = smokeTone();
+      const sp = puffSprites(C.puff); const tex = smokeTex(C.tex);
+      const tx0 = R() * 0.3; const ty0 = R() * 0.3; const flipX = R() < 0.5;
       const list = [];
       for (let i = 0; i < 110; i++) {
         const far = i % 2 === 1;
@@ -199,12 +257,15 @@ const Looks = (() => {
         const y1 = far ? R() * H * 0.66 : H - R() * H * 0.66;
         list.push({ x0, y0: yEdge, x1: x0 + (R() - 0.5) * W * 0.18, y1, d: R() * 0.38, r0: H * 0.08, r1: H * (0.24 + R() * 0.2), s: sp[i % sp.length], rot: R() * TAU, spin: (R() - 0.5) * 0.6, far });
       }
-      const draw = (p, out) => {
-        g.setTransform(1, 0, 0, 1, 0, 0);
+      const motes = arc ? Array.from({ length: 48 }, () => ({ x: R() * W, y: R() * H, r: 0.7 + R() * 1.5, v: H * (0.015 + R() * 0.04), ph: R() * TAU, f: 0.5 + R() * 1.3, rgb: R() < 0.72 ? '210, 160, 255' : '130, 220, 255' })) : [];
+      let t = 0;
+      const draw = (p, out, dt) => {
+        const step = Math.min(0.05, dt || 0.016); t += step;
+        g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
         g.clearRect(0, 0, W, H);
         // under the puffs, a dark fill makes sure nothing shows while the maps swap
         const fill = out ? 1 - clamp(p / 0.35, 0, 1) : clamp((p - 0.72) / 0.28, 0, 1);
-        if (fill > 0) { g.globalAlpha = fill; g.fillStyle = '#2a2d33'; g.fillRect(0, 0, W, H); }
+        if (fill > 0) { g.globalAlpha = fill; g.fillStyle = C.base; g.fillRect(0, 0, W, H); }
         for (const q of list) {
           let x; let y; let r; let a;
           if (!out) {
@@ -220,10 +281,33 @@ const Looks = (() => {
           g.setTransform(1, 0, 0, 1, x, y); g.rotate(q.rot + q.spin * p);
           g.drawImage(q.s, -r, -r, r * 2, r * 2);
         }
+        // the swirls, only over the smoke; they drift and turn slowly (a slow wave, never the time times a rate that changes)
+        g.globalCompositeOperation = 'source-atop'; g.globalAlpha = 0.94;
+        const k = 1.25 + Math.sin(t * 0.11) * 0.04; const ang = Math.sin(t * 0.07) * 0.06;
+        g.setTransform(1, 0, 0, 1, W / 2 + Math.sin(t * 0.09) * W * 0.03, H / 2 + Math.cos(t * 0.08) * H * 0.03); g.rotate(ang); if (flipX) g.scale(-1, 1);
+        g.drawImage(tex, -W * k * (0.5 + tx0 * 0.1), -H * k * (0.5 + ty0 * 0.1), W * k, H * k);
         g.setTransform(1, 0, 0, 1, 0, 0);
+        const all = out ? 1 - clamp(p / 0.55, 0, 1) : clamp((p - 0.3) / 0.7, 0, 1);
+        // the table's edges darker: depth
+        const vg = g.createRadialGradient(W / 2, H / 2, H * 0.25, W / 2, H / 2, W * 0.62);
+        vg.addColorStop(0, 'rgba(0, 0, 0, 0)'); vg.addColorStop(1, `rgba(0, 0, 0, ${C.edge})`);
+        g.globalAlpha = 1; g.fillStyle = vg; g.fillRect(0, 0, W, H);
+        g.globalCompositeOperation = 'source-over';
+        if (motes.length && all > 0) {
+          g.globalCompositeOperation = 'lighter';
+          for (const m of motes) {
+            m.y -= m.v * step; if (m.y < -6) { m.y = H + 6; m.x = R() * W; }
+            const x = m.x + Math.sin(t * m.f + m.ph) * W * 0.01;
+            const a = all * (0.35 + 0.65 * Math.max(0, Math.sin(t * 1.3 * m.f + m.ph)) ** 2);
+            const gr = g.createRadialGradient(x, m.y, 0, x, m.y, m.r * 4);
+            gr.addColorStop(0, `rgba(${m.rgb}, ${a})`); gr.addColorStop(0.3, `rgba(${m.rgb}, ${a * 0.35})`); gr.addColorStop(1, `rgba(${m.rgb}, 0)`);
+            g.fillStyle = gr; g.fillRect(x - m.r * 4, m.y - m.r * 4, m.r * 8, m.r * 8);
+          }
+          g.globalCompositeOperation = 'source-over';
+        }
         g.globalAlpha = 1;
       };
-      return { draw, coverMs: 1100, revealMs: 1700, still: true };
+      return { draw, coverMs: 1100, revealMs: 1700 };
     }
 
     // ---- embers (a burn mask at low resolution, sparks at full) ----
@@ -384,6 +468,141 @@ const Looks = (() => {
       return { dom: true, coverMs: 900, revealMs: 1100, hold: 500 };
     }
 
+    // =====================================================================
+    // Cyberpunk (Glinn, 5 Dec 2026, from his pictures): Neon rain, Glitch, Data stream, Lockdown, Crime scene, Corporate.
+    // All but Glitch are DOM: two halves meet from the long sides (.cy-half, 51 % of the height each, so they overlap a
+    // little and nothing shows between them), styles.css moves them
+    // =====================================================================
+    const cyHalves = (cls, inner) => ['near', 'far'].map((side) => `<div class="cy-half ${cls} ${side}">${inner(side)}</div>`).join('');
+    // ---- Neon rain: two dark walls with neon signs on them slide in, the signs flicker on; rain falls over everything ----
+    function neonRun() {
+      const R = rnd(1 + Math.floor(Math.random() * 1e6));
+      const W = innerWidth; const hh = Math.round(innerHeight * 0.51); const u = innerHeight / 100;
+      const f = (v) => v.toFixed(1);
+      const PINK = '#ff6fd8'; const CYAN = '#7ff6ff'; const GOLD = '#ffd23f';
+      const WORDS = ['OPEN', 'HOTEL', 'BAR', 'RAMEN', 'CLINIC', 'CHROME', '24/7', 'NOODLES'];
+      const signs = (side) => {
+        const left = R() < 0.5; const a = R() < 0.5 ? PINK : CYAN; const b = a === PINK ? CYAN : PINK;
+        const word = WORDS[Math.floor(R() * WORDS.length)];
+        const fw = Math.max(36 * u, word.length * 8.6 * u); const fh = 14 * u;
+        const fx = left ? W * (0.07 + R() * 0.12) : W * (0.93 - R() * 0.12) - fw; const fy = hh * (0.22 + R() * 0.12);
+        const ax = left ? W * (0.6 + R() * 0.15) : W * (0.12 + R() * 0.15); const ay = hh * (0.3 + R() * 0.25); const al = 24 * u; const dir = left ? 1 : -1;
+        const tx = W * (0.38 + R() * 0.2); const ty = hh * (0.62 + R() * 0.1);
+        const sw = (k) => f(k * u);
+        const id = `ny-glow-${side}`;
+        return `<svg class="ny-signs" width="${W}" height="${hh}" viewBox="0 0 ${W} ${hh}" aria-hidden="true"><defs><filter id="${id}" x="-20%" y="-50%" width="140%" height="200%"><feGaussianBlur stdDeviation="${f(0.55 * u)}" result="a"/><feGaussianBlur in="SourceGraphic" stdDeviation="${f(1.8 * u)}" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="a"/><feMergeNode in="SourceGraphic"/></feMerge></filter></defs>`
+          + `<g filter="url(#${id})" fill="none" stroke-linecap="round" stroke-linejoin="round">`
+          + `<g style="--d:${(0.78 + R() * 0.1).toFixed(2)}s"><rect x="${f(fx)}" y="${f(fy)}" width="${f(fw)}" height="${f(fh)}" rx="${sw(2.4)}" stroke="${a}" stroke-width="${sw(0.75)}"/>`
+          + `<text x="${f(fx + fw / 2)}" y="${f(fy + fh * 0.72)}" text-anchor="middle" font-family="Bahnschrift, 'Segoe UI', sans-serif" font-size="${sw(8.6)}" font-weight="700" letter-spacing="${sw(0.9)}" stroke="${b}" stroke-width="${sw(0.45)}">${word}</text></g>`
+          + `<g style="--d:${(0.86 + R() * 0.12).toFixed(2)}s"><path d="M${f(ax)} ${f(ay)} h${f(al * dir)} l${f(-4.6 * u * dir)} ${f(-4.6 * u)} M${f(ax + al * dir)} ${f(ay)} l${f(-4.6 * u * dir)} ${f(4.6 * u)}" stroke="${R() < 0.5 ? GOLD : a}" stroke-width="${sw(0.85)}"/></g>`
+          + `<g style="--d:${(0.95 + R() * 0.15).toFixed(2)}s"><path d="M${f(tx)} ${f(ty)} v${f(13 * u)} M${f(tx + 3.8 * u)} ${f(ty + 2.6 * u)} v${f(10.4 * u)} M${f(tx + 7.6 * u)} ${f(ty + 6 * u)} h${f(16 * u)}" stroke="${b}" stroke-width="${sw(1.3)}"/></g>`
+          + '</g></svg>';
+      };
+      ensure().innerHTML = cyHalves('ny', (side) => `<div class="ny-spill"></div><div class="ny-face"></div>${signs(side)}<div class="ny-edge"></div>`) + cyRain();
+      return { dom: true, coverMs: 850, revealMs: 1100, hold: 450 };
+    }
+    // ---- Glitch (canvas, half resolution): the TV's own picture torn into bands, pushed aside and split into red, green
+    // and blue; some bands noise, some in other colours; more and more of them until the table is covered. It goes on
+    // twitching while covered; the bands fall away on the new map. Without the picture: noise and black bands ----
+    function glitchRun() {
+      const W = Math.round(innerWidth / 2); const H = Math.round(innerHeight / 2);
+      const c = canvas(W, H); c.className = 'ml-canvas';
+      const scan = document.createElement('div'); scan.className = 'gl-scan';
+      ensure().replaceChildren(c, scan);
+      const g = c.getContext('2d');
+      const R = rnd(1 + Math.floor(Math.random() * 1e6));
+      const im = snapImg; snapImg = null;
+      stats.snap = im ? `${im.naturalWidth}x${im.naturalHeight}` : null; // (for the self-test: the picture it tore)
+      const chan = (col, filter) => { const k = canvas(W, H); const x = k.getContext('2d'); if (filter) x.filter = filter; x.drawImage(im, 0, 0, W, H); x.filter = 'none'; if (col) { x.globalCompositeOperation = 'multiply'; x.fillStyle = col; x.fillRect(0, 0, W, H); } return k; };
+      const ch = im ? [chan('#ff0000'), chan('#00ff00'), chan('#0000ff')] : null;
+      const alt = im ? chan(null, 'hue-rotate(160deg) saturate(1.5) brightness(0.75)') : null;
+      const noise = canvas(256, 128);
+      { const x = noise.getContext('2d'); const d = x.createImageData(256, 128); for (let i = 0; i < d.data.length; i += 4) { const v = R() < 0.5 ? 0 : 30 + R() * 150; d.data[i] = v; d.data[i + 1] = v; d.data[i + 2] = v; d.data[i + 3] = 255; } x.putImageData(d, 0, 0); }
+      const bands = [];
+      for (let y = 0; y < H;) { const h = Math.min(H - y, Math.max(3, Math.round(H * (0.012 + R() * 0.085)))); bands.push({ y, h, at: R() * 0.94 }); y += h; }
+      const roll = (b, k) => { const q = R(); b.kind = !ch ? (q < 0.35 ? 2 : 3) : q < 0.16 ? 2 : q < 0.4 ? 1 : 0; b.dx = (R() - 0.5) * W * 0.16 * k; b.sp = (2 + R() * 12) * (W / 960) * (0.5 + k * 0.5); b.ny = R(); };
+      for (const b of bands) roll(b, 0.6);
+      let blocks = []; let flash = null; let tick = 1;
+      const COLS = ['#ffffff', '#ff1f3d', '#00ffff', '#000000'];
+      const draw = (p, out, dt) => {
+        const torn = out ? 1 - clamp(p / 0.85, 0, 1) : p; // (the share of the bands that are torn)
+        const k = out ? torn : 0.45 + p * 0.55; // how wild
+        tick += dt || 0;
+        if (tick > 0.075) { // (a new twitch about 13 times a second)
+          tick = 0;
+          for (const b of bands) if (R() < 0.3) roll(b, k);
+          blocks = Array.from({ length: Math.round((4 + R() * 9) * k) }, (_, i) => ({ x: R() * W, y: R() * H, w: W * (0.02 + R() * 0.12), h: H * (0.006 + R() * 0.026), c: COLS[i % 4] }));
+          flash = R() < 0.3 * k ? { y: R() * H } : null;
+        }
+        g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+        g.clearRect(0, 0, W, H);
+        for (const b of bands) {
+          if (b.at >= torn) continue;
+          g.globalCompositeOperation = 'source-over'; g.fillStyle = '#000'; g.fillRect(0, b.y, W, b.h);
+          if (b.kind === 2) { const sh = Math.min(128, b.h); g.drawImage(noise, 0, Math.floor(b.ny * (128 - sh)), 256, sh, 0, b.y, W, b.h); continue; }
+          if (b.kind === 3) continue;
+          if (b.kind === 1) { g.drawImage(alt, 0, b.y, W, b.h, b.dx, b.y, W, b.h); continue; }
+          g.globalCompositeOperation = 'lighter';
+          g.drawImage(ch[0], 0, b.y, W, b.h, b.dx - b.sp, b.y, W, b.h);
+          g.drawImage(ch[1], 0, b.y, W, b.h, b.dx, b.y, W, b.h);
+          g.drawImage(ch[2], 0, b.y, W, b.h, b.dx + b.sp, b.y, W, b.h);
+        }
+        g.globalCompositeOperation = 'source-over';
+        if (torn > 0) {
+          g.globalAlpha = 0.85;
+          for (const q of blocks) { g.fillStyle = q.c; g.fillRect(q.x, q.y, q.w, q.h); }
+          g.globalAlpha = 1;
+          if (flash) { const t = Math.max(2, H * 0.005); g.fillStyle = '#ffffff'; g.fillRect(0, flash.y, W, t); g.fillStyle = '#ff1f3d'; g.fillRect(0, flash.y + t * 1.6, W, t * 0.6); }
+        }
+      };
+      return { draw, coverMs: 700, revealMs: 850, hold: 250 };
+    }
+    // ---- Data stream: a wireframe falls over the map, then the data writes two walls from the long sides to the middle
+    // (a perspective grid, falling columns of hex digits, a bright line where it is writing); they unwrite back ----
+    function dataRun() {
+      const R = rnd(1 + Math.floor(Math.random() * 1e6));
+      const HEX = '0123456789ABCDEF';
+      const n = Math.max(20, Math.round(innerWidth / (innerHeight * 0.034)));
+      const cols = () => {
+        let s = '';
+        for (let i = 0; i < n; i++) {
+          if (R() < 0.35) continue;
+          let t = ''; const len = 6 + Math.floor(R() * 14);
+          for (let k = 0; k < len; k++) t += HEX[Math.floor(R() * 16)];
+          s += `<i style="left:${((i / n) * 100).toFixed(2)}%;top:${(R() * 50 - 25).toFixed(1)}%;--o:${(0.35 + R() * 0.65).toFixed(2)};animation-duration:${(2.2 + R() * 3).toFixed(2)}s;animation-delay:${(-R() * 4).toFixed(2)}s">${t.slice(0, -1)}<b>${t.slice(-1)}</b></i>`;
+        }
+        return s;
+      };
+      ensure().innerHTML = '<div class="dt-wire"></div>' + cyHalves('dt', () => `<div class="dt-face"><div class="dt-grid"></div><div class="dt-cols">${cols()}</div></div><div class="dt-edge"></div>`);
+      return { dom: true, coverMs: 950, revealMs: 1050, hold: 400 };
+    }
+    // ---- Lockdown: two rusty roller shutters slam down from the long sides, a hazard stripe and a steel bar along their
+    // front, a row of tiny red lights on the bar (Glinn, 6 Dec 2026: no big ones); sparks where they meet, red light on the map ----
+    function lockRun() {
+      const R = rnd(1 + Math.floor(Math.random() * 1e6));
+      const sparks = Array.from({ length: 30 }, () => `<i style="left:${(R() * 100).toFixed(1)}%;--dx:${((R() - 0.5) * 16).toFixed(1)}vh;--dy:${((R() - 0.5) * 20).toFixed(1)}vh;--s:${(0.25 + R() * 0.45).toFixed(2)}vh;animation-delay:${(0.84 + R() * 0.1).toFixed(2)}s"></i>`).join('');
+      ensure().innerHTML = '<div class="lk-wash"></div>'
+        + cyHalves('lk', () => `<div class="lk-face" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="lk-hz" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="lk-bar"></div>${tinyLights(9, 6, 94, () => 'red')}`)
+        + `<div class="dg-sparks lk-sparks">${sparks}</div>`;
+      return { dom: true, coverMs: 1000, revealMs: 1200, hold: 450 };
+    }
+    // ---- Crime scene: two stretches of wet asphalt slide in from the long sides behind yellow concrete barriers with
+    // red and blue lights; two strips of police tape are pulled across where they meet; red and blue light on the map ----
+    function crimeRun() {
+      const R = rnd(1 + Math.floor(Math.random() * 1e6));
+      ensure().innerHTML = '<div class="cr-wash"><i class="r"></i><i class="b"></i></div>'
+        + cyHalves('cr', () => `<div class="cr-face"></div><div class="cr-barrier" style="background-position-x:${Math.round(R() * 100)}%"></div><i class="cy-beacon red" style="left:${(12 + R() * 6).toFixed(1)}%"></i><i class="cy-beacon blue" style="right:${(12 + R() * 6).toFixed(1)}%"></i>`)
+        + `<div class="cr-tape a" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="cr-tape b" style="background-position-x:${Math.round(R() * 100)}%"></div>`;
+      return { dom: true, coverMs: 1000, revealMs: 1150, hold: 500 };
+    }
+    // ---- Corporate: two panes of frosted glass glide in from the long sides, a gold line along their front, an etched
+    // emblem; a gleam runs across once they have met ----
+    const EMBLEM = '<svg viewBox="0 0 100 100" aria-hidden="true"><path d="M50 4 L92 28 L92 72 L50 96 L8 72 L8 28 Z" stroke-width="3"/><path d="M50 22 L74 36 L74 64 L50 78 L26 64 L26 36 Z" stroke-width="2"/><path d="M34 58 L50 40 L66 58" stroke-width="5"/></svg>';
+    function corpRun() {
+      ensure().innerHTML = cyHalves('cp', () => `<div class="cp-face"></div><div class="cp-emblem">${EMBLEM}</div><div class="cp-glint"></div><div class="cp-gold"></div>`);
+      return { dom: true, coverMs: 1050, revealMs: 1150, hold: 450 };
+    }
+
     // ---- Prototype 27: necrotic (canvas, half resolution: green mist from both long sides over heaps of bones, wisps rise) ----
     function necro() {
       const W = Math.round(innerWidth / 2); const H = Math.round(innerHeight / 2);
@@ -484,7 +703,22 @@ const Looks = (() => {
       const set = jungle ? PETALS : GREEN;
       const dark = jungle ? '#08160c' : '#0b150a'; const mid = jungle ? '#12301a' : '#18280f';
       // three rows a side: the hindmost reaches furthest and is darkest (it is in the shade of the ones in front)
-      const rows = [0, 1, 2].map((k) => ({ h: H * (0.5 - k * 0.07), lead: (2 - k) * H * 0.045, off: R() * W * 2, sway: 0.5 + R() * 0.8, shade: 0.5 + k * 0.25 }));
+      // (9 Dec 2026, Glinn: the closed jungle looked bad, a flat wall of the same leaves) the jungle: deeper shade behind,
+      // the pictures overlap with soft ends (their hard ends showed as seams), lianas, shafts of light, a green haze
+      const rows = [0, 1, 2].map((k) => ({ h: H * (0.5 - k * 0.07), lead: (2 - k) * H * 0.045, off: R() * W * 2, sway: 0.5 + R() * 0.8, shade: jungle ? 0.36 + k * 0.3 : 0.5 + k * 0.25 }));
+      const lianas = jungle ? Array.from({ length: 10 }, (_, i) => ({ x: ((i + 0.2 + R() * 0.6) / 10) * W, far: i % 2 === 0, len: 0.6 + R() * 0.5, bow: (R() - 0.5) * W * 0.1, ph: R() * TAU, w: 2.6 + R() * 2.2, leaves: Array.from({ length: 7 + Math.floor(R() * 6) }, () => ({ at: 0.12 + R() * 0.88, side: R() < 0.5 ? -1 : 1, s: H * (0.008 + R() * 0.008) })) })) : [];
+      const shafts = jungle ? Array.from({ length: 5 }, (_, i) => ({ x: ((i + 0.3 + R() * 0.4) / 5) * W, w: W * (0.035 + R() * 0.05), lean: W * (0.12 + R() * 0.1), a: 0.13 + R() * 0.09, ph: R() * TAU })) : [];
+      let soft = null; // the jungle picture with soft ends, so that two side by side overlap without a seam
+      const softTop = () => {
+        if (soft || !ready(top)) return soft;
+        soft = canvas(top.naturalWidth >> 1, top.naturalHeight >> 1); const sg = soft.getContext('2d');
+        sg.drawImage(top, 0, 0, soft.width, soft.height);
+        sg.globalCompositeOperation = 'destination-in';
+        const gr = sg.createLinearGradient(0, 0, soft.width, 0);
+        gr.addColorStop(0, 'rgba(0, 0, 0, 0)'); gr.addColorStop(0.1, '#000'); gr.addColorStop(0.9, '#000'); gr.addColorStop(1, 'rgba(0, 0, 0, 0)');
+        sg.fillStyle = gr; sg.fillRect(0, 0, soft.width, soft.height);
+        return soft;
+      };
       const flock = Array.from({ length: jungle ? 22 : 26 }, () => ({ x: R() * W, y: R() * H, vx: W * (0.05 + R() * 0.12), vy: H * (0.1 + R() * 0.18) * (R() < 0.5 ? -1 : 1), s: H * (jungle ? 0.022 + R() * 0.024 : 0.018 + R() * 0.022), rot: R() * TAU, spin: (R() - 0.5) * 3.2, k: set[Math.floor(R() * set.length)], bob: R() * TAU }));
       const needles = jungle ? [] : Array.from({ length: 90 }, () => ({ x: R() * W, y: R() * H, v: H * (0.18 + R() * 0.3) * (R() < 0.5 ? -1 : 1), len: H * (0.006 + R() * 0.008), a: R() * TAU, spin: (R() - 0.5) * 5 }));
       const flies = jungle ? Array.from({ length: 34 }, () => ({ x: R() * W, y: R() * H, r: 0.8 + R() * 1.4, ph: R() * TAU, f: 0.5 + R() * 1.2 })) : [];
@@ -496,7 +730,8 @@ const Looks = (() => {
         // the picture hangs from its upper edge: on the far side as it is, on the near side turned over
         if (far) g.translate(0, edge - hgt); else { g.translate(0, edge + hgt); g.scale(1, -1); }
         g.transform(1, 0, sway, 1, 0, 0);
-        for (let x = -(row.off % w) - w; x < W + w; x += w) g.drawImage(top, x, 0, w, hgt);
+        const im = jungle ? softTop() || top : top; const stepW = jungle ? w * 0.9 : w;
+        for (let x = -(row.off % stepW) - stepW; x < W + w; x += stepW) g.drawImage(im, x, 0, w, hgt);
         g.restore();
       };
       const draw = (p, out, dt) => {
@@ -520,7 +755,7 @@ const Looks = (() => {
           for (let back = 2; back >= 0; back--) {
             const d = back * row.h * 0.62;
             if (back && reach + row.lead - d < -row.h * 0.2) continue;
-            g.filter = `brightness(${(row.shade * (1 - back * 0.22)).toFixed(2)})`;
+            g.filter = `brightness(${(row.shade * (1 - back * (jungle ? 0.3 : 0.22))).toFixed(2)})`;
             const shift = back * row.h * 1.3; const r2 = { ...row, off: row.off + shift };
             strip(H - reach - row.lead + d, r2, false, sway);
             strip(reach + row.lead - d, r2, true, -sway);
@@ -528,6 +763,39 @@ const Looks = (() => {
         });
         g.filter = 'none';
         const all = out ? 1 - clamp((p - 0.55) / 0.45, 0, 1) : clamp(p / 0.35, 0, 1);
+        if (jungle) {
+          // lianas hang from the canopy on each side toward the middle, a few leaves on them; they sway with the branches
+          const cov = clamp(reach / (H * 0.5), 0, 1);
+          g.lineCap = 'round';
+          for (const L of lianas) {
+            const len = H * 0.5 * L.len * cov; if (len < 4) continue;
+            const y0 = L.far ? 0 : H; const dir = L.far ? 1 : -1; const sw = Math.sin(t * 0.9 + L.ph) * W * 0.012 + wind * W * 0.05 * dir;
+            const ex = L.x + L.bow + sw; const ey = y0 + dir * len; const cx = L.x + L.bow * 0.3 - sw * 0.4; const cy = y0 + dir * len * 0.55;
+            g.strokeStyle = 'rgba(4, 10, 4, 0.55)'; g.lineWidth = L.w + 3; g.beginPath(); g.moveTo(L.x + 2, y0); g.quadraticCurveTo(cx + 2, cy + 2, ex + 2, ey + 2); g.stroke(); // (its shadow on the leaves)
+            g.strokeStyle = '#3a2e1a'; g.lineWidth = L.w; g.beginPath(); g.moveTo(L.x, y0); g.quadraticCurveTo(cx, cy, ex, ey); g.stroke();
+            g.strokeStyle = '#7a6a40'; g.lineWidth = L.w * 0.35; g.beginPath(); g.moveTo(L.x - L.w * 0.2, y0); g.quadraticCurveTo(cx - L.w * 0.2, cy, ex - L.w * 0.2, ey); g.stroke();
+            for (const f of L.leaves) {
+              const u = f.at; const x = (1 - u) * (1 - u) * L.x + 2 * (1 - u) * u * cx + u * u * ex; const y = (1 - u) * (1 - u) * y0 + 2 * (1 - u) * u * cy + u * u * ey;
+              g.fillStyle = '#3d6b2c'; g.beginPath(); g.ellipse(x + f.side * f.s * 0.9, y, f.s, f.s * 0.42, f.side * 0.5 + dir * 0.4, 0, TAU); g.fill();
+              g.strokeStyle = 'rgba(160, 200, 110, 0.5)'; g.lineWidth = 0.8; g.beginPath(); g.moveTo(x, y); g.lineTo(x + f.side * f.s * 1.7, y + Math.sin(f.side * 0.5 + dir * 0.4) * f.s * 0.8); g.stroke();
+            }
+          }
+          // shafts of light through the canopy, a green haze where the two sides meet, the edges in deeper shade (only on the leaves)
+          g.globalCompositeOperation = 'source-atop';
+          for (const sh of shafts) {
+            const x = sh.x + Math.sin(t * 0.3 + sh.ph) * W * 0.01;
+            const gr = g.createLinearGradient(x - sh.w, 0, x + sh.w, 0);
+            gr.addColorStop(0, 'rgba(230, 255, 170, 0)'); gr.addColorStop(0.5, `rgba(230, 255, 170, ${sh.a * cov})`); gr.addColorStop(1, 'rgba(230, 255, 170, 0)');
+            g.fillStyle = gr; g.beginPath(); g.moveTo(x - sh.w - sh.lean / 2, 0); g.lineTo(x + sh.w - sh.lean / 2, 0); g.lineTo(x + sh.w + sh.lean / 2, H); g.lineTo(x - sh.w + sh.lean / 2, H); g.closePath(); g.fill();
+          }
+          const hz = g.createLinearGradient(0, H * 0.3, 0, H * 0.7);
+          hz.addColorStop(0, 'rgba(150, 200, 150, 0)'); hz.addColorStop(0.5, `rgba(150, 200, 150, ${0.1 * cov})`); hz.addColorStop(1, 'rgba(150, 200, 150, 0)');
+          g.fillStyle = hz; g.fillRect(0, 0, W, H);
+          const vg = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.62);
+          vg.addColorStop(0, 'rgba(0, 0, 0, 0)'); vg.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+          g.fillStyle = vg; g.fillRect(0, 0, W, H);
+          g.globalCompositeOperation = 'source-over';
+        }
         // needles rain off the branches (toward the middle from each side)
         if (needles.length) {
           g.strokeStyle = '#2f4a22'; g.lineCap = 'round'; g.lineWidth = Math.max(1, H * 0.0022);
@@ -572,6 +840,10 @@ const Looks = (() => {
     }
 
     // ---- Prototype 9: meadow (canvas, half resolution: grass grows in from both long sides, leaves on the wind) ----
+    // (9 Dec 2026, Glinn: closed it looked bad, a flat green or brown with one band of grass across) a whole field: seven
+    // rows a side from the table's edge to where the two sides meet. Seen from each long side: the rows near the edge are
+    // in front (drawn last, their grass hides the foot of the rows behind) and in shade; the far ones, toward the middle,
+    // in the sun. Flowers in the grass (Autumn: fallen leaves), a warm light over it and the edges darker
     function meadow() {
       const W = Math.round(innerWidth / 2); const H = Math.round(innerHeight / 2);
       const c = canvas(W, H); c.className = 'ml-canvas';
@@ -581,42 +853,79 @@ const Looks = (() => {
       const grass = pic('grass'); const leaves = pic('leaves');
       // the grass a little greener than the picture; Autumn: dry and orange, brown leaves, brown ground
       const autumn = document.body.dataset.vMap === 'autumn'; const set = leafSet(autumn);
-      let tinted = null;
-      if (ready(grass)) { tinted = canvas(grass.naturalWidth >> 1, grass.naturalHeight >> 1); const tg = tinted.getContext('2d'); tg.filter = autumn ? 'hue-rotate(-6deg) saturate(1.3) brightness(0.9)' : 'hue-rotate(38deg) saturate(0.9) brightness(0.92)'; tg.drawImage(grass, 0, 0, tinted.width, tinted.height); }
-      const rows = [0, 1, 2].map((k) => ({ h: H * (0.34 - k * 0.06), off: R() * W, sway: 0.6 + R() * 0.8, shade: 0.55 + k * 0.22 }));
+      const NR = 7; const GAP = H * 0.085;
+      let at = 0;
+      const rows = Array.from({ length: NR }, (_, k) => { const row = { h: H * (0.25 + R() * 0.06), off: R() * W, sway: 0.6 + R() * 0.8, shade: 1 - (k / (NR - 1)) * 0.55, flip: R() < 0.5, back: at }; at += GAP * (0.8 + R() * 0.4); return row; });
+      // each row's grass baked once in its own light (a filter on every frame would cost too much)
+      const shaded = new Map();
+      const strip0 = (row) => {
+        if (!ready(grass)) return null;
+        const key = row.shade.toFixed(2);
+        if (shaded.has(key)) return shaded.get(key);
+        const t = canvas(grass.naturalWidth >> 1, grass.naturalHeight >> 1); const tg = t.getContext('2d');
+        tg.filter = `${autumn ? 'hue-rotate(-6deg) saturate(1.3) brightness(0.9)' : 'hue-rotate(38deg) saturate(0.9) brightness(0.92)'} brightness(${row.shade.toFixed(2)})`;
+        tg.drawImage(grass, 0, 0, t.width, t.height);
+        shaded.set(key, t); return t;
+      };
+      const FLOWERS = autumn ? [] : ['#f4f1e6', '#f4f1e6', '#f2cf3a', '#f2cf3a', '#a184e0', '#d8442e'];
+      rows.forEach((row) => {
+        row.bits = autumn
+          ? Array.from({ length: Math.round(W / 40) }, () => ({ x: R() * W, y: 0.3 + R() * 0.3, s: H * (0.011 + R() * 0.009), rot: R() * TAU, k: set[Math.floor(R() * set.length)] }))
+          : Array.from({ length: Math.round(W / 90) }, () => { const x = R() * W; const y = 0.3 + R() * 0.3; const col = FLOWERS[Math.floor(R() * FLOWERS.length)]; return Array.from({ length: 3 + Math.floor(R() * 5) }, () => ({ x: x + (R() - 0.5) * W * 0.03, y: y + (R() - 0.5) * 0.12, r: H * (0.003 + R() * 0.0035), col })); }).flat();
+      });
       const flock = Array.from({ length: 26 }, () => ({ x: R() * W, y: R() * H, v: W * (0.22 + R() * 0.3), s: H * (0.02 + R() * 0.025), rot: R() * TAU, spin: (R() - 0.5) * 4, k: set[Math.floor(R() * set.length)], bob: R() * TAU }));
       let t = 0;
-      const strip = (y, hgt, flip, row, sway) => {
-        if (!tinted) return;
-        const w = hgt * (tinted.width / tinted.height);
+      const strip = (y, flip, row, sway) => {
+        const img = strip0(row); if (!img) return;
+        const hgt = row.h; const w = hgt * (img.width / img.height);
         g.save();
         g.translate(0, y); if (flip) g.scale(1, -1);
         g.transform(1, 0, sway, 1, 0, 0); // the wind bends the tops
-        for (let x = -((row.off) % w) - w; x < W + w; x += w) g.drawImage(tinted, x, -hgt, w, hgt);
+        for (let x = -((row.off) % w) - w, i = 0; x < W + w; x += w, i++) {
+          if ((i + (row.flip ? 1 : 0)) % 2) { g.save(); g.translate(x + w, 0); g.scale(-1, 1); g.drawImage(img, 0, -hgt, w, hgt); g.restore(); } else g.drawImage(img, x, -hgt, w, hgt);
+        }
+        // the flowers (Autumn: the fallen leaves) in among this row's stalks
+        g.globalAlpha = row.shade;
+        for (const b of row.bits) {
+          const by = -b.y * hgt;
+          if (b.col) { g.fillStyle = b.col; g.beginPath(); g.arc(b.x, by, b.r, 0, TAU); g.fill(); if (b.r > H * 0.005) { g.fillStyle = '#f0c040'; g.beginPath(); g.arc(b.x, by, b.r * 0.35, 0, TAU); g.fill(); } } else if (ready(leaves)) { g.save(); g.translate(b.x, by); g.rotate(b.rot); g.drawImage(leaves, b.k * 96, 0, 96, 96, -b.s, -b.s, b.s * 2, b.s * 2); g.restore(); }
+        }
+        g.globalAlpha = 1;
         g.restore();
       };
       const draw = (p, out, dt) => {
         t += Math.min(0.05, dt || 0.016);
-        g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H);
+        g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H);
         const u = out ? 1 - easeIn(p) : ease(p); // how far the meadow reaches (1: it meets in the middle)
         const reach = (H / 2 + H * 0.06) * u;
-        // the ground, dark green to gold
+        // the ground, dark at the edge of the table, lighter toward the front of the grass
         for (const far of [false, true]) {
-          const gr = g.createLinearGradient(0, far ? 0 : H, 0, far ? reach : H - reach);
-          gr.addColorStop(0, autumn ? '#26150a' : '#1d2611'); gr.addColorStop(1, autumn ? '#4a3014' : '#3d4520');
+          const solid = Math.max(0, reach - H * 0.1);
+          const gr = g.createLinearGradient(0, far ? 0 : H, 0, far ? solid : H - solid);
+          gr.addColorStop(0, autumn ? '#1a0e06' : '#121a0b'); gr.addColorStop(1, autumn ? '#3e2810' : '#2f3a18');
           g.fillStyle = gr;
-          if (far) g.fillRect(0, 0, W, Math.max(0, reach - H * 0.08)); else g.fillRect(0, H - Math.max(0, reach - H * 0.08), W, H);
+          if (far) g.fillRect(0, 0, W, solid); else g.fillRect(0, H - solid, W, solid);
         }
-        g.globalAlpha = 1;
-        // grass along the front of each side, three rows, the nearest brightest
+        // the rows, from the middle (the farthest, seen from each long side) to the table's edge (the nearest)
         const wind = Math.sin(t * 1.7) * 0.08 + (out ? p * 0.35 : 0);
-        rows.forEach((row, k) => {
+        for (let k = 0; k < NR; k++) {
+          const row = rows[k];
+          const base = reach - row.h * 0.55 - row.back; // from the edge to the foot of this row's grass
+          if (base + row.h < -2) continue; // not in yet
           const sway = wind * row.sway + Math.sin(t * 2.3 + k) * 0.03;
-          g.globalAlpha = row.shade;
-          strip(H - reach + row.h * 0.55 + k * H * 0.02, row.h, false, row, sway);
-          strip(reach - row.h * 0.55 - k * H * 0.02, row.h, true, row, -sway);
-        });
-        g.globalAlpha = 1;
+          strip(H - base, false, row, sway);
+          strip(base, true, row, -sway);
+        }
+        // the light: warm sun over the middle, the table's edges in shade (only on the grass)
+        const cov = clamp(reach / (H * 0.5), 0, 1);
+        g.globalCompositeOperation = 'source-atop';
+        const sun = g.createRadialGradient(W * 0.42, H * 0.5, 0, W * 0.42, H * 0.5, W * 0.55);
+        sun.addColorStop(0, autumn ? 'rgba(255, 196, 110, 0.16)' : 'rgba(255, 236, 150, 0.14)'); sun.addColorStop(1, 'rgba(255, 230, 150, 0)');
+        g.globalAlpha = cov; g.fillStyle = sun; g.fillRect(0, 0, W, H);
+        const vg = g.createRadialGradient(W / 2, H / 2, H * 0.3, W / 2, H / 2, W * 0.62);
+        vg.addColorStop(0, 'rgba(0, 0, 0, 0)'); vg.addColorStop(1, 'rgba(0, 0, 0, 0.5)');
+        g.fillStyle = vg; g.fillRect(0, 0, W, H);
+        g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
         // leaves on the wind, left to right (more of them when it all blows away)
         // (Prototype 10: softer: they fade in and out, at the ends of their way and at the start and the end of the change)
         if (ready(leaves)) {
@@ -634,7 +943,7 @@ const Looks = (() => {
           }
           g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
         }
-        if (!out && p >= 1) { g.globalCompositeOperation = 'destination-over'; g.fillStyle = autumn ? '#33200e' : '#2b3318'; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over'; } // covered: nothing of the old map shows
+        if (!out && p >= 1) { g.globalCompositeOperation = 'destination-over'; g.fillStyle = autumn ? '#2a1a0b' : '#202812'; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over'; } // covered: nothing of the old map shows
       };
       return { draw, coverMs: 1300, revealMs: 1500 };
     }
@@ -829,7 +1138,7 @@ const Looks = (() => {
     // (29 Nov 2026, evening, Glinn: "every map transition has a small lag right before it opens again") While the table was
     // covered the cover stood dead still: its leaves, snow, sand and sparks stopped for the moment the new map was made
     // ready (65 to 190 ms measured, more on a 60 Hz TV), then moved on. Now it goes on drawing its covered picture, so
-    // what the wind carries never stops. (Smoke is at rest when it has closed: it need not be drawn again.)
+    // what the wind carries never stops. (9 Dec 2026: Smoke too, its swirls drift; before, it stood still once closed.)
     function idle(r) {
       stop();
       if (r.still) return;
@@ -847,11 +1156,13 @@ const Looks = (() => {
       phase = 'covering';
       // (Glinn, 29 Nov 2026) its pictures first (they are there already unless this is the first moment of the style),
       // then its first frame
-      run.coverP = prepare(kind).then((ok) => new Promise((resolve) => {
+      const ready0 = kind === 'glitch' ? Promise.all([prepare(kind), snapTable()]).then(([ok, im]) => { snapImg = im; return ok; }) : prepare(kind); // (Glitch: the TV's own picture, before anything covers it)
+      run.coverP = ready0.then((ok) => new Promise((resolve) => {
         if (run !== mine) { resolve(); return; }
         stats.prepared = ok;
         const r = kind === 'smoke' ? smoke() : kind === 'embers' ? embers() : kind === 'stone' ? stoneRun() : kind === 'city' ? cityRun() : kind === 'meadow' ? meadow() : kind === 'winter' || kind === 'sand' ? weather(kind)
-          : kind === 'dungeon' ? dungeonRun() : kind === 'necro' ? necro() : kind === 'forest' ? woods() : parchmentRun(name); // (Prototype 27: dungeon, necro, forest)
+          : kind === 'dungeon' ? dungeonRun() : kind === 'necro' ? necro() : kind === 'forest' ? woods()
+          : kind === 'neon' ? neonRun() : kind === 'glitch' ? glitchRun() : kind === 'data' ? dataRun() : kind === 'lockdown' ? lockRun() : kind === 'crime' ? crimeRun() : kind === 'corp' ? corpRun() : parchmentRun(name); // (Prototype 27: dungeon, necro, forest)
         mine.r = r;
         el.className = `on ${kind} in`;
         const covered = () => { phase = 'covered'; stats.covers++; el.classList.add('full'); resolve(); };
@@ -877,11 +1188,17 @@ const Looks = (() => {
     const R = rnd(seed);
     if (look === 'smoke') {
       let blobs = '';
-      for (let i = 0; i < 16; i++) {
-        const x = (i / 15) * 110 - 5 + (R() - 0.5) * 6; const s = 22 + R() * 26;
-        blobs += `<i style="left:${x.toFixed(1)}%;width:${s.toFixed(1)}vh;height:${s.toFixed(1)}vh;animation-delay:${(-R() * 14).toFixed(1)}s;animation-duration:${(10 + R() * 8).toFixed(1)}s"></i>`;
+      // (9 Dec 2026, Glinn: the smoke washed the portraits out) smaller puffs, lit from above, that stay low round their feet;
+      // in Purple smoke motes of light rise from it
+      for (let i = 0; i < 22; i++) {
+        const x = (i / 21) * 110 - 5 + (R() - 0.5) * 5; const s = 14 + R() * 12;
+        blobs += `<i style="left:${x.toFixed(1)}%;width:${(s * 1.3).toFixed(1)}vh;height:${s.toFixed(1)}vh;animation-delay:${(-R() * 14).toFixed(1)}s;animation-duration:${(10 + R() * 8).toFixed(1)}s"></i>`;
       }
-      return `<div class="tb-smoke">${blobs}</div>`;
+      const motes = Array.from({ length: 18 }, () => `<b style="left:${(R() * 100).toFixed(1)}%;--s:${(0.25 + R() * 0.4).toFixed(2)}vh;--dx:${((R() - 0.5) * 6).toFixed(1)}vh;animation-delay:${(-R() * 7).toFixed(2)}s;animation-duration:${(4 + R() * 4).toFixed(1)}s"></b>`).join('');
+      // the swirls of the map change's smoke drift through the band (one picture for the whole page, a CSS variable)
+      const tone = SMOKE_TONES[document.body.dataset.vTalk === 'arcane' ? 'arcane' : 'smoke'].tex;
+      if (document.body.dataset.smokeTex !== tone.key) { document.body.style.setProperty('--smoke-tex', `url(${smokeTex(tone).toDataURL('image/jpeg', 0.85)})`); document.body.dataset.smokeTex = tone.key; }
+      return `<div class="tb-smoke">${blobs}<div class="tb-swirl" style="background-position-x:${Math.round(R() * 100)}%"></div>${motes}</div>`;
     }
     if (look === 'parchment') {
       // 4.5: the banner unrolls upward from a rod and rolls back down onto it when they leave
@@ -908,7 +1225,11 @@ const Looks = (() => {
       const big = Array.from({ length: 9 }, () => `<b class="f" style="left:${(R() * 100).toFixed(1)}%;--k:${Math.floor(R() * 10)};--s:${(2 + R() * 2.2).toFixed(1)}vh;--dx:${((R() - 0.5) * 8).toFixed(1)}vh;--r:${Math.round((R() - 0.5) * 360)}deg;animation-delay:${(-R() * 11).toFixed(2)}s;animation-duration:${(9 + R() * 6).toFixed(1)}s"></b>`).join('');
       const pos = `background-position-x:${Math.round(R() * 100)}%`;
       // (Prototype 10: the supplied snow bank and garland instead of the drawn ones)
-      return `<div class="tb-winter">${mist}<div class="tb-snowbank" style="${pos}"></div><div class="tb-garland" style="${pos}"></div>${flakes}${big}</div>`;
+      // (9 Dec 2026, Glinn: the blue snow bank looked like waves of the sea) soft mounds of snow (the snow picture) under a
+      // rounded, lumpy top edge
+      const ph = [R() * TAU, R() * TAU, R() * TAU];
+      const top = Array.from({ length: 61 }, (_, i) => { const x = i / 60 * 100; const y = 24 + 9 * Math.sin(x * 0.09 + ph[0]) + 6 * Math.sin(x * 0.23 + ph[1]) + 2.5 * Math.sin(x * 0.61 + ph[2]); return `${x.toFixed(1)}% ${y.toFixed(1)}%`; }).join(',');
+      return `<div class="tb-winter">${mist}<div class="tb-snowwrap"><div class="tb-snowbank" style="background-position-x:${Math.round(R() * 100)}%;clip-path:polygon(${top},100% 100%,0 100%)"></div></div><div class="tb-garland" style="${pos}"></div>${flakes}${big}</div>`;
     }
     // Prototype 10: a dune, sand blowing across (Ash: a grey heap, ash falling, a few embers)
     if (look === 'sand') {
@@ -938,6 +1259,24 @@ const Looks = (() => {
       const pos = `background-position-x:${Math.round(R() * 100)}%`;
       return `<div class="tb-forest${jungle ? ' j' : ''}"><div class="tb-floor back" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="tb-floor front" style="${pos}"></div>${drift}${motes}</div>`;
     }
+    // Cyberpunk (5 Dec 2026). Neon rain: a wet ledge with a cyan tube along its edge (the rain falls in talkSpan)
+    if (look === 'neon') return `<div class="tb-neon"><div class="tb-wet" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="tb-tube"></div></div>`;
+    // Glitch: a black ledge with a red edge, blocks of colour that blink now and then
+    if (look === 'glitch') {
+      const blips = Array.from({ length: 12 }, (_, i) => `<i style="--x:${(R() * 100).toFixed(1)}%;--y:${(-60 + R() * 150).toFixed(0)}%;--w:${(2 + R() * 12).toFixed(1)}vh;--h:${(0.3 + R() * 1.4).toFixed(2)}vh;--c:${['#ffffff', '#ff1f3d', '#00ffff'][i % 3]};animation-duration:${(2.5 + R() * 4).toFixed(2)}s;animation-delay:${(-R() * 6).toFixed(2)}s"></i>`).join('');
+      return `<div class="tb-glitch"><div class="tb-black" style="background-position-x:${Math.round(R() * 100)}%"></div>${blips}</div>`;
+    }
+    // Data stream: a deck of dark glass with a cyan edge (the ring of light under each portrait and its beam: styles.css)
+    if (look === 'data') return '<div class="tb-data"><div class="tb-deck"></div></div>';
+    // Lockdown: a dark ledge, a hazard stripe along its edge, amber lights; a row of tiny red and amber lights along its top
+    if (look === 'lockdown') {
+      const pos = `background-position-x:${Math.round(R() * 100)}%`;
+      return `<div class="tb-lock"><div class="tb-dark" style="${pos}"></div><div class="tb-hz" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="tb-dash"></div>${tinyLights(11, 3, 97, (i) => (i % 2 ? 'amber' : 'red'))}</div>`;
+    }
+    // Crime scene: a yellow concrete barrier, police tape across in front of the portraits; a red and a blue light
+    if (look === 'crime') return `<div class="tb-crime"><div class="tb-barrier" style="background-position-x:${Math.round(R() * 100)}%"></div><div class="tb-tape" style="background-position-x:${Math.round(R() * 100)}%"></div><i class="cy-beacon red" style="left:2.5%"></i><i class="cy-beacon blue" style="right:2.5%"></i></div>`;
+    // Corporate: a balcony of frosted glass with a gold edge, a gleam that runs along it
+    if (look === 'corp') return '<div class="tb-corp"><div class="tb-glass"></div><div class="tb-sheen"></div></div>';
     if (look === 'city') return '<div class="tb-cloth"><i class="l"></i><i class="r"></i></div><div class="tb-roll tb-brass"></div>';
     if (look === 'embers') {
       let sparks = '';
@@ -1030,6 +1369,18 @@ const Looks = (() => {
   // the chain, turned into place), so its slow swing is a turn of that picture and costs nothing to draw.
   // =====================================================================
   function talkSpan(look, W, H, seed) {
+    if (look === 'neon') return cyRain(); // (Cyberpunk: the rain of Neon rain)
+    if (look === 'data' && W > 0 && H > 0) { // (Cyberpunk: Data stream, columns of hex digits falling slowly behind the portraits)
+      const R = rnd((seed ^ 0x3d4e5f61) >>> 0); const HEX = '0123456789ABCDEF';
+      const n = Math.max(16, Math.round(W / (H * 0.05))); let s = '';
+      for (let i = 0; i < n; i++) {
+        if (R() < 0.45) continue;
+        let t = ''; const len = 8 + Math.floor(R() * 16);
+        for (let k = 0; k < len; k++) t += HEX[Math.floor(R() * 16)];
+        s += `<i style="left:${((i + 0.5) / n * 100).toFixed(2)}%;--o:${(0.25 + R() * 0.5).toFixed(2)};animation-duration:${(7 + R() * 9).toFixed(1)}s;animation-delay:${(-R() * 16).toFixed(1)}s">${t.slice(0, -1)}<b>${t.slice(-1)}</b></i>`;
+      }
+      return `<div class="tb-hex">${s}</div>`;
+    }
     if (look !== 'dungeon' || !(W > 0) || !(H > 0)) return null;
     const R = rnd((seed ^ 0x2c1b3c6d) >>> 0);
     const u = H / 100; // (sizes in hundredths of the screen's height, in px: the small TV on the GM screen draws them too)
@@ -1068,5 +1419,5 @@ const Looks = (() => {
     return defs + SET.map(([a, b, sag, dim], n) => (n % 2 ? chain(b[0] * W, b[1] * H, a[0] * W, a[1] * H, -sag * u, dim) : chain(a[0] * W, a[1] * H, b[0] * W, b[1] * H, sag * u, dim))).join('');
   }
 
-  return { makeCover, talkBand, talkBack, talkSpan, parchment, prepare, warm, debug: () => ({ paper: paper.size, puffs: puffs ? puffs.length : 0, tones: tonePuffs.size, warmed: [...warmed], prep: { ...prepStats }, pics: Object.fromEntries(Object.entries(pics).map(([k, im]) => [k, decoded.has(im) ? 'decoded' : im.complete ? 'loaded' : 'loading'])) }) };
+  return { makeCover, talkBand, talkBack, talkSpan, parchment, prepare, warm, debug: () => ({ paper: paper.size, tones: tonePuffs.size, swirls: texCache.size, warmed: [...warmed], prep: { ...prepStats }, pics: Object.fromEntries(Object.entries(pics).map(([k, im]) => [k, decoded.has(im) ? 'decoded' : im.complete ? 'loaded' : 'loading'])) }) };
 })();

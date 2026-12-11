@@ -454,7 +454,7 @@ const WallsTool = (() => {
       if (W.mode === 'wall' || W.mode === 'room') out.push(kinds([
         { id: 'wall', label: 'Wall', icon: KIND_ICON.wall, tip: 'Stops sight, light and feet' },
         { id: 'window', label: 'Window', icon: KIND_ICON.window, tip: 'Nobody walks through. Open, sight and light pass; closed, they stop. Its window icon opens and closes it' },
-        { id: 'invisible', label: 'Invisible', icon: KIND_ICON.invisible, tip: 'Only feet stop: cliffs, deep water, rubble, a magic barrier. Never on the table' }],
+        { id: 'invisible', label: 'Invisible', icon: KIND_ICON.invisible, tip: 'Only feet stop: cliffs, deep water, rubble, a barrier. Never on the table' }],
       () => W.kind || 'wall', (v) => { W.kind = v; save(); }));
       if (W.mode === 'door') out.push(kinds([{ id: '1', label: 'Door', icon: 'door' }, { id: '2', label: 'Secret door', icon: 'eye-off', tip: 'Marked for you in another colour (players never see walls or doors anyway)' }],
         () => String(W.door), (v) => { W.door = Number(v); save(); ctx.refreshPop(); }));

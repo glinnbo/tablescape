@@ -264,7 +264,7 @@ const PlayTools = (() => {
       const cap = h('div', { class: 'cap' });
       const ban = h('div', { class: 'os-prev pop-ban tok-ban' });
       c().bind(() => {
-        const b = ui.tok.brush; const size = (SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]).label;
+        const b = ui.tok.brush; const sz = SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]; const size = FXDATA.current().squares && sz.cells >= 1 ? `${sz.cells} × ${sz.cells}` : sz.label; // (5 Dec 2026, the review: squares under Cyberpunk RED)
         const text = b ? ['a click', size, ui.tok.hidden ? 'hidden' : null].filter(Boolean).join(' · ') : 'pick one below, or in All tokens';
         const sig = JSON.stringify([b && b.path, text]);
         if (ban.dataset.sig === sig) return;
@@ -277,7 +277,9 @@ const PlayTools = (() => {
       return h('div', { class: 'stack tok-pop' },
         ban, strip,
         c().seg({ label: 'Size', cls: 'seg-sizes named', options: SIZES.map((x) => ({ value: x.id, label: x.id === 'garg' ? 'Garg.' : x.label, tip: `${x.label}: ${x.cells === 0.5 ? 'half a square' : `${x.cells} × ${x.cells} squares`}` })),
-          get: () => ui.tok.size, set: (v) => { ui.tok.size = v; save(); ctx.refreshPop(); updateGhost(); } }),
+          // (5 Dec 2026) under a ruleset without size names (Cyberpunk RED): squares, one to four, no half
+          ...(FXDATA.rulesOf(S().settings && S().settings.rules).squares ? { label: 'Squares', options: SIZES.filter((x) => x.cells >= 1).map((x) => ({ value: x.id, label: `${x.cells} × ${x.cells}`, tip: x.cells === 1 ? 'One square' : `A vehicle or a big thing: ${x.cells} × ${x.cells} squares` })) } : {}),
+          get: () => (FXDATA.rulesOf(S().settings && S().settings.rules).squares && ui.tok.size === 'tiny' ? 'medium' : ui.tok.size), set: (v) => { ui.tok.size = v; save(); ctx.refreshPop(); updateGhost(); } }),
         c().popFold('tokMore', 'More',
           c().toggle({ label: 'Place hidden', tip: 'The players don\'t see it yet', get: () => ui.tok.hidden, set: (v) => { ui.tok.hidden = v; save(); ctx.refreshPop(); updateGhost(); } }),
           allTags()),
@@ -355,11 +357,30 @@ const PlayTools = (() => {
     function measureMsg(a, b, free, done) {
       const m = Geom.measure(grid(), a, b, ui.point.rule, free);
       // (Beta 3.11: a map whose grid cells stand for something, "1 day of travel", measures in that)
-      const label = grid().unit ? Geom.unitLabel(grid(), Math.round(m.cells * 10) / 10) : `${ui.point.rule === 'real' && !Geom.isHex(grid()) ? '≈ ' : ''}${m.ft} ft`;
+      const label = grid().unit ? Geom.unitLabel(grid(), Math.round(m.cells * 10) / 10) : `${ui.point.rule === 'real' && !Geom.isHex(grid()) ? '≈ ' : ''}${m.ft} ${m.unit}`;
       return { mapId: S().editMapId, kind: 'measure', a: m.a, b: m.b, ft: m.ft, label, ring: ui.point.ring, done: !!done };
     }
     function showMeasure(msg) {
       if (ui.point.share) ts.ping(msg); else view().measureIn(msg);
+    }
+    // (9 Dec 2026) Ruler on the map's wheel: it measures from where the wheel was opened to the pointer, whatever tool is
+    // in hand; the next click sets its end, Esc takes it away
+    let armed = null;
+    function rulerFrom(pt) {
+      rulerEnd(null);
+      const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); ev.preventDefault(); rulerEnd(null); } };
+      armed = { a: pt, key };
+      document.addEventListener('keydown', key, true);
+      document.body.classList.add('ruler-armed');
+      showMeasure(measureMsg(pt, pt, false, false));
+    }
+    function rulerEnd(pt, alt) {
+      if (!armed) return false;
+      const { a, key } = armed; armed = null;
+      document.removeEventListener('keydown', key, true);
+      document.body.classList.remove('ruler-armed');
+      showMeasure(pt ? measureMsg(a, pt, !!alt, true) : { ...measureMsg(a, a, false, true), off: true });
+      return true;
     }
     function buildPointPop() {
       const opts = h('div', { class: 'stack' });
@@ -373,7 +394,7 @@ const PlayTools = (() => {
             c().slider({ label: 'Darkness around it', min: 0.3, max: 0.97, step: 0.01, get: () => ui.point.spotDim, set: (v) => { ui.point.spotDim = v; save(); }, fmt: (v) => `${Math.round(v * 100)}%` }));
         } else if (ui.point.mode === 'measure') {
           opts.append(
-            c().seg({ label: 'Diagonals', options: [{ value: 'phb', label: '5 ft', tip: 'Every square counts 5 ft, also diagonally (Player\'s Handbook)' }, { value: 'dmg', label: '5-10-5', tip: 'Every second diagonal counts 10 ft (Dungeon Master\'s Guide)' }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }],
+            c().seg({ label: 'Diagonals', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
               get: () => ui.point.rule, set: (v) => { ui.point.rule = v; save(); ctx.refreshPop(); } }),
             c().toggle({ label: 'Show a range ring around the start', get: () => ui.point.ring, set: (v) => { ui.point.ring = v; save(); } }),
             c().toggle({ label: 'Players see the ruler', get: () => ui.point.share, set: (v) => { ui.point.share = v; save(); } }));
@@ -384,7 +405,7 @@ const PlayTools = (() => {
           { id: 'ping', label: 'Ping', icon: 'target', tip: 'Click to ping, drag for a laser' },
           { id: 'laser', label: 'Laser', icon: 'pointer', tip: 'A red dot that follows the mouse' },
           { id: 'spot', label: 'Spotlight', icon: 'focus-2', tip: 'Darken the table except around the mouse' },
-          { id: 'measure', label: 'Ruler', icon: 'ruler-measure', tip: 'Measure in feet' }], () => ui.point.mode, (v) => setPointMode(v)),
+          { id: 'measure', label: 'Ruler', icon: 'ruler-measure', tip: `Measure in ${FXDATA.current().grid.unit === 'm' ? 'metres' : 'feet'}` }], () => ui.point.mode, (v) => setPointMode(v)),
         opts);
     }
     function setPointMode(v) {
@@ -684,6 +705,7 @@ const PlayTools = (() => {
     }
     // the pointer moves over the map with no button held
     function hover(e, pt) {
+      if (armed && pt) { const now = performance.now(); if (now - lastSend > 30) { lastSend = now; showMeasure(measureMsg(armed.a, pt, e.altKey, false)); } return; }
       if (ui.tool === 'token') updateGhost(e);
       if (ui.tool !== 'point' || !pt) return;
       const now = performance.now();
@@ -815,7 +837,7 @@ const PlayTools = (() => {
     }
     function markRadial(id, x, y) {
       const m = markOf(id);
-      if (!m) return false;
+      if (!m || m.kind === 'sec') return false; // (8 Dec 2026: a security piece opens its sheet's More, gm-play openRadial)
       selectMark(m.id);
       const upd = (patch) => cmd(isText(m) ? 'draw.update' : 'mark.update', { id: m.id, ...patch });
       const items = [
@@ -828,7 +850,7 @@ const PlayTools = (() => {
       if (m.kind === 'note') items.unshift({ icon: 'pencil', label: 'Edit', run: async () => { const text = await askText('Note (only you see it)', m.text, { ok: 'Save' }); if (text != null) upd({ text }); } });
       if (m.kind === 'pin' || m.kind === 'x' || m.kind === 'dot') items.unshift({ icon: 'pencil', label: 'Text', run: async () => { const n = await askText('What it says (empty: nothing)', m.text || '', { ok: 'Save', allowEmpty: true }); if (n != null) upd({ text: n }); } }); // (Third Builder (third-marks-tool))
       if (m.kind === 'place' && m.to) items.unshift({ icon: 'door-enter', label: 'Open', run: () => cmd('atlas.show', { id: m.to }) });
-      ctx.Radial.open(x, y, items, isText(m) ? 'Label' : m.kind === 'counter' ? m.label : m.kind === 'note' ? 'Note' : m.kind === 'place' ? m.title : m.kind === 'route' ? 'Route' : 'Marker');
+      ctx.Radial.open(x, y, items, isText(m) ? 'Label' : m.kind === 'counter' ? m.label : m.kind === 'note' ? 'Note' : m.kind === 'place' ? m.title : m.kind === 'route' ? 'Route' : m.kind === 'sec' ? 'Security' : 'Marker');
       return true;
     }
     function removeSelected() {
@@ -964,7 +986,7 @@ const PlayTools = (() => {
             h('span', { class: 'grow hud-label', 'data-tip': cb.show ? `Round ${cb.n}, shown on the table` : `Round ${cb.n}, hidden from players` }, h('small', { class: 'hud-r' }, 'Round'), ' ', h('b', {}, String(cb.n)), cb.show ? null : iconEl('eye-off', 'hud-hid')),
             ib('drag-drop-2', 'Round on the table', 'Where and how big the round shows on the table', () => ctx.openPop('round')),
             ib('x', 'Stop counting', 'Stop counting rounds', () => cmd('round.set', { mapId: cb.mapId, n: null })),
-            Hotbar.offer(h('button', { class: 'btn primary small hud-next', 'data-tip': 'Next round: counts spell areas and counters along', 'data-key': 'Enter', onclick: nextRound }, 'Next', iconEl('player-track-next')), ctx.doHot('next')));
+            Hotbar.offer(h('button', { class: 'btn primary small hud-next', 'data-tip': `Next round: counts ${FXDATA.areaWord()} and counters along`, 'data-key': 'Enter', onclick: nextRound }, 'Next', iconEl('player-track-next')), ctx.doHot('next')));
         }
         // ---- green: what lies on the TV
         if (world) {
@@ -1058,7 +1080,7 @@ const PlayTools = (() => {
 
     return {
       buildTokenPop, tokenAround: () => tokSides, buildPointPop, buildDrawPop, buildMarkPop, buildTimerPop, noteMode, tableMarks, normTool, markKind, // (Third Builder (third-marks-tool): no Map notes panel; noteMode for J, normTool for old hotbar items)
-      pointerDown, pointerMove, pointerUp, hover, leave, toolChanged, cycle, setMode, owns: (k) => OWN.has(k), leaveNoteMode,
+      pointerDown, pointerMove, pointerUp, hover, leave, toolChanged, cycle, setMode, owns: (k) => OWN.has(k), leaveNoteMode, rulerFrom, rulerEnd, get rulerOn() { return !!armed; },
       cancelDrag: (d) => { if (!OWN.has(d.kind)) return; clearTimeout(d.sendT); if (d.kind === 'chalk') flushChalk(d, true); },
       cardTarget, cardAnchor, card, markRadial, removeSelected, toggleSelectedHidden, selectMark, routeEnd, onAtlas,
       setTokenBrush, placeToken, counterStep, nextRound, renderHud, update, spotOff, sizeName, SIZES,

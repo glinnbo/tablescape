@@ -260,7 +260,7 @@ const DiceFX = (() => {
       const revealed = t >= reveal;
       const reels = dice.map((d, i) => {
         const st = stops[i] ?? stops[stops.length - 1];
-        const crit = revealed && roll.crit && d.sides === 20 && !d.dropped;
+        const crit = revealed && roll.crit && (roll.critDie ? i === 0 : d.sides === 20) && !d.dropped; // (5 Dec 2026: an exploding lone d10 glows on its first reel)
         return { sides: d.sides, p: reelPos(d.sides, d.value, st, t), spinning: t < st, dropped: revealed && d.dropped,
           glow: crit ? (roll.crit === 'nat20' ? '#e8c56a' : '#c8473a') : null };
       });
@@ -270,11 +270,11 @@ const DiceFX = (() => {
       const c = roll.crit;
       const P = place(false);
       sides(() => {
-        const m = machine(P.top, reels, { h: P.h, bonus: roll.bonus });
+        const m = machine(P.top, reels, { h: P.h, bonus: roll.bonus, names: dice.some((d) => d.minus) ? dice.map((d) => (d.minus ? `− d${d.sides}` : `d${d.sides}`)) : null });
         if (revealed) {
           const appear = clamp((t - reveal) / 380, 0, 1);
           const size = m.h * 0.74 * easeBack(appear);
-          words(String(roll.total), c === 'nat20' ? 'Natural 20!' : c === 'nat1' ? 'Natural 1' : roll.label, W / 2, m.bottom + m.h * 0.56, size,
+          words(String(roll.total), c === 'nat20' ? roll.critLabel || 'Natural 20!' : c === 'nat1' ? roll.critLabel || 'Natural 1' : roll.label, W / 2, m.bottom + m.h * 0.56, size,
             c === 'nat20' ? '#e8c56a' : c === 'nat1' ? '#d9604f' : '#efe3c8', c === 'nat20' ? '#b8860b' : c === 'nat1' ? '#8b0000' : null);
         }
       });

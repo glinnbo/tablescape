@@ -3,7 +3,7 @@
 
 // Beta 3.18: two panels, Tablescape settings (for every campaign) and Campaign settings (kept in the campaign)
 const SECTIONS = [['check', 'Table check'], ['tv', 'TV'], ['picture', 'Picture'], ['tokens', 'Tokens'], ['sound', 'Sound'], ['perf', 'Performance'], ['screen', 'This screen'], ['library', 'Library']];
-const CAMP = [['campaign', 'Campaign'], ['screens', 'Screens'], ['looks', 'Looks'], ['init', 'Initiative'], ['players', 'Seating'], ['tabletok', 'Tokens']];
+const CAMP = [['campaign', 'Campaign'], ['rules', 'Rules'], ['screens', 'Screens'], ['looks', 'Looks'], ['init', 'Initiative'], ['players', 'Seating'], ['tabletok', 'Tokens']];
 
 module.exports = (area) => {
   area.title('Options');
@@ -36,7 +36,7 @@ module.exports = (area) => {
       await t.sleep(250);
       t.ok((await t.text('.opt-title')).startsWith(label), 'the title of the section', await t.text('.opt-title'));
       const info = await t.g(`(() => { const b = document.querySelector('.opt-body'); return { chars: b.textContent.length, controls: b.querySelectorAll('button, input, select, .seg, .toggle').length }; })()`);
-      t.ok(info.chars > (id === 'players' ? 20 : 40) && info.controls >= 1, 'the section has content and controls', info); // (F4: Players is the seats alone now)
+      t.ok(info.chars > (id === 'players' || id === 'rules' ? 20 : 40) && info.controls >= 1, 'the section has content and controls', info); // (F4: Players is the seats alone now; Rules is the one choice)
     });
   }
 

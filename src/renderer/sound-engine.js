@@ -18,8 +18,12 @@ const SoundEngine = (() => {
   const out = (c) => { if (TEST_VOL >= 1) return c.destination; const g = c.createGain(); g.gain.value = TEST_VOL; g.connect(c.destination); return g; };
   const master = bus(out(ctx)); // Quiet fades this to silence (and fxMaster)
   const duck = bus(master); // dips while an effect plays
-  const music = bus(duck); // ambience and the map's sounds
-  const fightBus = bus(duck); // fight music
+  // (7 Dec 2026) the wall: deeper in the NET the table's sounds come as through a wall, only the bass at floor 6
+  const wall = ctx.createBiquadFilter(); wall.type = 'lowpass'; wall.frequency.value = 20000; wall.Q.value = 0.5; wall.connect(duck);
+  const world = bus(wall); // (6 Dec 2026) the table's own sounds: quieter each floor a netrunner goes down the NET
+  const music = bus(world); // ambience and the map's sounds
+  const fightBus = bus(world); // fight music
+  const netBus = bus(duck); // (6 Dec 2026) the NET's own loops: hum, beeps, drone, Black ICE
   const fxMaster = bus(out(fxCtx));
   const sfxBus = bus(fxMaster);
   const synth = Synth.make(fxCtx, sfxBus);
@@ -30,7 +34,7 @@ const SoundEngine = (() => {
   const wake = () => { for (const c of [ctx, fxCtx]) if (c.state === 'suspended') c.resume().catch(() => {}); };
   let S = null;
   const errors = [];
-  const played = { board: [], spells: [], spellsOk: [], src: [], thunders: 0, synth: {}, ducks: 0, tests: { music: 0, fx: 0 } };
+  const played = { net: [], board: [], spells: [], spellsOk: [], src: [], asked: [], thunders: 0, synth: {}, ducks: 0, tests: { music: 0, fx: 0 } };
 
   // move a gain to a value over some seconds, starting from wherever it is right now
   // (anchored at now: a ramp otherwise starts from the last scheduled point, which may be long past)
@@ -47,8 +51,8 @@ const SoundEngine = (() => {
   // made to loop neither clicks nor cuts off. Two players take turns.
   const looping = new Set(); // every track still sounding, checked a few times a second for its loop point
   class Track {
-    constructor(key, url, out, { volume = 0.6, muted = false, fade = 2 } = {}) {
-      Object.assign(this, { key, url, fade, voices: [], stopped: false, volume: clamp(volume), muted: !!muted });
+    constructor(key, url, out, { volume = 0.6, muted = false, fade = 2, seamless = false } = {}) {
+      Object.assign(this, { key, url, fade, seamless, voices: [], stopped: false, volume: clamp(volume), muted: !!muted });
       looping.add(this);
       this.out = ctx.createGain();
       this.out.gain.value = this.level();
@@ -72,7 +76,7 @@ const SoundEngine = (() => {
       const v = { el, g, live: true, handing: false };
       this.voices.push(v);
       // a short sound (or one whose length is unknown) simply loops
-      el.addEventListener('loadedmetadata', () => { if (!(el.duration > this.fade * 3)) el.loop = true; });
+      el.addEventListener('loadedmetadata', () => { if (this.seamless || !(el.duration > this.fade * 3)) el.loop = true; }); // (a sound made to loop loops as it is)
       el.addEventListener('playing', () => {
         if (!v.live || this.stopped) return;
         ramp(g.gain, 1, this.fade);
@@ -177,12 +181,37 @@ const SoundEngine = (() => {
       if (heard.get(sp.id) === sp.t0) continue;
       heard.set(sp.id, sp.t0);
       if (fresh || !s.open || sp.hidden || sp.muted || s.blackout || !s.sfx || !s.sfx.on || now - sp.t0 > 2500) continue;
-      const skin = FXDATA.SKINS[sp.skin] ? sp.skin : 'arcane';
+      const skin = FXDATA.lookOf(typeof RULES_CPRED === 'object' && RULES_CPRED.lookOf ? RULES_CPRED.lookOf(sp) : sp.skin); // (5 Dec 2026: a Remaster damage name sounds as its look; 7 Dec 2026: a Cyberpunk RED area placed before sounds as its new look, as it is drawn)
       const url = (s.sfx.map && s.sfx.map[skin]) || FXDATA.spellSound(skin); // the GM can give a look its own sound file
       played.spells.push(sp.skin);
-      playOnce(url, s.sfx.volume ?? 0.7, { onPlaying: () => { played.spellsOk.push(sp.skin); played.src.push(nameOf(url)); } });
+      const vol = s.sfx.volume ?? 0.7;
+      const own = () => { played.asked.push({ skin: sp.skin, file: nameOf(url), at: Date.now() }); playOnce(url, vol, { onPlaying: () => { played.spellsOk.push(sp.skin); played.src.push(nameOf(url)); } }); };
+      if (played.asked.length > 200) played.asked.splice(0, 100);
+      const bang = FXDATA.spellBang ? FXDATA.spellBang(skin, url) : null; // (6 Dec 2026: a grenade lands with a bang, its own sound a moment later)
+      if (bang) {
+        played.asked.push({ skin: sp.skin, file: nameOf(bang.url), at: Date.now() });
+        playOnce(bang.url, vol, { onPlaying: () => { played.src.push(nameOf(bang.url)); } });
+        setTimeout(own, bang.after);
+      } else own();
     }
     for (const id of heard.keys()) if (!spells.some((x) => x.id === id)) heard.delete(id);
+  }
+
+  // (6 Dec 2026) the NET's short sounds: jacking in and out, a new floor, Black ICE breaking; each once, when it is new
+  const netHeard = new Set();
+  let netFirst = true;
+  function netSounds(s) {
+    const N = s.netrun;
+    const now = Date.now();
+    for (const h of (N && N.hits) || []) {
+      if (netHeard.has(h.key)) continue;
+      netHeard.add(h.key);
+      if (netFirst || !s.open || s.blackout || !s.sfx || !s.sfx.on || now - h.t > 2500) continue;
+      played.net.push(h.sfx);
+      playOnce(`sfx/net_${h.sfx}.ogg`, (s.sfx.volume ?? 0.7) * (h.sfx === 'floor' ? 0.8 : 1));
+    }
+    netFirst = false;
+    if (netHeard.size > 400) netHeard.clear();
   }
 
   // ---------- where the sound comes out: one speaker for ambience and music, one for effects ----------
@@ -212,7 +241,7 @@ const SoundEngine = (() => {
 
   // ---------- state from the main process ----------
   const tracks = new Map(); // key -> Track
-  let quietNow = null; let fightNow = null;
+  let quietNow = null; let fightNow = null; let worldNow = null; let wallNow = 20000; let netWas = false;
   function apply(s) {
     if (!s) return;
     S = s;
@@ -228,16 +257,29 @@ const SoundEngine = (() => {
     const fighting = !!(s.open && s.fight);
     const under = fighting ? 0.15 : s.open && s.spotify != null ? s.spotify : 1;
     if (under !== fightNow) { fightNow = under; ramp(music.gain, under, under < 1 ? 2.5 : 3); }
+    const N = s.open && s.netrun && s.netrun.on ? s.netrun : null; // (6 Dec 2026) the runner's turn in the NET
+    const wv = N ? clamp(N.map) : 1;
+    // (7 Dec 2026, Glinn: "more immediate") into the NET and out of it at once; from floor to floor a little slower
+    const flip = !!N !== netWas; netWas = !!N; const quick = flip ? 0.25 : 0.9;
+    if (wv !== worldNow) { worldNow = wv; ramp(world.gain, wv, quick); }
+    const lp = N && N.lp ? Math.min(20000, Math.max(60, Number(N.lp) || 20000)) : 20000;
+    if (lp !== wallNow) { wallNow = lp; wall.frequency.cancelScheduledValues(ctx.currentTime); wall.frequency.setTargetAtTime(lp, ctx.currentTime, flip ? 0.06 : 0.3); }
     // the looping sounds that should play now
     const want = new Map();
     if (s.open) {
       if (s.ambience) want.set(`amb:${s.ambience.key}`, { url: s.ambience.url, volume: s.ambience.volume, out: music });
       for (const m of s.mapSounds || []) want.set(`map:${s.mapId}:${m.id}`, { url: m.url, volume: m.volume, muted: m.muted, out: music });
       if (s.fight) want.set(`fight:${s.fight.key}`, { url: s.fight.url, volume: s.fight.volume, out: fightBus, fade: 2.5 });
+      if (N) {
+        for (const k of ['hum', 'beeps', 'drone', 'techno', 'technodeep', 'whisper']) if (N[k] > 0) want.set(`net:${k}`, { url: `sfx/net_${k}.ogg`, volume: N[k], out: netBus, fade: flip ? 0.3 : 1.2, seamless: true });
+        if (N.ice) want.set('net:iceidle', { url: 'sfx/net_iceidle.ogg', volume: 0.55, out: netBus, fade: 0.8, seamless: true });
+      }
+      if (s.crowd > 0 && s.sfx && s.sfx.on !== false) want.set('crowd', { url: 'sfx/crowd_murmur.ogg', volume: s.crowd, out: music, fade: 2.5, seamless: true }); // (Crowd, 6 Dec 2026: a painted crowd murmurs, with the map's sounds)
+      if (s.traffic > 0 && s.sfx && s.sfx.on !== false) want.set('traffic', { url: 'sfx/traffic_hum.ogg', volume: s.traffic, out: music, fade: 2.5, seamless: true }); // (Traffic, 8 Dec 2026: the engines of painted traffic)
     }
     for (const [k, t] of tracks) {
       const w = want.get(k);
-      if (!w || w.url !== t.url) { t.stop(k.startsWith('fight:') ? 3 : 2); tracks.delete(k); }
+      if (!w || w.url !== t.url) { t.stop(k.startsWith('fight:') ? 3 : k.startsWith('net:') ? (flip ? 0.35 : 1.2) : 2); tracks.delete(k); }
     }
     for (const [k, w] of want) {
       const t = tracks.get(k);
@@ -245,6 +287,7 @@ const SoundEngine = (() => {
       else tracks.set(k, new Track(k, w.url, w.out, w));
     }
     spellSounds(s);
+    netSounds(s);
   }
   function onEvent(e) {
     if (!e) return;
@@ -270,9 +313,9 @@ const SoundEngine = (() => {
     return {
       state: ctx.state, fxState: fxCtx.state, ducking,
       device: outs.music.now, deviceError: outs.music.error, fxDevice: outs.fx.now, fxDeviceError: outs.fx.error,
-      testVolume: TEST_VOL, gains: { master: r2(master.gain.value), fx: r2(fxMaster.gain.value), duck: r2(duck.gain.value), music: r2(music.gain.value), fight: r2(fightBus.gain.value) },
+      testVolume: TEST_VOL, gains: { master: r2(master.gain.value), fx: r2(fxMaster.gain.value), duck: r2(duck.gain.value), music: r2(music.gain.value), fight: r2(fightBus.gain.value), world: r2(world.gain.value), net: r2(netBus.gain.value), lp: wallNow }, net: played.net.slice(), crowd: tracks.has('crowd') ? r2(tracks.get('crowd').volume ?? 0) : 0, traffic: tracks.has('traffic') ? r2(tracks.get('traffic').volume ?? 0) : 0,
       tracks: [...tracks.values()].map((t) => t.info()),
-      board: played.board.slice(), boardNow: [...board].map((it) => ({ key: it.key, loop: it.el.loop, vol: r2(it.g.gain.value) })), spells: played.spells.slice(), spellsOk: played.spellsOk.slice(), src: played.src.slice(), thunders: played.thunders, synth: { ...played.synth }, ducks: played.ducks, tests: { ...played.tests },
+      board: played.board.slice(), boardNow: [...board].map((it) => ({ key: it.key, loop: it.el.loop, vol: r2(it.g.gain.value) })), spells: played.spells.slice(), spellsOk: played.spellsOk.slice(), src: played.src.slice(), asked: played.asked.slice(-40), thunders: played.thunders, synth: { ...played.synth }, ducks: played.ducks, tests: { ...played.tests },
       errors: errors.slice(),
     };
   }

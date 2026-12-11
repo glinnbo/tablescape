@@ -384,7 +384,7 @@ module.exports = (area) => {
     t.eq(M().live.water.clear, 0.8, 'Transparency 80 %');
     // the tiles
     const tiles = await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.dataset.v)`);
-    t.ok(tiles.length === 44 && tiles.indexOf('r:ember') === tiles.indexOf('r:lava') + 1 && ['r:shimmer', 'r:pulse', 'r:ripple'].every((x) => tiles.includes(x)), 'Ember glow beside Lava; Shimmer, Pulse, Ripple in Magic: 44 tiles (Beta 3.66: and Bats, painted)', tiles.length);
+    t.ok(tiles.length === 50 && tiles.indexOf('r:ember') === tiles.indexOf('r:lava') + 1 && ['r:shimmer', 'r:pulse', 'r:ripple'].every((x) => tiles.includes(x)), 'Ember glow beside Lava; Shimmer, Pulse, Ripple in Magic: 50 tiles (Beta 3.66: and Bats, painted; Dec 2026: Crowd and Neon sign; 7 Dec 2026: Wet floor; 8 Dec 2026: Traffic; 9 Dec 2026: Drop; 10 Dec 2026: Rise)', tiles.length);
     await t.g(`document.querySelector('#pop .fx-gal .fx-t[data-v="r:ember"]').click()`); await t.sleep(400);
     t.eq(await t.g(`[[...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim()), !!document.querySelector('#pop .swatches'), document.querySelector('#pop .fx-ban .cap').textContent]`), [['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Pick-up range'], false, 'Ember glowa box · lights up the map picture'], 'Ember glow: its card, no colour of its own, what it does on the banner');
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
@@ -409,10 +409,108 @@ module.exports = (area) => {
     await t.until(async () => (await t.g('Play.view().stats.regions')) === 1, 6000, 'the net of light without a graphics card');
     await t.g(`(() => { Play.setTool('fx'); Play.ui.fxFam = 'all'; Play.ui.fxMode = 'paint'; Play.ui.region = 'water'; Play.ui.fxFly = true; Play.openPop('fx'); })()`); await t.sleep(500);
     const plain = await t.g(`[document.querySelectorAll('#pop .fx-gal .fx-t').length, [...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim())]`);
-    t.ok(plain[0] === 40 && plain[1].includes('Strength') && !plain[1].includes('Transparency'), 'no graphics card: 40 tiles, Water has Strength, Amount and Speed again', plain);
+    t.ok(plain[0] === 43 && plain[1].includes('Strength') && !plain[1].includes('Transparency'), 'no graphics card: 43 tiles (Dec 2026: with Crowd and Neon sign; 8 Dec 2026: Traffic), Water has Strength, Amount and Speed again', plain);
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
     await noCard(t, false);
     for (const id of ['w1', 'e1', 'g1', 'g2', 'g3']) t.handle('fx.remove', { mapId: own, id });
+    t.handle('edit.open', { id: was }); await t.send(was);
+  }, { ms: 180000 });
+
+  // 7 Dec 2026 (Glinn): Draw's Wet floor on picture maps too, in Effects → Paint beside Water, with Draw's card. A
+  // picture has no joints the app knows: the water lies in its low places only (living.js puddles)
+  area.deep('Wet floor painted on a picture map: a tile beside Water with Draw\'s card, drawn by the engine in puddles, on the TV; the lights mirror in it and not past it, a token is not covered; Water beside it as it was', async (t) => {
+    const was = t.state.editMapId;
+    const own = await t.newMap('Wet picture (test)', { tv: true });
+    t.handle('fog.enabled', { mapId: own, enabled: false });
+    const M = () => t.store.map(own); const k = M().grid.size;
+    await t.g('Trees.allowSoft(true)'); await t.t('Trees.allowSoft(true)');
+    // Water first, as it was
+    await t.cmd('fx.shape', { mapId: own, id: 'w1', sid: 'a', preset: 'water', shape: 'rect', x: 15 * k, y: 3 * k, w: 4 * k, h: 3 * k });
+    const spots = (list) => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(list.map(([x, y]) => ({ x: x * k, y: y * k })))}; await new Promise((r) => setTimeout(r, 900)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+    await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.water && x; }, 30000, 'the engine\'s water');
+    const [wa] = await spots([[17, 4.5]]);
+    // the tile and its card in Effects → Paint
+    await t.g(`(() => { Play.setTool('fx'); Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxMode = 'paint'; Play.ui.region = 'wet'; Play.ui.paintShape = 'box'; Play.ui.fxFly = true; Play.openPop('fx'); })()`);
+    await t.sleep(500);
+    const tiles = await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.dataset.v)`);
+    t.ok(tiles.indexOf('r:wet') === tiles.indexOf('r:water') + 1, 'Wet floor beside Water', tiles);
+    t.eq(await t.g(`[[...document.querySelectorAll('.fx-fly .wet-presets .wet-preset')].map((b) => b.textContent), [...document.querySelectorAll('.fx-fly input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label')), !!document.querySelector('#pop .swatches')]`), [['Damp', 'Puddles', 'Flooded', 'Mirror', 'Asphalt'], ['Water', 'Reflection', 'Glow', 'Drops'], false], 'its card is Draw\'s: the presets and four main sliders (7 Dec 2026: was Amount and More); no colour of its own');
+    if (!(await t.count('.fx-fly .wet-grp[data-g="water"].open'))) { await t.clickSel('.fx-fly .wet-grp[data-g="water"] .wet-chev'); await t.sleep(400); }
+    await t.until(() => t.g(`!!document.querySelector('.fx-fly .wet-preset img:not(.blank)')`), 8000, 'the presets\' pictures');
+    await t.sleep(400); await t.shot(t.gm(), 'wet-card-paint');
+    t.eq(await t.g(`[...document.querySelectorAll('.fx-fly input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label'))`), ['Water', 'Damp film', 'Ripples', 'Ripple speed', 'Reflection', 'Glow', 'Drops'], 'the arrow beside Water opens its details under it');
+    t.eq(await t.g(`[[...document.querySelectorAll('.fx-fly .wet-lies-l')].map((e) => e.textContent), [...document.querySelectorAll('.fx-fly .wet-lies .seg-btn')].filter((e) => e.offsetParent).map((b) => b.textContent)]`), [['Layout'], ['Grid', 'Puddles']], 'on a picture map: Layout, Grid or Puddles (7 Dec 2026)');
+    await t.clickSel('.fx-fly .wet-preset[data-v="flooded"]'); await t.settle();
+    t.eq([M().live.wet.amount, M().live.wet.refl, M().live.wet.clear, M().live.wet.ripple], [0.85, 0.5, 0.35, 0.3], 'a preset sets the map\'s wet floor');
+    await t.clickSel('.fx-fly .wet-grp[data-g="water"] .wet-chev');
+    await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
+    // painted: the engine draws it, nothing else does
+    const made0 = (await t.g('Living.wetStats')).made;
+    await t.cmd('fx.shape', { mapId: own, id: 'v1', sid: 'a', preset: 'wet', shape: 'rect', x: 3 * k, y: 3 * k, w: 9 * k, h: 7 * k });
+    const s = await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.wet && x; }, 30000, 'the wet floor on the GM screen');
+    t.ok(s.kinds.wet && s.kinds.water, 'a wet floor and the water', s.kinds);
+    t.eq(await t.g('Play.view().stats.regions'), 0, 'not drawn by the effects layer');
+    const ws = await t.g('Living.wetStats');
+    t.ok(ws.made > made0 && ws.ms < 1500, 'its puddles worked out in the window', ws);
+    // (7 Dec 2026, Glinn: "I'd like to make it so these bright and colorful spots are reflected") the map's own lights:
+    // a small blurred picture of its bright, colourful spots, made once with the map picture, for the wet floor to mirror
+    const gl0 = await t.g('({ made: Living.stats.glows || 0, ms: Living.stats.ms.glow, has: !!(Play.view().lcv && Play.view().lcv.L.glowCv) })');
+    t.ok(gl0.made >= 1 && gl0.has && gl0.ms < 400, "the picture of the map's own lights is made with the map picture", gl0);
+    const gw = await t.g(`(() => {
+      const mk = (bg, spot) => { const c = document.createElement('canvas'); c.width = 400; c.height = 240; const g = c.getContext('2d'); g.fillStyle = bg; g.fillRect(0, 0, 400, 240); g.fillStyle = spot; g.fillRect(90, 60, 20, 20); return c; };
+      const at = (c, x, y) => { const d = c.getContext('2d').getImageData(Math.round(x * c.width / 400), Math.round(y * c.height / 240), 1, 1).data; return [d[0], d[1], d[2]]; };
+      const night = Living.makeGlow(mk('#101418', '#ff2aa0'), 400, 240, 20); const day = Living.makeGlow(mk('#b9b4a8', '#ffffff'), 400, 240, 20); const grey = Living.makeGlow(mk('#101418', '#8a8a8a'), 400, 240, 20);
+      return { size: [night.width, night.height], near: at(night, 100, 85), below: at(night, 100, 120), above: at(night, 100, 20), far: at(night, 320, 180), day: at(day, 100, 85), grey: at(grey, 100, 85) }; })()`);
+    t.note(`the map's own lights: ${JSON.stringify(gw)}`);
+    t.ok(gw.near[0] > 60 && gw.near[0] > 2 * gw.near[1] && gw.near[2] > gw.near[1], 'a pink sign on a dark map glows pink round itself', gw.near);
+    t.ok(gw.below[0] > gw.above[0] + 4, "further down the picture than up, as a light's streak runs", [gw.below, gw.above]);
+    t.ok(Math.max(...gw.far) <= 2, 'and not far from it', gw.far);
+    t.ok(Math.max(...gw.day) <= 3, 'a map by day has no such lights: a white spot on a bright floor glows not at all', gw.day);
+    t.ok(Math.max(...gw.grey) < gw.near[0] * 0.5, 'a grey spot counts for much less than a colourful one', gw.grey);
+    // (7 Dec 2026, Glinn: "we want to have the water follow the grid") along the grid as the tiles of a drawn floor; Puddles by choice
+    t.note(`along the grid: ${JSON.stringify(ws)}`);
+    t.ok(ws.grid === true && M().live.wet.lies === 'grid' && ws.line > ws.mid + 20, 'its water lies along the grid: deeper on the lines of the grid than in the middles of the squares', ws);
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { lies: 'puddles' } });
+    const wp = await t.until(async () => { const x = await t.g('Living.wetStats'); return x.made > ws.made && x; }, 15000, 'the puddles made');
+    t.note(`puddles: ${JSON.stringify(wp)}`);
+    t.ok(wp.grid === false && Math.abs(wp.line - wp.mid) < 12, 'Puddles: soft puddles that know nothing of the grid', wp);
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { lies: 'grid' } });
+    await t.until(async () => { const x = await t.g('Living.wetStats'); return x.made > wp.made && x.grid; }, 15000, 'along the grid again');
+    await t.sleep(400);
+    const grid = []; for (let y = 3.5; y < 9.6; y += 0.5) for (let x = 3.5; x < 11.6; x += 0.5) grid.push([x, y]);
+    const px = await spots([...grid, [14, 8]]);
+    const wet = px.slice(0, -1).filter((p) => p && p[3] > 128).length / grid.length;
+    t.ok(wet > 0.08 && wet < 0.85 && px[px.length - 1][3] === 0, 'puddles in the low places, not all of it; nothing beside it', [wet, px[px.length - 1]]);
+    const [wb] = await spots([[17, 4.5]]);
+    t.ok(wa && wb && wa[3] > 200 && wb[3] > 200, 'Water beside it is drawn as it was', [wa, wb]);
+    // on the TV, the lights mirror in it, not past it, and a token in it is not covered
+    await t.until(async () => { const d = (await t.tvDebug()).living; return d && d.on && d.kinds && d.kinds.wet; }, 30000, 'the wet floor on the TV');
+    t.handle('light.update', { mapId: own, darkness: 0.75 });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 7 * k, y: 5 * k, bright: 10, dim: 20, color: '#31e0ff' });
+    await t.settle();
+    const mir = await t.until(async () => { const x = (await t.tvDebug()).fx; return x && x.wetFloor > 0 && x; }, 15000, 'the light mirrored in the wet floor');
+    await t.sleep(800);
+    const band = (x, y0, y1) => t.t(`(() => { let s = 0; for (let y = ${y0 * k}; y <= ${y1 * k}; y += ${0.05 * k}) for (let x = ${(x - 0.4) * k}; x <= ${(x + 0.4) * k}; x += ${0.1 * k}) { const p = window.__table.probeMap('wet', x, y); if (p) s += p[3]; } return Math.round(s); })()`);
+    const inWet = await band(7, 5, 9.5); const past = await band(7, 10.6, 13);
+    await t.shot(t.tv(), 'wet-picture-map');
+    t.ok(mir.wetFloor > 0 && inWet > 50 && past === 0, 'the light mirrors in the wet floor, and not past it', [mir.wetFloor, inWet, past]);
+    const at = (x, y) => t.t(`(() => { let s = 0; for (let dy = -0.3; dy <= 0.31; dy += 0.1) for (let dx = -0.3; dx <= 0.31; dx += 0.1) { const p = window.__table.probeMap('wet', ${x} + dx * ${k}, ${y} + dy * ${k}); if (p) s += p[3]; } return Math.round(s); })()`);
+    // (where the mirror is strongest under the light: a token is put there)
+    let best = [7, 6]; let bv = -1; for (const y of [5.6, 6.2, 6.8, 7.4, 8]) for (const x of [6.4, 7, 7.6]) { const v = await at(x * k, y * k); if (v > bv) { bv = v; best = [x, y]; } }
+    await t.cmd('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: best[0] * k, y: best[1] * k, size: 1 });
+    await t.settle(); await t.sleep(600);
+    const cut = { bare: bv, under: await at(best[0] * k, best[1] * k), n: (await t.tvDebug()).fx.wetCut };
+    t.ok(cut.bare > 50 && cut.under <= cut.bare * 0.05 && cut.n >= 1, 'a token standing in it is not covered by the mirror', cut);
+    await t.shot(t.tv(), 'wet-picture-token');
+    // (7 Dec 2026) Asphalt on a picture map: its own program, the token still not covered, nothing past the floor
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.34, refl: 0.4, clear: 0.55, ripple: 0, dark: 0.88, film: 1, glow: 1.5, grain: 0.9, broken: 0, len: 2.2, width: 2.1, drop: 0.3, dropStr: 1 } }); await t.settle(); await t.sleep(1500);
+    const asp = { gl: (await t.tvDebug()).fx.wetGL, under: await at(best[0] * k, best[1] * k), near: await at(best[0] * k, (best[1] + 1.2) * k), past: await band(7, 10.6, 13) };
+    await t.shot(t.tv(), 'wet-picture-asphalt');
+    t.ok(asp.gl === true && asp.under <= cut.bare * 0.05 && asp.past === 0, 'Asphalt on a picture map: its own program; the token not covered; nothing past the floor', asp);
+    for (const l of M().layers.filter((x) => x.role === 'token')) t.handle('layer.remove', { mapId: own, id: l.id });
+    for (const f of [...M().fx]) t.handle('fx.remove', { mapId: own, id: f.id });
+    t.handle('light.update', { mapId: own, darkness: 0 });
+    await t.g('Trees.allowSoft(false)'); await t.t('Trees.allowSoft(false)');
     t.handle('edit.open', { id: was }); await t.send(was);
   }, { ms: 180000 });
 
@@ -495,4 +593,106 @@ module.exports = (area) => {
     t.ok(out.moved[1] > 100 && out.moved[1] > out.turned[1] * 3, 'while half a second of wind does move the leaves (in calm air, a little)', out);
     await clear(t);
   }, { ms: 90000 });
+  // 5 Dec 2026 (Glinn: "tilting, changing the colour of a map and the like sometimes make Ember glow not work"): a turned
+  // map picture switched the engine layer off, and Ember glow, Shimmer, Pulse and Ripple have no other drawing; Original
+  // let go left the loops off; a lost graphics context drew nothing and never healed
+  area.deep('5 Dec 2026: Ember glow on a turned map picture is drawn, where the area lies on the table; Original let go keeps the engine on; a context the graphics card does not give back: Water drawn as before, then a new layer', async (t) => {
+    const was = t.state.editMapId;
+    const own = await t.newMap('Turned (test)', { tv: true });
+    t.handle('fog.enabled', { mapId: own, enabled: false });
+    const M = () => t.store.map(own); const k = M().grid.size;
+    const liv = () => t.g('(() => { const v = Play.view(); const s = v.stats.living || {}; return { on: !!s.on, kinds: s.kinds, regions: v.stats.regions, turn: v.bgTurn(), lost: !!(v.lcv && v.lcv.L.lost), healed: v.stats.livingLost || 0 }; })()');
+    const spots = (list) => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(list.map(([x, y]) => ({ x: x * k, y: y * k })))}; await new Promise((r) => setTimeout(r, 900)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+    try {
+      t.handle('fx.shape', { mapId: own, id: 'e1', sid: 'a', preset: 'ember', shape: 'round', x: 4 * k, y: 4 * k, w: 4 * k, h: 4 * k });
+      t.handle('fx.shape', { mapId: own, id: 'w1', sid: 'a', preset: 'water', shape: 'rect', x: 10 * k, y: 4 * k, w: 3 * k, h: 3 * k });
+      t.handle('fx.shape', { mapId: own, id: 'm1', sid: 'a', preset: 'mist', shape: 'rect', x: 4 * k, y: 12 * k, w: 3 * k, h: 2 * k });
+      const a = await t.until(async () => { const x = await liv(); return x.on && x.kinds && x.kinds.lava && x.kinds.water && x; }, 30000, 'the engine: ember glow and water');
+      t.eq(a.regions, 1, 'the effects layer draws the mist alone');
+      // the picture turned under the areas (Map → Turn the map → only the picture): the glow stays where the area lies
+      const p = M().bg; const cen = { x: p.x + (p.nw * p.scale) / 2, y: p.y + (p.nh * p.scale) / 2 };
+      t.handle('bg.turn', { mapId: own, to: 30, mode: 'picture', center: cen });
+      await t.settle();
+      const b = await t.until(async () => { const x = await liv(); return x.turn === 30 && x.on && x.kinds && x.kinds.lava && x; }, 20000, 'the engine on a turned picture');
+      t.eq(b.regions, 1, 'turned: Ember glow and Water are still the engine\'s, the mist the effects layer\'s');
+      const [inA, beside] = await spots([[11.5, 5.5], [9, 9]]); // (the water: drawn wherever it lies; the glow only where the picture is red-hot)
+      t.ok(inA && inA[3] > 0 && beside && beside[3] === 0, 'the water where its area is on the table, nothing beside it', [inA, beside]);
+      await t.until(async () => { const d = (await t.tvDebug()).living; return d && d.on && d.kinds && d.kinds.lava; }, 20000, 'the TV too');
+      // everything turned a quarter (Straighten does this): the area goes round with the map, and so does the glow
+      const T = await t.g('Play.view().tableRectInMap()'); const piv = { x: T.x + T.w / 2, y: T.y + T.h / 2 };
+      t.handle('bg.turn', { mapId: own, to: 120, mode: 'all', center: cen, pivot: piv });
+      await t.settle();
+      const w1 = M().fx.find((f) => f.id === 'w1'); const q = w1.strokes[0].pts; const mid = [(q[0] + q[2]) / 2 / k, (q[1] + q[3]) / 2 / k];
+      t.ok(Math.hypot(mid[0] - 11.5, mid[1] - 5.5) > 2, 'the area moved with the map', mid);
+      await t.until(async () => { const x = await liv(); return x.turn === 120 && x.on && x.kinds && x.kinds.lava; }, 20000, 'the engine at 120°');
+      const [moved, old] = await spots([mid, [11.5, 5.5]]);
+      t.ok(moved && moved[3] > 0 && old && old[3] === 0, 'the water went round with its area', [moved, old]);
+      t.handle('bg.turn', { mapId: own, to: 0, mode: 'all', center: cen, pivot: piv });
+      await t.settle();
+      await t.until(async () => { const x = await liv(); return x.turn === 0 && x.on; }, 20000, 'back at 0°');
+      // Original (the map without its look), held and let go: the engine goes on by itself
+      await t.g('Play.view().setPeek(true)'); await t.sleep(700);
+      t.ok(!(await liv()).on, 'Original held: the engine rests');
+      await t.g('Play.view().setPeek(false)');
+      await t.until(async () => (await liv()).on, 4000, 'let go: the engine on again, with no other change');
+      // the graphics card takes the context and keeps it: Water as before at once, a new layer within seconds
+      await t.g(`(() => { const L = Play.view().lcv.L; L.gl.getExtension('WEBGL_lose_context').loseContext(); })()`);
+      const c = await t.until(async () => { const x = await liv(); return x.lost && !x.on && x.regions === 2 && x; }, 5000, 'lost: the net of light over the water, the mist; the engine draws nothing');
+      t.ok(c.lost && c.regions === 2, 'Water falls back to its old drawing while the context is lost', c);
+      const d = await t.until(async () => { const x = await liv(); return x.healed === 1 && x.on && x.kinds && x.kinds.lava && x.kinds.water && x; }, 15000, 'a new layer, drawing again');
+      t.eq(d.regions, 1, 'healed: Water is the engine\'s again');
+    } finally {
+      for (const id of ['e1', 'w1', 'm1']) t.handle('fx.remove', { mapId: own, id });
+      t.handle('edit.open', { id: was }); await t.send(was);
+    }
+  }, { ms: 180000 });
+  // (5 Dec 2026) Glinn: "changing colours still removes some of the effects". The look was a CSS filter on the engine's
+  // canvas; a filter un-premultiplies the canvas first, which clamps colour to alpha, and the light of Ember glow (and
+  // Shimmer, Pulse, Ripple), colour with next to no alpha, went to nothing. The shaders take the look themselves now
+  area.deep('5 Dec 2026: Ember glow and Water keep showing under a map look (Muted, Cold); the engine canvas carries no CSS filter', async (t) => {
+    const was = t.state.editMapId;
+    const own = await t.newMap('Look (test)', { tv: true });
+    t.handle('fog.enabled', { mapId: own, enabled: false });
+    const M = () => t.store.map(own); const k = M().grid.size;
+    const liv = () => t.g('(() => { const v = Play.view(); const s = v.stats.living || {}; return { on: !!s.on, kinds: s.kinds, filter: v.lcv ? getComputedStyle(v.lcv.el).filter : null }; })()');
+    try {
+      t.handle('fx.shape', { mapId: own, id: 'w1', sid: 'a', preset: 'water', shape: 'rect', x: 4 * k, y: 4 * k, w: 4 * k, h: 4 * k });
+      t.handle('fx.shape', { mapId: own, id: 'e1', sid: 'a', preset: 'ember', shape: 'round', x: 10 * k, y: 4 * k, w: 4 * k, h: 4 * k });
+      await t.until(async () => { const x = await liv(); return x.on && x.kinds && x.kinds.water && x.kinds.lava && x; }, 30000, 'the engine: water and ember glow');
+      const vp = await t.rect('#viewport');
+      await t.g(`(() => { const v = Play.view(); v.zoomAt(${vp.x + 40}, ${vp.y + 40}, 1.2 / v.cam.s); })()`);
+      await t.sleep(800);
+      const dpr = await t.g('window.devicePixelRatio');
+      const at = async (x, y) => t.g(`(() => { const p = Play.view().mapToScreen(${x * k}, ${y * k}); return [p.x, p.y]; })()`);
+      const read = (img, p) => { const b = img.toBitmap(); const s = img.getSize(); const i = (Math.round(p[1] * dpr) * s.width + Math.round(p[0] * dpr)) * 4; return [b[i + 2], b[i + 1], b[i]]; };
+      // (11 Dec 2026) read in the middle of squares, never on a grid crossing: a new map's grid (white Shadow, 1.5 px) lies
+      // over the engine there; the most any of four squares gains counts (the sea's lace and swells move)
+      const pw = [await at(5.5, 5.5), await at(6.5, 5.5), await at(5.5, 6.5), await at(6.5, 6.5)];
+      const pe = [await at(11.5, 5.5), await at(12.5, 5.5), await at(11.5, 6.5), await at(12.5, 6.5)];
+      // the engine's canvas shown and hidden: what it adds to the screen at a spot in the water and one in the glow
+      const adds = async (name) => {
+        const on = await t.shot(t.gm(), `look-${name}`);
+        await t.g('Play.view().lcv.el.style.visibility = "hidden"'); await t.sleep(300);
+        const off = await t.shot(t.gm(), `look-${name}-bare`);
+        await t.g('Play.view().lcv.el.style.visibility = ""');
+        const d = (a, b) => Math.max(...a.map((v, i) => Math.abs(v - b[i])));
+        return { water: Math.max(...pw.map((p) => d(read(on, p), read(off, p)))), ember: Math.max(...pe.map((p) => read(on, p)[0] - read(off, p)[0])), filter: (await liv()).filter };
+      };
+      const nat = await adds('natural');
+      t.ok(nat.water > 8 && nat.ember > 2, 'Natural: the water and the glow show', nat);
+      for (const [name, v] of [['muted', { bright: 0.98, contrast: 0.92, sat: 0.6, warm: 0 }], ['cold', { bright: 0.96, contrast: 1.05, sat: 0.8, warm: -0.65 }]]) {
+        t.handle('bg.look', { mapId: own, ...v, preset: name });
+        await t.settle(); await t.sleep(1000);
+        const r = await adds(name);
+        t.ok(r.filter === 'none', `${name}: no CSS filter on the engine canvas`, r.filter);
+        t.ok(r.water > 8 && r.ember > 2, `${name}: the water and the glow still show`, r);
+      }
+      t.handle('bg.look', { mapId: own, reset: true }); await t.settle(); await t.sleep(600);
+      const back = await adds('back');
+      t.ok(back.water > 8 && back.ember > 2, 'Natural again: both show', back);
+    } finally {
+      for (const id of ['e1', 'w1']) t.handle('fx.remove', { mapId: own, id });
+      t.handle('edit.open', { id: was }); await t.send(was);
+    }
+  }, { ms: 180000 });
 };

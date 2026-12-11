@@ -361,4 +361,108 @@ module.exports = (area) => {
       t.ok(r.footEnd >= 0 && r.footEnd < 60, 'the campaigns stay at the bottom, in view', r);
     });
   });
+
+  // 7 Dec 2026 (Glinn approved the mock-up notes/mockups/menu-anim): the menu wears the picked campaign's game: its
+  // letters, its colours (they fade), its moving layers. Nothing of it runs while nobody sees the home.
+  // (a campaign of its own for Cyberpunk RED, made while the demo plays D&D; the demo is the D&D one)
+  const neon = async (t) => {
+    let c = t.store.list().find((x) => x.name === 'Zz neon (test)');
+    if (!c) {
+      await t.openDemo();
+      t.handle('campaign.create', { name: 'Zz neon (test)' }); await t.sleep(600);
+      c = t.store.list().find((x) => x.name === 'Zz neon (test)');
+      t.handle('campaign.open', { id: c.id }); await t.sleep(600);
+      await t.g(`window.ts.settings({ rules: 'cpred' })`); await t.sleep(400);
+    }
+    t.handle('campaign.home');
+    await t.until(() => t.g(`document.body.dataset.screen === 'home' && !!document.querySelector('.hm-slot[data-id="${c.id}"]')`), 6000, 'the main menu with the Cyberpunk RED campaign');
+    return c;
+  };
+  const rgb = (hex) => `rgb(${[1, 3, 5].map((i) => parseInt(hex.slice(i, i + 2), 16)).join(', ')})`;
+  const looks = (t) => t.g(`(() => { const cs = (s) => getComputedStyle(document.querySelector(s)); const n = cs('.hm-name');
+    const running = document.getAnimations().filter((a) => a.playState === 'running' && a.effect && a.effect.target && a.effect.target.closest && a.effect.target.closest('#home')).map((a) => a.animationName).filter(Boolean);
+    return { info: Home.motionInfo(), font: n.fontFamily, caps: n.textTransform, item: cs('.hm-item[data-id="play"]').fontFamily, release: cs('.hm-brand .release').fontFamily, torch: getComputedStyle(document.body).getPropertyValue('--torch').trim(), running: [...new Set(running)].sort() }; })()`);
+  const CP_ANIM = ['hm-neon', 'hm-rain', 'hm-scan', 'hm-spill', 'hm-tube']; const DD_ANIM = ['hm-candle', 'hm-clouds', 'hm-flick-a', 'hm-flick-b', 'hm-glint', 'hm-shaft'];
+
+  area.quick('the menu wears the picked game: Cyberpunk RED in Bahnschrift capitals with rain, scan line and neon; D&D in Alegreya with torchlight, embers and dust; the colours fade to the right end', async (t) => {
+    const red = await neon(t);
+    const demo = t.demo();
+    await t.clickSel(`.hm-slot[data-id="${red.id}"]`);
+    const c = await t.until(async () => { const x = await looks(t); return x.info.look === 'cpred' && x.torch === rgb('#4fd6ff') && x; }, 4000, 'Cyberpunk RED, the colour faded to cyan');
+    t.ok(/^Bahnschrift/.test(c.font) && c.caps === 'uppercase' && /^Bahnschrift/.test(c.item), 'the name and the menu in Bahnschrift capitals', c);
+    t.ok(/Cascadia Mono|Consolas/.test(c.release), 'the release line in a monospace face', c.release);
+    t.eq(c.info.layers, ['spill', 'rain', 'scan'], 'Cyberpunk RED\'s layers, none of D&D\'s', c.info);
+    t.ok(CP_ANIM.every((a) => c.running.includes(a)) && !DD_ANIM.some((a) => c.running.includes(a)), 'its own motion runs, none of the other game\'s', c.running);
+    t.ok(!c.info.canvas, 'no canvas loop under Cyberpunk RED (the canvas is D&D\'s)', c.info);
+    t.ok(/connecting/.test(await t.g(`document.querySelector('.hm-link').textContent`)) || (await t.until(() => t.g(`/connecting/.test(document.querySelector('.hm-link').textContent)`), 2000, 'connecting typed')), '"connecting" types itself after the label');
+    const play = await t.g(`(() => { const s = getComputedStyle(document.querySelector('.hm-item.main')).color; const n = (s.match(/[\\d.]+/g) || []).map(Number); return /srgb/.test(s) ? n.map((x) => x * 255) : n; })()`);
+    t.ok(play[2] > 240 && play[2] - play[0] > 30, 'Play is cyan-white, not peach', play);
+    await t.shot(t.gm(), 'menu-cpred');
+    await t.clickSel(`.hm-slot[data-id="${demo.id}"]`);
+    const mid = await looks(t);
+    t.ok(mid.torch !== rgb('#e3963e'), 'right after the click the colour is still on its way (it fades, it does not snap)', mid.torch);
+    const d = await t.until(async () => { const x = await looks(t); return x.info.look === 'dnd' && x.torch === rgb('#e3963e') && x; }, 4000, 'D&D, the colour faded back to orange');
+    t.ok(/^Alegreya/.test(d.font) && d.caps === 'none' && /^Alegreya/.test(d.item), 'the name and the menu in Alegreya, as before', d);
+    t.eq(d.info.layers, ['clouds', 'torch', 'shaft', 'canvas'], 'D&D\'s layers, none of Cyberpunk RED\'s', d.info);
+    t.ok(DD_ANIM.every((a) => d.running.includes(a)) && !CP_ANIM.some((a) => d.running.includes(a)), 'its own motion runs, none of the other game\'s', d.running);
+    const f0 = d.info.frames; await t.sleep(700);
+    t.ok(d.info.canvas && (await t.g('Home.motionInfo().frames')) > f0 + 8, 'the canvas draws embers and dust', d.info);
+    t.ok(await t.g(`!!document.querySelector('.hm-ink') || !document.querySelector('.hm-name.hm-inking')`), 'the name is drawn in ink, or has been');
+    t.eq(await t.g(`[...document.querySelectorAll('.hm-fx, .hm-fx *')].every((e) => getComputedStyle(e).pointerEvents === 'none')`), true, 'the layers never take the mouse');
+    await t.sleep(2600); // (the ink has settled)
+    await t.shot(t.gm(), 'menu-dnd');
+  });
+
+  area.quick('the menu\'s motion stops when nobody sees it: on the maps, with Animated assets Still, and the canvas loop ends', async (t) => {
+    await home(t);
+    await t.until(async () => (await t.g('Home.motionInfo()')).canvas, 3000, 'the D&D canvas running');
+    await t.clickSel('.hm-item[data-id="prep"]');
+    await t.until(() => t.state.screen === 'play', 5000, 'the maps');
+    await t.sleep(300);
+    const a = await t.g('Home.motionInfo()'); await t.sleep(800); const b = await t.g('Home.motionInfo()');
+    t.ok(!a.canvas && !a.want && a.frames === b.frames, 'on the maps the canvas loop is stopped (no frame asked for)', [a, b]);
+    t.eq(await t.g(`document.getAnimations().filter((x) => x.effect && x.effect.target && x.effect.target.closest && x.effect.target.closest('#home')).length`), 0, 'and no animation of the home runs');
+    await home(t);
+    await t.until(async () => (await t.g('Home.motionInfo()')).canvas, 3000, 'back on the home: it runs again');
+    const g0 = t.settings.gmAnim;
+    try {
+      await t.g(`window.ts.settings({ gmAnim: 'still' })`);
+      const s = await t.until(async () => { const x = await t.g('Home.motionInfo()'); return x.still && x; }, 3000, 'Animated assets on your screen: Still');
+      t.ok(!s.canvas && await t.g(`document.getElementById('home').classList.contains('hm-still')`), 'Still: the canvas stops, the layers stand still', s);
+      t.eq(await t.g(`document.getAnimations().filter((x) => x.playState === 'running' && x.effect && x.effect.target && x.effect.target.closest && x.effect.target.closest('.hm-fx, .hm-name')).length`), 0, 'no layer moves');
+    } finally { await t.g(`window.ts.settings({ gmAnim: ${JSON.stringify(g0 || 'light')} })`); }
+  });
+
+  area.quick('a long campaign name fits in Bahnschrift capitals too: smaller, or it ends in an ellipsis, never over the right column', async (t) => {
+    const red = await neon(t);
+    const long = 'The Unbelievably Long Campaign of the Neon Saints and Their Many Sorrows';
+    try {
+      await t.cmd('campaign.rename', { id: red.id, name: long }); await t.g('Home.refresh()');
+      await t.clickSel(`.hm-slot[data-id="${red.id}"]`);
+      await t.until(async () => (await t.text('.hm-name')) === long, 3000, 'the long name shown');
+      await t.until(async () => (await t.g('Home.motionInfo()')).look === 'cpred', 3000, 'Cyberpunk RED');
+      await t.sleep(400);
+      const r = await t.g(`(() => { const n = document.querySelector('.hm-name'); const cs = getComputedStyle(n); const a = n.getBoundingClientRect(); const b = document.querySelector('.hm-right').getBoundingClientRect();
+        return { size: parseFloat(cs.fontSize), over: n.scrollWidth > n.clientWidth + 1, ell: cs.textOverflow, right: Math.round(a.right), col: Math.round(b.left), lines: Math.round(a.height / parseFloat(cs.lineHeight)) }; })()`);
+      t.ok(r.size < 88 && r.size >= 40, 'the name got smaller', r);
+      t.ok((!r.over || r.ell === 'ellipsis') && r.right <= r.col && r.lines === 1, 'one line, inside its column (or an ellipsis)', r);
+      t.ok(await t.g(`(() => { const l = document.querySelector('.hm-label'); return l.scrollHeight <= l.clientHeight + 2; })()`), '"connecting" with a long name stays on the label\'s line');
+      await t.shot(t.gm(), 'menu-long');
+    } finally { await t.cmd('campaign.rename', { id: red.id, name: 'Zz neon (test)' }); await t.g('Home.refresh()'); }
+  });
+
+  area.quick('a small window: the Cyberpunk RED menu shrinks as a whole, its layers with it', async (t) => {
+    const red = await neon(t);
+    await t.clickSel(`.hm-slot[data-id="${red.id}"]`);
+    await t.until(async () => (await t.g('Home.motionInfo()')).look === 'cpred', 3000, 'Cyberpunk RED');
+    await sized(t, 1100, 680, async () => {
+      const r = await t.g(`(() => { const hs = +getComputedStyle(document.getElementById('home')).getPropertyValue('--hs'); const band = document.querySelector('.hm-scan-band').getBoundingClientRect(); const fx = document.querySelector('.hm-fx').getBoundingClientRect();
+        return { hs, band: Math.round(band.height), fx: [Math.round(fx.width), Math.round(fx.height)], win: [innerWidth, innerHeight] }; })()`);
+      t.ok(r.hs < 0.8 && Math.abs(r.band - 160 * r.hs) < 2, 'the scan line scaled with the stage', r);
+      t.ok(Math.abs(r.fx[0] - r.win[0]) < 2 && Math.abs(r.fx[1] - r.win[1]) < 2, 'the layers cover the window', r);
+      await t.sleep(600);
+      await t.shot(t.gm(), 'menu-small');
+    });
+    await home(t);
+  });
 };

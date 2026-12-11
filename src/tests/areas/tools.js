@@ -188,8 +188,9 @@ module.exports = (area) => {
     await pop('map', 'map');
     const mp = await btns();
     t.ok(mp.includes('Squares 1 inch') && !mp.includes('Grid squares = 1 inch'), 'the Map panel names 1 inch as the Grid panel does', mp);
-    await pop(null, 'grid');
-    t.eq((await btns()).slice(0, 2), ['Match the print', 'Squares 1 inch'], 'the Grid panel has its two set-up buttons side by side (Beta 3.61)');
+    await t.g(`Play.ui.gridShape = 'fit'`); await pop(null, 'grid');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .grid-step span')].map((s) => s.textContent)`), ['Match the print', 'Squares 1 inch'], 'the Grid panel has its two set-up buttons side by side (Beta 3.61; 11 Dec 2026: Fit\'s steps 1 and 2)');
+    await t.g(`Play.ui.gridShape = 'brush'`);
     await pop('walls', 'walls');
     t.ok((await btns()).includes('Remove all'), 'Walls: "Remove all" is a labelled button in the foot (Beta 3.61)', await btns());
     await pop('token', 'token');

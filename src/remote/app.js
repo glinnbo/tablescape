@@ -8,7 +8,7 @@
 'use strict';
 
 (() => {
-  const KEYS = { token: 'ts.remote.token', id: 'ts.remote.id', page: 'ts.remote.deckpage', awake: 'ts.remote.awake', seat: 'ts.remote.seat', role: 'ts.remote.role' };
+  const KEYS = { token: 'ts.remote.token', id: 'ts.remote.id', page: 'ts.remote.deckpage', awake: 'ts.remote.awake', seat: 'ts.remote.seat', role: 'ts.remote.role', rules: 'ts.remote.rules' };
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, String(v)); } catch {} },
@@ -124,6 +124,16 @@
     document.body.dataset.conn = c;
     if (c === 'lost' && heldStick) heldStick.abort();
   }
+  // (7 Dec 2026) the game the campaign plays: only its id comes ('cpred' …); app.css gives Cyberpunk RED its own look.
+  // This phone remembers it, so "Connecting …" is already in that look (no warm flash before the first state).
+  function setRules(r, keep = true) {
+    const id = typeof r === 'string' && /^[a-z0-9]{1,16}$/.test(r) ? r : '';
+    if (keep) ls.set(KEYS.rules, id || null);
+    if ((document.body.dataset.rules || '') === id) return;
+    if (id) document.body.dataset.rules = id; else delete document.body.dataset.rules;
+    const tc = document.querySelector('meta[name="theme-color"]'); if (tc) tc.content = id === 'cpred' ? '#040a17' : '#121316'; // (the browser's bar in the same navy)
+  }
+  setRules(ls.get(KEYS.rules), false);
   let heard = 0; // (4.2.2) when the PC was last heard: a line that went quiet (a phone that slept) is opened again
   function connect() {
     if (es) es.close();
@@ -139,7 +149,7 @@
       if (role !== d.role) { role = d.role; ls.set(KEYS.role, role); mount(); }
       setConn('on');
     });
-    es.onmessage = (e) => { heard = Date.now(); S = JSON.parse(e.data); setConn('on'); draw(); };
+    es.onmessage = (e) => { heard = Date.now(); S = JSON.parse(e.data); setRules(S.rules); setConn('on'); draw(); };
     es.onerror = () => {
       setConn('wait');
       if (es && es.readyState === 2) {
@@ -402,33 +412,41 @@
     let last = null; let sig = '';
     const charDo = async (name, patch) => { vib(); said(await act('char', { name, ...patch }).catch(() => null)); };
     const hpDo = async (id, delta) => { vib(); said(await act('init', { do: 'hp', id, delta }).catch(() => null)); }; // (UI audit VE2: a tap that got no answer said nothing)
+    // (5 Dec 2026: what the card holds comes with it (c.card, fx-data.js RULES.card): PF2 has Hero Points instead of the
+    // inspiration star, Perception alone, no exhaustion, no death saves)
+    const CARD_5E = { ac: 'AC', insp: 'Inspiration', hero: null, ds: true, exh: true, passives: ['pp', 'ins', 'inv'], dark: true, stat: null };
+    const cardOf = (c) => c.card || CARD_5E;
     function card(c) {
+      const R = cardOf(c);
       const hp = c.hp ? `${c.hp.cur ?? '–'}/${c.hp.max ?? '–'}` : c.maxHp != null ? String(c.maxHp) : '–';
-      const pass = PASS.map(([k, , short]) => h('span', { class: 'in-p' }, h('small', {}, short), h('b', {}, c[k] ?? '–')));
+      const pass = PASS.filter(([k]) => R.passives.includes(k)).map(([k, l, short]) => h('span', { class: 'in-p' }, h('small', {}, R.passives.length > 1 ? short : l), h('b', {}, c[k] ?? '–')));
       const pic = c.face ? h('img', { class: 'in-face', src: faceSrc(c.face), alt: '', onerror: (e) => e.target.replaceWith(initial(c.name, 'in-face')) }) : initial(c.name, 'in-face');
-      const star = h('button', { class: `in-star ${c.insp ? 'on' : ''}`, 'aria-label': c.insp ? 'Inspiration: used' : 'Give inspiration', onclick: (e) => { e.stopPropagation(); charDo(c.name, { insp: !c.insp }); } }, ic('star'));
+      const star = R.hero ? h('button', { class: `in-star in-hero ${c.hero ? 'on' : ''}`, 'aria-label': `${R.hero}: ${c.hero || 0} (tap: one more, after three none)`, onclick: (e) => { e.stopPropagation(); charDo(c.name, { hero: ((c.hero || 0) + 1) % 4 }); } }, ic('star'), h('b', {}, String(c.hero || 0)))
+        : R.insp === null ? null : h('button', { class: `in-star ${c.insp ? 'on' : ''}`, 'aria-label': c.insp ? `${c.inspLabel || 'Inspiration'}: used` : `Give ${(c.inspLabel || 'Inspiration').toLowerCase()}`, onclick: (e) => { e.stopPropagation(); charDo(c.name, { insp: !c.insp }); } }, ic('star'));
       return h('div', { class: `in-card ${c.down ? 'down' : ''}`, style: c.color ? `--cc:${c.color}` : '', role: 'button', onclick: () => detail(c.name) },
         h('div', { class: 'in-head' }, pic, h('div', { class: 'in-who' }, h('b', {}, c.name), c.player ? h('small', {}, c.player) : null), star),
-        h('div', { class: 'in-stats' }, h('span', { class: 'in-ac' }, ic('shield'), h('b', {}, c.ac ?? '–')), h('span', { class: `in-hp ${c.down ? 'zero' : ''}` }, ic('heart'), h('b', {}, hp))),
-        h('div', { class: 'in-pass' }, ...pass),
-        h('div', { class: 'in-more' }, c.dark ? h('span', {}, ic('eye'), `${c.dark} ft`) : null, c.exh ? h('span', { class: 'warn' }, `Exhaustion ${c.exh}`) : null,
+        h('div', { class: 'in-stats' }, h('span', { class: 'in-ac' }, ic('shield'), R.ac && R.ac !== 'AC' ? h('small', {}, R.ac) : null, h('b', {}, c.ac ?? '–')), h('span', { class: `in-hp ${c.down ? 'zero' : ''}` }, ic('heart'), h('b', {}, hp))),
+        pass.length ? h('div', { class: 'in-pass' }, ...pass) : null,
+        h('div', { class: 'in-more' }, c.dark && R.dark !== false ? h('span', {}, ic('eye'), R.dark === 'switch' ? 'Sees in the dark' : `${c.dark} ft`) : null, // (5 Dec 2026: Cyberpunk RED: a word, not a range) R.stat ? h('span', {}, `${R.stat} ${c.move ?? '–'}`) : null, R.exh && c.exh ? h('span', { class: 'warn' }, `Exhaustion ${c.exh}`) : null,
           ...(c.cond || []).map((x) => h('span', { class: 'cond' }, x)),
-          c.down || c.ds.s || c.ds.f ? h('span', { class: 'ds' }, `✓${c.ds.s} ✗${c.ds.f}`) : null));
+          R.ds && (c.down || c.ds.s || c.ds.f) ? h('span', { class: 'ds' }, `✓${c.ds.s} ✗${c.ds.f}`) : null));
     }
     function detail(name) {
       const body = h('div', { class: 'stack' });
       const fill = () => {
         const c = (last || []).find((x) => x.name === name);
         if (!c) return;
+        const K = c.card || {};
         const tick = (kind, i) => h('button', { class: `in-tick ${kind} ${c.ds[kind] > i ? 'on' : ''}`, onclick: () => charDo(c.name, { ds: { ...c.ds, [kind]: c.ds[kind] > i ? i : i + 1 } }) });
         put(body,
           c.entry && c.hp ? h('div', { class: 'in-hprow' }, ...[-10, -5, -1].map((d) => h('button', { class: 'hpb dmg', onclick: () => hpDo(c.entry, d) }, String(d))),
             h('output', {}, `${c.hp.cur ?? '–'} / ${c.hp.max ?? '–'}`), ...[1, 5, 10].map((d) => h('button', { class: 'hpb heal', onclick: () => hpDo(c.entry, d) }, `+${d}`))) : null,
-          h('div', { class: 'trow' }, h('div', {}, 'Inspiration'), h('button', { class: `sw ${c.insp ? 'on' : ''}`, 'aria-label': 'Inspiration', onclick: () => charDo(c.name, { insp: !c.insp }) })),
-          h('div', { class: 'trow' }, h('div', {}, 'Exhaustion'), h('div', { class: 'in-step' }, h('button', { class: 'ib', disabled: !c.exh, onclick: () => charDo(c.name, { exh: c.exh - 1 }) }, ic('minus')), h('b', {}, String(c.exh)), h('button', { class: 'ib', disabled: c.exh >= 6, onclick: () => charDo(c.name, { exh: c.exh + 1 }) }, ic('plus')))),
-          h('div', { class: 'trow' }, h('div', {}, 'Death saves'), h('div', { class: 'in-ticks' }, ic('heart'), tick('s', 0), tick('s', 1), tick('s', 2), ic('skull'), tick('f', 0), tick('f', 1), tick('f', 2))),
+          cardOf(c).hero ? h('div', { class: 'trow' }, h('div', {}, cardOf(c).hero), h('div', { class: 'in-step' }, h('button', { class: 'ib', disabled: !c.hero, onclick: () => charDo(c.name, { hero: (c.hero || 0) - 1 }) }, ic('minus')), h('b', {}, String(c.hero || 0)), h('button', { class: 'ib', disabled: c.hero >= 3, onclick: () => charDo(c.name, { hero: (c.hero || 0) + 1 }) }, ic('plus'))))
+            : cardOf(c).insp === null ? null : h('div', { class: 'trow' }, h('div', {}, c.inspLabel || 'Inspiration'), h('button', { class: `sw ${c.insp ? 'on' : ''}`, 'aria-label': c.inspLabel || 'Inspiration', onclick: () => charDo(c.name, { insp: !c.insp }) })),
+          cardOf(c).exh ? h('div', { class: 'trow' }, h('div', {}, 'Exhaustion'), h('div', { class: 'in-step' }, h('button', { class: 'ib', disabled: !c.exh, onclick: () => charDo(c.name, { exh: c.exh - 1 }) }, ic('minus')), h('b', {}, String(c.exh)), h('button', { class: 'ib', disabled: c.exh >= 6, onclick: () => charDo(c.name, { exh: c.exh + 1 }) }, ic('plus')))) : null,
+          cardOf(c).ds ? h('div', { class: 'trow' }, h('div', {}, 'Death saves'), h('div', { class: 'in-ticks' }, ic('heart'), tick('s', 0), tick('s', 1), tick('s', 2), ic('skull'), tick('f', 0), tick('f', 1), tick('f', 2))) : null,
           c.languages ? h('div', { class: 'in-txt' }, h('b', {}, 'Languages'), h('p', {}, c.languages)) : null,
-          c.senses || c.dark ? h('div', { class: 'in-txt' }, h('b', {}, 'Senses'), h('p', {}, [c.dark ? `Darkvision ${c.dark} ft` : null, c.senses || null].filter(Boolean).join(' · '))) : null,
+          c.senses || (c.dark && K.dark !== false) ? h('div', { class: 'in-txt' }, h('b', {}, 'Senses'), h('p', {}, [c.dark && K.dark !== false ? (K.dark === 'switch' ? 'Sees in the dark' : `Darkvision ${c.dark} ft`) : null, c.senses || null].filter(Boolean).join(' · '))) : null,
           c.notes ? h('div', { class: 'in-txt' }, h('b', {}, 'Notes'), h('p', {}, c.notes)) : null);
       };
       const sh = sheet(name, body);
@@ -479,7 +497,21 @@
     // Beta 3.7: one handout big, handled like a photo in a gallery: pinch to zoom (where the fingers are), drag to
     // move, a double tap zooms in at that spot and out again; it glides on a little when let go and never leaves the
     // screen. (z: 1 = the whole of it fits the screen.)
+    // (6 Dec 2026) a text handout: the text itself, plain and readable in the phone's own style, in the headings'
+    // colours of its look; it scrolls (no pages here). Only the rendered text comes: no file, no name.
+    const hoKey = (x) => x.url || x.id;
+    function showText(x) {
+      const doc = h('div', { class: `ho-doc look-${['holo', 'up', 'wide', 'nomad'].includes(x.look) ? x.look : 'holo'}` });
+      doc.innerHTML = (x.text && x.text.html) || ''; // (main's own safe markup: every character of the file is escaped there)
+      const view = h('div', { class: 'ho-view ho-textview', role: 'dialog', 'aria-label': (x.text && x.text.title) || 'Handout', dataset: { url: hoKey(x) } },
+        h('div', { class: 'ho-scroll' }, doc), h('div', { class: 'ho-cap' }, h('span', {}), h('button', { class: 'ho-x', 'aria-label': 'Close', onclick: (e) => { e.stopPropagation(); close(); } }, ic('x'))));
+      const close = layer(() => view.remove());
+      view._close = close;
+      for (const old of document.querySelectorAll('.ho-view')) shut(old);
+      document.body.append(view);
+    }
     function showHandout(x) {
+      if (x.text) { showText(x); return; }
       const img = h('img', { src: faceSrc(x.url), alt: 'Handout', draggable: false }); // (Beta 3.8: no name: the phone never gets one)
       const stage = h('div', { class: 'ho-stage' }, img);
       const view = h('div', { class: 'ho-view', role: 'dialog', 'aria-label': 'Handout', dataset: { url: x.url } },
@@ -599,8 +631,8 @@
       for (const old of document.querySelectorAll('.ho-list')) shut(old);
       const sheet = h('div', { class: 'ho-list', role: 'dialog', 'aria-label': 'Party bag', onclick: (e) => { if (e.target === sheet) close(); } },
         h('div', { class: 'ho-sheet' }, h('h2', {}, 'Party bag'),
-          h('div', { class: 'ho-grid' }, ...hos.map((x, i) => h('button', { class: 'ho-tile', 'aria-label': `Handout ${i + 1}`, dataset: { url: x.url }, onclick: () => { close(); showHandout(x); } },
-            h('img', { src: faceSrc(x.url), alt: '', draggable: false }), x.mine ? h('span', { class: 'ho-mine' }, 'Yours') : null))),
+          h('div', { class: 'ho-grid' }, ...hos.map((x, i) => h('button', { class: `ho-tile${x.text ? ' ho-tile-text' : ''}`, 'aria-label': `Handout ${i + 1}`, dataset: { url: hoKey(x) }, onclick: () => { close(); showHandout(x); } },
+            x.text ? h('span', { class: `ho-tt look-${x.look || 'holo'}` }, ic('file-text'), h('b', {}, x.text.title || 'Text')) : h('img', { src: faceSrc(x.url), alt: '', draggable: false }), x.mine ? h('span', { class: 'ho-mine' }, 'Yours') : null))),
           h('button', { class: 'pbtn', onclick: () => close() }, 'Close')));
       const close = layer(() => sheet.remove());
       sheet._close = close;
@@ -608,9 +640,9 @@
     }
     function drawHandouts(list) {
       list = Array.isArray(list) ? list : [];
-      const keys = list.map((x) => x.url);
+      const keys = list.map(hoKey);
       // a new one since the last state: a word about it (not for what was there when the phone joined)
-      if (hoKnown) { if (list.some((x) => !hoKnown.has(x.url))) toast('New in the party bag'); }
+      if (hoKnown) { if (list.some((x) => !hoKnown.has(hoKey(x)))) toast('New in the party bag'); }
       hoKnown = new Set(keys);
       hos = list;
       hoBtn.hidden = !list.length;
@@ -643,9 +675,28 @@
         h('div', { class: 'frame' }, pic, c.count ? h('b', { class: 'count' }, `×${c.count}`) : null),
         h('div', { class: 'nm' }, h('span', {}, c.name)));
     }
+    // (6 Dec 2026, Cyberpunk RED) the runner's phone: the floors of the NET, as the TV shows them ("?" not yet known)
+    const netEl = h('div', { class: 'pl-net', hidden: true });
+    document.body.append(netEl);
+    const NET_IC = { empty: 'square-dashed', password: 'lock', file: 'file-text', control: 'topology-star', ice: 'skull' };
+    let netSig = '';
+    function drawNet(N) {
+      const s = JSON.stringify(N || null);
+      if (s === netSig) return;
+      netSig = s;
+      netEl.hidden = !N;
+      if (!N) { netEl.replaceChildren(); return; }
+      netEl.replaceChildren(h('b', { class: 'pl-net-head' }, 'NET'), ...N.floors.map((f, i) => {
+        const el = h('i', { class: `pl-net-pip${i + 1 === N.floor ? ' cur' : ''}${i + 1 < N.floor ? ' past' : ''}${i + 1 >= 5 ? ' deep' : ''}${f.k === '?' ? ' unknown' : ''}${f.dead ? ' dead' : ''}${f.br ? ' br' : ''}` });
+        if (f.k === '?') el.append(h('span', {}, '?')); else el.append(ic(NET_IC[f.k] || 'help'));
+        el.append(h('small', {}, String(i + 1)));
+        return el;
+      }));
+    }
     function draw(st) {
       drawCtl(st);
       drawHandouts(st.handouts);
+      drawNet(st.netrun);
       const F = st.fight;
       const s = JSON.stringify({ ...st, ctl: undefined });
       if (s === sig) return;
@@ -689,7 +740,7 @@
 
   // ---------------------------------------------------------------- Prototype 2: the controller
   const DIR8 = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']; // clockwise from the top of the TV
-  const WHY = { off: 'The DM has not switched on moving by phone yet', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the DM', hex: 'Hex grids come later', spent: 'No movement left this turn' };
+  const WHY = { off: 'The GM has not switched on moving by phone yet', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the GM', hex: 'Hex grids come later', spent: 'No movement left this turn' };
   const norm = (a) => ((a % 360) + 360) % 360;
   // the stick: push from the middle, the direction snaps to one of eight; let go to act
   //   o.onAim(deg | null) while it moves (deg: 0 = up on the phone, clockwise), o.onRelease(deg | null)
@@ -768,7 +819,7 @@
       pickSig = sig;
       root.className = 'ctl pick';
       put(root, h('h2', {}, 'Who are you?'),
-        h('p', { class: 'muted' }, !chars.length ? 'The party shows here once the DM has players on the campaign page.' : C && C.on ? 'Your token on the table follows this phone.' : 'Handouts the DM sends you show up on this phone.'),
+        h('p', { class: 'muted' }, !chars.length ? 'The party shows here once the GM has players on the campaign page.' : C && C.on ? 'Your token on the table follows this phone.' : 'Handouts the GM sends you show up on this phone.'),
         h('div', { class: 'pick-grid' }, ...chars.map((c) => h('button', { class: `pick-card ${c.taken ? 'taken' : ''}`, style: c.color ? `--pcc:${c.color}` : '', onclick: async () => {
           if (c.taken) { toast(`${c.name} is already on ${c.taken}`); return; }
           const r = await act('pick', { name: c.name }).catch(() => null); if (!r || r.ok === false) fail(r);
@@ -820,8 +871,9 @@
       const now = Date.now();
       clearTimeout(restT); restT = 0;
       if (me.fight && me.fight.mine) {
-        put(centre, h('b', {}, String(me.fight.left)), h('small', {}, `of ${me.fight.max} ft`));
-        centre.className = `stick-centre fight ${me.fight.left < 5 ? 'spent' : ''}`;
+        const R = me.rules || {}; // (5 Dec 2026: the unit, 'ft' or 'm', and one square's worth travel with the state)
+        put(centre, h('b', {}, String(me.fight.left)), h('small', {}, `of ${me.fight.max} ${R.unit || 'ft'}`));
+        centre.className = `stick-centre fight ${me.fight.left < (R.step || 5) ? 'spent' : ''}`;
         return;
       }
       if (restEnd > now) { // (UI audit VE13: counted on this phone from the time left the PC named: the two clocks need not agree)
@@ -841,7 +893,7 @@
       if (me.why === 'rest') return 'Catch your breath …';
       if (me.why === 'spent' && me.error) return me.error; // (Dash? an extra move? or nothing left)
       if (me.why && WHY[me.why]) return WHY[me.why];
-      if (me.fight && me.fight.mine) { const t = me.fight.group ? 'Everyone moves' : 'Your turn'; return me.fight.left >= 5 ? `${t} · ${me.fight.left} ft left` : `${t} · no movement left`; }
+      if (me.fight && me.fight.mine) { const R = me.rules || {}; const t = me.fight.group ? 'Everyone moves' : 'Your turn'; return me.fight.left >= (R.step || 5) ? `${t} · ${me.fight.left} ${R.unit || 'ft'} left` : `${t} · no movement left`; }
       return me.can ? 'Push the stick, let go: one square' : me.error || '…';
     }
     // (O2/O3: one run per tap, and a word when Tablescape doesn't answer: Dash and Ping said nothing before)
@@ -876,8 +928,8 @@
       if (!C.on) {
         me = C.me;
         root.className = 'ctl wait idle';
-        root.style.setProperty('--pcc', me.color || '#e3963e');
-        put(root, h('div', { class: 'msg' }, h('div', { class: 'ctl-face idle-face', style: me.color ? `--pcc:${me.color}` : '' }, face(me, 'pic')), h('h2', {}, me.name), h('p', { class: 'muted' }, 'Handouts the DM sends you show up on this phone.')));
+        root.style.setProperty('--pcc', me.color || 'var(--torch)');
+        put(root, h('div', { class: 'msg' }, h('div', { class: 'ctl-face idle-face', style: me.color ? `--pcc:${me.color}` : '' }, face(me, 'pic')), h('h2', {}, me.name), h('p', { class: 'muted' }, 'Handouts the GM sends you show up on this phone.')));
         return;
       }
       if (calibrating && !force) return;
@@ -896,11 +948,13 @@
       stick.el.classList.toggle('off', !me.token);
       drawCentre();
       const R = me.rules;
-      const as = JSON.stringify([me.fight && me.fight.mine ? [me.fight.dashed, me.fight.extras] : null, !!(R.pings && me.token)]);
+      const ag = (me.fight && me.fight.again) || { name: 'Dash', n: me.fight && me.fight.dashed ? 1 : 0, times: 1 }; // (5 Dec 2026: Pathfinder 2e: Stride again, twice; Cyberpunk RED: Run, once; 5e: Dash, once)
+      const agLabel = ag.times > 1 ? (me.fight && me.fight.dashed ? `${ag.times + 1} ${ag.name}s` : ag.n ? `Third ${ag.name}` : `${ag.name} again`) : (me.fight && me.fight.dashed ? (ag.done || 'Dashed') : ag.name);
+      const as = JSON.stringify([me.fight && me.fight.mine ? [me.fight.dashed, ag.n, agLabel, me.fight.extras] : null, !!(R.pings && me.token)]);
       if (as !== actsSig) {
         actsSig = as;
         put(acts,
-          me.fight && me.fight.mine ? ab('run', me.fight.dashed ? 'Dashed' : 'Dash', () => act('dash'), me.fight.dashed ? 'done' : 'dash') : null,
+          me.fight && me.fight.mine ? ab('run', agLabel, () => act('dash'), me.fight.dashed ? 'done' : 'dash') : null,
           // (Prototype 8) the character card's extra moves: Cunning Action and the like, once a turn each
           ...(me.fight && me.fight.mine ? (me.fight.extras || []).map((x) => ab('bolt', x.used ? x.name : `${x.name} +${x.ft}`, () => act('extra', { i: x.i }), x.used ? 'done' : 'dash')) : []),
           R.pings && me.token ? ab('target', 'Ping', () => act('point')) : null,
@@ -911,10 +965,10 @@
       // the phone says so in large letters for a moment (Prototype 8: no buzz; no pulse while the whole group moves)
       const mine = !!(me.fight && me.fight.mine);
       root.classList.toggle('my-turn', mine && !me.fight.group);
-      root.style.setProperty('--pcc', me.color || '#e3963e');
+      root.style.setProperty('--pcc', me.color || 'var(--torch)');
       const key = mine ? me.fight.key : null;
       if (key && key !== turnKey) {
-        const b = h('div', { class: 'turn-banner' }, h('b', {}, me.fight.group ? 'Move' : 'Your turn'), h('span', {}, `${me.fight.left} ft`));
+        const b = h('div', { class: 'turn-banner' }, h('b', {}, me.fight.group ? 'Move' : 'Your turn'), h('span', {}, `${me.fight.left} ${(me.rules || {}).unit || 'ft'}`));
         root.append(b); setTimeout(() => b.remove(), 2300);
       }
       turnKey = key;

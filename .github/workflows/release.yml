@@ -38,7 +38,7 @@ jobs:
       GH_TOKEN: ${{ github.token }}
       DRY: ${{ inputs.dry == true && 'true' || 'false' }}
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
 
       # this version out already (published, with its update file)? Then nothing below runs. A dry run always builds
       - name: Is this version out already?
@@ -49,7 +49,7 @@ jobs:
           N="$(gh api "repos/${{ github.repository }}/releases?per_page=100" --jq "[.[] | select(.tag_name == \"$TAG\" and .draft == false and ([.assets[].name] | index(\"latest.yml\")))] | length" 2>/dev/null || echo 0)"
           if [ "$N" != "0" ] && [ "$DRY" != "true" ]; then echo "$TAG is out already: nothing to do"; echo "skip=true" >> "$GITHUB_OUTPUT"; else echo "skip=false" >> "$GITHUB_OUTPUT"; fi
 
-      - uses: actions/setup-node@v5
+      - uses: actions/setup-node@a0853c24544627f65ddf259abe73b1d18a591444 # v5.0.0
         if: steps.out.outputs.skip != 'true'
         with:
           node-version: 22
@@ -102,7 +102,7 @@ jobs:
       # the provenance statement: this repo, this commit, this workflow made these files
       - name: Provenance
         if: steps.out.outputs.skip != 'true' && env.DRY != 'true'
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@e8998f949152b193b063cb0ec769d69d929409be # v2.4.0
         with:
           subject-path: |
             release/Tablescape-Setup-*.exe
@@ -127,7 +127,7 @@ jobs:
       # a dry run: the installer as an artifact of the run, to be looked at
       - name: The installer, as an artifact (dry run)
         if: steps.out.outputs.skip != 'true' && env.DRY == 'true'
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: tablescape-setup-dry
           path: |

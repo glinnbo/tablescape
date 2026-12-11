@@ -27,27 +27,63 @@ module.exports = (area) => {
     await t.until(async () => (await t.tvDebug()).fogOps === n0, 3000, 'the TV to follow the undo');
   });
 
-  area.quick('right-click on the map: the radial menu; Reveal here reveals and closes it', async (t) => {
+  area.quick('right-click on the map: the wheel (fog, area, Ping, Ruler, Place, Light); Reveal here reveals and closes it, the next wheel there offers Cover', async (t) => {
     t.gm().webContents.focus();
     await t.key('V');
     const vp = await t.viewport();
-    await t.click(vp.x + vp.w * 0.62, vp.y + vp.h * 0.6, 'right');
-    await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the radial menu');
-    const items = await t.g(`[...document.querySelectorAll('.radial-item > span')].map((s) => s.textContent)`);
-    t.eq(items.length, 6, 'six slots (wheel overhaul)', items);
-    for (const want of ['Reveal here', 'Cover here', 'Cast spell', 'More …']) t.has(items, want, 'the radial menu');
-    // More … opens the rest as a menu
-    await t.clickText('.radial-item', 'More');
-    const more = await t.until(() => t.menu(), 3000, 'More … as a menu');
-    for (const want of ['Effect', 'Light', 'Undo']) t.has(more, want, 'under More …');
-    await t.key('Escape');
-    await t.g(`document.getElementById('menu').classList.remove('on')`);
-    await t.click(vp.x + vp.w * 0.62, vp.y + vp.h * 0.6, 'right');
-    await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the radial menu again');
+    const at = [vp.x + vp.w * 0.62, vp.y + vp.h * 0.6];
+    const wheel = async () => {
+      await t.click(...at, 'right');
+      await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the wheel');
+      return t.g(`[...document.querySelectorAll('.radial-item > span:not(.radial-thumb)')].map((s) => s.textContent)`);
+    };
+    // (9 Dec 2026, Glinn: only what plays on the map; Effect, Send to table and Undo left it) six slices, nothing folded away
+    const items = await wheel();
+    t.eq(items.slice(1), ['Cast spell', 'Ping', 'Ruler', 'Place', 'Light'], 'the six slices', items);
+    t.ok(/^(Reveal|Cover) /.test(items[0]), 'the fog first', items);
+    t.ok(await t.g(`[...document.querySelectorAll('.radial-item')].every((b) => b.style.clipPath.startsWith('path('))`), 'each a slice of a ring');
+    // the fog covered here (cover the spot first, so the test does not hang on what an earlier test left)
+    if (items[0] !== 'Reveal here') { await t.clickText('.radial-item', items[0]); await t.sleep(400); }
+    const fogOn = !!t.L().fog.enabled;
     const n0 = t.L().fog.ops.length;
+    if ((await wheel())[0] !== 'Reveal here') throw new Error('no Reveal here on a covered spot');
     await t.clickText('.radial-item', 'Reveal here');
     await t.until(() => t.L().fog.ops.length === n0 + 1, 3000, 'the reveal');
-    t.ok(!(await t.g(`!!document.querySelector('#radial.on')`)), 'the radial menu closed');
+    t.ok(!(await t.g(`!!document.querySelector('#radial.on')`)), 'the wheel closed');
+    await t.sleep(600); // (the fog drawn anew)
+    const again = await wheel();
+    if (fogOn) t.eq(again[0], 'Cover here', 'open there now: the next wheel offers Cover', again);
+    else t.eq(again[0], 'Reveal here', 'no fog on this map: always Reveal', again);
+    // Place unfolds a second ring outside its slice; the first stays
+    await t.clickText('.radial-item', 'Place');
+    await t.until(() => t.g(`document.querySelectorAll('.radial-item.arc').length > 0 || !document.querySelector('#radial')`), 3000, 'Place to unfold (or the Library)');
+    if (await t.g(`!!document.querySelector('#radial')`)) {
+      t.ok(await t.g(`!!document.querySelector('.radial-item.open') && document.querySelectorAll('.radial-item:not(.arc)').length === 6`), 'the first ring stays, Place lit');
+      t.has(await t.g(`[...document.querySelectorAll('.radial-item.arc > span:not(.radial-thumb)')].map((s) => s.textContent)`), 'Library', 'the second ring');
+    }
+    await t.key('Escape'); await t.g(`document.querySelector('#radial .radial-center') && document.querySelector('#radial .radial-center').click()`);
+    await t.g(`document.getElementById('drawer') && document.getElementById('drawer').classList.contains('on') && Play.closeDrawer && Play.closeDrawer()`);
+  });
+
+  area.quick("the wheel's Ruler measures from where the wheel opened to the pointer; a click ends it, whatever tool is in hand", async (t) => {
+    t.gm().webContents.focus();
+    await t.key('R'); // (the Fog tool in hand: the click that ends the ruler paints nothing)
+    const vp = await t.viewport();
+    const a = [vp.x + vp.w * 0.4, vp.y + vp.h * 0.5];
+    await t.click(...a, 'right');
+    await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the wheel');
+    await t.clickText('.radial-item', 'Ruler');
+    t.ok(await t.g(`document.body.classList.contains('ruler-armed')`), 'the ruler follows the pointer');
+    await t.mouse('mouseMove', a[0] + 160, a[1]); await t.sleep(150);
+    await t.mouse('mouseMove', a[0] + 240, a[1]); await t.sleep(200);
+    const live = await t.g(`[...document.querySelectorAll('.sv-measure-label')].filter((e) => e.style.display === 'block').map((e) => e.textContent).join(' ')`);
+    const n0 = t.L().fog.ops.length;
+    await t.click(a[0] + 240, a[1]);
+    await t.sleep(300);
+    t.ok(!(await t.g(`document.body.classList.contains('ruler-armed')`)), 'the click ended it');
+    t.eq(t.L().fog.ops.length, n0, 'the click painted no fog');
+    t.ok(/\d/.test(live), 'a length on the ruler', live);
+    await t.key('V');
   });
 
   area.quick('fog can be switched off and on without losing it', async (t) => {

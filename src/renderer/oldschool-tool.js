@@ -16,7 +16,7 @@
 'use strict';
 
 const OldschoolTool = (() => {
-  const { h, iconEl, toast, clamp, round } = UI;
+  const { h, iconEl, toast, clamp, round, askText, openMenu } = UI;
   const ts = window.ts;
   const TOOLS = [
     { id: 'room', label: 'Room', icon: 'square', tip: 'Drag a room (Shift: a square)' },
@@ -43,7 +43,7 @@ const OldschoolTool = (() => {
   ];
   const AREA_TOOLS = ['room', 'shape', 'round', 'brush'];
   const OWN = new Set(['osbox', 'ospath', 'osbrush', 'osline', 'osstairs', 'osdoor', 'oslight']); // (Beta 3.51: oslight, a picked light dragged)
-  const EDGE_LABEL = { walls: 'Walls', rock: 'Rock', ledge: 'Ledge', cliff: 'Cliff', fade: 'Fade' };
+  const EDGE_LABEL = { walls: 'Walls', rock: 'Rock', ledge: 'Ledge', cliff: 'Cliff', fade: 'Fade' }; // (10 Dec 2026: Drop and Rise are tiles, Effects → Nature, not edges)
 
   function create(ctx) {
     const { ui, cmd } = ctx;
@@ -63,6 +63,7 @@ const OldschoolTool = (() => {
     if (prefs.tool === 'floor' && !prefs.tex) { prefs.tex = true; prefs.texShape = 'fill'; } // (Beta 3.49: Tile is the group Texture; whole floor is its Fill)
     if (prefs.floorHow === 'paint') { prefs.floorHow = 'click'; if (prefs.tex) { prefs.texShape = 'brush'; prefs.tool = 'brush'; } }
     if (!TOOLS.some((x) => x.id === prefs.tool)) prefs.tool = 'room';
+    if (!Oldschool.EDGES.includes(prefs.edge)) prefs.edge = 'walls'; // (10 Dec 2026: Rise was an edge for a day)
     ui.os = { ...prefs, poly: null };
     const O = ui.os;
     const save = () => { try { const { poly, lightSel: sel0, ...keep } = O; void poly; void sel0; localStorage.setItem('osPrefs', JSON.stringify(keep)); } catch {} };
@@ -118,11 +119,16 @@ const OldschoolTool = (() => {
     // Beta 3.49: the tools stand in four groups (Glinn: "tools that create floor and rooms; tools that create objects
     // and functional things; tools that stylize a scene", and Texture as a group of its own). The group's tabs are the
     // first column, its painting tools (or, for Structure, its things) the second. What is painted is picked in the panel.
+    // (9 Dec 2026, Glinn: "Move all of the Ground/below functions to a new Foldout above Terrain", "move these to the top
+    // of the Ground menu itself") Ground: what lies around the drawing and far below its drops, picked from pictures on
+    // top of its panel (no second column); the picked one's own sliders under them (10 Dec 2026: the drops are the Drop
+    // tile's, painted on the drawing as on a picture: how deep and the fog are on its card)
     const GROUPS = [
+      { id: 'ground', label: 'Ground', icon: 'stack-2', tip: 'What lies around the drawing and far below it' },
       { id: 'terrain', label: 'Terrain', icon: 'mountain', tip: 'Floors and rooms: make them, raise or lower them, take them away' },
       { id: 'structure', label: 'Structure', icon: 'building-castle', tip: 'What stands on the floor: walls, pillars, stairs, doors, windows, lights' },
       { id: 'texture', label: 'Texture', icon: 'color-swatch', tip: 'Another tile on a floor that is there: nothing else changes' },
-      { id: 'style', label: 'Style', icon: 'sparkles', tip: 'Living effects over any floor: grass, water, lava, shimmer, pulse, ripple' },
+      { id: 'style', label: 'Style', icon: 'sparkles', tip: 'Living effects over any floor: grass, water, wet floor, lava, shimmer, pulse, ripple' },
     ];
     const TERRAIN = ['room', 'round', 'shape', 'brush', 'erase']; // (Terrain's painting tools, in the order of the others' shapes)
     // Texture's painting tools: the picked tile laid into the floors under a box, a round, a shape or the brush; Fill
@@ -143,9 +149,10 @@ const OldschoolTool = (() => {
     function removeLight(f) { O.lightSel = null; cmd('fx.remove', { id: f.id }).then((r) => { if (r && r.ok) toast(r.label || 'Light removed', { ms: 1400, undo: () => cmd('history.undo', { mapId: r && r.mapId }) }); ctx.openPop('oldschool'); drawPreview(); }); }
     const texShape = () => (TEX_SHAPES.some((x) => x.id === O.texShape) ? O.texShape : 'fill');
     const texNow = () => !!O.tex && !O.fx && (AREA_TOOLS.includes(O.tool) || O.tool === 'floor');
-    const groupNow = () => (fxNow() ? 'style' : texNow() ? 'texture' : PARTS.includes(O.tool) ? 'structure' : 'terrain');
+    const groupNow = () => (O.gTab ? 'ground' : fxNow() ? 'style' : texNow() ? 'texture' : PARTS.includes(O.tool) ? 'structure' : 'terrain');
     function pickGroup(id) {
       settle(); // (VG3)
+      O.gTab = id === 'ground'; if (O.gTab) return; // (the tool in hand stays: it is back with its group)
       if (id === 'style') { O.tex = false; O.fx = Oldschool.LIVE_FX.some((x) => x.id === O.lastFx) ? O.lastFx : Oldschool.LIVE_FX[0].id; O.tool = (FX_SHAPES.find((x) => x.id === O.fxShape) || FX_SHAPES[0]).tool; }
       else if (id === 'texture') { O.fx = null; O.tex = true; O.tool = TEX_SHAPES.find((x) => x.id === texShape()).tool; }
       else if (id === 'structure') { O.fx = null; O.tex = false; O.tool = PARTS.includes(O.lastPart) ? O.lastPart : 'wall'; }
@@ -180,7 +187,7 @@ const OldschoolTool = (() => {
 
     // ---------- the pointer ----------
     function pointerDown(e, pt) {
-      const m = map(); if (!m || !m.os) return null;
+      const m = map(); if (!m || !m.os || O.gTab) return null; // (Ground: nothing to draw)
       const free = e.altKey && !AREA_TOOLS.includes(O.tool) && O.tool !== 'erase';
       const cut = O.tool === 'erase' || (e.altKey && AREA_TOOLS.includes(O.tool)) || (!!fxNow() && O.fxShape === 'erase') || (texNow() && texShape() === 'erase'); // (3.46: an effect's own Erase; 3.49: Texture's)
       const t = O.tool;
@@ -399,7 +406,8 @@ const OldschoolTool = (() => {
       const it = Oldschool.areaAt(map().os, pt.x, pt.y);
       if (!it) { toast('No floor here', { ms: 1400 }); return; }
       const L = areaLook();
-      const patch = O.floorMode === 'edge' ? { edge: L.edge, mat: L.mat } : O.floorMode === 'both' ? { tile: L.tile, edge: L.edge, mat: L.mat } : { tile: L.tile, mixW: L.mixW, mixU: L.mixU, mixT: L.mixT }; // (Beta 3.38: its blending with it)
+      const fc = L.face ? { face: L.face } : {}; // (9 Dec 2026: a drop's Edge)
+      const patch = O.floorMode === 'edge' ? { edge: L.edge, mat: L.mat, ...fc } : O.floorMode === 'both' ? { tile: L.tile, edge: L.edge, mat: L.mat, ...fc } : { tile: L.tile, mixW: L.mixW, mixU: L.mixU, mixT: L.mixT }; // (Beta 3.38: its blending with it)
       cmd('os.update', { id: it.id, ...patch }).then((r) => { if (r && r.ok) toast(O.floorMode === 'edge' ? 'New edge' : 'New floor', { ms: 1400, undo: () => cmd('history.undo', { mapId: r && r.mapId }) }); });
     }
     // Beta 3.23: a ready-made piece, centred on the pointer, its corner on the grid (oldschool-pieces.js)
@@ -582,6 +590,7 @@ const OldschoolTool = (() => {
     }
     const groundColor = (id) => (GROUNDS.find((x) => x.id === id) || GROUNDS[0]).color;
     function drawPreview(pt, d) {
+      if (O.gTab) { pt = null; d = null; } // (Ground: no tool on the map)
       const v = view(); if (!v || !v.marks) return;
       if (!svg) { svg = el('svg', { class: 'os-preview' }); }
       if (svg.parentNode !== v.marks) v.marks.appendChild(svg);
@@ -615,7 +624,17 @@ const OldschoolTool = (() => {
       // still reach: far out while the drawing is small, and exactly 300 × 300 once it is that large. Your screen only
       { const fr = reach(m); if (fr) {
         const dash = `${(hair * 8).toFixed(4)} ${(hair * 6).toFixed(4)}`;
-        root.append(el('rect', { class: 'os-reach', x: fr.x, y: fr.y, width: fr.w, height: fr.h, fill: 'none', stroke: 'rgba(244,232,206,0.42)', 'stroke-width': (hair * 1.2).toFixed(4), 'stroke-dasharray': dash, 'pointer-events': 'none' }));
+        // (5 Dec 2026, Glinn: "laggy when zoomed in") only the parts of the frame that are on the screen. The dashes are
+        // 1.5 pixels at any zoom, and the browser laid out tens of thousands of them along an outline that lies almost
+        // entirely off the screen, on every move of the mouse: 6 frames a second at zoom 8, 10 at zoom 4
+        const vr = v.root.getBoundingClientRect(); const cs = [v.toMap(vr.left, vr.top), v.toMap(vr.right, vr.top), v.toMap(vr.right, vr.bottom), v.toMap(vr.left, vr.bottom)];
+        const pad = hair * 20; const bx0 = Math.min(...cs.map((q) => q.x)) - pad; const bx1 = Math.max(...cs.map((q) => q.x)) + pad; const by0 = Math.min(...cs.map((q) => q.y)) - pad; const by1 = Math.max(...cs.map((q) => q.y)) + pad;
+        const seg = (ax, ay, bx, by) => { // (the part of a side that lies within the screen's box)
+          const x0 = Math.max(Math.min(ax, bx), bx0); const x1 = Math.min(Math.max(ax, bx), bx1); const y0 = Math.max(Math.min(ay, by), by0); const y1 = Math.min(Math.max(ay, by), by1);
+          return x0 <= x1 && y0 <= y1 ? `M${x0.toFixed(3)} ${y0.toFixed(3)}L${x1.toFixed(3)} ${y1.toFixed(3)}` : '';
+        };
+        const dd = seg(fr.x, fr.y, fr.x + fr.w, fr.y) + seg(fr.x + fr.w, fr.y, fr.x + fr.w, fr.y + fr.h) + seg(fr.x, fr.y + fr.h, fr.x + fr.w, fr.y + fr.h) + seg(fr.x, fr.y, fr.x, fr.y + fr.h);
+        root.append(el('path', { class: 'os-reach', d: dd, 'data-frame': `${fr.x} ${fr.y} ${fr.w} ${fr.h}`, fill: 'none', stroke: 'rgba(244,232,206,0.42)', 'stroke-width': (hair * 1.2).toFixed(4), 'stroke-dasharray': dash, 'pointer-events': 'none' }));
         const word = el('text', { class: 'os-reach-word', x: fr.x + hair * 7, y: fr.y + hair * 15, 'font-size': (hair * 8.5).toFixed(4), fill: 'rgba(244,232,206,0.55)', 'pointer-events': 'none' });
         word.textContent = `${Oldschool.MAX_SQUARES} × ${Oldschool.MAX_SQUARES} squares`;
         root.append(word);
@@ -643,7 +662,7 @@ const OldschoolTool = (() => {
             const r = (O.brush * s) / 2;
             root.append(el('circle', { cx: pt.x, cy: pt.y, r, fill: t === 'erase' ? 'rgba(10,10,12,0.55)' : t === 'ground' ? groundColor(O.ground) : fillNow(), opacity: t === 'brush' ? '0.55' : '0.8' }), el('circle', { cx: pt.x, cy: pt.y, r, fill: 'none', stroke: ORANGE, 'stroke-width': thin }));
           } else if (t === 'light') { // (Beta 3.49: where it would sit: its box on the wall's face, a ring where it shines)
-            const dd = ctx.lightDef(); const q = lightSel() || Fixtures.under(m, pt) ? null : dd.group === 'holder' ? Fixtures.at(m, pt, dd.id) : { x: pt.x, y: pt.y, rotation: 0 }; // (3.51: none while one is picked or under the pointer)
+            const dd = ctx.lightDef(); const q = lightSel() || Fixtures.under(m, pt) ? null : dd.group === 'holder' ? ctx.lightTurned(Fixtures.at(m, pt, dd.id)) : { x: pt.x, y: pt.y, rotation: 0 }; // (3.51: none while one is picked or under the pointer; 11 Dec 2026: turned as Ctrl + wheel turned it)
             if (q) {
               const col = (ctx.lightNext().color || '') || ORANGE;
               if (dd.group === 'holder') { const w = dd.w * s; const hh = dd.h * s; root.append(el('rect', { x: q.x - w / 2, y: q.y - hh / 2, width: w, height: hh, fill: 'rgba(240,180,74,0.25)', stroke: ORANGE, 'stroke-width': hair, transform: `rotate(${q.rotation} ${q.x} ${q.y})` })); }
@@ -804,7 +823,7 @@ const OldschoolTool = (() => {
       if (restT) { clearTimeout(restT); restT = 0; }
       if (ui.tool === 'oldschool' || pending.length) drawPreview();
       // a tile of the library not known yet (or its squares): the library is read again first
-      if (m.os.items.some((it) => it.tile && !Oldschool.tileInfo(it.tile, []) && !lib.some((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path)))) loadLib();
+      if (m.os.items.some((it) => (it.tile && !Oldschool.tileInfo(it.tile, []) && !lib.some((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path))) || (typeof it.mat === 'string' && it.mat.startsWith('own:') && !ownOf(it.mat)))) loadLib();
       // (Speed 2, WB8: the store of mixing masks, up to 96 MB, was never emptied: it is let go with the campaign)
       { const camp = S() && S().campaign ? S().campaign.id : null; if (camp !== lastCamp) { if (lastCamp !== undefined && !baking) Oldschool.forgetKept(); lastCamp = camp; } }
       // (Speed 2, WB6: a drawn map is open: the graphics programs are handed over now, in a quiet moment, not with the first picture)
@@ -1084,9 +1103,28 @@ const OldschoolTool = (() => {
     const around = () => sides;
     const cssUrl = (u) => `url("${String(u || '').replace(/["\\\n]/g, (ch) => encodeURIComponent(ch))}")`;
     const bgOf = (u, px) => (u ? `${cssUrl(u)} 0 0 / ${px}px ${px}px` : '#3a3a3a');
-    const matOf = (id) => Oldschool.DATA.tiles.find((x) => x.id === id) || Oldschool.DATA.tiles.find((x) => x.id === 'stone_wall');
+    // (9 Dec 2026) "own:" and the library's rel: one of the GM's own tiles (a drop's walls may be made of any tile)
+    const ownOf = (id) => { const rel = String(id).slice(4); return lib.find((x) => x.rel === rel || x.path === rel) || null; };
+    const matOf = (id) => (String(id).startsWith('own:') ? { id, label: (ownOf(id) || {}).name || 'Own tile', own: ownOf(id) } : Oldschool.DATA.tiles.find((x) => x.id === id) || Oldschool.DATA.tiles.find((x) => x.id === 'stone_wall'));
     const KIT_IDS = Oldschool.WALLKITS.map((x) => x.id); // (25 Nov 2026: the wall kits, after the three walls there were)
-    const matUrl = (id) => new URL(`tiles/${matOf(id).small}`, document.baseURI).href;
+    const matUrl = (id) => { const t = matOf(id); if ('own' in t) return t.own ? t.own.thumb || t.own.url || '' : ''; return new URL(`tiles/${t.small}`, document.baseURI).href; };
+    // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too. Why set limits") what a drop's walls may be made
+    // of: the walls (not the see-through fences), every floor, the GM's own tiles; in the list's folders
+    const FENCES = new Set(Oldschool.WALLKITS.filter((x) => x.fence).map((x) => x.id));
+    // (11 Dec 2026, Glinn's fronts) and the sets of fronts: pictures of a building's whole front, one for each building
+    const FRONT_IDS = Oldschool.DATA.tiles.filter((x) => x.kind === 'fronts').map((x) => x.id);
+    const DROP_WALL_IDS = [...FRONT_IDS, 'stone_wall', 'dark_stone_wall', 'hedge', 'rock', 'cliff', ...KIT_IDS.filter((id) => !FENCES.has(id))];
+    const dropIds = () => anyIds(DROP_WALL_IDS);
+    const dropFolder = (id) => (String(id).startsWith('own:') ? 'Your tiles' : Oldschool.FLOORS.some((x) => x.id === id) ? 'Floors' : FRONT_IDS.includes(id) ? 'Buildings' : 'Walls');
+    // (9 Dec 2026, "then Draw") the walls, rock, cliffs, wall lines and pillars too: their own first, then every floor and
+    // the GM's own tiles
+    const anyIds = (first) => [...first, ...Oldschool.FLOORS.map((x) => x.id), ...lib.filter((x) => !x.builtin && (x.rel || x.path)).map((x) => `own:${x.rel || x.path}`)];
+    const FACE_LABEL = { building: 'Building', wall: 'Wall', cliff: 'Cliff', plain: 'Plain', slope: 'Slope' };
+    // a drop's Edge: what its walls going down are (a picture of each). (10 Dec 2026) A rise's also Slope: a bank of its
+    // own ground all round it, for hills
+    function faceRow(get, set, rise) {
+      return picks({ cls: 'os-faces', options: () => Oldschool.DROP_FACES.filter((f) => rise || f !== 'slope').map((f) => ({ value: f, label: FACE_LABEL[f], art: h('span', { class: 'os-art os-face' }, h('img', { src: new URL(`tiles/drop/${f}.webp`, document.baseURI).href, alt: '', draggable: false })) })), get, set });
+    }
     const doorUrl = (n) => new URL(`doors/${n}.png`, document.baseURI).href;
     const tileNow = () => { const all = floorList(); const k = tileKey(O.floor); return all.find((x) => tileKey(x) === k) || all[0]; };
     const tileUrl = (it) => (it ? (it.builtin ? it.url : it.thumb || it.url) : '');
@@ -1187,6 +1225,83 @@ const OldschoolTool = (() => {
       const over = h('i'); over.style.background = bgOf(a, 30); over.style.webkitMaskImage = MASK; over.style.maskImage = MASK;
       return h('span', { class: 'os-art os-look' }, under, over);
     }
+    // (9 Dec 2026) Draw → Ground. Its nine pictures say what lies around the drawing and far below a Drop painted on it
+    // (Drop's Below with it, in one step): the drawing itself, dark, a tile, a picture, or a scene that moves. Under them the
+    // picked one's own: the tile (the four used last, "+" all of them) and its size; the picture and its size; the
+    // scene's slider (Traffic, Waves, Heat, Wind). (10 Dec 2026: how deep and the fog are on the Drop tile's card alone)
+    const GROUND_PICKS = [['drawing', 'Drawing'], ['dark', 'Dark'], ['tile', 'Tile'], ['picture', 'Picture'], ['streets', 'Streets'], ['sea', 'Sea'], ['lava', 'Lava'], ['clouds', 'Clouds'], ['void', 'Void']];
+    const SCENES = ['streets', 'sea', 'lava', 'clouds', 'void'];
+    const groundNow = () => {
+      const m = map(); const gd = m && m.ground; const b = (m && m.live && m.live.drop && m.live.drop.below) || 'map';
+      if (gd) return gd.kind === 'scene' ? gd.scene : gd.kind === 'picture' ? 'picture' : 'tile';
+      return SCENES.includes(b) ? b : b === 'dark' ? 'dark' : 'drawing'; // (a map from before: Below alone said it)
+    };
+    const libTile = (it) => (it && (it.path ? it : lib.find((x) => x.builtin && x.rel === it.rel))) || null;
+    function groundPanel() {
+      const { slider, bind } = c();
+      const gd = () => map() && map().ground;
+      const day = () => { const l = map() && map().light; return !(l && (Number(l.darkness) || 0) > 0.4); };
+      const pickPic = () => ctx.pickGround('picture');
+      const choose = (v) => {
+        if (v === 'drawing' || v === 'dark') ctx.groundSet({ path: null, below: v === 'dark' ? 'dark' : 'map' });
+        else if (SCENES.includes(v)) ctx.groundSet({ scene: v, below: 'ground' });
+        else if (v === 'tile') { if (groundNow() !== 'tile') { const it = libTile(tileNow()); if (it) ctx.setGround(it, 'tile', { below: 'ground' }); else ctx.pickGround('tile'); } }
+        else if (v === 'picture' && groundNow() !== 'picture') pickPic();
+      };
+      const picOf = (v) => {
+        const d = gd();
+        if (v === 'tile') return d && d.kind === 'tile' && d.url && !d.missing ? d.url : tileUrl(tileNow());
+        if (v === 'picture') return d && d.kind === 'picture' && d.url && !d.missing ? d.url : scenePic('ground');
+        return scenePic(v === 'drawing' ? 'map' : v, day());
+      };
+      const grid = h('div', { class: 'wet-presets os-ground', role: 'radiogroup', 'aria-label': 'Ground' }, ...GROUND_PICKS.map(([v, label]) => h('button', { class: 'wet-preset', dataset: { v }, role: 'radio', 'aria-label': label, onclick: () => choose(v) }, h('img', { alt: '', draggable: 'false' }), h('span', {}, label))));
+      // the tile: the four used last (Floor's), "+" for all of them
+      const tileBox = h('div', { class: 'tiles os-floors os-gtiles' });
+      const plus = moreTile('os-gtile-list', 'All tiles', 'All tiles: the app\'s and your own', () => ctx.pickGround('tile'));
+      const paintTiles = () => {
+        const list = recentTiles(); const sig = list.map(tileKey).join('|');
+        if (tileBox.dataset.sig !== sig) {
+          tileBox.dataset.sig = sig;
+          tileBox.replaceChildren(...list.map((it) => h('button', { class: 'tile', dataset: { v: it.rel || it.path }, 'data-tip': it.name, 'aria-label': it.name,
+            onclick: () => { const x = libTile(it); if (x) ctx.setGround(x, 'tile', { below: 'ground' }); } }, h('img', { src: tileUrl(it), alt: '', draggable: false }), h('span', {}, it.name))), plus);
+        }
+        const d = gd(); const cur = d && d.kind === 'tile' ? d.rel || d.path : '';
+        for (const b of tileBox.querySelectorAll('.tile[data-v]')) b.classList.toggle('on', b.dataset.v === cur);
+      };
+      bind(paintTiles);
+      // the picture: its name, another one
+      const picName = h('span', { class: 'ellipsis hint grow' });
+      const picRow = h('div', { class: 'row os-gpic' }, picName, c().btn('Another …', 'photo', pickPic, { kind: 'small', tip: 'Another picture from the Library' }));
+      // a tile's or a picture's size: squares one repeat is across (a picture grows about the middle of the table)
+      const gsz = () => { const G = map() && map().grid; return G && G.size > 0 ? G.size : 1; };
+      const size = slider({ label: 'Size', min: -1, max: 7, step: 0.01, typed: false, get: () => (gd() && gd().kind !== 'scene' ? Math.log2(gd().w / gsz()) : null),
+        set: (v, k) => {
+          const d = gd(); if (!d || d.kind === 'scene') return; const w = 2 ** v * gsz();
+          if (d.kind !== 'picture') { ctx.send(k, 'ground.update', { w: round(w, 4) }); return; }
+          const tr = ctx.view().tableRectInMap(); const cx = tr.x + tr.w / 2; const cy = tr.y + tr.h / 2; const f = w / d.w;
+          ctx.send(k, 'ground.update', { w: round(w, 4), x: round(cx - (cx - d.x) * f, 4), y: round(cy - (cy - d.y) * f, 4) });
+        },
+        fmt: (v) => `${round(2 ** v, 1)} squares` });
+      // a scene's own slider
+      const busy = slider({ label: 'Traffic', min: 0, max: 1, step: 0.05, get: () => (gd() && gd().kind === 'scene' ? gd().busy : null), set: (v, k) => ctx.send(k, 'ground.update', { busy: v }), fmt: (v) => `${Math.round(v * 100)} %` });
+      const busyL = busy.querySelector('.ctl-label');
+      const looks = sceneLooks(c(), gd, (k, set) => ctx.send(k, 'ground.update', set), (set) => cmd('ground.update', set)); // (10 Dec 2026: People, Time, Brightness, Night)
+      let shape = null;
+      bind(() => {
+        const now = groundNow(); const d = gd();
+        for (const b of grid.children) {
+          const on = b.dataset.v === now; b.classList.toggle('on', on); b.setAttribute('aria-checked', on);
+          const im = b.querySelector('img'); const src = picOf(b.dataset.v); if (im.getAttribute('src') !== src) im.setAttribute('src', src);
+        }
+        const nm = d && d.kind === 'picture' ? (d.missing ? 'file missing' : d.name || '') : ''; if (picName.textContent !== nm) picName.textContent = nm;
+        const bl = SCENE_BUSY[now] || ''; if (bl && busyL.textContent !== bl) { busyL.textContent = bl; busy.querySelector('input').setAttribute('aria-label', bl); }
+        const sig = [now === 'tile', now === 'picture', !!bl && !!d, now === 'tile' || now === 'picture', d && d.kind === 'scene' ? d.scene : ''].join();
+        tileBox.hidden = now !== 'tile'; picRow.hidden = now !== 'picture'; busy.hidden = !bl || !d; size.hidden = !(d && (now === 'tile' || now === 'picture'));
+        if (shape !== null && shape !== sig) ctx.openPop('oldschool'); // (rows more or less: the panel is fitted again)
+        shape = sig;
+      });
+      return [secLabel('Ground'), grid, tileBox, picRow, size, busy, ...looks];
+    }
     function buildPop(opts) {
       const { slider, toggle, seg, btn, sep, bind } = c();
       const again = !!(opts && opts.again);
@@ -1201,12 +1316,12 @@ const OldschoolTool = (() => {
       const go = () => { save(); ctx.openPop('oldschool'); drawPreview(); }; // (an open card stays while it still fits: Blending with a tool that blends, an effect's card with an effect)
       const tile = (v, label, icon, tip, run, extra = {}) => h('button', { class: 'tile', dataset: { v, ...extra }, 'data-tip': tip, 'aria-label': label, onclick: run }, iconEl(icon), h('span', {}, label));
       const groups = h('div', { class: 'os-tools os-tabs os-groups' }, ...GROUPS.map((G) => tile(`g-${G.id}`, G.label, G.icon, G.tip, () => { if (groupNow() === G.id) return; pickGroup(G.id); go(); }, { g: G.id })));
-      const toolTab = (t) => tile(t.id, t.id === 'room' ? 'Box' : t.label, t.icon, t.tip, () => { settle(); O.tool = t.id; O.fx = null; O.tex = false; if (PARTS.includes(t.id)) O.lastPart = t.id; else O.lastTerrain = t.id; go(); });
-      const second = group === 'terrain' ? TERRAIN.map((id) => toolTab(TOOLS.find((x) => x.id === id)))
+      const toolTab = (t) => tile(t.id, t.id === 'room' ? 'Box' : t.label, t.icon, t.tip, () => { settle(); O.gTab = false; O.tool = t.id; O.fx = null; O.tex = false; if (PARTS.includes(t.id)) O.lastPart = t.id; else O.lastTerrain = t.id; go(); });
+      const second = group === 'ground' ? [] : group === 'terrain' ? TERRAIN.map((id) => toolTab(TOOLS.find((x) => x.id === id)))
         : group === 'structure' ? TOOLS.filter((t) => PARTS.includes(t.id)).map(toolTab)
           : group === 'texture' ? TEX_SHAPES.map((x) => tile(`tx-${x.id}`, x.label, x.icon, x.tip, () => { settle(); O.texShape = x.id; O.tool = x.tool; O.floorHow = 'click'; go(); }))
             : FX_SHAPES.map((x) => tile(`fxs-${x.id}`, x.label, x.icon, x.tip, () => { settle(); O.fxShape = x.id; O.tool = x.tool; go(); }));
-      const parts = h('div', { class: `os-tools os-tabs os-tabs2 g-${group}` }, ...second);
+      const parts = h('div', { class: `os-tools os-tabs os-tabs2 g-${group}`, hidden: !second.length }, ...second);
       const tools = groups;
       const toolKey = group === 'texture' ? `tx-${texShape()}` : group === 'style' ? `fxs-${FX_SHAPES.some((x) => x.id === O.fxShape) ? O.fxShape : 'box'}` : O.tool; // (what is marked in the second column)
       // the tabs come out from behind the panel when it opens, one after the other; a group's tools from behind the
@@ -1246,8 +1361,9 @@ const OldschoolTool = (() => {
         const box = h('div', { class: 'stack os-blend' }, h('div', { class: 'os-hd' }, h('span', { class: 'ctl-label os-sec' }, 'Blending'), fine), row);
         return box;
       };
-      const madeOf = () => [secLabel('Made of'), matPicker(() => O.line.mat, (v) => { O.line.mat = v; upd(); }, ['stone_wall', 'dark_stone_wall', 'hedge', 'rock', 'cliff', ...KIT_IDS], 'oslinemats')];
-      if (fx) { // (Beta 3.46) an effect: how it is drawn, its colour, its edge; its sliders on a card of its own
+      const madeOf = () => [secLabel('Made of'), matPicker(() => O.line.mat, (v) => { O.line.mat = v; upd(); }, anyIds(['stone_wall', 'dark_stone_wall', 'hedge', 'rock', 'cliff', ...KIT_IDS]), 'oslinemats', dropFolder)];
+      if (group === 'ground') choices.push(...groundPanel());
+      else if (fx) { // (Beta 3.46) an effect: how it is drawn, its colour, its edge; its sliders on a card of its own
         const shapeNow = () => (FX_SHAPES.some((x) => x.id === O.fxShape) ? O.fxShape : 'box');
         // (Beta 3.49: what gets painted is picked here, a tile each; how it is painted are the tabs)
         // (Beta 3.65: the pictures of Effects → Elements, so that one effect looks the same in both menus)
@@ -1291,7 +1407,7 @@ const OldschoolTool = (() => {
         choices.push(picks({ cls: 'os-edges', sig: () => `${tileKey(O.floor)}|${tileUrl(tileNow())}|${JSON.stringify(O.mats)}`,
           options: () => Oldschool.EDGES.map((e) => ({ value: e, label: EDGE_LABEL[e], art: floorArt({ edge: e, mat: O.mats[e], tile: tileUrl(tileNow()) }) })),
           get: () => O.edge, set: (v) => { O.edge = v; save(); ctx.openPop('oldschool'); } }));
-        const edgeMat = h('div', { class: 'stack os-edgemat' }, secLabel('Made of'), matPicker(() => O.mats[O.edge], (v) => { O.mats[O.edge] = v; upd(); }, O.edge === 'walls' ? ['stone_wall', 'dark_stone_wall', 'hedge', ...KIT_IDS] : ['rock', 'cliff', 'stone_wall', 'dark_stone_wall', ...KIT_IDS], O.edge === 'walls' ? 'osmats' : 'osrockmats'));
+        const edgeMat = h('div', { class: 'stack os-edgemat' }, secLabel('Made of'), matPicker(() => O.mats[O.edge], (v) => { O.mats[O.edge] = v; upd(); }, O.edge === 'walls' ? anyIds(['stone_wall', 'dark_stone_wall', 'hedge', ...KIT_IDS]) : anyIds(['rock', 'cliff', 'stone_wall', 'dark_stone_wall', ...KIT_IDS]), O.edge === 'walls' ? 'osmats' : 'osrockmats', dropFolder));
         bind(() => { edgeMat.hidden = O.edge === 'ledge' || O.edge === 'fade'; });
         choices.push(edgeMat);
         if (t === 'brush') after.push(brush());
@@ -1334,7 +1450,7 @@ const OldschoolTool = (() => {
         choices.push(snap2());
       }
       // its tiles: the four used last and a "+" for all of them (XA5; Beta 3.35: the last 8 and a button List …)
-      const usesTiles = !fx && (area || t === 'stairs' || (tex && texShape() !== 'erase'));
+      const usesTiles = !fx && !O.gTab && (area || t === 'stairs' || (tex && texShape() !== 'erase'));
       const floorBox = h('div', { class: 'tiles os-floors' });
       const paintFloors = () => {
         const list = recentTiles();
@@ -1377,6 +1493,7 @@ const OldschoolTool = (() => {
             seg({ options: [{ value: 'all', label: 'All' }, { value: 'bright', label: 'Bright' }, { value: 'dark', label: 'Dark' }, { value: 'colour', label: 'Colour' }], get: () => now().grow || 'all', set: (v) => cmd('live.set', { fx, set: { grow: v } }) }),
             pick, range);
         } else if (fx === 'water') rows.push(sl('Transparency', 'clear', 0, 1), sl('Speed', 'speed', 0.3, 2.5));
+        else if (fx === 'wet') rows.push(wetCard(c(), now, (k, set) => ctx.send(k, 'live.set', { fx, set }), (set) => cmd('live.set', { fx, set }), () => ctx.openPop('oldschool'), { looks: () => (S().settings || {}).wetLooks || [] })); // (6 Dec 2026: how much of the floor floods; 7 Dec 2026: its presets and More)
         else if (fx === 'lava') rows.push(sl('Glow', 'glow', 0, 2), sl('Embers', 'embers', 0, 2), sl('Heat shimmer', 'heat', 0, 1), sl('Speed', 'speed', 0.3, 2.5), sl('Pick-up range', 'range', 0, 1, 'How much of the floor counts as red-hot'));
         else rows.push(sl('Intensity', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), sl('Pick-up range', 'range', 0, 1, 'How bright and strong a colour must be to shine: further right picks up more'));
         fly = h('div', { class: 'os-fly os-fly-fx stack' },
@@ -1403,7 +1520,7 @@ const OldschoolTool = (() => {
       // Beta 3.41: the card slides out from behind the panel like the tabs (when it opens, or with the panel), and back
       // behind it when it is closed. (Beta 3.42) It stands in a frame that is cut at the panel's edge and does not
       // move, and only the card moves in it: before, the cut moved with the card and could land inside the panel
-      const wrap = fly ? h('div', { class: 'os-flywrap past-parts' }, fly) : null; // (past-parts: beyond the second column of tabs)
+      const wrap = fly ? h('div', { class: `os-flywrap${second.length ? ' past-parts' : ''}` }, fly) : null; // (past-parts: beyond the second column of tabs)
       const slideIn = !!fly && (!again || shownFly !== flyOpen);
       let leaving = null;
       if (!fly && again && shownFly && flyEl && flyEl.parentNode) { leaving = flyEl.parentNode; flyEl.classList.remove('slide'); flyEl.classList.add('out'); const gone = leaving; setTimeout(() => gone.remove(), 240); }
@@ -1426,34 +1543,14 @@ const OldschoolTool = (() => {
           if (slideIn) fly.classList.add('slide'); // (only now: how far it has to come is known)
         },
       };
-      return h('div', { class: 'stack' }, previewCard(), ...choices,
+      return h('div', { class: 'stack' }, ...(group === 'ground' ? [] : [previewCard()]), ...choices, // (Ground: nothing to draw, no picture of it)
         ...(usesTiles ? [secLabel('Floor'), floorBox] : []),
         ...after,
         h('div', { class: 'row os-status' }, note, mapBtn));
     }
-    // Beta 3.35: where the light comes from, as a dial: drag the sun round it
+    // Beta 3.35: where the light comes from, as a dial: drag the sun round it (9 Dec 2026: sunDialOf, shared with Drop's card)
     function sunDial() {
-      const { bind } = c();
-      const NAMES = ['the right', 'top right', 'above', 'top left', 'the left', 'bottom left', 'below', 'bottom right'];
-      const knob = h('span', { class: 'os-sun-knob' }, iconEl('sun'));
-      const dial = h('div', { class: 'os-sun-dial', role: 'slider', tabindex: '0', 'aria-label': 'Light from', 'data-tip': 'Drag the sun round' }, h('i', { class: 'os-sun-hub' }), knob);
-      const out = h('output');
-      const key = `os-sun-${Math.random().toString(36).slice(2, 6)}`;
-      let held = null; // (while it is dragged: the angle shown, before the map has it)
-      const paint = () => {
-        const v = held ?? (map() && map().os ? map().os.sun ?? 135 : 135); const a = (v * Math.PI) / 180; const R = 25;
-        knob.style.transform = `translate(${(Math.cos(a) * R).toFixed(1)}px, ${(-Math.sin(a) * R).toFixed(1)}px)`;
-        out.textContent = NAMES[Math.round(v / 45) % 8]; dial.setAttribute('aria-valuenow', String(v));
-      };
-      // (Speed 1, WA6: only a new 5° step is sent: every mouse move on the dial sent the same value again, each a full state)
-      const setSun = (v) => { v = (((Math.round(v / 5) * 5) % 360) + 360) % 360; if (v === (held ?? (map() && map().os ? map().os.sun ?? 135 : 135))) return; held = v; paint(); ctx.send(key, 'os.set', { sun: v }); };
-      const from = (e) => { const r = dial.getBoundingClientRect(); setSun((Math.atan2(-(e.clientY - (r.top + r.height / 2)), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI); };
-      dial.addEventListener('pointerdown', (e) => { e.preventDefault(); dial.setPointerCapture(e.pointerId); from(e); dial.onpointermove = from; });
-      const done = () => { dial.onpointermove = null; held = null; };
-      dial.addEventListener('pointerup', done); dial.addEventListener('pointercancel', done);
-      dial.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setSun((map().os.sun ?? 135) + (e.key === 'ArrowLeft' ? 15 : -15)); held = null; } });
-      bind(paint);
-      return h('div', { class: 'ctl os-sun-row' }, h('span', { class: 'ctl-label' }, 'Light from'), dial, out);
+      return sunDialOf(c().bind, () => (map() && map().os ? map().os.sun ?? 135 : 135), (key, v) => ctx.send(key, 'os.set', { sun: v }));
     }
     // (25 Nov 2026) With the fifteen wall kits there are 18 walls to pick from. More than one row of five: the panel
     // shows those used last (a pick among them keeps their places) and a "+" opens them all, as the floors do
@@ -1472,7 +1569,7 @@ const OldschoolTool = (() => {
       if (recentMats(ids, null, listId).includes(id)) return;
       O.recentMats = { ...(O.recentMats && !Array.isArray(O.recentMats) ? O.recentMats : {}), [listId]: [id, ...recentMats(ids, null, listId)].slice(0, MAT_ROW) }; save();
     }
-    function matPicker(get, set, ids, listId) {
+    function matPicker(get, set, ids, listId, folderOf) {
       const { bind, btn } = c();
       const many = !!listId && ids.length > MAT_ROW + 1; // (five fit in the row without a "+")
       const tileOf = (id) => { const t = matOf(id); return h('button', { class: 'tile', dataset: { v: id }, 'aria-label': t.label, 'data-tip': t.label, onclick: () => { set(id); paintM(); } }, h('img', { src: matUrl(id), alt: '', draggable: false }), h('span', {}, t.label)); };
@@ -1487,19 +1584,19 @@ const OldschoolTool = (() => {
       const def = () => ({
         id: listId, title: 'Made of', icon: 'layout-grid',
         build: () => PickList.build({
-          bind: c().bind, rootLabel: 'All', memKey: listId, pathOf: () => [], shortName: (it) => it.name,
+          bind: c().bind, rootLabel: 'All', memKey: listId, pathOf: (it) => (folderOf ? [folderOf(it.id)] : []), shortName: (it) => it.name,
           items: () => ids.map((id) => ({ id, name: matOf(id).label, path: `mat:${id}`, kind: 'image', thumb: matUrl(id) })),
           pick: (it) => { rememberMat(ids, it.id, listId); set(it.id); paintM(); },
           state: (it) => ({ on: get() === it.id, tip: it.name }),
         }),
       });
-      listBtn = moreTile('os-mat-list', 'All walls', 'All walls', () => ctx.togglePanel(def()));
+      listBtn = moreTile('os-mat-list', folderOf ? 'All tiles' : 'All walls', folderOf ? 'All tiles' : 'All walls', () => ctx.togglePanel(def()));
       bind(paintM);
       bind(() => listBtn.classList.toggle('on', !!ctx.panelOpen(listId)));
       return h('div', { class: 'stack os-matpick' }, box);
     }
     // a tile picked in the library (purpose 'tile')
-    function useTile(it) { pickTile({ ...it }); ctx.setTool('oldschool'); ctx.openPop('oldschool'); }
+    function useTile(it) { O.gTab = false; pickTile({ ...it }); ctx.setTool('oldschool'); ctx.openPop('oldschool'); }
     // a tile dragged from the library onto the map: it becomes the floor to draw with, and the floor it lands on gets it
     async function dropTile(a, pt) {
       if (!map() || !map().os) { toast('Tiles are floors for Oldschool maps: Add map → Oldschool map', { ms: 3200 }); return; }
@@ -1518,7 +1615,237 @@ const OldschoolTool = (() => {
     // (Beta 3.28: Pieces left, so the wheel is the map's again)
     const wheel = () => false;
     const cancelDrag = (d) => { if (owns(d.kind)) { lastD = null; drawPreview(); } }; // (UI audit VD1: Esc in mid-drag: what was being drawn goes)
-    return { pill, hashOf, wheel, owns, cancelDrag, back, settle, brushStep, pointerDown, pointerMove, pointerUp, hover, leave, redraw, update, buildPop, around, cancel, leaveTool, rightClick, dblClick, useTile, dropTile, loadLib, simplifyPts, get busy() { return baking; }, get debug() { return { pill: pill.shown, baking, due: !!timer, stale: staleNow, failed: !!failed, pending: pending.length, held: btnHeld, ...count }; }, TOOLS };
+    // (9 Dec 2026) a picture map's Drop: the Edge and Made of of its walls (the map's own), for its card in Effects
+    // (10 Dec 2026, Glinn: the Rise tile on a picture map) a painted Rise's Height, its walls and what they are made of
+    // (hidden for a Slope: the map's own ground goes on down its bank), and where the sun is (the map's, as Drop's)
+    const riseLooks = (now, set, sun) => {
+      loadLib();
+      const { seg, bind } = c();
+      const made = h('div', { class: 'stack os-edgemat' }, secLabel('Made of'), matPicker(() => now().mat || 'cliff', (v) => set({ mat: v }), dropIds(), 'osdropmats', dropFolder));
+      bind(() => { made.hidden = (now().face || 'cliff') === 'slope'; });
+      return [secLabel('Height'), seg({ cls: 'os-riseft', options: Oldschool.RISE_FT.map((f) => ({ value: f, label: `${f} ft` })), get: () => now().rise || 20, set: (v) => set({ rise: v }) }),
+        secLabel('Its walls'), faceRow(() => now().face || 'cliff', (v) => set({ face: v }), true), made, ...(sun ? [sunDialOf(bind, sun.get, sun.send)] : [])];
+    };
+    const dropLooks = (now, set) => (loadLib(), [secLabel('Edge'), faceRow(() => now().face || 'building', (v) => set({ face: v })), secLabel('Made of'), matPicker(() => now().mat || 'concrete_slabs', (v) => set({ mat: v }), dropIds(), 'osdropmats', dropFolder)]);
+    return { dropLooks, riseLooks, pill, hashOf, wheel, owns, cancelDrag, back, settle, brushStep, pointerDown, pointerMove, pointerUp, hover, leave, redraw, update, buildPop, around, cancel, leaveTool, rightClick, dblClick, useTile, dropTile, loadLib, simplifyPts, get busy() { return baking; }, get debug() { return { pill: pill.shown, baking, due: !!timer, stale: staleNow, failed: !!failed, pending: pending.length, held: btnHeld, ...count }; }, TOOLS };
   }
-  return { create };
+  // (7 Dec 2026, Glinn: "Now we need it to be customizable … from over the top (almost mirror) to transparent and barely
+  // visible") The Wet floor's card, the same in Draw and in Effects → Paint: four presets, Amount, and under More what
+  // it mirrors, Reflection, Transparency, Ripples and their speed. A preset sets the four values (not what it mirrors);
+  // a slider moved after it leaves none marked. One for the whole map (map.live.wet), as Draw's other cards.
+  //   c: the panel's controls (slider, seg, bind); now(): map.live.wet; send(key, set): while a slider is dragged;
+  //   cmd(set): once; folded(): More was opened or closed (Draw places its card again: it grew or shrank)
+  // (7 Dec 2026, Glinn: a wet street at night) the street's settings: Dark ground and Damp film (the water), Glow, Grain,
+  // Broken, Streak length and width (the lights' mirror), Drop size and strength (the rain's rings). The four presets
+  // set them back to these (Damp after Asphalt is Damp again); Asphalt is the look Glinn picked in the mock-up
+  // (8 Dec 2026, Neon rain and Wet floor separated) Moving bands (bands) is part of a look; Drops (drip) is not set by the
+  // five looks (a floor drips or it does not, whatever it looks like), but a look of one's own keeps it
+  // (8 Dec 2026) Wobble (mwob) too: a look sets it back to still, and its Speed (mwsp) to 1×
+  const WET_NEW = { dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, bands: 0.6, mwob: 0, mwsp: 1 };
+  const WET_PRESETS = [
+    { id: 'damp', label: 'Damp', v: { amount: 0.3, refl: 0.25, clear: 0.6, ripple: 0, ...WET_NEW } },
+    { id: 'puddles', label: 'Puddles', v: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0.15, ...WET_NEW } },
+    { id: 'flooded', label: 'Flooded', v: { amount: 0.85, refl: 0.5, clear: 0.35, ripple: 0.3, ...WET_NEW } },
+    { id: 'mirror', label: 'Mirror', v: { amount: 0.7, refl: 0.95, clear: 0.08, ripple: 0.05, ...WET_NEW } },
+    { id: 'asphalt', label: 'Asphalt', v: { amount: 0.34, refl: 0.4, clear: 0.55, ripple: 0, dark: 0.88, film: 1, glow: 1.5, grain: 0.9, broken: 0, len: 2.2, width: 2.1, drop: 0.3, dropStr: 1, bands: 0.6, mwob: 0, mwsp: 1 } },
+  ];
+  const WET_DEF = { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, ...WET_NEW, drip: 0 }; // (mapstate.js LIVE_SPEC: the look before the card)
+  const wetPreset = (o) => { const v = (k) => (o && o[k] != null ? o[k] : WET_DEF[k]); const p = WET_PRESETS.find((q) => Object.entries(q.v).every(([k, x]) => Math.abs(v(k) - x) < 0.005)); return p ? p.id : ''; };
+  // (7 Dec 2026, Glinn: "we have so many sliders and settings now that it makes it confusing … consolidate it and make
+  // it more user friendly without loosing the different styles") The card has four main sliders, each with its own
+  // details under a small arrow, one open at a time: Water (Amount; Layout, Damp film, Ripples, Ripple speed),
+  // Reflection (Reflects, Transparency, Dark ground), Glow (Streaks, Moving bands, Streak length and width, Grain,
+  // Broken), Drops (8 Dec 2026: the floor's own, from a few spots that drip to heavy rain, whatever the weather; Drop
+  // size, Drop strength). Every value is the one it was (map.live.wet): only the card is laid
+  // out anew. Under the looks, the GM's own (settings.wetLooks, kept as the weather's own mixes are): "+" keeps the
+  // card's values under a name, for any map. A look of one's own sets all of them but Layout, which is the map's
+  //   opts.lies (Effects → Paint only): a function, true where the map has a square grid: Water then has Layout: Grid
+  //   (the water along the grid, as a drawn floor's tiles) or Puddles; opts.looks(): the GM's own looks
+  let wetOpen = ''; // (the group whose details are open: kept while the app runs, in both places)
+  const WET_STR = { sees: 'map', color: '#46c85a', streaks: 'down' };
+  const WET_KEYS = [...Object.keys(WET_DEF), ...Object.keys(WET_STR)]; // (what a look of one's own keeps)
+  const WET_OWN_MAX = 12;
+  const wetVal = (o, k) => (o && o[k] != null ? o[k] : k in WET_STR ? WET_STR[k] : WET_DEF[k]);
+  // the card shows this look of one's own (its colour counts only where it mirrors a colour)
+  const wetIs = (o, v) => !!v && WET_KEYS.every((k) => { const x = v[k]; if (x == null) return true; if (typeof x === 'number') return Math.abs(Number(wetVal(o, k)) - x) < 0.005; return k === 'color' && wetVal(o, 'sees') !== 'colour' ? true : wetVal(o, k) === x; });
+  const wetThumb = (v) => (wetVal(v, 'grain') >= 0.3 || wetVal(v, 'dark') >= 0.5 ? 'asphalt' : `own:${[wetVal(v, 'amount'), wetVal(v, 'refl'), wetVal(v, 'clear')].join(',')}`); // (its small picture: a dark street, or water as much, as mirroring and as clear as it is)
+  // Beta 3.35: where the light comes from, as a dial: drag the sun round it. get(): the angle (degrees, 0 the right, 90
+  // above); send(key, v): a new 5° step (the key: one undo step for one drag)
+  function sunDialOf(bind, get, send) {
+    const NAMES = ['the right', 'top right', 'above', 'top left', 'the left', 'bottom left', 'below', 'bottom right'];
+    const knob = h('span', { class: 'os-sun-knob' }, iconEl('sun'));
+    const dial = h('div', { class: 'os-sun-dial', role: 'slider', tabindex: '0', 'aria-label': 'Light from', 'data-tip': 'Drag the sun round' }, h('i', { class: 'os-sun-hub' }), knob);
+    const out = h('output');
+    const key = `os-sun-${Math.random().toString(36).slice(2, 6)}`;
+    let held = null; // (while it is dragged: the angle shown, before the map has it)
+    const paint = () => {
+      const v = held ?? get(); const a = (v * Math.PI) / 180; const R = 25;
+      knob.style.transform = `translate(${(Math.cos(a) * R).toFixed(1)}px, ${(-Math.sin(a) * R).toFixed(1)}px)`;
+      out.textContent = NAMES[Math.round(v / 45) % 8]; dial.setAttribute('aria-valuenow', String(v));
+    };
+    // (Speed 1, WA6: only a new 5° step is sent: every mouse move on the dial sent the same value again, each a full state)
+    const setSun = (v) => { v = (((Math.round(v / 5) * 5) % 360) + 360) % 360; if (v === (held ?? get())) return; held = v; paint(); send(key, v); };
+    const from = (e) => { const r = dial.getBoundingClientRect(); setSun((Math.atan2(-(e.clientY - (r.top + r.height / 2)), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI); };
+    dial.addEventListener('pointerdown', (e) => { e.preventDefault(); dial.setPointerCapture(e.pointerId); from(e); dial.onpointermove = from; });
+    const done = () => { dial.onpointermove = null; held = null; };
+    dial.addEventListener('pointerup', done); dial.addEventListener('pointercancel', done);
+    dial.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); setSun(get() + (e.key === 'ArrowLeft' ? 15 : -15)); held = null; } });
+    bind(paint);
+    return h('div', { class: 'ctl os-sun-row' }, h('span', { class: 'ctl-label' }, 'Light from'), dial, out);
+  }
+  // (9 Dec 2026, Glinn: battlemaps very high up) Drop's card, in Effects → Paint (10 Dec 2026: Draw has none any more):
+  // how deep (storeys), what the walls are (opts.looks: their Edge and Made of), what lies below, the fog. (9 Dec 2026, Glinn: "remove the gulls and make the fog more customizable", "premade Grounds") Below
+  // as pictures, the moving scenes among them; the scene's own slider (Traffic, Waves, Heat, Wind; none in the void);
+  // the fog's details under a small arrow, as the Wet floor's: its colour, how deep, how many layers, how fast it drifts.
+  //   opts.folded(): the card grew or shrank (the panel is fitted again); opts.ground(): the map's Ground (its picture
+  //   shows on Ground)
+  const DROP_BELOW = [['map', 'Map'], ['ground', 'Ground'], ['dark', 'Dark'], ['streets', 'Streets'], ['sea', 'Sea'], ['lava', 'Lava'], ['clouds', 'Clouds'], ['void', 'Void']];
+  const SCENE_BUSY = { streets: 'Traffic', sea: 'Waves', lava: 'Heat', clouds: 'Wind' };
+  const DROP_FOGC = [['auto', 'Auto', 'linear-gradient(135deg, #7c6f9e, #c86aa8 55%, #4fb6c8)'], ['mist', 'Mist', '#dfe3ea'], ['smog', 'Smog', '#9c8661'], ['toxic', 'Toxic', '#74c84a'], ['ember', 'Ember', '#c0603a'], ['neon', 'Neon', '#8a6fd6']];
+  const scenePic = (v, day) => `below/${v === 'streets' && day ? 'streets-day' : v}.webp`;
+  let dropFogOpen = false; // (its details open: kept while the app runs, in both places)
+  let dropLifeOpen = false; // (11 Dec 2026: Life's details, the same)
+  // (10 Dec 2026, Glinn: people in the streets; "the floor is quite bright ... maybe we have a darken option") a scene's
+  // own settings under its slider, the same in Map settings and in Draw → Ground: People (Streets), Time (not Lava or
+  // the Void), Brightness, Night (Streets: Neon or Town; none set: Neon in a Cyberpunk RED game). gd(): the map's Ground;
+  // send(k, set) while a slider moves, cmd(set) for a click
+  const SCENE_TIME = [['auto', 'Auto'], ['day', 'Day'], ['dusk', 'Dusk'], ['night', 'Night']];
+  function sceneLooks(c, gd, send, cmd) {
+    const { slider, seg, bind } = c;
+    const sc = () => { const d = gd(); return d && d.kind === 'scene' ? d : null; };
+    const pct = (v) => `${Math.round(v * 100)} %`;
+    const people = slider({ label: 'People', min: 0, max: 1, step: 0.05, get: () => (sc() ? sc().people ?? 0.4 : null), set: (v, k) => send(k || 'ground-people', { people: v }), fmt: pct });
+    const time = seg({ label: 'Time', cls: 'scene-time', options: SCENE_TIME.map(([value, label]) => ({ value, label })), get: () => (sc() && sc().time) || 'auto', set: (v) => cmd({ time: v }) });
+    const bright = slider({ label: 'Brightness', min: 0.2, max: 1.5, step: 0.05, get: () => (sc() ? sc().bright ?? 1 : null), set: (v, k) => send(k || 'ground-bright', { bright: v }), fmt: pct });
+    const nite = seg({ label: 'Night', cls: 'scene-nite', options: [{ value: 'neon', label: 'Neon' }, { value: 'town', label: 'Town' }], get: () => (sc() && sc().nite) || (document.body.dataset.rules === 'cpred' ? 'neon' : 'town'), set: (v) => cmd({ nite: v }) });
+    for (const [el, cls] of [[people, 'scene-people'], [bright, 'scene-bright']]) el.classList.add(cls);
+    bind(() => { const s = sc(); const v = s ? s.scene : ''; people.hidden = v !== 'streets'; nite.hidden = v !== 'streets'; time.hidden = !s || v === 'void' || v === 'lava'; bright.hidden = !s; });
+    return [people, time, bright, nite];
+  }
+  function dropCard(c, now, send, cmd, opts) {
+    const { slider, seg, bind } = c; const O = opts || {};
+    const pct1 = (v) => `${Math.round(v * 100)} %`;
+    const val = (f, d) => (now()[f] != null ? now()[f] : d);
+    const sl = (label, f, d, min = 0, max = 1, fmt = pct1, aria) => slider({ label, aria, min, max, step: 0.05, get: () => val(f, d), set: (v, k) => send(k || `live-drop-${f}`, { [f]: v }), fmt });
+    const below = h('div', { class: 'wet-presets drop-below', role: 'radiogroup', 'aria-label': 'Below' }, ...DROP_BELOW.map(([v, label]) => h('button', { class: 'wet-preset', dataset: { v }, role: 'radio', 'aria-label': label, onclick: () => cmd({ below: v }) }, h('img', { src: scenePic(v), alt: '', draggable: 'false' }), h('span', {}, label))));
+    const gImg = below.querySelector('[data-v="ground"] img');
+    const busy = sl('Traffic', 'busy', 0.7); const busyL = busy.querySelector('.ctl-label');
+    // (11 Dec 2026, Glinn: "Add an option to toggle 'alive'. It turns the static tiled image into a slightly blury, light
+    // flickering scene") Below Map: Alive, and its Life while it is
+    const aliveIn = h('input', { type: 'checkbox', role: 'switch', 'aria-label': 'Alive', onchange: (e) => cmd({ alive: e.target.checked }) });
+    const alive = h('label', { class: 'ctl ctl-toggle drop-alive' }, h('span', { class: 'ctl-label' }, 'Alive'), aliveIn, h('span', { class: 'switch' }));
+    // (11 Dec 2026, Glinn: "lights moving all over the screen for nightcity ... Maybe some more sliders") Life's details
+    // under its arrow: what moves (Traffic, Speed), how its lights live (Flicker, Glow), the air (Haze, Blur), searchlights
+    const life = sl('Life', 'life', 0.5); life.classList.add('wet-main');
+    const lifeDet = h('div', { class: 'wet-det stack' },
+      sl('Traffic', 'traffic', 0.5, 0, 1, pct1, 'Alive: traffic'), sl('Speed', 'speed', 1, 0.25, 3, pct1, 'Alive: speed'),
+      sl('Flicker', 'flicker', 0.5), sl('Glow', 'glow', 1, 0, 2), sl('Haze', 'haze', 1, 0, 2), sl('Blur', 'blur', 1, 0, 2), sl('Beams', 'beams', 0.5));
+    const lifeChev = h('button', { class: 'wet-chev', 'aria-label': 'Life: its details', onclick: () => { dropLifeOpen = !dropLifeOpen; paintLife(); if (O.folded) O.folded(); } });
+    const lifeGrp = h('div', { class: 'wet-grp drop-life' }, h('div', { class: 'wet-head' }, life, lifeChev), lifeDet);
+    const paintLife = () => { lifeGrp.classList.toggle('open', dropLifeOpen); lifeDet.hidden = !dropLifeOpen; lifeChev.replaceChildren(iconEl(dropLifeOpen ? 'chevron-up' : 'chevron-down')); lifeChev.setAttribute('aria-expanded', dropLifeOpen); };
+    paintLife();
+    let shown = null;
+    bind(() => {
+      const b = now().below || 'map';
+      for (const x of below.children) { const on = x.dataset.v === b; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); }
+      const noG = !!(O.picture && O.picture()); if (gImg.parentNode.hidden !== noG) gImg.parentNode.hidden = noG; // (11 Dec 2026: a picture map has no Ground)
+      const gd = O.ground ? O.ground() : null; // (Ground: the map's own, if it has one)
+      const src = gd && gd.kind === 'scene' ? scenePic(gd.scene, true) : gd && gd.url && !gd.missing ? gd.url : scenePic('ground');
+      if (gImg.getAttribute('src') !== src) gImg.setAttribute('src', src);
+      const name = SCENE_BUSY[b] || ''; busy.hidden = !name;
+      if (name) { busyL.textContent = name; busy.querySelector('input').setAttribute('aria-label', name); }
+      const al = b === 'map' && now().alive === true; alive.hidden = b !== 'map'; lifeGrp.hidden = !al; aliveIn.checked = al;
+      const rows = `${!!name}|${b === 'map'}|${al}`; // (a row more or less: the card is fitted again)
+      if (shown !== null && shown !== rows && O.folded) O.folded();
+      shown = rows;
+    });
+    // the fog, and its details under the arrow
+    const fogM = sl('Fog', 'fog', 0.5); fogM.classList.add('wet-main');
+    const fogCs = h('div', { class: 'drop-fogc', role: 'radiogroup', 'aria-label': 'Fog colour' }, ...DROP_FOGC.map(([v, label, bg]) => h('button', { class: 'drop-fogsw', dataset: { v }, role: 'radio', 'aria-label': label, onclick: () => cmd({ fogC: v }) }, h('i', { style: `background:${bg}` }), h('span', {}, label))));
+    bind(() => { const v = now().fogC || 'auto'; for (const x of fogCs.children) { const on = x.dataset.v === v; x.classList.toggle('on', on); x.setAttribute('aria-checked', on); } });
+    const det = h('div', { class: 'wet-det stack' }, fogCs,
+      sl('Depth', 'fogD', 0.35, 0.05, 0.95, (v) => (v < 0.3 ? 'High' : v < 0.62 ? 'Middle' : 'Low'), 'Fog depth'),
+      seg({ label: 'Layers', cls: 'drop-layers', options: [1, 2, 3].map((n) => ({ value: n, label: String(n) })), get: () => Math.round(val('fogN', 1)), set: (v) => cmd({ fogN: v }) }),
+      sl('Drift', 'fogV', 1, 0, 2, pct1, 'Fog drift'));
+    const chev = h('button', { class: 'wet-chev', 'aria-label': 'Fog: its details', onclick: () => { dropFogOpen = !dropFogOpen; paint(); if (O.folded) O.folded(); } });
+    const grp = h('div', { class: 'wet-grp drop-fog' }, h('div', { class: 'wet-head' }, fogM, chev), det);
+    const paint = () => { grp.classList.toggle('open', dropFogOpen); det.hidden = !dropFogOpen; chev.replaceChildren(iconEl(dropFogOpen ? 'chevron-up' : 'chevron-down')); chev.setAttribute('aria-expanded', dropFogOpen); };
+    paint();
+    return h('div', { class: 'stack drop-card' },
+      slider({ label: 'Height', min: 1, max: 40, step: 1, get: () => (now().height != null ? now().height : 8), set: (v, k) => send(k || 'live-drop-height', { height: v }), fmt: (v) => (Math.round(v) === 1 ? '1 storey' : `${Math.round(v)} storeys`) }),
+      ...(O.looks || []),
+      ...(O.sun ? [sunDialOf(c.bind, O.sun.get, O.sun.send)] : []), // (9 Dec 2026, Glinn: the walls in the sun; in Draw, Map settings has it)
+      h('div', { class: 'ctl-label' }, 'Below'), below, busy, alive, lifeGrp, grp);
+  }
+  function wetCard(c, now, send, cmd, folded, opts) {
+    const { slider, seg, bind } = c; const O = opts || {};
+    const pct1 = (v) => `${Math.round(v * 100)} %`;
+    const val = (f) => (now()[f] != null ? now()[f] : WET_DEF[f]);
+    const sl = (label, f, min, max, fmt = pct1, aria) => slider({ label, aria, min, max, step: 0.05, get: () => val(f), set: (v, k) => send(k || `live-wet-${f}`, { [f]: v }), fmt });
+    const times = (v) => `${Math.round(v * 100) / 100}×`;
+    // (8 Dec 2026, Glinn: "Add a Speed slider for the wobble") Wobble's own Speed, right under it, only while it wobbles
+    // (a row more or less: the card is fitted again, but not under a slider being dragged, Wobble itself: Draw builds its
+    // panel anew for it. Then when it is let go)
+    const wobSp = sl('Speed', 'mwsp', 0.2, 3, times, 'Wobble speed'); let wobOn = null; let refitDue = false;
+    const refit = () => {
+      if (!folded || refitDue) return;
+      const a = document.activeElement;
+      if (a && a.type === 'range' && a.closest('.wet-card')) { refitDue = true; a.addEventListener('change', () => { refitDue = false; folded(); }, { once: true }); } else folded();
+    };
+    bind(() => { const on = val('mwob') > 0.001; if (on === wobOn) return; const first = wobOn === null; wobOn = on; wobSp.hidden = !on; if (!first) refit(); });
+    const pic = (variant) => (typeof FxThumbs === 'object' ? FxThumbs.img('region', 'wet', { variant, w: 64, h: 40, zoom: 3.5 }) : null);
+    const pre = h('div', { class: 'wet-presets', role: 'radiogroup', 'aria-label': 'Wet floor' }, ...WET_PRESETS.map((p) => h('button', { class: 'wet-preset', dataset: { v: p.id }, role: 'radio', 'aria-label': p.label, onclick: () => cmd({ ...p.v }) }, pic(p.id), h('span', {}, p.label))));
+    // the GM's own looks: a second row of them, and "+" at its end
+    const looks = () => (O.looks ? O.looks() || [] : []).filter((l) => l && l.name && l.v);
+    const keep = (list) => ts.settings({ wetLooks: list });
+    const named = async (title, was, ok) => String((await askText(title, was, { ok, placeholder: 'Neon alley' })) || '').replace(/\s+/g, ' ').trim().slice(0, 18);
+    const add = h('button', { class: 'wet-preset add', 'aria-label': 'Keep this look', 'data-tip': 'Keep this look for other maps', onclick: async () => {
+      if (looks().length >= WET_OWN_MAX) { toast(`${WET_OWN_MAX} looks of your own are the most. Right-click one to delete it.`); return; }
+      const name = await named('Name this look', '', 'Save');
+      if (!name) return;
+      const v = Object.fromEntries(WET_KEYS.map((k) => [k, wetVal(now(), k)]));
+      await keep([...looks().filter((l) => l.name !== name), { name, v }]);
+      toast(`${name} saved with your looks`);
+    } }, iconEl('plus'));
+    const ownTile = (l) => h('button', { class: 'wet-preset own', dataset: { v: `own:${l.name}` }, role: 'radio', 'aria-label': l.name, 'data-tip': 'Your own look. Right-click to rename or delete it', onclick: () => cmd({ mwob: 0, mwsp: 1, ...l.v }), // (a look kept before Wobble or its Speed was there: still, at 1×)
+      oncontextmenu: (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, [{ header: l.name },
+        { icon: 'pencil', label: 'Rename …', action: async () => { const n = await named('Rename this look', l.name, 'Rename'); if (n && n !== l.name) keep(looks().filter((x) => x.name !== n).map((x) => (x.name === l.name ? { ...x, name: n } : x))); } },
+        { icon: 'trash', label: 'Delete this look', danger: true, action: () => { const before = looks().slice(); keep(before.filter((x) => x.name !== l.name)); toast(`${l.name} deleted`, { undo: () => keep(before) }); } }]); } },
+    pic(wetThumb(l.v)), h('span', {}, l.name));
+    const own = h('div', { class: 'wet-own', role: 'radiogroup', 'aria-label': 'Your own looks' }, add);
+    let ownSig = null;
+    bind(() => {
+      const L = looks(); const sig = JSON.stringify(L);
+      if (sig !== ownSig) { const first = ownSig === null; ownSig = sig; own.replaceChildren(...L.map(ownTile), add); if (!first && folded) folded(); } // (a row more or less: the card grew or shrank)
+      const o = now(); const on = wetPreset(o);
+      for (const b of pre.children) { b.classList.toggle('on', b.dataset.v === on); b.setAttribute('aria-checked', b.dataset.v === on); }
+      for (const b of own.children) { if (b === add) continue; const l = L.find((x) => `own:${x.name}` === b.dataset.v); const m = !!l && wetIs(o, l.v); b.classList.toggle('on', m); b.setAttribute('aria-checked', m); }
+    });
+    const col = h('input', { type: 'color', class: 'os-fxcolor wet-color', value: now().color || '#46c85a', 'aria-label': 'The colour it mirrors' });
+    col.addEventListener('input', () => send('live-wet-color', { color: col.value.toLowerCase() }));
+    bind(() => { col.hidden = now().sees !== 'colour'; if (document.activeElement !== col && now().color) col.value = now().color; });
+    const lies = O.lies ? [h('div', { class: 'ctl-label wet-lies-l' }, 'Layout'), h('div', { class: 'row wet-lies' }, seg({ options: [{ value: 'grid', label: 'Grid' }, { value: 'puddles', label: 'Puddles' }], get: () => now().lies || 'grid', set: (v) => cmd({ lies: v }) }))] : [];
+    if (lies.length) bind(() => { const on = !!O.lies(); for (const e of lies) e.hidden = !on; });
+    // a main slider, the arrow that opens its details, and the details
+    const grp = (id, main, det) => {
+      main.classList.add('wet-main');
+      const chev = h('button', { class: 'wet-chev', 'aria-label': `${main.querySelector('.ctl-label').textContent}: its details`, onclick: () => { wetOpen = wetOpen === id ? '' : id; paint(); if (folded) folded(); } });
+      const box = h('div', { class: 'wet-det stack' }, ...det);
+      return { id, chev, box, el: h('div', { class: 'wet-grp', dataset: { g: id } }, h('div', { class: 'wet-head' }, main, chev), box) };
+    };
+    const groups = [
+      grp('water', sl('Water', 'amount', 0, 1), [...lies, sl('Damp film', 'film', 0, 1), sl('Ripples', 'ripple', 0, 1), sl('Ripple speed', 'speed', 0.3, 2.5, times)]),
+      grp('refl', sl('Reflection', 'refl', 0, 1), [h('div', { class: 'ctl-label' }, 'Reflects'),
+        h('div', { class: 'row wet-sees' }, seg({ options: [{ value: 'map', label: 'Map' }, { value: 'lights', label: 'Lights' }, { value: 'colour', label: 'Colour' }], get: () => now().sees || 'map', set: (v) => cmd({ sees: v }) }), col),
+        sl('Transparency', 'clear', 0, 1), sl('Dark ground', 'dark', 0, 1), sl('Wobble', 'mwob', 0, 1), wobSp]), // (8 Dec 2026: the mirror ripples, the floor stays sharp; its Speed)
+      grp('glow', sl('Glow', 'glow', 0, 2), [h('div', { class: 'ctl-label' }, 'Streaks'),
+        h('div', { class: 'row wet-dir' }, seg({ options: [{ value: 'down', label: 'Down' }, { value: 'both', label: 'Both ways' }, { value: 'round', label: 'Round' }], get: () => now().streaks || 'down', set: (v) => cmd({ streaks: v }) })),
+        sl('Moving bands', 'bands', 0, 1), sl('Streak length', 'len', 0.5, 3), sl('Streak width', 'width', 0.5, 2.5), sl('Grain', 'grain', 0, 1), sl('Broken', 'broken', 0, 1)]),
+      grp('drops', sl('Drops', 'drip', 0, 1, (v) => (v < 0.025 ? 'None' : v < 0.175 ? 'A few drips' : v < 0.325 ? 'Drips' : v < 0.525 ? 'Light rain' : v < 0.825 ? 'Rain' : 'Heavy rain')), [sl('Drop size', 'drop', 0.15, 0.9, (v) => `${Math.round(v * 50) / 10} ft`), sl('Drop strength', 'dropStr', 0, 2)]),
+    ];
+    const paint = () => { for (const g of groups) { const on = wetOpen === g.id; g.el.classList.toggle('open', on); g.box.hidden = !on; g.chev.replaceChildren(iconEl(on ? 'chevron-up' : 'chevron-down')); g.chev.setAttribute('aria-expanded', on); } };
+    paint();
+    return h('div', { class: 'stack wet-card' }, pre, own, ...groups.map((g) => g.el));
+  }
+  return { create, wetCard, dropCard, sceneLooks, scenePic, WET_PRESETS, wetPreset, wetIs };
 })();

@@ -11,6 +11,7 @@
 const { kindOf, treeOf, lightOf } = require('./library');
 const Vision = require('./renderer/vision');
 const FXDATA = require('./renderer/fx-data');
+const NeonText = require('./renderer/neon-text'); // (7 Dec 2026: a neon sign of letters)
 
 let seq = 1;
 const FRAME0 = { a: 0, tx: 0, ty: 0 }; // no turn: a, degrees; tx, ty, map inches (x' = turn(a)·x + t)
@@ -36,17 +37,69 @@ function defaultWind() { return { auto: true, storm: false, dir: 30, strength: 1
 const LIVE_SPEC = {
   grass: { amount: [1, 0, 1.5], length: [1, 0.3, 5], thick: [1, 0.5, 6], calm: [0.35, 0, 1], range: [0.5, 0.05, 1], vary: [0.3, 0, 2] }, // (Beta 3.58: thick, the blades' thickness; XA10, Glinn 26 Nov 2026: Length, Thickness and Colour variety go twice as far, for a comic look if wanted)
   water: { clear: [0.25, 0, 1], speed: [1, 0.3, 2.5] },
+  wet: { amount: [0.5, 0, 1], refl: [0.4, 0, 1], clear: [0.55, 0, 1], ripple: [0, 0, 1], speed: [1, 0.3, 2.5], // (6 Dec 2026: Wet floor, how much of the floor floods; 7 Dec 2026: how strongly it mirrors (refl), how much of the floor shows through (clear), slow rings and a wobble (ripple) at their speed. The defaults are the look it had with Amount alone, so a map made before looks as it did)
+    // (7 Dec 2026, Glinn: a wet street at night) how dark the wet ground gets (dark), a damp film round the standing
+    // water (film); the lights' mirror: how bright (glow, over 1 it burns out white), glittering asphalt (grain), cut into
+    // bars (broken), its length and width (len, width); the rain's rings: the largest in squares (drop), how strongly they
+    // bend and shine (dropStr). At these defaults it looks as it did; an older app drops them
+    dark: [0, 0, 1], film: [0, 0, 1], glow: [1, 0, 2], grain: [0, 0, 1], broken: [0, 0, 1], len: [1, 0.5, 3], width: [1, 0.5, 2.5], drop: [0.3, 0.15, 0.9], dropStr: [1, 0, 2],
+    // (8 Dec 2026, Glinn: Neon rain and Wet floor separated) Drops of its own, whatever the weather (drip: 0 none, a few
+    // spots that drip, up to heavy rain; renderer/living.js wetDrops), and how deep the bands are that travel down the
+    // lights' mirror (bands). "drops" (7 Dec, how many rings the weather's rain made) is gone with the rain's part in it
+    drip: [0, 0, 1], bands: [0.6, 0, 1],
+    // (8 Dec 2026, Glinn: the mirror itself should ripple) Wobble: the mirrored lights and map colours wobble with the old
+    // Neon streets wave and soft rings, the floor seen through the water stays sharp (0: still, as before). Not "wob":
+    // scene-view's o.wob is the streaks' shake by Ripples. (8 Dec 2026, Glinn: "Add a Speed slider for the wobble") its
+    // own Speed (mwsp, 1: the pace it had at Ripple speed 1×; renderer/living.js clock.wob)
+    mwob: [0, 0, 1], mwsp: [1, 0.2, 3] },
   lava: { glow: [1, 0, 2], embers: [1, 0, 2], heat: [0.5, 0, 1], speed: [1, 0.3, 2.5], range: [0.5, 0, 1] },
   shimmer: { power: [1, 0, 2], speed: [1, 0.3, 2.5], range: [0.5, 0, 1] },
   pulse: { power: [1, 0, 2], speed: [1, 0.3, 2.5], range: [0.5, 0, 1] },
   ripple: { power: [1, 0, 2], speed: [1, 0.3, 2.5], range: [0.5, 0, 1] },
+  // (9 Dec 2026, Glinn: battlemaps very high up) Drop: how deep, in storeys of two squares; fog a third of the way down;
+  // how many gulls (6 at the most). An older app drops it. (9 Dec 2026, Glinn) sun: where the light comes from on a
+  // picture map, as Draw's Sun (degrees; 135 the top left). A drawn map's walls take its own os.sun
+  // (9 Dec 2026, Glinn: "remove the gulls and make the fog more customizable") the gulls are gone (a map's "birds" is
+  // dropped). The fog's details: how deep it floats (fogD, of the way down), how many layers (fogN), how fast it drifts
+  // (fogV); its colour fogC (DROP_FOGC). busy: the moving scene's own slider (Traffic, Waves, Heat, Wind)
+  drop: { height: [8, 1, 40], fog: [0.5, 0, 1], sun: [135, 0, 359], busy: [0.7, 0, 1], fogD: [0.35, 0.05, 0.95], fogN: [1, 1, 3], fogV: [1, 0, 2], life: [0.5, 0, 1], traffic: [0.5, 0, 1], speed: [1, 0.25, 3], flicker: [0.5, 0, 1], glow: [1, 0, 2], haze: [1, 0, 2], blur: [1, 0, 2], beams: [0.5, 0, 1] }, // (11 Dec 2026: life: how alive the map is far below, with alive; and its details: moving lights, how fast, the lights' flicker and glow, the warm air, how soft, searchlights)
 };
+const DROP_WALLS = ['towers', 'stone', 'timber', 'rock']; // (9 Dec 2026) what the walls going down were (a map of the first day: read as an Edge and Made of, DROP_OLD)
+// (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too. Why set limits") the walls going down: their Edge
+// (a building's storeys and windows, a wall's courses and arrow slits, a cliff's ledges, the tile alone) and what they are
+// Made of: any tile (a wall's id, a floor's id, or "own:" and the library's rel of the GM's own tile)
+const DROP_FACES = ['building', 'wall', 'cliff', 'plain', 'slope']; // (10 Dec 2026: Slope)
+const RISE_FT = [5, 10, 15, 20, 30, 50]; // (10 Dec 2026: a rise's height, feet)
+const DROP_OLD = { towers: ['building', 'concrete_slabs'], stone: ['wall', 'stone_wall'], timber: ['building', 'timber_frame_wall'], rock: ['cliff', 'rock'] };
+const dropMat = (v) => (typeof v === 'string' && v.length <= 400 && (/^[a-z0-9_]{1,60}$/.test(v) || /^own:./.test(v)) ? v : null);
+const DROP_BELOW = ['map', 'ground', 'dark', 'clouds', 'streets', 'sea', 'lava', 'void']; // what lies at the bottom: the map picture itself (a street far below; over the map's Ground), the Ground alone, darkness, clouds; (9 Dec 2026) moving scenes: streets with traffic along the gaps, the sea, lava, the void (GROUND_SCENES)
+const DROP_FOGC = ['auto', 'mist', 'smog', 'toxic', 'ember', 'neon']; // (9 Dec 2026) the fog's colour: from what lies below (as before), or one of these
+const GROUND_SCENES = ['streets', 'sea', 'lava', 'clouds', 'void'];
+// (10 Dec 2026, Glinn: people in the streets, and "the floor is quite bright ... maybe we have a darken option") a
+// scene's settings: busy (its own slider), people (Streets: how many walk), time (auto: the scene's light; or day, dusk,
+// night whatever the light), bright (0.2 … 1.5: what is lit, not what shines), nite (Streets at night: neon or town;
+// none: neon in a Cyberpunk RED game, else town). Defaults are not kept
+const SCENE_TIMES = ['day', 'dusk', 'night'];
+function groundSceneOf(p, was) {
+  const w = was && was.kind === 'scene' ? was : {};
+  const n = (v, d, a, b) => (v != null && v !== '' && Number.isFinite(Number(v)) ? Math.round(Math.min(b, Math.max(a, Number(v))) * 100) / 100 : d);
+  const g = { kind: 'scene', scene: p.scene || w.scene, busy: n(p.busy, n(w.busy, 0.7, 0, 1), 0, 1), people: n(p.people, n(w.people, 0.4, 0, 1), 0, 1) };
+  const time = 'time' in p ? p.time : w.time; if (SCENE_TIMES.includes(time)) g.time = time;
+  const bright = n('bright' in p ? p.bright : w.bright, 1, 0.2, 1.5); if (bright !== 1) g.bright = bright;
+  const nite = 'nite' in p ? p.nite : w.nite; if (nite === 'neon' || nite === 'town') g.nite = nite;
+  return g;
+} // (9 Dec 2026, Glinn: "premade Grounds") the Ground as a moving scene (renderer/living.js)
 const GROWS = ['all', 'bright', 'dark', 'colour']; // where grass grows: everywhere, on the floor's bright or dark parts, on a colour of it
+const WET_SEES = ['map', 'lights', 'colour']; // (7 Dec 2026) what a wet floor mirrors: the map's own colours softened, only the lights (a dark mirror), one colour
+const WET_STREAKS = ['down', 'both', 'round']; // (7 Dec 2026) which way a light's mirror runs: down the map (as before), up and down alike, a round pool
+const WET_LIES = ['grid', 'puddles']; // (7 Dec 2026, Glinn: "we want to have the water follow the grid") a Wet floor painted on a picture map: its water in the grid's lines and some of its squares, as a drawn floor's tiles (the default), or in soft puddles
 const HEX6 = /^#[0-9a-f]{6}$/;
 function defaultLive() {
   const out = { on: true };
   for (const [fx, spec] of Object.entries(LIVE_SPEC)) { out[fx] = {}; for (const [k, [d]] of Object.entries(spec)) out[fx][k] = d; }
   out.grass.grow = 'all'; out.grass.growColor = '#5c8a34';
+  out.wet.sees = 'map'; out.wet.color = '#46c85a'; out.wet.streaks = 'down'; out.wet.lies = 'grid';
+  out.drop.face = 'building'; out.drop.mat = 'concrete_slabs'; out.drop.below = 'map'; out.drop.fogC = 'auto'; out.drop.alive = false;
   return out;
 }
 function cleanLive(v) {
@@ -62,6 +115,20 @@ function cleanLive(v) {
   const g = v.grass && typeof v.grass === 'object' ? v.grass : {};
   if (GROWS.includes(g.grow)) out.grass.grow = g.grow;
   if (HEX6.test(String(g.growColor || '').toLowerCase())) out.grass.growColor = String(g.growColor).toLowerCase();
+  const wt = v.wet && typeof v.wet === 'object' ? v.wet : {};
+  if (WET_SEES.includes(wt.sees)) out.wet.sees = wt.sees;
+  if (HEX6.test(String(wt.color || '').toLowerCase())) out.wet.color = String(wt.color).toLowerCase();
+  if (WET_STREAKS.includes(wt.streaks)) out.wet.streaks = wt.streaks;
+  if (WET_LIES.includes(wt.lies)) out.wet.lies = wt.lies;
+  const dr = v.drop && typeof v.drop === 'object' ? v.drop : {};
+  if (DROP_WALLS.includes(dr.walls)) [out.drop.face, out.drop.mat] = DROP_OLD[dr.walls];
+  if (DROP_FACES.includes(dr.face)) out.drop.face = dr.face;
+  if (dropMat(dr.mat)) out.drop.mat = dr.mat;
+  if (DROP_BELOW.includes(dr.below)) out.drop.below = dr.below;
+  if (DROP_FOGC.includes(dr.fogC)) out.drop.fogC = dr.fogC;
+  // (11 Dec 2026, Glinn: "Add an option to toggle 'alive'. It turns the static tiled image into a slightly blury, light
+  // flickering scene") Below Map, alive: its own lights flicker, warm air over it
+  out.drop.alive = dr.alive === true;
   return out;
 }
 function cleanWind(w) {
@@ -84,9 +151,9 @@ function cleanTree(t, ref) {
 // map.os: what the GM drew, in drawing order: floors ('area': a shape with its tile, its edge and its height level),
 // cuts (what the eraser took away), wall lines, pillars and stairs; doors sit on the walls. The GM screen turns it into
 // the map's picture (renderer/oldschool.js) and the line-of-sight walls (os.result); the TV only shows that picture.
-const OS_EDGES = ['ledge', 'walls', 'rock', 'cliff', 'fade']; // (Beta 3.28: fade)
+const OS_EDGES = ['ledge', 'walls', 'rock', 'cliff', 'fade']; // (Beta 3.28: fade. 10 Dec 2026: drop and rise were edges for a day or two: such a floor is a ledge now; the Drop and Rise tiles do it)
 const OS_SHAPES = ['rect', 'poly', 'round', 'path', 'brush'];
-const LIVE_FX = ['grass', 'water', 'lava', 'shimmer', 'pulse', 'ripple', 'none']; // (Beta 3.43; 3.46: Glow is called Shimmer)
+const LIVE_FX = ['grass', 'water', 'wet', 'lava', 'shimmer', 'pulse', 'ripple', 'none']; // (Beta 3.43; 3.46: Glow is called Shimmer; 6 Dec 2026: wet, Wet floor. An older version drops a wet floor when it reads the map, as 3.43 drops a ripple)
 const OLD_TINT = { green: '#5c8a34', dry: '#9a8f4e', wheat: '#c8a548', autumn: '#a85f28' }; // (Beta 3.43 to 3.45: four colours by name)
 // Beta 3.25: ground drawn into an Oldschool map (the Draw tool's Ground): the picture shows the pool, an effect of the
 // same kind (fx, key os) makes it move
@@ -197,7 +264,7 @@ function cleanOsItem(it) {
     const out = { id, kind, shape, pts, r: r3(osNum(it.r, 0.5, 0.05, 50)) };
     if (shape === 'brush' && Number(it.rough) > 0) out.rough = r3(osNum(it.rough, 0, 0, 1)); // (XA4: a jagged edge; none is kept as nothing, so old drawings stay as they are)
     if (kind === 'area') {
-      Object.assign(out, { tile: refOf(it.tile), edge: OS_EDGES.includes(it.edge) ? it.edge : 'walls', mat: typeof it.mat === 'string' ? it.mat : 'stone_wall', level: Math.round(osNum(it.level, 0, -3, 3)) });
+      Object.assign(out, { tile: refOf(it.tile), edge: it.edge === 'rise' || it.edge === 'drop' ? 'ledge' : OS_EDGES.includes(it.edge) ? it.edge : 'walls', mat: typeof it.mat === 'string' ? it.mat : 'stone_wall', level: Math.round(osNum(it.level, 0, -3, 3)) });
       Object.assign(out, mixOf(it)); // (Beta 3.27)
     }
     return out;
@@ -282,6 +349,14 @@ function regionLeft(fx, g) {
 // the effect's strokes: a corridor or brush is a stroke already; a box, round or shape is its outline (filled: where
 // the effect shows) and dots about a square apart inside it (for what moves in it: bubbles, embers), each no bigger
 // than its room to the edge
+// 11 Dec 2026 (Glinn: "we need the shape tool for Drop and Rise"): the corners of a Shape clicked in Paint effect,
+// [x, y, x, y, ...]: at least three, all numbers, with room inside; null when they are not
+function cornersOf(pts) {
+  const q = (Array.isArray(pts) ? pts : []).map(Number);
+  if (q.length < 6 || q.length > 1200 || q.length % 2 || q.some((v) => !Number.isFinite(v))) return null;
+  let a = 0; for (let i = 0, j = q.length - 2; i < q.length; j = i, i += 2) a += q[j] * q[i + 1] - q[i] * q[j + 1];
+  return Math.abs(a) > 1e-6 ? q.map(r3) : null;
+}
 function groundStrokes(it, g) {
   const flat = (pts) => pts.flatMap(([x, y]) => [r3(x), r3(y)]);
   if (it.shape === 'path' || it.shape === 'brush') return [{ sid: 'b', r: it.r, pts: flat(it.pts) }];
@@ -313,9 +388,17 @@ function groundStrokes(it, g) {
   return out;
 }
 
+// (11 Dec 2026, Glinn: "the preset to white, shadow, 1.5px width") a new map's grid
 function defaultGrid() {
-  return { type: 'square', size: 1, angle: 0, ox: 0, oy: 0, show: true, color: '#ffffff', opacity: 0.3, width: 1 };
+  return { type: 'square', size: 1, angle: 0, ox: 0, oy: 0, show: true, color: '#ffffff', opacity: 0.3, width: 1.5, look: 'shadow' };
 }
+// (11 Dec 2026, Glinn: "I want to be able to hide parts of the grid. Brush, soft brush, more options for grid visuals",
+// "also add ability to paint grid not only erase") how the lines are drawn (scene-view drawGridLook), and where the grid
+// shows: grid.paint { base: 'all' | 'none', ops: [{ id, mode: 'paint' | 'erase', soft (0 … 1), shape: 'brush' (pts, r)
+// | 'poly' (rings) }] }, in order, as Fog's; grid.by { trees, roofs, pits }: not on those, without painting
+const GRID_LOOKS = ['lines', 'dashes', 'dots', 'crosses', 'shadow', 'bold5', 'ink', 'neon'];
+const gridPaint = (map) => (map.grid.paint && Array.isArray(map.grid.paint.ops) ? map.grid.paint : (map.grid.paint = { base: 'all', ops: [] }));
+const softOf = (v) => Math.round(Math.min(1, Math.max(0, Number(v) || 0)) * 100) / 100;
 
 function emptyMap(name = 'New map') {
   return {
@@ -354,7 +437,10 @@ function normalize(m) {
     out.grid.oy = (g.offsetY || 0) * out.grid.size;
   }
   delete out.grid.inches; delete out.grid.offsetX; delete out.grid.offsetY;
+  if (g.opacity != null && !('look' in g)) out.grid.look = 'lines'; // (11 Dec 2026: a map from before the looks keeps its plain lines)
   out.view = { x: 0, y: 0, zoom: 1, ...((m && m.view) || {}) };
+  if (out.ground && out.ground.kind === 'scene') out.ground = GROUND_SCENES.includes(out.ground.scene) ? groundSceneOf(out.ground, null) : null; // (9 Dec 2026: a moving scene; 10 Dec: its settings)
+  else if (out.ground && !(out.ground.path || out.ground.rel) || out.ground && !(out.ground.w > 0)) out.ground = null; // (9 Dec 2026)
   out.fog = { enabled: false, base: 'cover', ops: [], ...((m && m.fog) || {}) };
   out.layers = Array.isArray(out.layers) ? out.layers.filter((l) => l && l.role) : [];
   for (const l of out.layers) if (l.role === 'overlay' && !l.anchor) l.anchor = 'map';
@@ -375,18 +461,31 @@ function normalize(m) {
   out.walls = Array.isArray(out.walls) ? out.walls.filter((w) => w && Number.isFinite(w.x1) && Number.isFinite(w.y2)) : [];
   out.os = out.os ? cleanOs(out.os) : null; // (Beta 3.22) an Oldschool map's drawing
   if (out.os) syncGround(out); // (Beta 3.29: Ground is gone; pools drawn before go, and their effects with them)
+  // (11 Dec 2026, Glinn: "We don't need the ground option here anymore given that we can set everything in the drop and
+  // rise effect now. You can leave it for the oldschool tool") a picture map has no Ground: its Drop's Below "Ground" is
+  // the scene the Ground was (with its Traffic), else the map. The Ground is kept with the map, not drawn
+  const dl = !out.os && out.live && out.live.drop;
+  if (dl && dl.below === 'ground') {
+    const g = out.ground;
+    if (g && g.kind === 'scene' && g.scene) { dl.below = g.scene; if (Number.isFinite(Number(g.busy))) dl.busy = Number(g.busy); } else dl.below = 'map'; // (Below Ground drew the Ground's Traffic)
+  }
   out.vision = { on: true, dim: 0.5, ...((m && m.vision) || {}) };
   out.areas = Array.isArray(out.areas) ? out.areas.filter((a) => a && Array.isArray(a.rings) && a.rings.length) : [];
   out.frame = { ...FRAME0, ...((m && m.frame) || {}) };
   out.pframe = { ...FRAME0, ...((m && m.pframe) || {}) };
   out.snaps = Array.isArray(out.snaps) ? out.snaps.filter((s) => s && s.id && s.data) : [];
+  for (const f of out.fx) crowdUpgrade(f); // (6 Dec 2026: a crowd painted before keeps its look; in its snapshots too)
+  for (const s of out.snaps) if (Array.isArray(s.data.fx)) for (const f of s.data.fx) crowdUpgrade(f);
   return out;
 }
 
 // ---------- weather: a list of layers (rain, splashes, clouds, lightning ...) ----------
-const WEATHER_KEYS = ['amount', 'opacity', 'size', 'speed', 'color', 'dir', 'gust', 'hidden', 'thunder', 'variant']; // (second-birds: variant, the kind of a Birds layer)
+const WEATHER_KEYS = ['amount', 'opacity', 'size', 'speed', 'color', 'dir', 'gust', 'hidden', 'thunder', 'variant', 'haze', 'streak', 'flare']; // (second-birds: variant, the kind of a Birds layer)
+// (7 Dec 2026, Glinn: "Let's make Rain effect opacity 50% by default") a new Rain layer starts half see-through, alone
+// and in the mix Rain; Thunderstorm asks for its full rain, and a layer that is saved keeps its own
+const WEATHER_OPACITY = { rain: 0.5 };
 function weatherLayer(p, now) {
-  const L = { id: p.id || newId('w'), type: String(p.type || 'rain'), amount: 1, opacity: 1, size: 1, speed: 1, color: null, dir: null, gust: 0, hidden: false, born: now || 0, dying: null };
+  const L = { id: p.id || newId('w'), type: String(p.type || 'rain'), amount: 1, opacity: WEATHER_OPACITY[String(p.type || 'rain')] ?? 1, size: 1, speed: 1, color: null, dir: null, gust: 0, hidden: false, born: now || 0, dying: null };
   Object.assign(L, pick(p, WEATHER_KEYS));
   if (L.type === 'lightning' && L.thunder == null) L.thunder = true;
   return L;
@@ -397,7 +496,7 @@ function legacyLayers(w) {
   const wind = w.wind ?? 0.25;
   const fall = Math.round((Math.atan2(1, wind) * 180) / Math.PI);
   const rise = Math.round((Math.atan2(-1, wind * 0.4) * 180) / Math.PI);
-  const one = (type, extra = {}) => weatherLayer({ type, amount: I, dir: type === 'embers' ? rise : fall, ...extra });
+  const one = (type, extra = {}) => weatherLayer({ type, amount: I, opacity: 1, dir: type === 'embers' ? rise : fall, ...extra });
   switch (w.preset) {
     case 'rain': return [one('rain')];
     case 'storm': return [one('rain', { amount: I * 1.6 }), one('lightning', { dir: null })];
@@ -430,6 +529,68 @@ const TAGS = ['off', 'gm', 'all'];
 // regional map and bring a note or a handout; 'route', a dotted path from point to point whose length is counted in
 // grid cells)
 const MARK_KINDS = ['pin', 'x', 'dot', 'counter', 'note', 'place', 'route'];
+// (6 Dec 2026, Cyberpunk RED) a jack-in point: a mark of its own kind, not in MARK_KINDS (Clear leaves it). Only what the
+// TV shows: its floors (what lies on each: nothing, a password, a file, a control node, Black ICE of a kind), which
+// floors the players have seen, the runner (a token) and the floor the runner is on. 7 Dec 2026: for the GM's menu a
+// room also has its DV, its state (cracked, read, taken over), a Black ICE's REZ and a file's handout; none of that
+// goes to the table or the phones (NETRUN.shown). Up to four runners, each on a floor and in Meatspace or Netspace
+const JACK_FLOORS = ['empty', 'password', 'file', 'control', 'ice'];
+const ICE_KINDS = ['asp', 'giant', 'hellhound', 'kraken', 'liche', 'raven', 'sabertooth', 'scorpion', 'skunk', 'wisp', 'dragon', 'killer'];
+const JACK_MAX = 12;
+// (7 Dec 2026: the security devices the NET shows; 8 Dec: and the traps and cover of Cyberpunk RED, security-data.js)
+const SECD = require('./renderer/security-data');
+const SEC_KINDS = SECD.ids;
+// a piece's own settings (8 Dec 2026): its state, hit points, cover material, size, a beam's length, the turret's weapon,
+// a shot (fireAt: the TV flashes it), hidden from the players or revealed
+function secSet(m, p) {
+  const d = SECD.of(m.sec); if (!d) return;
+  if (typeof p.hidden === 'boolean') m.hidden = p.hidden;
+  if (d.states && d.states.includes(p.st)) m.st = p.st;
+  if (d.group === 'cover' && ('mat' in p || 'thick' in p)) {
+    if (SECD.MATS.some((x) => x.id === p.mat)) m.mat = p.mat;
+    if (typeof p.thick === 'boolean') m.thick = p.thick;
+    m.hp = m.hpMax = SECD.coverHp(m.mat, m.thick); // (another material or thickness: as good as new)
+  }
+  if (Number.isFinite(Number(p.hpMax)) && 'hpMax' in p) m.hpMax = Math.max(0, Math.min(999, Math.round(Number(p.hpMax))));
+  if (Number.isFinite(Number(p.hp)) && 'hp' in p && m.hpMax != null) m.hp = Math.max(0, Math.min(m.hpMax, Math.round(Number(p.hp))));
+  if (d.beam && Number.isFinite(Number(p.len))) m.len = Math.max(0.5, Math.min(12, Math.round(Number(p.len) * 4) / 4));
+  if (Number.isFinite(Number(p.sz))) m.sz = Math.max(0.4, Math.min(3, Math.round(Number(p.sz) * 100) / 100));
+  if (d.weapons && SECD.WEAPONS.some(([k]) => k === p.weapon)) m.weapon = p.weapon;
+  if (d.fire && p.fire) m.fireAt = Date.now();
+}
+const JACK_DV = [6, 8, 10, 12]; const JACK_DVK = ['password', 'file', 'control'];
+const JACK_DIFF = { basic: 6, standard: 8, uncommon: 10, advanced: 12 }; // (how hard the architecture is: its rooms' DV)
+const JACK_RUNNERS = 4;
+function jackFloor(f) {
+  f = f && typeof f === 'object' ? f : {};
+  const k = JACK_FLOORS.includes(f.k) ? f.k : 'empty';
+  const o = { k };
+  if (k === 'ice') { o.ice = ICE_KINDS.includes(f.ice) ? f.ice : 'hellhound'; if (f.dead) { o.dead = true; o.deadAt = Number(f.deadAt) || 0; } if (Number.isFinite(f.rez)) o.rez = Math.max(0, Math.min(99, Math.round(f.rez))); }
+  // (7 Dec 2026, for the GM only) its DV, whether it is cracked, read or taken over; a file may carry a handout
+  if (JACK_DVK.includes(k)) { if (JACK_DV.includes(f.dv)) o.dv = f.dv; if (f.done) o.done = true; }
+  if (k === 'file' && typeof f.hand === 'string' && f.hand && f.hand.length < 600) { o.hand = f.hand; o.handName = String(f.handName || '').slice(0, 80); }
+  if (k === 'control') o.links = (Array.isArray(f.links) ? f.links : []).filter((x) => typeof x === 'string' && x.length < 40).slice(0, 8);
+  if (f.br) o.br = true; // a branch: beside the floor before it
+  if (f.seen) o.seen = true;
+  return o;
+}
+// a new jack-in point's floors: a password at the door, the prize (a file) at the bottom, between them what a standard
+// architecture tends to hold, at least one Black ICE and one control node from four floors on (Tablescape's own table)
+function rollFloors(n, rnd = Math.random, diff = 'standard') {
+  n = Math.max(1, Math.min(JACK_MAX, Math.round(Number(n) || 6)));
+  const pickW = (list) => { let t = rnd() * list.reduce((a, x) => a + x[1], 0); for (const [v, w] of list) { t -= w; if (t <= 0) return v; } return list[0][0]; };
+  const ice = () => ({ k: 'ice', ice: ICE_KINDS[Math.floor(rnd() * ICE_KINDS.length)] });
+  const out = [];
+  for (let i = 0; i < n; i++) {
+    if (i === 0) out.push({ k: n > 1 ? 'password' : 'file' });
+    else if (i === n - 1) out.push({ k: rnd() < 0.7 ? 'file' : 'control' });
+    else { const k = pickW([['empty', 2], ['password', 3], ['file', 2], ['control', 2], ['ice', { basic: 2, standard: 3, uncommon: 4, advanced: 5 }[diff] || 3]]); out.push(k === 'ice' ? ice() : { k }); } // (harder: more Black ICE)
+  }
+  if (n >= 4 && !out.some((f) => f.k === 'ice')) out[1 + Math.floor(rnd() * (n - 2))] = ice();
+  if (n >= 4 && !out.some((f) => f.k === 'control')) { const free = out.map((f, i) => (i > 0 && i < n - 1 && f.k !== 'ice' ? i : -1)).filter((i) => i >= 0); if (free.length) out[free[Math.floor(rnd() * free.length)]] = { k: 'control' }; }
+  const dv = JACK_DIFF[diff] || 8;
+  return out.map((f) => jackFloor(JACK_DVK.includes(f.k) ? { ...f, dv } : f));
+}
 const short = (v, n) => String(v ?? '').replace(/\s+/g, ' ').trim().slice(0, n);
 const PLACE_STYLES = ['medallion', 'diamond', 'pin']; // (Beta 3.12)
 const placeIcon = (v) => (typeof v === 'string' && /^[a-z0-9-]{1,32}$/.test(v) ? v : 'flag');
@@ -519,6 +680,9 @@ function updateLayer(l, p) {
   if ('ac' in p) { const k = Number(p.ac); if (p.ac == null || p.ac === '' || !Number.isFinite(k)) delete l.ac; else l.ac = Math.round(Math.min(40, Math.max(0, k))); }
   if ('pic' in p) { const k = Number(p.pic); if (p.pic == null || !Number.isFinite(k) || Math.abs(k - 1) < 0.001) delete l.pic; else l.pic = Math.round(Math.min(2, Math.max(0.5, k)) * 100) / 100; }
   if ('front' in p) { if (p.front) l.front = true; else delete l.front; } // (Prototype 18: an asset in front of the effects)
+  // (11 Dec 2026, Glinn: a player token's fight picture) a look set by hand: 'fight' or 'normal'; none: the fight decides
+  // (main.js tokLooks). Start fight and The fight is over clear it on the fight's map
+  if ('look' in p) { if (l.role === 'token' && (p.look === 'fight' || p.look === 'normal')) l.look = p.look; else delete l.look; }
   if ('over' in p) { if (p.over) { l.over = true; delete l.front; } else delete l.over; } // (Prototype 23: above the tokens: tree tops, roofs)
   if (p.front) delete l.over;
   if (l.role === 'asset') { l.w = Math.max(0.05, Number(l.w) || 1); l.dark = Math.min(0.9, Math.max(0, Number(l.dark) || 0)); }
@@ -574,7 +738,7 @@ function turnMap(map, p) {
       pt(l);
       if (l.role === 'asset') l.rotation = turnAngle(l.rotation); // tokens stay upright, furniture turns with the room
     }
-    for (const f of map.fx) if (f.kind === 'region') for (const st of f.strokes || []) { flat(st.pts); flat(st.line); }
+    for (const f of map.fx) if (f.kind === 'region') { for (const st of f.strokes || []) { flat(st.pts); flat(st.line); } if (f.sign) flat(f.sign.q); } // (a sign of letters: its corners too)
     for (const sp of map.spells) { if (!sp.attachTo) pt(sp); sp.angle = turnAngle(sp.angle); }
     for (const op of map.fog.ops) {
       if (op.shape === 'mask') { // a folded fog turns round its centre
@@ -593,6 +757,7 @@ function turnMap(map, p) {
       flat(op.pts);
       for (const r of op.lit || []) flat(r);
     }
+    for (const op of (map.grid.paint && map.grid.paint.ops) || []) { flat(op.pts); for (const r of op.rings || []) flat(r); } // (11 Dec 2026: the grid painted on and off)
     for (const s of map.light.seen || []) pt(s);
     for (const dr of map.draw) { flat(dr.pts); pt(dr); }
     for (const m of map.marks) { pt(m); flat(m.pts); } // (Beta 3.11: a route turns with all its points)
@@ -658,7 +823,7 @@ function placeScene(D, map) {
     if (!f.attachTo) mv(f, f.imported ? TP : T);
     const TT = f.imported ? TP : T;
     if (f.angle != null && TT && !f.attachTo) f.angle = normDeg(f.angle + TT.d);
-    if (f.kind === 'region') for (const st of f.strokes || []) { flat(st.pts, T); flat(st.line, T); }
+    if (f.kind === 'region') { for (const st of f.strokes || []) { flat(st.pts, T); flat(st.line, T); } if (f.sign) flat(f.sign.q, T); }
   }
   // the picture (its centre goes along, it turns by the same angle) and its grid follow every turn of the picture
   const b = out.bg;
@@ -820,6 +985,31 @@ function applyRaw(map, type, p, media) {
       if (!map.bg) return { changed: null };
       Object.assign(map.bg, pick(p, ['x', 'y', 'scale', 'volume', 'rate', 'nw', 'nh']));
       return { changed: 'all' };
+    // (9 Dec 2026) the Ground: what lies under and around the map (a Draw tile or a picture, repeated), on both screens;
+    // with Drop, far below. w: how wide one repeat is (map units); x, y: where one starts
+    case 'ground.set': {
+      // (9 Dec 2026, Glinn: "Move all of the Ground/below functions to a new Foldout above Terrain") with below: Drop's
+      // Below too, in the same step (Draw → Ground: one pick says what lies around the drawing and far below it)
+      const before = JSON.stringify([map.ground || null, map.live && map.live.drop && map.live.drop.below]);
+      if (DROP_BELOW.includes(p.below)) map.live = cleanLive({ ...map.live, drop: { ...(map.live && map.live.drop), below: p.below } });
+      const same = () => (JSON.stringify([map.ground || null, map.live && map.live.drop && map.live.drop.below]) === before ? { changed: null } : { changed: 'all', label: 'Ground set' });
+      // (9 Dec 2026, Glinn: "premade Grounds") a moving scene: { kind: 'scene', scene, busy: its own slider 0 … 1 }
+      if (GROUND_SCENES.includes(p.scene)) {
+        map.ground = groundSceneOf(p, map.ground); // (its settings kept from the scene before)
+        return same();
+      }
+      if (!p.path) { map.ground = null; const r = same(); return r.changed && !('below' in p) ? { ...r, label: 'Ground removed' } : r; }
+      if (kindOf(p.path) !== 'image') return { changed: null };
+      const n = (v, d) => (Number.isFinite(Number(v)) ? Number(v) : d);
+      map.ground = { ...media(p.path), kind: p.kind === 'picture' ? 'picture' : 'tile', w: Math.max(0.05, n(p.w, 1)), x: n(p.x, 0), y: n(p.y, 0) };
+      return { changed: 'all', label: 'Ground set' };
+    }
+    case 'ground.update': {
+      if (!map.ground) return { changed: null };
+      if (map.ground.kind === 'scene') { map.ground = groundSceneOf({ ...p, scene: map.ground.scene }, map.ground); return { changed: 'all' }; }
+      for (const k of ['w', 'x', 'y']) if (Number.isFinite(Number(p[k]))) map.ground[k] = k === 'w' ? Math.max(0.05, Number(p[k])) : Number(p[k]);
+      return { changed: 'all' };
+    }
     case 'bg.turn': return turnMap(map, p);
     // 4.5: the map's look (Build → Map): brightness, contrast, saturation, warmth; it stays with the map, whatever picture it shows
     case 'bg.look': {
@@ -871,7 +1061,7 @@ function applyRaw(map, type, p, media) {
         const fsec = fade || map.weather.fade || 0;
         for (const L of map.weather.layers) if (!L.dying) { L.dying = now; if (fade) L.fs = fade; }
         if (!fsec) map.weather.layers = [];
-        map.weather.layers.push(...(D.weather.layers || []).map((q) => Object.assign(weatherLayer({ ...q, id: null }, fsec ? now : 0), fade ? { fs: fade } : {})));
+        map.weather.layers.push(...(D.weather.layers || []).map((q) => Object.assign(weatherLayer({ opacity: 1, ...q, id: null }, fsec ? now : 0), fade ? { fs: fade } : {})));
       }
       if (D.weather) map.weather.name = String(D.weather.name || 'None').slice(0, 40);
       // the light (with a fade, the windows ease into it)
@@ -1017,10 +1207,43 @@ function applyRaw(map, type, p, media) {
     // ---------- grid ----------
     case 'grid.update':
       Object.assign(map.grid, pick(p, ['type', 'size', 'angle', 'ox', 'oy', 'show', 'color', 'opacity', 'width', 'under']));
+      if ('look' in p) map.grid.look = GRID_LOOKS.includes(p.look) ? p.look : 'lines'; // (11 Dec 2026)
+      if ('by' in p) { const b = p.by || {}; const by = {}; for (const k of ['trees', 'roofs', 'pits']) if (b[k]) by[k] = true; if (Object.keys(by).length) map.grid.by = by; else delete map.grid.by; }
+      if ('width' in p) map.grid.width = Math.min(4, Math.max(0.5, Number(map.grid.width) || 1));
       if ('unit' in p) { const u = gridUnit(p.unit); if (u) map.grid.unit = u; else delete map.grid.unit; } // (Beta 3.11)
+      if ('real' in p) { const r = Number(p.real); if (r >= 0.5 && r <= 10) map.grid.real = Math.round(r * 1000) / 1000; else delete map.grid.real; } // (8 Dec 2026: One square, in metres; none: the game's)
       map.grid.under = !!map.grid.under;
       map.grid.size = Math.max(0.05, Number(map.grid.size) || 1);
       return { changed: 'all' };
+
+    // (11 Dec 2026) the grid painted on and off: all of it (base), a stroke of the brush that grows as it is drawn (as
+    // fog.stroke), or an outline (a box, a shape, a room)
+    case 'grid.base':
+      if (p.base === 'none') map.grid.paint = { base: 'none', ops: [] }; else delete map.grid.paint;
+      if (p.base === 'none' && !map.grid.show) map.grid.show = true;
+      return { changed: 'all', label: p.base === 'none' ? 'Grid erased everywhere' : 'Grid everywhere' };
+    case 'grid.stroke': {
+      const P = gridPaint(map);
+      let op = P.ops.find((o) => o.id === p.id);
+      if (!op) {
+        const r = Number(p.r);
+        if (!(r > 0) || typeof p.id !== 'string') return { changed: null };
+        op = { id: p.id, mode: p.mode === 'paint' ? 'paint' : 'erase', shape: 'brush', soft: softOf(p.soft), r: Math.round(r * 10000) / 10000, pts: [] };
+        P.ops.push(op);
+      }
+      const pts = (Array.isArray(p.pts) ? p.pts : []).map(Number).filter(Number.isFinite);
+      op.pts.push(...pts.slice(0, pts.length - (pts.length % 2)).map((v) => Math.round(v * 10000) / 10000));
+      if (op.mode === 'paint' && !map.grid.show) map.grid.show = true;
+      return { changed: 'all' };
+    }
+    case 'grid.op': {
+      const rings = cleanRings(p.rings);
+      if (!rings.length) return { changed: null };
+      const op = { id: newId('g'), mode: p.mode === 'paint' ? 'paint' : 'erase', shape: 'poly', soft: softOf(p.soft), rings };
+      gridPaint(map).ops.push(op);
+      if (op.mode === 'paint' && !map.grid.show) map.grid.show = true;
+      return { changed: 'all' };
+    }
 
     // ---------- fog ----------
     case 'fog.enabled': // only shown or hidden: the fog itself is not sent again (2.2)
@@ -1157,6 +1380,7 @@ function applyRaw(map, type, p, media) {
       if (!fx) return { changed: null };
       if ('speed' in p && Number(p.speed) !== Number(fx.speed ?? 1)) fx.panc = FXDATA.phaseAnchor(fx, Date.now()); // M2: its clock goes on from here at the new Speed
       if (fx.preset === 'party' && Number.isFinite(fx.x) && Number.isFinite(fx.y) && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && (Math.abs(p.x - fx.x) > 1e-6 || Math.abs(p.y - fx.y) > 1e-6)) { fx.px = r3(fx.x); fx.py = r3(fx.y); } // (MP2: where the party's marker stood before this move)
+      const crowdWas = fx.preset === 'crowd' ? FXDATA.crowdBase(fx) : null; // (Crowd: its look's 1× before this change)
       Object.assign(fx, pick(p, ['x', 'y', 'r', 'color', 'intensity', 'hidden', 'bright', 'dim', 'flicker', 'attachTo', 'preset', 'density', 'speed', 'sat', 'variant', 'cone']));
       if ('angle' in p) fx.angle = normDeg(p.angle);
       if ('eye' in p) fx.eye = !!p.eye;
@@ -1171,6 +1395,10 @@ function applyRaw(map, type, p, media) {
       if ('group' in p) { const g = String(p.group || '').trim().slice(0, 40); if (g) fx.group = g; else delete fx.group; } // I7: a light's group (Hall torches), switched by a trigger
       if ('critter' in p) { if (p.critter == null || Math.abs(Number(p.critter) - 1) < 0.001) delete fx.critter; else fx.critter = Math.min(2.5, Math.max(0.4, Number(p.critter) || 1)); } // C14
       if ('height' in p) { if (p.height == null) delete fx.height; else fx.height = Math.min(1, Math.max(0, Number(p.height) || 0)); } // C14
+      if (fx.preset === 'crowd') crowdFields(fx, p, { was: crowdWas }); // (Crowd)
+      if (fx.preset === 'traffic') trafficFields(fx, p); // (Traffic)
+      if (fx.preset === 'neon') neonFields(fx, p); // (Neon sign)
+      if (fx.preset === 'rise') riseFields(fx, p); // (Rise)
       if (p.shape) fx.shape = String(p.shape).slice(0, 20);
       if (p.grid) fx.grid = String(p.grid).slice(0, 20);
       if ('stretch' in p) fx.stretch = Math.min(3, Math.max(1, Number(p.stretch) || 1.5));
@@ -1185,6 +1413,10 @@ function applyRaw(map, type, p, media) {
         if (p.spin === -1) fx.spin = -1; // Second Builder (second-sun-sand-gears): Turning parts the other way round
         if (p.critter != null) fx.critter = Math.min(2.5, Math.max(0.4, Number(p.critter) || 1)); // C14: Size of the animals
         if (p.height != null) fx.height = Math.min(1, Math.max(0, Number(p.height) || 0)); // C14: how high birds fly
+        if (fx.preset === 'crowd') crowdFields(fx, p, { fresh: true }); // (Crowd)
+        if (fx.preset === 'traffic') trafficFields(fx, p); // (Traffic)
+        if (fx.preset === 'neon') neonFields(fx, p); // (Neon sign)
+        if (fx.preset === 'rise') riseFields(fx, p); // (Rise)
         map.fx.push(fx);
       }
       let s = fx.strokes.find((x) => x.sid === p.sid);
@@ -1192,8 +1424,38 @@ function applyRaw(map, type, p, media) {
       s.pts.push(...p.pts);
       return { changed: 'all' };
     }
-    case 'fx.shape': { // Beta 3.41: a painted effect as a box or a round, dragged on the grid
-      const w = Number(p.w); const hh = Number(p.h); const x = Number(p.x); const y = Number(p.y);
+    // 7 Dec 2026: a Neon sign of letters (neon-text.js). p: { id, text, q } — its text and its four corners on the map
+    // (top left, top right, bottom right, bottom left), and for a new one its look. The letters become the strokes of
+    // a painted sign; the text and the corners are kept beside them (fx.sign), so the same command with a new text
+    // types it again (the sign grows or shrinks to the right) and with new corners moves or bends it. Made again,
+    // it is whole: what was erased from it comes back.
+    case 'fx.sign': {
+      const k = (map.grid && map.grid.size) || 1;
+      let fx = map.fx.find((x) => x.id === p.id);
+      if (fx ? (fx.kind !== 'region' || fx.preset !== 'neon' || !fx.sign) : (typeof p.id !== 'string' || !p.id)) return { changed: null };
+      const was = fx ? fx.sign : null;
+      const text = p.text != null ? NeonText.clean(p.text) : was ? was.text : '';
+      let q = Array.isArray(p.q) ? p.q.map(Number) : was ? was.q : null;
+      if (!text || !q) return { changed: null };
+      if (was && !Array.isArray(p.q) && text !== was.text) q = NeonText.retyped(was.q, was.text, text, k);
+      if (!NeonText.fits(q, k)) return { changed: null };
+      const strokes = NeonText.strokes(text, q, k);
+      if (!strokes.length) return { changed: null };
+      if (!fx) {
+        fx = { id: p.id, kind: 'region', preset: 'neon', strokes: [], intensity: p.intensity ?? 1, hidden: false, color: p.color || null, density: p.density ?? 1, speed: p.speed ?? 1 };
+        if (p.variant) fx.variant = String(p.variant).slice(0, 20);
+        neonFields(fx, p); // (8 Dec 2026)
+        map.fx.push(fx);
+      }
+      fx.sign = { text, face: 'block', q: q.map(r3) };
+      fx.strokes = strokes;
+      return was ? { changed: 'all' } : { changed: 'all', label: 'Sign placed' };
+    }
+    case 'fx.shape': { // Beta 3.41: a painted effect as a box or a round, dragged on the grid (11 Dec 2026: or a Shape, p.pts its corners)
+      const poly = p.shape === 'poly' ? cornersOf(p.pts) : null;
+      if (p.shape === 'poly' && !poly) return { changed: null };
+      const pb = poly ? strokesBox([{ pts: poly }]) : null;
+      const w = pb ? pb.x1 - pb.x0 : Number(p.w); const hh = pb ? pb.y1 - pb.y0 : Number(p.h); const x = pb ? pb.x0 : Number(p.x); const y = pb ? pb.y0 : Number(p.y);
       if (!(w > 0 && hh > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return { changed: null };
       let fx = map.fx.find((f) => f.id === p.id);
       if (!fx) {
@@ -1202,12 +1464,16 @@ function applyRaw(map, type, p, media) {
         if (p.spin === -1) fx.spin = -1; // (second-sun-sand-gears)
         if (p.critter != null) fx.critter = Math.min(2.5, Math.max(0.4, Number(p.critter) || 1)); // C14
         if (p.height != null) fx.height = Math.min(1, Math.max(0, Number(p.height) || 0)); // C14
+        if (fx.preset === 'crowd') crowdFields(fx, p, { fresh: true }); // (Crowd)
+        if (fx.preset === 'traffic') trafficFields(fx, p); // (Traffic)
+        if (fx.preset === 'neon') neonFields(fx, p); // (Neon sign)
+        if (fx.preset === 'rise') riseFields(fx, p); // (Rise)
         map.fx.push(fx);
       }
       if (fx.kind !== 'region') return { changed: null };
       // (its outline, filled: where it shows; and dots inside it for what moves in it)
       // (no time of painting: a box of blood lies there at once, it does not spread out dab by dab)
-      const made = groundStrokes({ shape: p.shape === 'round' ? 'round' : 'rect', pts: [[x, y], [x + w, y + hh]] }, (map.grid && map.grid.size) || 1);
+      const made = groundStrokes(poly ? { shape: 'poly', pts: poly.reduce((o, v, i) => (i % 2 ? o : [...o, [v, poly[i + 1]]]), []) } : { shape: p.shape === 'round' ? 'round' : 'rect', pts: [[x, y], [x + w, y + hh]] }, (map.grid && map.grid.size) || 1);
       // which way it flows (a river, wind over grass): along its longer side, toward where it was dragged. A line
       // through its middle, as if painted with a brush as wide as the shape
       const horiz = w >= hh; const lr = Math.min(w, hh) / 2; const cx = x + w / 2; const cy = y + hh / 2;
@@ -1219,7 +1485,10 @@ function applyRaw(map, type, p, media) {
     case 'fx.cut': { // Beta 3.41: Erase. A brush line (p.pts, piece p.n of the stroke p.sid) or a box or a round takes away
       // what was painted there before, in every painted area it reaches; an area with nothing left goes
       let cut;
-      if (p.shape) {
+      if (p.shape === 'poly') { // (11 Dec 2026: a Shape with Alt)
+        const q = cornersOf(p.pts); if (!q) return { changed: null };
+        cut = { sid: String(p.sid), r: 0, poly: true, cut: true, pts: q };
+      } else if (p.shape) {
         const w = Number(p.w); const hh = Number(p.h); const x = Number(p.x); const y = Number(p.y);
         if (!(w > 0 && hh > 0) || !Number.isFinite(x) || !Number.isFinite(y)) return { changed: null };
         cut = { sid: String(p.sid), r: 0, poly: true, cut: true, pts: groundStrokes({ shape: p.shape === 'round' ? 'round' : 'rect', pts: [[x, y], [x + w, y + hh]] }, 1)[0].pts };
@@ -1390,13 +1659,15 @@ function applyRaw(map, type, p, media) {
       const sp = {
         id: newId('s'), name: String(p.name || 'Spell').slice(0, 60),
         shape: ['sphere', 'cylinder', 'cone', 'line', 'cube', 'aura'].includes(p.shape) ? p.shape : 'sphere',
-        x: p.x ?? 0, y: p.y ?? 0, angle: p.angle ?? 0, size: Math.max(5, p.size ?? 20), width: Math.max(1, p.width ?? 5),
+        x: p.x ?? 0, y: p.y ?? 0, angle: p.angle ?? 0, size: Math.max(1, p.size ?? 20), width: Math.max(1, p.width ?? 5), // (5 Dec 2026: a 2 m area under Cyberpunk RED; sizes are in the ruleset's unit)
         skin: String(p.skin || 'arcane'), mode: p.mode === 'stay' ? 'stay' : 'burst',
         squares: p.squares !== false, attachTo: p.attachTo || null, rounds: Number.isFinite(p.rounds) ? p.rounds : null, hidden: false,
         color: p.color || null, muted: !!p.muted,
         duration: Number.isFinite(p.duration) && p.duration > 0 ? Math.round(p.duration) : null, // rounds; Next round ends it
         t0: now, expires: p.mode === 'stay' ? null : now + (p.hold ?? 8000),
       };
+      if (p.shape === 'cone' && p.cone === 'quarter') sp.cone = 'quarter'; // (5 Dec 2026: the PF2 cone, a quarter circle; kept with the area, whatever the rules later)
+      if (Number.isInteger(p.rank) && p.rank >= 0 && p.rank <= 10) sp.rank = p.rank; // (PF2: the spell's rank, shown in the layers list)
       if (sp.duration && sp.rounds == null) sp.rounds = 1;
       map.spells.push(sp);
       return { changed: 'all', selected: sp.id, label: `${sp.name} cast` };
@@ -1425,7 +1696,7 @@ function applyRaw(map, type, p, media) {
     case 'spell.clear':
       if (!map.spells.length) return { changed: null };
       map.spells = [];
-      return { changed: 'all', label: 'All spell areas cleared' };
+      return { changed: 'all', label: `All ${FXDATA.areaWord()} cleared` }; // (5 Dec 2026, the review: the ruleset's word)
 
     // ---------- drawings: pen strokes (stay with the map) and text labels ----------
     case 'draw.stroke': {
@@ -1473,8 +1744,14 @@ function applyRaw(map, type, p, media) {
 
     // ---------- marks: pins, crosses, numbered dots, counters, GM notes ----------
     case 'mark.add': {
-      const kind = MARK_KINDS.includes(p.kind) ? p.kind : 'pin';
+      const kind = MARK_KINDS.includes(p.kind) || p.kind === 'jack' || p.kind === 'sec' ? p.kind : 'pin';
       const m = { id: newId('k'), kind, x: p.x ?? 0, y: p.y ?? 0, color: String(p.color || '#e3963e'), hidden: !!p.hidden };
+      if (kind === 'jack') Object.assign(m, { color: '#4fd6ff', hidden: true, title: short(p.title, 40) || 'Jack-in point', floors: Array.isArray(p.floors) && p.floors.length ? p.floors.slice(0, JACK_MAX).map(jackFloor) : rollFloors(6), runner: null, floor: 1, view: false, diff: 'standard', runners: [], meat: false }); // (6 Dec 2026)
+      if (kind === 'sec') { // (7 Dec 2026: a security device; the TV showed it only in the NET. 8 Dec: a piece of its own on both screens, hidden until revealed; cover is seen at once)
+        const sec = SEC_KINDS.includes(p.sec) ? p.sec : 'camera';
+        Object.assign(m, { color: '#ff2e3a', sec, a: ((Math.round(num(p.a, (SECD.of(sec) || {}).beam ? 0 : 90)) % 360) + 360) % 360, sz: 1 }, SECD.fresh(sec));
+        secSet(m, { ...p, fire: false });
+      }
       if (kind === 'dot') m.n = Number.isFinite(p.n) ? p.n : Math.max(0, ...map.marks.filter((x) => x.kind === 'dot').map((x) => x.n || 0)) + 1;
       if (kind === 'counter') Object.assign(m, { label: String(p.label || 'Counter').slice(0, 40), value: Math.round(num(p.value, 0)), auto: ['up', 'down'].includes(p.auto) ? p.auto : null });
       if (kind === 'note') m.text = String(p.text || '').slice(0, 600);
@@ -1483,7 +1760,7 @@ function applyRaw(map, type, p, media) {
       if (kind === 'place') Object.assign(m, { style: PLACE_STYLES.includes(p.style) ? p.style : 'medallion', icon: placeIcon(p.icon), title: short(p.title, 60) || 'New place', sub: short(p.sub, 80), to: typeof p.to === 'string' ? p.to : null, note: String(p.note || '').slice(0, 600), ho: p.ho && p.ho.path && media ? media(String(p.ho.path)) : null });
       if (kind === 'route') { Object.assign(m, { title: short(p.title, 60), pts: [r3(m.x), r3(m.y)], look: 'dash', width: 2, arrow: true, round: true, walked: 0 }); routeLook(m, p); }
       map.marks.push(m);
-      const what = m.text && kind !== 'note' ? m.text : { pin: 'Pin', x: 'Cross', dot: `Marker ${m.n}`, counter: m.label, note: 'Note', place: m.title, route: 'Route' }[kind];
+      const what = m.text && kind !== 'note' ? m.text : { pin: 'Pin', x: 'Cross', dot: `Marker ${m.n}`, counter: m.label, note: 'Note', place: m.title, route: 'Route', jack: 'Jack-in point', sec: (SECD.of(m.sec) || { label: 'Security' }).label }[kind];
       return { changed: 'all', selected: m.id, label: `${what} added` };
     }
     case 'mark.update': {
@@ -1507,6 +1784,53 @@ function applyRaw(map, type, p, media) {
         if ('to' in p) m.to = typeof p.to === 'string' ? p.to : null;
         if ('note' in p) m.note = String(p.note || '').slice(0, 600);
         if ('ho' in p) m.ho = p.ho && p.ho.path && media ? media(String(p.ho.path)) : null; // (a handout from the library: it travels with the campaign)
+      }
+      if (m.kind === 'sec') {
+        if (SEC_KINDS.includes(p.sec) && p.sec !== m.sec) { m.sec = p.sec; for (const k of ['st', 'hp', 'hpMax', 'mat', 'thick', 'len', 'weapon']) delete m[k]; Object.assign(m, SECD.fresh(p.sec), { hidden: m.hidden }); } // (another piece: its own state and HP)
+        if (Number.isFinite(Number(p.a))) m.a = ((Math.round(Number(p.a)) % 360) + 360) % 360;
+        secSet(m, p);
+      }
+      if (m.kind === 'jack') { // (6 Dec 2026) its floors, the runner, the floor, the NET shown without a turn order
+        const now = Date.now();
+        if ('title' in p) m.title = short(p.title, 40) || m.title;
+        // (7 Dec 2026) several runners in one architecture, each on a floor of their own and in Meatspace or Netspace.
+        // m.runner, m.floor and m.meat are the one the GM follows; m.runners has all of them. who: another one of them
+        if (!Array.isArray(m.runners)) m.runners = m.runner ? [{ id: m.runner, floor: m.floor, meat: !!m.meat }] : [];
+        const sync = () => { const e = m.runners.find((x) => x.id === m.runner); if (e) { e.floor = m.floor; e.meat = !!m.meat; } };
+        const take = (e) => { m.runner = e.id; m.floor = e.floor; m.meat = !!e.meat; m.at = now; };
+        const allOut = () => { m.outAt = now; m.view = false; m.meat = false; m.runner = null; m.runners = []; for (const f of m.floors) { delete f.seen; delete f.dead; delete f.deadAt; delete f.done; delete f.rez; } m.floor = 1; }; // (jacked out: the next run starts at the top again)
+        if (typeof p.diff === 'string' && JACK_DIFF[p.diff]) { m.diff = p.diff; for (const f of m.floors) if (JACK_DVK.includes(f.k)) f.dv = JACK_DIFF[p.diff]; }
+        if (Number.isFinite(p.roll)) { m.floors = rollFloors(p.roll, Math.random, m.diff); m.floor = Math.min(m.floor, m.floors.length); }
+        if (Array.isArray(p.floors) && p.floors.length) {
+          const old = m.floors;
+          m.floors = p.floors.slice(0, JACK_MAX).map((f, i) => {
+            const o = jackFloor(f);
+            if (o.dead && !(old[i] && old[i].dead)) o.deadAt = now; // (Black ICE broken now: the TV shatters it once)
+            if (JACK_DVK.includes(o.k) && !o.dv) o.dv = JACK_DIFF[m.diff] || 8;
+            return o;
+          });
+          m.floor = Math.max(1, Math.min(m.floor, m.floors.length));
+        }
+        for (const e of m.runners) e.floor = Math.max(1, Math.min(m.floors.length, e.floor || 1));
+        if ('runner' in p) {
+          const r = typeof p.runner === 'string' && map.layers.some((l) => l.id === p.runner) ? p.runner : null;
+          if (!r) { if (m.runner) allOut(); } else if (r !== m.runner) {
+            sync();
+            let e = m.runners.find((x) => x.id === r);
+            if (!e && m.runners.length < JACK_RUNNERS) { e = { id: r, floor: 1, meat: false }; m.runners.push(e); m.since = now; } // (a new runner jacks in at the top)
+            if (e) take(e);
+          }
+        }
+        if (typeof p.out === 'string') { // one runner jacks out; the last one ends the run
+          const i = m.runners.findIndex((x) => x.id === p.out);
+          if (i >= 0) { sync(); m.runners.splice(i, 1); if (m.runner === p.out) { if (m.runners.length) take(m.runners[0]); else allOut(); } }
+        }
+        const who = typeof p.who === 'string' && p.who !== m.runner ? m.runners.find((x) => x.id === p.who) || null : null;
+        if (Number.isFinite(p.floor)) { const f = Math.max(1, Math.min(m.floors.length, Math.round(p.floor))); if (who) who.floor = f; else if (f !== m.floor) { m.floor = f; m.at = now; } }
+        if ('meat' in p) { if (who) who.meat = !!p.meat; else m.meat = !!p.meat; }
+        if ('view' in p) m.view = !!p.view;
+        sync();
+        m.hidden = true;
       }
       if (m.kind === 'route') {
         if ('title' in p) m.title = short(p.title, 60);
@@ -1536,7 +1860,7 @@ function applyRaw(map, type, p, media) {
       const m = map.marks.find((x) => x.id === p.id);
       if (!m) return { changed: null };
       map.marks = map.marks.filter((x) => x.id !== p.id);
-      return { changed: 'all', label: m.kind === 'note' ? 'Note removed' : m.kind === 'counter' ? `${m.label} removed` : m.kind === 'place' ? `${m.title} removed` : m.kind === 'route' ? 'Route removed' : 'Marker removed' };
+      return { changed: 'all', label: m.kind === 'note' ? 'Note removed' : m.kind === 'counter' ? `${m.label} removed` : m.kind === 'place' ? `${m.title} removed` : m.kind === 'route' ? 'Route removed' : m.kind === 'jack' ? 'Jack-in point removed' : 'Marker removed' };
     }
     case 'mark.clear': {
       const kinds = new Set(p.kinds || MARK_KINDS);
@@ -1572,7 +1896,7 @@ function applyRaw(map, type, p, media) {
       const i = map.os.items.findIndex((x) => x.id === p.id);
       if (i < 0) return { changed: null };
       const mixing = 'mixW' in p || 'mixU' in p || 'mixT' in p ? { mix: undefined } : {}; // (a 3.26 floor set anew)
-      const next = cleanOsItem({ ...map.os.items[i], ...mixing, ...pick(p, ['tile', 'edge', 'mat', 'level', 'pts', 'r', 'w', 'h', 'round', 'dir', 'preset', 'mixW', 'mixU', 'mixT']), id: p.id });
+      const next = cleanOsItem({ ...map.os.items[i], ...mixing, ...pick(p, ['tile', 'edge', 'mat', 'face', 'level', 'pts', 'r', 'w', 'h', 'round', 'dir', 'preset', 'mixW', 'mixU', 'mixT']), id: p.id });
       if (!next) return { changed: null };
       if (('pts' in p || 'r' in p || 'w' in p) && osTooBig(map, map.os.items.map((x, n) => (n === i ? next : x)))) return { changed: null, tooBig: OS_MAX }; // (a drawn map's maximum size)
       map.os.items[i] = next;
@@ -1850,21 +2174,79 @@ function recordSight(map, last, force, stepK = 0.75) { // (Prototype 23: stepK, 
 
 // The party's settings (a party light: kind 'light', preset 'party').
 // carry: the light it carries (sets bright and dim), darkvision and range in feet (range 0: as far as walls allow), snap: on the grid.
-const CARRY = { none: [0, 0], candle: [5, 10], torch: [20, 40], lantern: [30, 60], light: [20, 40], daylight: [60, 120] };
+const CARRY = FXDATA.CARRIES; // (5 Dec 2026: every ruleset's carried lights, id → { bright, dim } in feet: fx-data.js RULE_BASE.light, rules-cpred.js)
+// Crowd (6 Dec 2026): which way the people walk ('one' the way it was painted, 'both', 'every'), how many steps a
+// second they move in (Walking), how dark their shadows, and for Ink how far a group hops (metres) and how slowly it fades
+// (6 Dec 2026) murmur: how loud this crowd murmurs (0 silent … 2 loud). fresh: just painted, so it carries the version
+// of what its settings mean (cv); was: its look's 1× before this change (another look runs at another speed: its
+// clock is anchored so the time handed on does not jump, animation rule 1). Its people may be down to 0.3× (a crowd
+// from before, rewritten, can be).
+const CROWD_WAYS = ['both', 'every'];
+function crowdFields(fx, p, { fresh = false, was = null } = {}) {
+  const num = (v, lo, hi) => Math.min(hi, Math.max(lo, Number(v)));
+  if (fresh) fx.cv = FXDATA.CROWD.ver;
+  if ('way' in p) { if (CROWD_WAYS.includes(p.way)) fx.way = p.way; else delete fx.way; }
+  if (p.fps != null && Number.isFinite(Number(p.fps))) fx.fps = Math.round(num(p.fps, 2, 30));
+  if (p.shade != null && Number.isFinite(Number(p.shade))) fx.shade = num(p.shade, 0, 1);
+  if (p.hop != null && Number.isFinite(Number(p.hop))) fx.hop = num(p.hop, 1, 10);
+  if (p.fade != null && Number.isFinite(Number(p.fade))) fx.fade = num(p.fade, 0.4, 4);
+  if (p.murmur != null && Number.isFinite(Number(p.murmur))) fx.murmur = num(p.murmur, 0, 2);
+  if (p.critter != null && Number.isFinite(Number(p.critter)) && Math.abs(Number(p.critter) - 1) >= 0.001) fx.critter = num(p.critter, 0.3, 2.5);
+  const now = FXDATA.crowdBase(fx);
+  if (was && was.speed !== now.speed) { const at = Date.now(); fx.panc = { at, p: (FXDATA.phaseT(fx, at / 1000 - FXDATA.TBASE) * was.speed) / now.speed }; }
+}
+// A crowd painted before 6 Dec 2026 (no cv): its numbers meant the old 1× (Glinn's settings are 1× now). Rewritten
+// once, when its map opens, so that it draws as it did: Size, Strength, Amount and Speed divided by its look's new 1×,
+// the speed's anchor with them, and the old defaults of Frames a second, Hop and Fade written out. (Strength: Walking
+// was black from 1.04 up; the most it can be now, 2, is that black too.)
+// Traffic (8 Dec 2026): the way the cars drive ('one' the way it was painted, 'both': each way on its right) and how
+// loud their engines hum (0 silent … 2 loud); Headlights (0 … 2), Darkness of the cars (0 … 0.9), Stop for tokens
+// Neon sign (8 Dec 2026): Flicker (how often a Flickering sign flickers, 0 – 1) and Parts (each part on its own)
+// Rise (10 Dec 2026): a painted Rise's height (feet), its walls (Building, Wall, Cliff, Plain, Slope) and what they are
+// made of, each area its own as each drawn floor's
+function riseFields(fx, p) {
+  if (p.rise != null && RISE_FT.includes(Number(p.rise))) fx.rise = Number(p.rise);
+  if (p.face != null && DROP_FACES.includes(p.face)) fx.face = p.face;
+  if (p.mat != null && dropMat(p.mat)) fx.mat = p.mat;
+}
+function neonFields(fx, p) {
+  if (p.flick != null && Number.isFinite(Number(p.flick))) fx.flick = Math.min(1, Math.max(0, Number(p.flick)));
+  if ('parts' in p) { if (p.parts === true) fx.parts = true; else delete fx.parts; }
+}
+function trafficFields(fx, p) {
+  if ('way' in p) { if (p.way === 'both') fx.way = 'both'; else delete fx.way; }
+  if (p.hum != null && Number.isFinite(Number(p.hum))) fx.hum = Math.min(2, Math.max(0, Number(p.hum)));
+  if (p.lights != null && Number.isFinite(Number(p.lights))) fx.lights = Math.min(2, Math.max(0, Number(p.lights))); // (Headlights)
+  if (p.dim != null && Number.isFinite(Number(p.dim))) fx.dim = Math.min(0.9, Math.max(0, Number(p.dim))); // (Darkness of the cars)
+  if ('stop' in p) { if (p.stop === false) fx.stop = false; else delete fx.stop; } // (Stop for tokens: yes by itself)
+  if (p.flare != null && Number.isFinite(Number(p.flare))) { const f = Math.min(1, Math.max(0, Number(p.flare))); if (f > 0) fx.flare = f; else delete fx.flare; } // (Lens flare, 8 Dec 2026)
+}
+function crowdUpgrade(f) {
+  if (!f || f.kind !== 'region' || f.preset !== 'crowd' || f.cv) return;
+  const B = FXDATA.crowdBase(f); const O = FXDATA.CROWD.old;
+  const c = Math.min(2.5, Math.max(0.4, Number(f.critter) || 1)) / B.size;
+  if (Math.abs(c - 1) < 0.001) delete f.critter; else f.critter = c;
+  const I = Number(f.intensity ?? 1); if (Number.isFinite(I)) f.intensity = B.I === 1 ? I : Math.min(2, I / B.I);
+  const d = Number(f.density ?? 1); f.density = (Number.isFinite(d) ? d : 1) / B.dens;
+  const v = Number(f.speed ?? 1); f.speed = (Number.isFinite(v) ? v : 1) / B.speed;
+  if (f.panc && Number.isFinite(f.panc.p)) f.panc = { ...f.panc, p: f.panc.p / B.speed };
+  for (const k of ['fps', 'hop', 'fade']) if (f[k] == null) f[k] = O[k];
+  f.cv = FXDATA.CROWD.ver;
+}
 function partyFields(base, p) {
   const o = {};
   const ft = (v, max) => Math.min(max, Math.max(0, Math.round(Number(v) || 0)));
   if (CARRY[p.carry]) {
     o.carry = p.carry;
-    o.bright = CARRY[p.carry][0]; o.dim = CARRY[p.carry][1];
+    o.bright = CARRY[p.carry].bright; o.dim = CARRY[p.carry].dim;
   } else if (p.carry === 'custom') {
     o.carry = 'custom'; // (Prototype 17: a player's own light: bright and dim come with it)
   } else if (!('carry' in base)) {
     // placed with a light of its own (Effects → Party light): the carried light that matches it, if any
-    const hit = Object.keys(CARRY).find((k) => CARRY[k][0] === (base.bright || 0) && CARRY[k][1] === (base.dim || 0));
+    const hit = Object.keys(CARRY).find((k) => CARRY[k].bright === (base.bright || 0) && CARRY[k].dim === (base.dim || 0));
     o.carry = hit || 'custom';
   }
-  if ('darkvision' in p || !('darkvision' in base)) o.darkvision = ft(p.darkvision ?? base.darkvision, 300);
+  if ('darkvision' in p || !('darkvision' in base)) o.darkvision = ft(p.darkvision ?? base.darkvision, FXDATA.DARK_FAR); // (5 Dec 2026: "Sees in the dark" is DARK_FAR)
   if ('range' in p || !('range' in base)) o.range = ft(p.range ?? base.range, 600);
   if ('snap' in p || !('snap' in base)) o.snap = 'snap' in p ? !!p.snap : base.snap !== false;
   if (p.name != null) o.name = String(p.name).trim().slice(0, 40) || base.name || 'Party';
@@ -1921,11 +2303,12 @@ const NO_HISTORY = new Set(['bg.pin', 'fog.bake']);
 const STEP_WORDS = [
   [/^fog\.|^area\./, 'Fog'], [/^layer\.add/, 'Placing'], [/^layer\.(remove|purge)/, 'Removing'], [/^layer\./, 'Token or asset change'],
   [/^fx\.add/, 'New effect or light'], [/^fx\.remove/, 'Removing an effect'], [/^fx\./, 'Effect or light change'],
-  [/^spell\.add|^spell\.burst/, 'Spell area'], [/^spell\./, 'Spell area change'], [/^wall\.import/, 'Walls from a file'], [/^wall\./, 'Walls'],
+  [/^spell\.add|^spell\.burst/, () => `${cap1(FXDATA.current().areas.one)} area`], [/^spell\./, () => `${cap1(FXDATA.current().areas.one)} area change`], // (5 Dec 2026, the review: the ruleset's word) [/^wall\.import/, 'Walls from a file'], [/^wall\./, 'Walls'],
   [/^light\./, 'Light'], [/^weather\./, 'Weather'], [/^view\./, 'Moving the map'], [/^grid\./, 'Grid'], [/^bg\./, 'Background'],
   [/^draw\./, 'Drawing'], [/^os\./, 'Drawing the map'], [/^mark\./, 'Marker'], [/^round\./, 'Round counter'], [/^vision\./, 'Line of sight'], [/^scene\./, 'Snapshot'],
 ];
-const stepWords = (type) => { for (const [re, w] of STEP_WORDS) if (re.test(type || '')) return w; return 'Last change'; };
+const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
+const stepWords = (type) => { for (const [re, w] of STEP_WORDS) if (re.test(type || '')) return typeof w === 'function' ? w() : w; return 'Last change'; };
 // Q1 (open point): every undo step is a copy of the whole map (its fog picture and drawing too), so the steps are kept
 // within a size: 64 MB a map, 256 MB for all the maps of the campaign (the pool). Past that the oldest steps go, first
 // those of the maps touched longest ago. (80 steps a map stays the limit too.)
@@ -2014,7 +2397,7 @@ class History {
 
 // (UI audit VI3: 'look', the map's colours: Ctrl Z took a step for them and then put nothing back)
 // (bug hunt SV3, 30 Nov 2026: 'triggers' and 'wind', for the same reason: Remove trigger → Undo said "Undone" and the trigger stayed gone)
-const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os', 'triggers', 'wind']; // (Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
+const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os', 'triggers', 'wind', 'ground']; // (9 Dec 2026: ground, the Ground under the map: its Undo did nothing; Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
 // Speed 3 (WC5): an undo step was a copy of the whole map, the drawing of an Oldschool map included: a big drawing
 // left 6 to 17 steps of its 80, and every command copied all of it before it was known to change anything. The
 // things and doors of a drawing are never changed in place (a command puts a new one in the old one's place), so a
@@ -2035,6 +2418,9 @@ function snapshot(map) {
       snap.os = copy;
     } else snap[k] = structuredClone(map[k]);
   }
+  // (9 Dec 2026) Drop's Below, set with the Ground in one step (Draw → Ground): undone with it. The rest of the living
+  // settings are sliders and stay out of the steps (live.set makes none)
+  if (map.live && map.live.drop && map.live.drop.below) snap.dropBelow = map.live.drop.below;
   return snap;
 }
 // what a step holds on top of the step under it: a shared thing it has in common with that one counts as a pointer
@@ -2056,6 +2442,6 @@ function stepSize(snap, under) {
   }
   return n;
 }
-function restore(map, snap) { for (const k of SNAP_KEYS) if (k in snap) map[k] = snap[k]; }
+function restore(map, snap) { for (const k of SNAP_KEYS) if (k in snap) map[k] = snap[k]; if (snap.dropBelow && map.live && map.live.drop) map.live.drop = { ...map.live.drop, below: snap.dropBelow }; }
 
-module.exports = { dropCovered, defaultOs, cleanOs, emptyMap, normalize, apply, expire, recordSeen, recordSight, newId, History, defaultGrid, sceneOf, sceneMatches, sceneStats, sightStats, sizeOf, OS_MAX, HIST_MAP_MAX, HIST_POOL_MAX };
+module.exports = { dropCovered, cleanLive, defaultOs, cleanOs, emptyMap, normalize, apply, expire, recordSeen, recordSight, newId, History, defaultGrid, sceneOf, sceneMatches, sceneStats, sightStats, sizeOf, OS_MAX, HIST_MAP_MAX, HIST_POOL_MAX };

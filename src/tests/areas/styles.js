@@ -3,12 +3,14 @@
 
 // style -> the look it is built on (a style of its own, or a variant of another)
 const STYLES = { ink: 'ink', blood: 'ink', smoke: 'smoke', arcane: 'smoke', parchment: 'parchment', old: 'parchment', embers: 'embers', witchfire: 'embers', stone: 'stone', ice: 'stone',
-  meadow: 'meadow', autumn: 'meadow', city: 'city', slums: 'city', winter: 'winter', christmas: 'winter', sand: 'sand', ash: 'sand', dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest' };
+  meadow: 'meadow', autumn: 'meadow', city: 'city', slums: 'city', winter: 'winter', christmas: 'winter', sand: 'sand', ash: 'sand', dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest',
+  neon: 'neon', glitch: 'glitch', data: 'data', lockdown: 'lockdown', crime: 'crime', corp: 'corp' };
 // the pictures each look draws with (table-looks.js NEEDS)
 const NEEDS = { stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'], winter: ['snow', 'snowbank', 'flakes', 'garland', 'moments/frost.webp'],
-  sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'], necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'] };
+  sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'], necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
+  neon: ['walldark', 'neonedge', 'ledgewet', 'neonframe'], glitch: ['ledgeblack'], data: ['hudring'], lockdown: ['shutter', 'hazard', 'ledgedark', 'lensred', 'lensamber'], crime: ['barrier', 'tape', 'lensred', 'lensblue', 'tiles/weathered_slabs.webp'] };
 // the quick level runs the newest ones and the plain one; the deep level all the others
-const QUICK = ['ink', 'dungeon', 'necro', 'forest', 'jungle'];
+const QUICK = ['ink', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'];
 
 module.exports = (area) => {
   area.title('Table styles');
@@ -51,14 +53,16 @@ module.exports = (area) => {
       t.eq(look.kind, base, 'the map change that ran');
       t.eq(look.prepared, true, 'its pictures were there before its first frame');
       t.eq(await t.t(`document.querySelector('#table-maplook').childElementCount`), 0, 'what is left of it on the TV');
+      // (Cyberpunk, 5 Dec 2026) Glitch tears the TV's own picture, taken as the change began
+      if (base === 'glitch') t.ok(/^\d+x\d+$/.test(look.snap || '') && parseInt(look.snap, 10) >= 160, 'Glitch tore the picture of the TV', look.snap);
     }
     t.eq((await t.tvDebug()).liveId, next, 'the map on the TV');
     // (29 Nov 2026) the new map was loaded under the closed cover, and the cover opened on a map that was ready
     const ch = await t.until(async () => { const c = (await t.tvDebug()).mapChange; return c.runs > change0.runs && !c.covering && c; }, 12000, 'the change to be over');
     t.ok(ch.loadedCovered === true && ch.ready && ch.ready.ok, 'loaded under the closed cover, opened on a ready map', ch);
     t.eq(ch.settled, true, 'the state was applied under the closed cover, not as it opened');
-    // (the covers that carry something on the wind go on moving while the table is covered: leaves, snow, sand, sparks)
-    if (['embers', 'meadow', 'winter', 'sand', 'necro', 'forest'].includes(base)) t.ok(((await t.tvDebug()).mapLook || {}).idle >= 1, 'the cover went on moving while the table was covered', (await t.tvDebug()).mapLook);
+    // (the covers that carry something on the wind go on moving while the table is covered: leaves, snow, sand, sparks; 9 Dec 2026: the smoke's swirls)
+    if (['smoke', 'embers', 'meadow', 'winter', 'sand', 'necro', 'forest', 'glitch'].includes(base)) t.ok(((await t.tvDebug()).mapLook || {}).idle >= 1, 'the cover went on moving while the table was covered', (await t.tvDebug()).mapLook);
     t.eq(ch.timedOut, change0.timedOut, 'without giving up the wait');
     // portraits in this style
     await t.cmd('talk.toggle', { path: t.lib('portraits')[0].path });
@@ -84,6 +88,13 @@ module.exports = (area) => {
       t.ok(sway.length >= 2 && sway.every((x) => /skewX/.test(x)), 'the grass sways', sway);
     }
     const band = await t.until(async () => { const n = await t.t(`(document.querySelector('.tv-talk .talk-ink') || {}).innerHTML.length || 0`); return n > 20 && n; }, 4000, 'the band the portraits stand in');
+    // (Glinn, 5 Dec 2026: "make the alarm lights a bit smaller") Crime scene: a light at each end of the band, about 6 % of
+    // the height; (6 Dec 2026: "remove the large alarm lights, several tiny ones along the border") Lockdown: a row of tiny ones
+    if (base === 'lockdown' || base === 'crime') {
+      const lights = await t.t(`[...document.querySelectorAll('.tv-talk .talk-ink:not(.talk-ink-front) .cy-beacon')].map((b) => Math.round(b.getBoundingClientRect().height / innerHeight * 1000) / 1000)`);
+      if (base === 'crime') t.ok(lights.length >= 2 && lights.every((x) => x > 0.04 && x < 0.08), 'its alarm lights, small', lights);
+      else t.ok(lights.length >= 6 && lights.every((x) => x > 0.008 && x < 0.025), 'a row of tiny alarm lights', lights);
+    }
     t.ok(band > 20, 'the band is drawn', band);
     await t.until(() => t.t(`(() => { const i = document.querySelector('.tv-talk .talk-npc img'); return !!i && i.complete && i.naturalWidth > 0; })()`), 5000, 'the portrait');
     await t.cmd('talk.off', {});

@@ -1,8 +1,8 @@
 {
   "name": "tablescape",
   "productName": "Tablescape",
-  "version": "3.73.0",
-  "releaseLabel": "Beta 3.73",
+  "version": "3.74.0",
+  "releaseLabel": "Beta 3.74",
   "description": "Local tabletop player for TV and projector tables",
   "main": "src/main.js",
   "author": "glinnbo",
@@ -14,8 +14,6 @@
     "test:deep": "node scripts/run-tests.js --deep",
     "demo": "python3 scripts/make_demo_assets.py demo && python3 scripts/make_extras.py demo && python3 scripts/make_crypt.py demo && python3 scripts/make_orb.py demo",
     "dist:win": "node scripts/build-win.js --win",
-    "dist:mac": "electron-builder --mac",
-    "dist:linux": "electron-builder --linux",
     "icons": "node scripts/build-icons.js"
   },
   "build": {
@@ -60,39 +58,10 @@
           "arch": [
             "x64"
           ]
-        },
-        {
-          "target": "portable",
-          "arch": [
-            "x64"
-          ]
-        },
-        {
-          "target": "zip",
-          "arch": [
-            "x64"
-          ]
         }
       ],
       "icon": "build/icon.ico",
       "signAndEditExecutable": false
-    },
-    "portable": {
-      "artifactName": "Tablescape-${version}-portable.exe"
-    },
-    "mac": {
-      "target": [
-        "dmg"
-      ],
-      "category": "public.app-category.role-playing-games",
-      "icon": "build/icon.png"
-    },
-    "linux": {
-      "target": [
-        "AppImage"
-      ],
-      "category": "Game",
-      "icon": "build/icon.png"
     },
     "afterPack": "scripts/after-pack.js",
     "nsis": {
@@ -123,7 +92,7 @@
   "devDependencies": {
     "@fontsource/alegreya": "^5.3.0",
     "@tabler/icons": "^3.49.0",
-    "electron": "^44.11.3",
+    "electron": "^44.12.1",
     "electron-builder": "^26.0.0",
     "resedit": "^3.1.0",
     "simple-icons": "^16.37.0"

@@ -14,6 +14,8 @@ const Toolbox = (() => {
     const { ui, cmd } = ctx;
     const S = () => ctx.state();
     const c = () => ctx.ctl;
+    const RL = () => FXDATA.rulesOf(S().settings && S().settings.rules); // (5 Dec 2026: the ruleset's die, its bonus' name and the AC word: d10, REF and SP under Cyberpunk RED; the review: its words everywhere)
+    const unitW = () => (RL().grid.unit === 'm' ? 'metres' : 'feet');
     ui.tb = ui.tb || null; // which toolbox panel is open
     let lib = []; // library items (portraits, sounds)
     let libAt = 0;
@@ -277,14 +279,14 @@ const Toolbox = (() => {
     // Toolbox home
     // =====================================================================
     const PANELS = [
-      { id: 'init', label: 'Initiative', icon: 'list-numbers', tip: 'Turn order with rolls, HP, AC and conditions' },
+      { id: 'init', label: 'Initiative', icon: 'list-numbers', get tip() { return `Turn order with rolls, HP, ${RL().card.ac} and conditions`; } }, // (5 Dec 2026, the review: the ruleset's words)
       { id: 'timer', label: 'Countdown', icon: 'hourglass', tip: 'A calm dial or a dramatic countdown on the table' },
       { id: 'sound', label: 'Soundboard', icon: 'speakerphone', tip: 'Sounds from Audio/SFX, played once on the table' },
       { id: 'moments', label: 'Screen effects', icon: 'flare', tip: 'Earthquake, poison gas, blood, an explosion … over the whole table' },
       { id: 'snaps', label: 'Snapshots', short: 'Snaps', icon: 'camera', tip: 'Saved states of a map, played back with F1 to F8' },
       { id: 'triggers', label: 'Triggers', icon: 'bolt', tip: 'One click runs a list of steps: a conversation, handouts, lights, doors, a fight …' }, // I7 (Glinn)
       { id: 'spotify', label: 'Spotify', icon: 'brand-spotify', tip: 'Your Spotify: moods, playlists and the volume' },
-      { id: 'dice', label: 'Dice', icon: 'dice', tip: 'A dramatic roll, the wheel of luck and death saves on the table' },
+      { id: 'dice', label: 'Dice', icon: 'dice', get tip() { return `A dramatic roll${RL().dice.death === false ? ' and' : ','} the wheel of luck${RL().dice.death === false ? '' : ' and death saves'} on the table`; } },
       { id: 'handouts', label: 'Handouts', icon: 'script', tip: 'Letters, maps and pictures shown big on the table, and the Party bag' }, // Prototype 25
       { id: 'atlas', label: 'Cartographer', icon: 'world', tip: 'The world map and regional maps the party carries, big on the TV' }, // Beta 3.11; 3.12: its own window; Third Builder (third-small-labels): E1, no other name (was Atlas, Map table)
       { id: 'break', label: 'Break', icon: 'coffee', tip: 'A break screen with a countdown' },
@@ -309,7 +311,7 @@ const Toolbox = (() => {
       { t: 'point', mode: 'ping', label: 'Ping', icon: 'target', tip: 'Click to ping a spot, drag for a laser (P)' },
       { t: 'point', mode: 'laser', label: 'Laser', icon: 'pointer', tip: 'A red dot that follows the mouse' },
       { t: 'point', mode: 'spot', label: 'Spotlight', icon: 'focus-2', tip: 'The table goes dark except around the mouse' },
-      { t: 'point', mode: 'measure', label: 'Ruler', icon: 'ruler-measure', tip: 'Measure in feet' },
+      { t: 'point', mode: 'measure', label: 'Ruler', icon: 'ruler-measure', get tip() { return `Measure in ${unitW()}`; } },
       { t: 'draw', mode: 'chalk', label: 'Chalk', icon: 'scribble', tip: 'Draw something; it fades after a few seconds (D)' },
       { t: 'draw', mode: 'pen', label: 'Pen', icon: 'ballpen', tip: 'Lines that stay on the map' },
       { t: 'draw', mode: 'erase', label: 'Erase', icon: 'eraser', tip: 'Erase pen lines' },
@@ -375,17 +377,17 @@ const Toolbox = (() => {
     const panelInfo = (id) => PANELS.find((x) => x.id === id) || null;
     // 4.3.1: each panel's handy things behind the "?" in its title bar
     const PANEL_TIPS = {
-      init: ['Enter: next turn. After the last one a new round starts.', 'Players come from the home screen → Players, enemies from the tokens on this map or + Enemy.',
-        'Roll enemies: d20 + bonus for every enemy without a number (a group rolls once).', 'HP: type 12, 12/20, −7 or +5.', 'Column adds HP, AC, conditions, notes or your own.',
-        'The gear opens Campaign settings → Initiative.'],
+      get init() { return ['Enter: next turn. After the last one a new round starts.', 'Players come from the home screen → Players, enemies from the tokens on this map or + Enemy.',
+        `Roll enemies: d${RL().turn.die} + bonus for every enemy without a number (a group rolls once).`, 'HP: type 12, 12/20, −7 or +5.', `Column adds HP, ${RL().card.ac}, conditions, notes or your own.`,
+        'The gear opens Campaign settings → Initiative.']; }, // (5 Dec 2026, the review: the ruleset's words)
       timer: ['Normal: a round dial at a short end or in the middle of the TV.', 'Dramatic: a big number in the middle, pulsing darker towards zero.', 'A running dial can still move to another end.'],
       sound: ['Sounds play on the sound effects speaker (Tablescape settings → Sound).',
         'Right-click a sound: once or loop, its volume, star it (Ctrl + Shift + 1 to 9).', 'Sword hit 1, 2, 3 … are one pad: it plays one of them at random.', 'Subfolders of Audio/SFX become chips at the top.'],
       moments: ['Click to play one over the whole table.', 'Drag one with a target onto the map: it plays there.', 'Right-click: how strong, its colour, how long, its sound.', 'Until stopped: they stay until you click them again.', 'Shift + 1 to 9 play the starred ones.'],
       spotify: ['Music plays in the Spotify app, through its speaker.', 'Ctrl + 1 to 9 play the first nine moods.', 'A chapter\'s fight music can be a mood (Ambience → Combat), and so can a snapshot\'s transition.',
         'A mood plays its songs, or one of its playlists or albums.', 'Smooth changes between songs: turn on Crossfade in the Spotify app (Settings → Playback).'],
-      dice: ['Dice: click a die to add it, right-click to take one out.', 'Wheel: more weight puts an entry on the reel more often.',
-        'Death save: 10 or more is a success, below 10 a failure.'],
+      get dice() { return ['Dice: click a die to add it, right-click to take one out.', 'Wheel: more weight puts an entry on the reel more often.',
+        ...(RL().dice.death === false ? [] : ['Death save: 10 or more is a success, below 10 a failure.'])]; },
       handouts: ['Click a handout below to show it on the table; click it again to put it away. + adds it to what lies there. Up to 10 at once.',
         'The small TV is the table: drag a handout to where it should lie, or drag one up from the shelf. The TV follows as you drag. Each handout remembers how it lay.',
         'Pull a corner to make it bigger or smaller, far bigger than the TV if you like. Turn it with the knob to any angle; the two buttons below turn it a clean quarter.',
@@ -401,14 +403,15 @@ const Toolbox = (() => {
       lights: ['The lamps take the colours of the TV and flash with lightning, explosions and spells.', 'Room light: warm and bright. Off: the lamps switch off. Let go: they go back to how they were.', '−20 % and +20 % work on the hotbar too (right-click them).',
         'Lamps: try a lamp by hand. Brightest and Darkest also limit it in the game.', 'Fine-tuning → Moods: the Ambience lamps in each one; a change shows on the lamps for a few seconds.',
         'Effects: Try plays one on the Effects lamps; switched off, the game no longer flashes it.'],
-      chars: ['Only you see this.', 'HP and conditions come from the turn order; inspiration, exhaustion and death saves stay with the campaign.',
-        'Extra moves (Cunning Action, Step of the Wind …): a button on the player\'s phone next to Dash, once a turn. Feet add to the speed; no feet: the speed again.'],
-      players: ['A player scans the join code, picks their character and moves its token with a stick on the phone, one square per push.', 'Steps stop at walls, closed doors and other tokens; in a fight only the player whose turn it is moves.',
-        'Pace Movement: everyone walks their speed once; Movement again (or Next round) hands it out anew.', 'Sight, darkvision and light of a player token: click its name on the map.',
-        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Right-click a phone: movement again, take the character away.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks 30 ft.',
+      get chars() { const C = RL().card; const kept = [C.insp ? 'inspiration' : C.hero ? 'hero points' : null, C.exh ? 'exhaustion' : null, C.ds ? 'death saves' : null].filter(Boolean); const ex = RL().move.extras || [];
+        return ['Only you see this.', `HP and conditions come from the turn order${kept.length ? `; ${kept.join(', ')} stay with the campaign` : ''}.`,
+        `Extra moves${ex.length ? ` (${ex.slice(0, 2).map(([n]) => n).join(', ')} …)` : ''}: a button on the player's phone next to ${RL().move.second}, once a turn. ${unitW() === 'metres' ? 'Metres' : 'Feet'} add to the speed; none: the speed again.`]; },
+      get players() { return ['A player scans the join code, picks their character and moves its token with a stick on the phone, one square per push.', 'Steps stop at walls, closed doors and other tokens; in a fight only the player whose turn it is moves.',
+        'Pace Movement: everyone walks their speed once; Movement again (or Next round) hands it out anew.', `Sight, ${RL().card.dark === 'switch' ? 'seeing in the dark' : 'darkvision'} and light of a player token: click its name on the map.`,
+        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Right-click a phone: movement again, take the character away.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks the game\'s usual speed.',
         'A phone not moving a token shows the party, and in a fight the turn order. Enemies show as "??" until you right-click them in the turn order.',
         'Message on the join card: a line or two on the code on the TV, e.g. the Wi-Fi\'s name and password.',
-        'Phones and tablets connect over your home network; Tablescape settings → This screen switches that off.'],
+        'Phones and tablets connect over your home network; Tablescape settings → This screen switches that off.']; },
       remote: ['Your phone or tablet as a deck of buttons: point its camera at the code.', 'Windows may ask once whether Tablescape may use the network: allow it on private networks.', 'A tablet at the table: set its Auto-Lock to Never.', 'Right-click a device in the list to choose which deck it shows.', 'The buttons belong to this campaign; a new campaign starts with those of the one played last. The devices and the layout are the same everywhere.'],
     };
     const defOf = (id) => {
@@ -749,7 +752,7 @@ const Toolbox = (() => {
       function dims(it) {
         const W = stage.clientWidth; const H = stage.clientHeight;
         const L = it.d.size * Math.min(W, H);
-        const a = it.img.naturalWidth && it.img.naturalHeight ? it.img.naturalWidth / it.img.naturalHeight : 1;
+        const a = it.md ? it.md.w0 / it.md.h0 : it.img.naturalWidth && it.img.naturalHeight ? it.img.naturalWidth / it.img.naturalHeight : 1;
         const w = a >= 1 ? L : L * a; const hh = a >= 1 ? L / a : L;
         const r = ((it.d.rot || 0) * Math.PI) / 180; const co = Math.cos(r); const si = Math.sin(r);
         return { W, H, w, h: hh, co, si, bx: (Math.abs(w * co) + Math.abs(hh * si)) / 2, by: (Math.abs(w * si) + Math.abs(hh * co)) / 2 };
@@ -765,7 +768,7 @@ const Toolbox = (() => {
         const m = dims(it);
         if (!m.W || !m.H) return;
         const d = it.d;
-        it.img.style.width = `${m.w}px`; it.img.style.height = `${m.h}px`;
+        if (it.md) it.md.fit(m.w, m.h); else { it.img.style.width = `${m.w}px`; it.img.style.height = `${m.h}px`; }
         it.el.style.left = `${d.x * 100}%`; it.el.style.top = `${d.y * 100}%`;
         it.el.style.transform = `translate(-50%, -50%) rotate(${d.rot || 0}deg)`;
         if (d.path === ui.hoSel) placeTools();
@@ -856,10 +859,13 @@ const Toolbox = (() => {
       }
       stage.addEventListener('wheel', (e) => { const it = ui.hoSel ? items.get(ui.hoSel) : null; if (it && (e.ctrlKey || e.shiftKey)) wheel(it, e); }, { passive: false });
       function make(d) {
-        const img = h('img', { src: d.url, alt: '', draggable: 'false' });
-        const el = h('div', { class: 'hot-item', dataset: { path: d.path }, 'data-tip': d.name }, img);
-        const it = { el, img, d: { ...d } };
-        img.addEventListener('load', () => placeItem(it));
+        // (6 Dec 2026) a text handout: drawn as the TV draws it (MdHandout, the same pages), at this small size
+        const md = d.text && typeof MdHandout === 'object' ? MdHandout.make(d) : null;
+        const img = md ? null : h('img', { src: d.url, alt: '', draggable: 'false' });
+        const el = h('div', { class: `hot-item${md ? ' hot-text' : ''}`, dataset: { path: d.path }, 'data-tip': d.name }, md ? md.el : img);
+        const it = { el, img, md, d: { ...d } };
+        if (md) md.onLayout = () => { placeItem(it); drawBar(); };
+        else img.addEventListener('load', () => placeItem(it));
         el.addEventListener('pointerdown', (e) => {
           if (e.button !== 0) return;
           select(d.path);
@@ -884,6 +890,7 @@ const Toolbox = (() => {
           let it = items.get(d.path);
           if (!it) { it = make(d); items.set(d.path, it); clip.append(it.el); }
           if (!(act && act.it === it) && !it.wheel) it.d = { ...d }; // (the one in the hand keeps what the hand says)
+          if (it.md) it.md.set(d);
           it.el.style.zIndex = String(i + 1);
           placeItem(it);
         });
@@ -908,7 +915,13 @@ const Toolbox = (() => {
         if (x && x.error) toast(x.error, { kind: 'error' });
         ui.hoSel = a.path;
       });
-      stage.addEventListener('keydown', (e) => { if ((e.key === 'Delete' || e.key === 'Backspace') && ui.hoSel && handOn(ui.hoSel)) { e.preventDefault(); e.stopPropagation(); cmd('handout.hide', { path: ui.hoSel }); } });
+      stage.addEventListener('keydown', (e) => {
+        if ((e.key === 'Delete' || e.key === 'Backspace') && ui.hoSel && handOn(ui.hoSel)) { e.preventDefault(); e.stopPropagation(); cmd('handout.hide', { path: ui.hoSel }); return; }
+        // (6 Dec 2026) a text's pages: the arrow keys (and Page Up / Page Down) turn the picked one's page
+        const it = ui.hoSel ? items.get(ui.hoSel) : null;
+        const by = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
+        if (it && it.md && by && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); pageTo(it, it.md.page + by); }
+      });
       // ---------- the bar above: spreads, how many, clear ----------
       const count = h('span', { class: 'hot-count muted' });
       const spreads = () => S().handoutSpreads || [];
@@ -928,8 +941,27 @@ const Toolbox = (() => {
       const clear = c().btn('Clear the table', 'player-stop', () => cmd('handout.hide', {}), { kind: 'small ghost' });
       // ---------- the bar below: the picked handout ----------
       const bar = h('div', { class: 'hot-bar' });
+      // (6 Dec 2026) for a text handout a second row: its three looks (hologram, datapad upright, datapad wide) and, for
+      // a long text, its pages (the arrows here, or the arrow keys on the small TV)
+      const textBar = h('div', { class: 'ho-textbar', hidden: true });
+      const LOOK_TIPS = { holo: 'Hologram', up: 'Datapad upright', wide: 'Datapad wide', nomad: 'Datapad nomad' };
+      const pageTo = (it, n) => { const pages = it.md.pages; n = clamp(Math.round(n), 0, pages - 1); if (n === it.md.page) return; it.md.set({ ...it.d, page: n }); drawBar(); cmd('handout.page', { path: it.d.path, page: n, pages }); };
+      function drawTextBar(it) {
+        const sig = it && it.md ? JSON.stringify([it.d.path, it.md.look, it.md.page, it.md.pages]) : '';
+        if (textBar.dataset.sig === sig) return;
+        textBar.dataset.sig = sig;
+        textBar.hidden = !sig;
+        if (!sig) { textBar.replaceChildren(); return; }
+        const d = it.d; const M = it.md;
+        const look = (v) => h('button', { class: `ho-look ${v} ${M.look === v ? 'on' : ''}`, dataset: { look: v }, 'aria-label': LOOK_TIPS[v], 'aria-pressed': String(M.look === v), 'data-tip': LOOK_TIPS[v],
+          onclick: () => { if (M.look !== v) cmd('handout.look', { path: d.path, look: v }); } });
+        const arrow = (by, icon, tip) => h('button', { class: 'icon-btn ho-pg', dataset: { by: String(by) }, 'aria-label': tip, 'data-tip': tip, disabled: by < 0 ? M.page <= 0 : M.page >= M.pages - 1, onclick: () => pageTo(it, M.page + by) }, iconEl(icon));
+        textBar.replaceChildren(...[h('div', { class: 'ho-looks' }, ...MdHandout.LOOKS.map(look)),
+          M.pages > 1 ? h('div', { class: 'ho-pages' }, arrow(-1, 'chevron-left', 'Page back'), h('span', { class: 'muted hot-num' }, `${M.page + 1} / ${M.pages}`), arrow(1, 'chevron-right', 'Next page')) : null].filter(Boolean));
+      }
       function drawBar() {
         const it = ui.hoSel ? items.get(ui.hoSel) : null;
+        drawTextBar(it);
         const b = it ? bagOf(it.d.path) : null;
         const sig = it ? JSON.stringify([it.d.path, Math.round(it.d.size * 100), Math.round(it.d.rot || 0), b && b.to]) : '';
         if (bar.dataset.sig === sig) return;
@@ -1040,7 +1072,7 @@ const Toolbox = (() => {
       bagTab.addEventListener('drop', (e) => { bagTab.classList.remove('drop-ok'); const a = dropped(e); if (!a) return; e.preventDefault(); e.stopPropagation(); bagIn(a); });
       const root = h('div', { class: 'hot ho-win stack' },
         h('div', { class: 'hot-top' }, spreadBtn, h('span', { class: 'grow' }), count, clear),
-        stage, bar, shelf, grip);
+        stage, bar, textBar, shelf, grip);
       const side = hangTabs(root, tabs);
       c().bind(() => {
         draw(); drawBar(); paintShelf();
@@ -1077,17 +1109,19 @@ const Toolbox = (() => {
     // =====================================================================
     // Initiative: one list to prepare the fight and to run it (main.js keeps it, see initInfo)
     // =====================================================================
-    const CONDITIONS = ['Blinded', 'Charmed', 'Concentrating', 'Deafened', 'Exhausted', 'Frightened', 'Grappled', 'Incapacitated', 'Invisible',
-      'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Restrained', 'Stunned', 'Unconscious'];
+    // (5 Dec 2026: the ruleset's list, fx-data.js; Pathfinder's valued ones (Clumsy 1 … 4) count up with each click on the chip, then go)
+    const rulesId = () => (S().settings && S().settings.rules) || 'dnd2014';
+    const CONDITIONS = () => FXDATA.condsFor(rulesId());
+    const condNext = (t) => { const { name, value } = FXDATA.condParts(t); return FXDATA.condValued(rulesId(), name) && (value || 1) < FXDATA.COND_MAX ? `${name} ${(value || 1) + 1}` : null; };
     // one grid for the whole list (the rows are subgrids): the names column is as wide as the longest name, the pop-up as wide as its columns
     const COL_W = { hp: '86px', ac: '44px', cond: 'fit-content(260px)', notes: '150px', num: '54px', text: '120px' };
     const COL_ICON = { hp: 'heart', ac: 'shield', cond: 'tags', notes: 'note', num: 'hash', text: 'typography' };
     const COL_PRESETS = [
       { kind: 'hp', label: 'HP', tip: 'Hit points: type 12, 12/20, -7 or +5' },
-      { kind: 'ac', label: 'AC', tip: 'Armour class' },
+      { kind: 'ac', get label() { return RL().card.ac; }, get tip() { return RL().card.acTip; } },
       { kind: 'cond', label: 'Conditions', tip: 'Poisoned, Prone, Stunned … as little tags' },
       { kind: 'notes', label: 'Notes', tip: 'A short note per fighter' },
-      { kind: 'num', label: 'Your own number …', tip: 'A number column with your name for it (spell slots, legendary actions …)' },
+      { kind: 'num', label: 'Your own number …', tip: 'A number column with your name for it (slots, charges, legendary actions …)' },
       { kind: 'text', label: 'Your own text …', tip: 'A text column with your name for it' },
     ];
     const baseOf = (n) => String(n).replace(/\s*\d+$/, '').trim() || String(n);
@@ -1156,15 +1190,15 @@ const Toolbox = (() => {
       }
 
       // ---- toolbar ----
-      const rollAll = c().btn('Roll enemies', 'dice', () => cmd('init.roll', {}).then((r) => { if (r && !r.ok && r.error) toast(r.error); }), { kind: 'small', tip: 'd20 + bonus for every enemy without a number (a group rolls once)' });
+      const rollAll = c().btn('Roll enemies', 'dice', () => cmd('init.roll', {}).then((r) => { if (r && !r.ok && r.error) toast(r.error); }), { kind: 'small', tip: `d${RL().turn.die} + bonus for every enemy without a number (a group rolls once)` });
       rollAll.disabled = !npcMissing;
       const sortBtn = c().btn('Sort', 'sort-descending', () => cmd('init.sort'), { kind: 'small', tip: 'Highest first. Ties: the higher bonus, then the players' });
       const tools = h('div', { class: 'ini-tools' },
-        c().btn('Enemy', 'plus', () => enemyDialog(), { kind: 'small', tip: 'Enemies without a token: name, how many, bonus, AC and HP' }),
+        c().btn('Enemy', 'plus', () => enemyDialog(), { kind: 'small', tip: `Enemies without a token: name, how many, bonus, ${RL().card.ac} and HP` }),
         playerBtn(I),
         rollAll, sortBtn,
         h('span', { class: 'grow' }),
-        c().btn('Column', 'column-insert-right', (e) => { const r = e.currentTarget.getBoundingClientRect(); colAddMenu(I, r.left, r.bottom + 4); }, { kind: 'small ghost', tip: 'HP, AC, conditions, notes or your own' }));
+        c().btn('Column', 'column-insert-right', (e) => { const r = e.currentTarget.getBoundingClientRect(); colAddMenu(I, r.left, r.bottom + 4); }, { kind: 'small ghost', tip: `HP, ${RL().card.ac}, conditions, notes or your own` }));
 
       // ---- the list ----
       const table = h('div', { class: 'ini-table', role: 'list', style: `grid-template-columns:${tpl}` });
@@ -1203,7 +1237,7 @@ const Toolbox = (() => {
       const grip = h('span', { class: 'ini-grip', 'aria-label': `Move ${e.name}`, 'data-tip': 'Drag to change the order' }, iconEl('grip-vertical'));
       grip.addEventListener('pointerdown', (ev) => dragRow(ev, { id: e.id }, row));
       const icon = e.down ? (e.pc ? 'heart-broken' : 'skull') : e.pc ? 'user-check' : 'user';
-      const name = h('button', { class: 'ini-name', 'data-tip': e.down && e.pc ? `${e.name} is at 0 HP: death saves on their turn` : `${e.name}: click for more`, onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); entryMenu(I, e, r.left, r.bottom + 4); } },
+      const name = h('button', { class: 'ini-name', 'data-tip': e.down && e.pc && RL().card.ds ? `${e.name} is at 0 HP: death saves on their turn` : e.down && e.pc ? `${e.name} is at 0 HP` : `${e.name}: click for more`, onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); entryMenu(I, e, r.left, r.bottom + 4); } },
         iconEl(icon, `ini-ico ${icon}`), h('span', { class: 'ellipsis' }, e.name), e.hidden ? iconEl('eye-off', 'ini-hid') : null);
       const cells = [grip, name, member ? h('span', { class: 'ini-c ini-shared', 'data-tip': 'The group shares one initiative' }, '·') : initCell(I, e, null)];
       for (const col of I.cols) cells.push(colCell(I, e, col));
@@ -1228,7 +1262,7 @@ const Toolbox = (() => {
     function initCell(I, e, gid) {
       const key = gid ? `g:${gid}` : e.id;
       const tip = e.roll ? `Rolled ${e.roll.d20} ${sgn(e.roll.bonus)}` : null;
-      const num = h('input', { type: 'text', inputmode: 'numeric', class: `ini-num ${e.roll && e.roll.d20 === 20 ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
+      const num = h('input', { type: 'text', inputmode: 'numeric', class: `ini-num ${e.roll && e.roll.d20 === (e.roll.die || 20) ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
       const commit = (jump) => {
         const v = numOrNull(num.value);
         const same = v === (e.init ?? null);
@@ -1245,7 +1279,7 @@ const Toolbox = (() => {
       num.addEventListener('change', () => commit(false));
       num.addEventListener('focus', () => num.select());
       const die = e.pc ? h('span', { class: 'ini-die-pad' })
-        : h('button', { class: 'icon-btn ini-die', 'aria-label': `Roll for ${e.name}`, 'data-tip': `Roll d20 ${sgn(e.bonus || 0)}`, onclick: () => cmd('init.roll', { id: e.id }) }, iconEl('dice'));
+        : h('button', { class: 'icon-btn ini-die', 'aria-label': `Roll for ${e.name}`, 'data-tip': `Roll d${RL().turn.die} ${sgn(e.bonus || 0)}`, onclick: () => cmd('init.roll', { id: e.id }) }, iconEl('dice'));
       return h('span', { class: 'ini-c ini-initcell' }, num, die);
     }
     // 4.0.1: Enter in a column: the same column one row down gets the keyboard (the last row lets go)
@@ -1261,9 +1295,10 @@ const Toolbox = (() => {
       const set = (val) => cmd('init.set', { id: e.id, vals: { [col.id]: val } });
       if (col.kind === 'cond') {
         const cell = h('span', { class: 'ini-cond' });
-        for (const t of v || []) cell.append(h('button', { class: 'ini-chip', 'data-tip': `${t}: click to take it off`, onclick: () => set((v || []).filter((x) => x !== t)) }, t));
+        for (const t of v || []) cell.append(h('button', { class: 'ini-chip', 'data-tip': condNext(t) ? `${t}: click for ${condNext(t)}` : `${t}: click to take it off`, onclick: () => set(condNext(t) ? (v || []).map((x) => (x === t ? condNext(t) : x)) : (v || []).filter((x) => x !== t)) }, t));
+        const has = (t) => (v || []).find((x) => FXDATA.condParts(x).name === t);
         cell.append(h('button', { class: 'icon-btn ini-chip-add', 'aria-label': `Conditions of ${e.name}`, 'data-tip': 'Add a condition',
-          onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, CONDITIONS.map((t) => ({ icon: 'tag', label: t, checked: (v || []).includes(t), action: () => set((v || []).includes(t) ? v.filter((x) => x !== t) : [...(v || []), t]) }))); } }, iconEl('plus')));
+          onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, CONDITIONS().map((t) => ({ icon: 'tag', label: t, checked: !!has(t), action: () => set(has(t) ? v.filter((x) => x !== has(t)) : [...(v || []), FXDATA.condValued(rulesId(), t) ? `${t} 1` : t]) }))); } }, iconEl('plus')));
         return cell;
       }
       if (col.kind === 'hp') {
@@ -1298,7 +1333,7 @@ const Toolbox = (() => {
       if (I.running && !(I.units[I.cur] && I.units[I.cur].ids.includes(e.id))) items.push({ icon: 'player-play', label: 'Make it their turn', action: () => cmd('init.update', { turn: e.id }) });
       items.push({ icon: 'pencil', label: 'Rename …', action: async () => { const n = await askText(e.pc ? 'Rename the player (everywhere)' : 'Rename', e.name); if (n) { const r = await cmd('init.set', { id: e.id, name: n }); if (r && r.error) toast(r.error, { kind: 'error' }); } } });
       if (!e.pc) {
-        if (!e.group) items.push({ icon: 'dice', label: `Initiative bonus: ${sgn(e.bonus || 0)} …`, action: () => askBonus(e.name, e.bonus, (b) => cmd('init.set', { id: e.id, bonus: b })) });
+        if (!e.group) items.push({ icon: 'dice', label: `${RL().turn.bonus}: ${sgn(e.bonus || 0)} …`, action: () => askBonus(e.name, e.bonus, (b) => cmd('init.set', { id: e.id, bonus: b })) });
         items.push(e.tokHidden ? { icon: 'eye-off', label: 'Hidden on the map', disabled: true, action: () => {} }
           : { icon: e.hidden ? 'eye' : 'eye-off', label: e.hidden ? 'Show to the players' : 'Hide from the players', action: () => cmd('init.set', { id: e.id, hidden: !e.hidden }) });
         // 4.1: the player screen shows "??" and a silhouette until the GM names them
@@ -1328,7 +1363,7 @@ const Toolbox = (() => {
       if (I.running && I.units[I.cur] !== u && !(I.units[I.cur] && I.units[I.cur].gid === u.gid)) items.push({ icon: 'player-play', label: 'Make it their turn', action: () => cmd('init.update', { turn: lead.id }) });
       items.push({ icon: 'pencil', label: 'Name the group …', action: async () => { const n = await askText('Name the group', (I.groups[u.gid] && I.groups[u.gid].name) || '', { placeholder: u.name }); if (n != null) cmd('init.set', { gid: u.gid, name: n }); } });
       if (!lead.pc) {
-        items.push({ icon: 'dice', label: `Initiative bonus: ${sgn(lead.bonus || 0)} …`, action: () => askBonus(u.name, lead.bonus, (b) => cmd('init.set', { gid: u.gid, bonus: b })) });
+        items.push({ icon: 'dice', label: `${RL().turn.bonus}: ${sgn(lead.bonus || 0)} …`, action: () => askBonus(u.name, lead.bonus, (b) => cmd('init.set', { gid: u.gid, bonus: b })) });
         items.push({ icon: hidden ? 'eye' : 'eye-off', label: hidden ? 'Show them to the players' : 'Hide them from the players', action: () => cmd('init.set', { gid: u.gid, hidden: !hidden }) });
         const shown = list.some((x) => x.shown);
         items.push({ icon: shown ? 'user-question' : 'user', label: shown ? 'Phones: back to "??"' : 'Phones: show name and picture', action: () => cmd('init.set', { gid: u.gid, shown: !shown }) });
@@ -1338,7 +1373,7 @@ const Toolbox = (() => {
       openMenu(x, y, items);
     }
     async function askBonus(name, now, done) {
-      const t = await askText(`Initiative bonus of ${name}`, String(now || 0), { placeholder: '+2' });
+      const t = await askText(`${RL().turn.bonus} of ${name}`, String(now || 0), { placeholder: '+2' });
       if (t == null) return;
       const n = numOrNull(String(t).replace('+', '').replace('−', '-'));
       if (n == null) { toast('A number, like 2 or -1'); return; }
@@ -1361,11 +1396,11 @@ const Toolbox = (() => {
     }
     function colAddMenu(I, x, y) {
       openMenu(x, y, COL_PRESETS.map((pr) => ({
-        icon: COL_ICON[pr.kind], label: pr.label, disabled: !['num', 'text'].includes(pr.kind) && I.cols.some((col) => col.kind === pr.kind),
+        icon: COL_ICON[pr.kind], label: pr.kind === 'ac' ? RL().card.ac : pr.label, disabled: !['num', 'text'].includes(pr.kind) && I.cols.some((col) => col.kind === pr.kind),
         action: async () => {
           let name = null;
           if (pr.kind === 'num' || pr.kind === 'text') { name = await askText('Name of the column', '', { ok: 'Add', placeholder: pr.kind === 'num' ? 'Slots, Legendary …' : 'Concentration on …' }); if (!name) return; }
-          const r = await cmd('init.col', { add: { kind: pr.kind, name } });
+          const r = await cmd('init.col', { add: { kind: pr.kind, name: pr.kind === 'ac' ? RL().card.ac : name } }); // (SP under Cyberpunk RED)
           if (r && !r.ok && r.error) toast(r.error);
         },
       })));
@@ -1385,10 +1420,10 @@ const Toolbox = (() => {
     function enemyDialog() {
       const foes = (S().campaign && S().campaign.foes) || [];
       const field = (label, el) => h('label', { class: 'ini-field' }, h('span', {}, label), el);
-      const name = h('input', { type: 'text', placeholder: 'Goblin', spellcheck: 'false', 'aria-label': 'Name', list: 'ini-foes' });
+      const name = h('input', { type: 'text', placeholder: RL().turn.foe, spellcheck: 'false', 'aria-label': 'Name', list: 'ini-foes' });
       const count = h('input', { type: 'number', min: 1, max: 20, value: 1, 'aria-label': 'How many' });
-      const bonus = h('input', { type: 'number', min: -10, max: 20, placeholder: '+0', 'aria-label': 'Initiative bonus' });
-      const ac = h('input', { type: 'number', min: 0, max: 40, placeholder: '–', 'aria-label': 'AC' });
+      const bonus = h('input', { type: 'number', min: -10, max: 20, placeholder: '+0', 'aria-label': RL().turn.bonus });
+      const ac = h('input', { type: 'number', min: 0, max: 40, placeholder: '–', 'aria-label': RL().card.ac });
       const hp = h('input', { type: 'number', min: 0, max: 999, placeholder: '–', 'aria-label': 'HP' });
       const group = h('input', { type: 'checkbox', 'aria-label': 'They share one turn' });
       const hidden = h('input', { type: 'checkbox', 'aria-label': 'Hidden from the players' });
@@ -1399,7 +1434,7 @@ const Toolbox = (() => {
       count.addEventListener('input', syncGroup);
       syncGroup();
       const known = foes.length ? h('div', { class: 'ini-foes' }, h('span', { class: 'ctl-label' }, 'Used before'),
-        ...foes.slice(0, 14).map((f) => h('button', { type: 'button', class: 'ini-chip', 'data-tip': `${f.name}: bonus ${sgn(f.bonus || 0)}${f.ac != null ? `, AC ${f.ac}` : ''}${f.hp != null ? `, HP ${f.hp}` : ''}`, onclick: () => { fill(f); count.focus(); count.select(); } }, f.name))) : null;
+        ...foes.slice(0, 14).map((f) => h('button', { type: 'button', class: 'ini-chip', 'data-tip': `${f.name}: bonus ${sgn(f.bonus || 0)}${f.ac != null ? `, ${RL().card.ac} ${f.ac}` : ''}${f.hp != null ? `, HP ${f.hp}` : ''}`, onclick: () => { fill(f); count.focus(); count.select(); } }, f.name))) : null;
       const form = h('form', { class: 'ini-enemy', onsubmit: async (ev) => {
         ev.preventDefault();
         if (!name.value.trim()) { name.focus(); return; }
@@ -1408,7 +1443,7 @@ const Toolbox = (() => {
       } },
       h('datalist', { id: 'ini-foes' }, ...foes.map((f) => h('option', { value: f.name }))),
       h('div', { class: 'ini-fields' }, field('Name', name), field('How many', count)),
-      h('div', { class: 'ini-fields' }, field('Initiative bonus', bonus), field('AC', ac), field('HP', hp)),
+      h('div', { class: 'ini-fields' }, field(RL().turn.bonus, bonus), field(RL().card.ac, ac), field('HP', hp)),
       groupRow,
       h('label', { class: 'ini-check' }, hidden, h('span', {}, 'Hidden from the players (not in the turn order on the table)')),
       known,

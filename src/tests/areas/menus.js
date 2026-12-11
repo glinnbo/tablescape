@@ -106,14 +106,19 @@ module.exports = (area) => {
     t.ok(await t.g(`document.querySelector('#pop details[data-v="fogAreas"]').open`), 'and stands open once there is one');
     t.handle('history.undo');
     // Grid
-    await open(t, null, 'grid', 'Play.ui.gridNudge = false; Play.ui.gridLook = false;');
-    t.eq(await tabs(t, '.grid-kinds'), ['Squares', 'Hex rows', 'Hex columns'], 'Grid: the kind as three tiles');
-    t.eq(await folds(t), ['Nudge it', 'Look'], 'tilt and shift, colour and opacity: folded');
+    // (11 Dec 2026, menu B) Fit on top of the tools beside it, the brushes below; Fit holds the kind, Opacity and Look
+    await open(t, null, 'grid', `Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = false;`);
+    t.eq(await tabs(t, '.grid-shapes'), ['Fit', 'Brush', 'Box', 'Shape', 'Room'], 'Grid: Fit on top of its tools at the side, the brushes below');
+    t.eq(await tabs(t, '.grid-kinds'), ['Squares', 'Hex rows', 'Hex columns'], 'Fit: the kind as three tiles');
+    t.eq(await folds(t), [], 'no folds: the Look opens a card');
     const g0 = t.E().grid.type;
     await tab(t, '.grid-kinds', 'hex-pointy');
     await t.until(() => t.E().grid.type === 'hex-pointy', 3000, 'Hex rows');
     await tab(t, '.grid-kinds', g0);
     await t.until(() => t.E().grid.type === g0, 3000, 'and back');
+    await tab(t, '.grid-shapes', 'brush');
+    await t.until(async () => (await tabs(t, '.grid-modes')).join() === 'Erase,Paint', 3000, 'Brush: Erase and Paint');
+    t.eq(await t.count('#pop .grid-kinds'), 0, 'and no kinds');
     await t.g(`Play.closePop(); Play.setTool('select')`);
   });
 

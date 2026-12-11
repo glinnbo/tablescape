@@ -10,11 +10,11 @@ const FxThumbs = (() => {
     return floors[file];
   };
   // Second Builder (second-water-works): effects that belong on water are shown on water
-  const FLOOR = { 'region|rapids': 'clear_water-small.webp', 'region|bubbling': 'old_cobblestone-small.webp', 'emitter|whirl': 'deep_water-small.webp', 'emitter|geyser': 'old_cobblestone-small.webp', 'emitter|circling': 'meadow-small.webp', 'emitter|insects': 'meadow-small.webp', 'region|fish': 'clear_water-small.webp', 'region|dapple': 'tall_grass-small.webp', 'region|drift': 'dune_sand-small.webp', 'emitter|devil': 'desert_sand-small.webp', 'region|critters': 'old_cobblestone-small.webp', 'emitter|bats': 'sandstone_tiles-small.webp', 'region|batflight': 'sandstone_tiles-small.webp',
-    'region|water': 'clear_water-small.webp', 'region|ember': 'lava_flow-small.webp', 'region|shimmer': 'glowing_cave-small.webp', 'region|pulse': 'lava_runes-small.webp', 'region|ripple': 'glowing_blue-small.webp' }; // (Beta 3.65: what moves the map's own picture is shown on a picture that has it) // (second-birds: and animals on grass)
+  const FLOOR = { 'region|rapids': 'clear_water-small.webp', 'region|bubbling': 'old_cobblestone-small.webp', 'emitter|whirl': 'deep_water-small.webp', 'emitter|geyser': 'old_cobblestone-small.webp', 'emitter|circling': 'meadow-small.webp', 'emitter|insects': 'meadow-small.webp', 'region|fish': 'clear_water-small.webp', 'region|dapple': 'tall_grass-small.webp', 'region|drift': 'dune_sand-small.webp', 'emitter|devil': 'desert_sand-small.webp', 'region|critters': 'old_cobblestone-small.webp', 'region|crowd': 'old_cobblestone-small.webp', 'region|traffic': 'concrete_slabs-small.webp', 'region|neon': 'concrete_slabs-small.webp', 'emitter|bats': 'sandstone_tiles-small.webp', 'region|batflight': 'sandstone_tiles-small.webp',
+    'region|water': 'clear_water-small.webp', 'region|ember': 'lava_flow-small.webp', 'region|shimmer': 'glowing_cave-small.webp', 'region|pulse': 'lava_runes-small.webp', 'region|ripple': 'glowing_blue-small.webp', 'region|wet': 'grey_ceramic_tiles-small.webp' }; // (Beta 3.65: what moves the map's own picture is shown on a picture that has it) // (second-birds: and animals on grass)
   // what makes a faint effect read at this size: [size or strength, strength or amount, amount or colour]
   const E_CELL = { insects: 3.2, bats: 1.8, circling: 1.5 }; // (second-bats-insects) // (Beta 3.66: circling birds too; on a tile they circle close in and slowly, E_BOOST)
-  const R_ZOOM = { birdflight: 1.6, batflight: 2.2, critters: 1.8, fish: 1.5 }; // (Beta 3.66: animals that live in a painted area are a few pixels long on a tile: a closer look)
+  const R_ZOOM = { birdflight: 1.6, batflight: 2.2, critters: 1.8, fish: 1.5, crowd: 1.3, traffic: 0.9 }; // (Beta 3.66: animals that live in a painted area are a few pixels long on a tile: a closer look)
   const E_BOOST = { circling: [0.36, 1, 1], bats: [0.9, 1, 1], insects: [0.75, 1, 1], smoke: [1.6, 2.2, 1.5], steam: [1.3, 1.6, 1.3], fireflies: [0.7, 2, 3], sparkles: [1, 1.6, 2], glow: [1.2, 1.5, 1], vent: [1.2, 1.4, 1.4] };
   const R_BOOST = { batflight: [1, 2.5, null], bubbling: [1.5, 1.4, null], dust: [2, 3, '#e8d9b0'], grass: [2, 1, '#8fbf4a'], lava: [1.5, 2, null], swamp: [1.6, 2, null], mist: [1.2, 1, null] };
   // draw one effect on g (w × h dots, ppi dots a square) at time t; look: { color, variant }
@@ -73,6 +73,97 @@ const FxThumbs = (() => {
       g.restore();
     }
   }
+  // (6 Dec 2026) Draw's Wet floor: water in the joints of a tiled floor, here strong, there thin or none, a few tiles
+  // flooded, a soft glint drifting over it. Its floor (grey ceramic tiles) has eight tiles across its picture, the
+  // joints at its edges
+  // (7 Dec 2026) variant: one of the card's presets (damp, puddles, flooded, mirror): more or less water, darker or
+  // clearer, a pale mirror; none: the default
+  const WET_LOOK = { damp: [0.3, 0.25, 0.6], puddles: [0.5, 0.4, 0.55], flooded: [0.85, 0.5, 0.35], mirror: [0.7, 0.95, 0.08] };
+  // (9 Dec 2026) Drop: two roofs with a gap between, seen from above its middle: their walls go down, storeys of
+  // windows, to a street far below
+  function dropPic(g, W, H) {
+    const x0 = W * 0.36; const x1 = W * 0.64; const cx = W / 2; const k = 1 / 1.7; const b0 = cx + (x0 - cx) * k; const b1 = cx + (x1 - cx) * k;
+    const st = g.createLinearGradient(b0, 0, b1, 0); st.addColorStop(0, '#0b0c12'); st.addColorStop(0.5, '#1a1b24'); st.addColorStop(1, '#0b0c12');
+    g.fillStyle = st; g.fillRect(x0, 0, x1 - x0, H);
+    g.fillStyle = 'rgba(230,190,90,0.5)'; for (let y = 0.1; y < H; y += 0.5) g.fillRect(cx - 0.015, y, 0.03, 0.22);
+    for (const [ex, bx] of [[x0, b0], [x1, b1]]) {
+      const wg = g.createLinearGradient(ex, 0, bx, 0); wg.addColorStop(0, '#6a676c'); wg.addColorStop(1, '#16161c');
+      g.fillStyle = wg; g.fillRect(Math.min(ex, bx), 0, Math.abs(bx - ex), H);
+      for (let f = 0.12; f < 0.95; f += 0.16) for (let y = 0.15; y < H; y += 0.32) { const x = ex + (bx - ex) * f; g.fillStyle = Math.sin(x * 91 + y * 37) > 0.9 ? 'rgba(255,200,110,0.9)' : 'rgba(10,12,18,0.85)'; g.fillRect(x - 0.025, y, 0.05, 0.12); }
+      g.fillStyle = 'rgba(255,255,255,0.35)'; g.fillRect(ex - 0.02, 0, 0.04, H);
+    }
+  }
+  // (10 Dec 2026) Rise: a block of ground standing up, seen from above the middle: its top the map itself with a lit
+  // rim, its rock walls toward the middle, its shadow away from the sun at the top left
+  function risePic(g, W, H) {
+    const x0 = W * 0.16; const x1 = W * 0.54; const y0 = H * 0.14; const y1 = H * 0.56; const d = Math.min(W, H) * 0.17;
+    const poly = (...p) => { g.beginPath(); g.moveTo(p[0], p[1]); for (let i = 2; i < p.length; i += 2) g.lineTo(p[i], p[i + 1]); g.closePath(); };
+    g.fillStyle = 'rgba(0,0,0,0.5)'; poly(x1, y0 + d * 0.4, x1 + d * 2.6, y0 + d * 1.9, x1 + d * 2.6, y1 + d * 2.6, x0 + d * 1.9, y1 + d * 2.6, x0 + d * 0.4, y1); g.fill();
+    const rock = (ax, ay, bx, by, c0, c1) => { const gr = g.createLinearGradient(ax, ay, bx, by); gr.addColorStop(0, c0); gr.addColorStop(1, c1); return gr; };
+    g.fillStyle = rock(x1, 0, x1 + d, 0, '#5d5a55', '#2a2826'); poly(x1, y0, x1 + d, y0 + d, x1 + d, y1 + d, x1, y1); g.fill();
+    g.fillStyle = rock(0, y1, 0, y1 + d, '#4a4743', '#1f1e1c'); poly(x0, y1, x1, y1, x1 + d, y1 + d, x0 + d, y1 + d); g.fill();
+    g.strokeStyle = 'rgba(0,0,0,0.35)'; g.lineWidth = 0.03;
+    for (let f = 0.3; f < 1; f += 0.3) { g.beginPath(); g.moveTo(x1 + d * f, y0 + d * f); g.lineTo(x1 + d * f, y1 + d * f); g.lineTo(x0 + d * f, y1 + d * f); g.stroke(); }
+    g.fillStyle = 'rgba(255,248,230,0.07)'; g.fillRect(x0, y0, x1 - x0, y1 - y0);
+    g.strokeStyle = 'rgba(255,240,205,0.6)'; g.lineWidth = 0.05; g.beginPath(); g.moveTo(x0, y1); g.lineTo(x0, y0); g.lineTo(x1, y0); g.stroke();
+    g.strokeStyle = 'rgba(255,240,205,0.3)'; g.beginPath(); g.moveTo(x1, y0); g.lineTo(x1, y1); g.lineTo(x0, y1); g.stroke();
+  }
+  function wetPic(g, w, h, ppi, t, bg, variant) {
+    if (!bg) return;
+    if (variant === 'asphalt') { asphaltPic(g, w, h, ppi, bg); return; }
+    const own = /^own:/.test(variant || '') ? variant.slice(4).split(',').map(Number) : null; // (7 Dec 2026: a look of the GM's own: its Amount, Reflection and Transparency)
+    const [amt, refl, clear] = (own && own.length === 3 && own.every(Number.isFinite) ? own : null) || WET_LOOK[variant] || [0.5, 0.4, 0.55];
+    const k = (ppi / 34) * 0.55; const T = ((bg.naturalWidth || bg.width) * k) / 8; // (one tile, in dots)
+    const A = plane('a', w, h); const a = A.g; a.fillStyle = '#fff'; a.strokeStyle = '#fff'; a.lineCap = 'round';
+    const nx = Math.ceil(w / T) + 1; const ny = Math.ceil(h / T) + 1;
+    for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+      const r = hash(i * 7.1 + j * 13.3 + 1);
+      if (r < 0.04 + 0.32 * amt ** 1.5) { const m = T * (0.06 + 0.08 * hash(i + j * 3.7)); a.beginPath(); a.roundRect(i * T + m, j * T + m, T - 2 * m, T - 2 * m, T * 0.3); a.fill(); } // a flooded tile
+      for (const [x0, y0, x1, y1, s] of [[i * T, j * T, (i + 1) * T, j * T, 2.3], [i * T, j * T, i * T, (j + 1) * T, 5.9]]) { // its joints, above and to the left
+        const q = hash(i * 3.3 + j * 5.7 + s); if (q < 0.25 + (0.5 - amt) * 0.8) continue;
+        a.globalAlpha = Math.min(1, 0.4 + q); a.lineWidth = T * (0.07 + 0.11 * hash(i + j * 9.1 + s)) * (0.6 + 0.8 * amt); a.beginPath(); a.moveTo(x0, y0); a.lineTo(x1, y1); a.stroke();
+      }
+    }
+    a.globalAlpha = 1;
+    const R = plane('r', w, h); const rg = R.g; rg.filter = `blur(${Math.max(0.6, T * 0.04).toFixed(1)}px)`; rg.drawImage(A.c, 0, 0); rg.filter = 'none'; // (soft at its edges)
+    const fall = rg.createRadialGradient(w / 2, h / 2, Math.min(w, h) * 0.15, w / 2, h / 2, Math.max(w, h) * 0.55); fall.addColorStop(0, '#fff'); fall.addColorStop(1, 'rgba(255,255,255,0)');
+    rg.globalCompositeOperation = 'destination-in'; rg.fillStyle = fall; rg.fillRect(0, 0, w, h); rg.globalCompositeOperation = 'source-over';
+    // the water: the floor under it darker and bluer, a glint over it
+    const P = plane('p', w, h); const pg = P.g;
+    pg.drawImage(floorPic(bg, w, h, k), 0, 0);
+    const f = (1 - clear) / 0.45; const mul = (c0) => Math.round(255 * Math.max(0.12, 1 - (1 - c0 / 255) * f)); // (as dark as the water is clear)
+    pg.globalCompositeOperation = 'multiply'; pg.fillStyle = `rgb(${mul(105)},${mul(140)},${mul(180)})`; pg.fillRect(0, 0, w, h);
+    if (refl > 0.4) { pg.globalCompositeOperation = 'source-over'; pg.globalAlpha = Math.min(0.9, (refl - 0.4) * 1.6); pg.filter = `blur(${Math.max(1, T * 0.25).toFixed(1)}px)`; pg.drawImage(floorPic(bg, w, h, k), 0, 0); pg.filter = 'none'; pg.globalAlpha = 1; } // (a mirror: the floor's own colours, softened)
+    const gx = w * (0.3 + 0.25 * Math.sin(t * 0.21)); const gy = h * (0.4 + 0.2 * Math.cos(t * 0.17)); const ga = Math.min(0.9, 0.5 * (refl / 0.4));
+    const gl = pg.createRadialGradient(gx, gy, 0, gx, gy, Math.max(w, h) * 0.35); gl.addColorStop(0, `rgba(170,205,235,${ga})`); gl.addColorStop(1, 'rgba(170,205,235,0)');
+    pg.globalCompositeOperation = 'lighter'; pg.fillStyle = gl; pg.fillRect(0, 0, w, h);
+    pg.globalCompositeOperation = 'destination-in'; pg.drawImage(R.c, 0, 0);
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.drawImage(P.c, 0, 0); g.restore();
+  }
+  // (7 Dec 2026) the preset Asphalt: a near black wet street, the lights' colours in it as glittering streaks
+  function asphaltPic(g, w, h, ppi, bg) {
+    const k = (ppi / 34) * 0.55;
+    const P = plane('p', w, h); const pg = P.g;
+    pg.globalCompositeOperation = 'source-over'; pg.drawImage(floorPic(bg, w, h, k), 0, 0);
+    pg.globalCompositeOperation = 'multiply'; pg.fillStyle = 'rgb(40,46,56)'; pg.fillRect(0, 0, w, h);
+    const S = plane('s', w, h); const sg = S.g; sg.clearRect(0, 0, w, h); sg.globalCompositeOperation = 'lighter';
+    for (const [fx, c] of [[0.22, '34,211,238'], [0.52, '226,60,255'], [0.8, '255,194,26']]) {
+      const x = fx * w; const gr = sg.createLinearGradient(x - w * 0.16, 0, x + w * 0.16, 0);
+      gr.addColorStop(0, `rgba(${c},0)`); gr.addColorStop(0.5, `rgba(${c},0.95)`); gr.addColorStop(1, `rgba(${c},0)`);
+      sg.fillStyle = gr; sg.fillRect(x - w * 0.16, 0, w * 0.32, h);
+    }
+    // grain: most grains dark, more of them lit where the light is strong
+    const img = sg.getImageData(0, 0, w, h); const d = img.data;
+    for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+      const i = (y * w + x) * 4; const I = Math.max(d[i], d[i + 1], d[i + 2]) / 255 * (1 - 0.6 * (y / h)); const lit = 0.1 + 0.75 * I;
+      const r = hash(x * 1.7 + y * 31.3 + 0.5); const on = r > 1 - lit ? 0.6 + 0.9 * hash(x * 3.1 + y * 7.7) : 0.08;
+      const m = Math.min(2.2, on * (1 - 0.6 * (y / h))) + (I > 0.85 ? (I - 0.85) * 4 : 0);
+      d[i] = Math.min(255, d[i] * m + (I > 0.85 ? 90 : 0)); d[i + 1] = Math.min(255, d[i + 1] * m + (I > 0.85 ? 90 : 0)); d[i + 2] = Math.min(255, d[i + 2] * m + (I > 0.85 ? 90 : 0)); d[i + 3] = 255;
+    }
+    sg.putImageData(img, 0, 0);
+    pg.globalCompositeOperation = 'screen'; pg.drawImage(S.c, 0, 0);
+    g.save(); g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.drawImage(P.c, 0, 0); g.restore();
+  }
   // the moment such an effect shows (looked up once in a while, not at every frame)
   const whens = new Map();
   function when(fn, id, since) {
@@ -103,6 +194,9 @@ const FxThumbs = (() => {
           id === 'geyser' && typeof Creatures === 'object' ? when('eruptionAt', id, play == null ? 1.2 : 0.1) + (play == null ? 0 : (play % 7) - 1) : id === 'devil' && typeof Creatures === 'object' ? when('devilAt', id, play == null ? 6 : 0.5) + (play == null ? 0 : play % 11) : stream ? when('streamAt', id, play == null ? 1.3 : 0.2) + (play == null ? 0 : play % 6) : t); // (second-water-works: a geyser is shown erupting; second-bats-insects: a stream pouring out)
         } finally { if (big) Creatures.scene(null); }
       } else if (LIGHTS[id]) mapLight(g, w, h, ppi, id, t, bg);
+      else if (kind === 'region' && id === 'wet') wetPic(g, w, h, ppi, t, bg, look.variant);
+      else if (kind === 'region' && id === 'drop') dropPic(g, W, H);
+      else if (kind === 'region' && id === 'rise') risePic(g, W, H);
       else {
         const B = R_BOOST[id] || [1, 1, null];
         const wide = id === 'batflight'; const m = wide ? 0.5 : 0.9; // (bats fly all over the tile)
@@ -116,7 +210,7 @@ const FxThumbs = (() => {
     const w = Math.round((o.w || 104) * 2); const h = Math.round((o.h || 72) * 2);
     const key = `${kind}|${id}|${w}x${h}|${o.color || ''}|${o.variant || ''}`;
     if (!cache.has(key)) {
-      const pics = typeof Creatures === 'object' && Creatures.ready ? Creatures.ready() : Promise.resolve(); // (second-birds: the painted creatures)
+      const pics = Promise.all([typeof Creatures === 'object' && Creatures.ready ? Creatures.ready() : null, typeof Traffic === 'object' ? Traffic.ready() : null]); // (second-birds: the painted creatures)
       cache.set(key, Promise.all([ground(FLOOR[`${kind}|${id}`]), pics]).then(([bg]) => new Promise((res) => {
         const run = () => {
           try {
@@ -143,7 +237,7 @@ const FxThumbs = (() => {
     const w = Math.round((o.w || 284) * 2); const h = Math.round((o.h || 86) * 2);
     const el = document.createElement('canvas'); el.width = w; el.height = h; el.className = 'fx-pic fx-play blank';
     const g = el.getContext('2d'); let bg = null; let ready = false; let seen = false; let last = 0; const t0 = performance.now();
-    const pics = typeof Creatures === 'object' && Creatures.ready ? Creatures.ready() : Promise.resolve();
+    const pics = Promise.all([typeof Creatures === 'object' && Creatures.ready ? Creatures.ready() : null, typeof Traffic === 'object' ? Traffic.ready() : null]);
     Promise.all([ground(FLOOR[`${kind}|${id}`]), pics]).then(([im]) => { bg = im; ready = true; });
     const tick = (ms) => {
       if (el.isConnected) seen = true; else if (seen || ms - t0 > 3000) return; // (taken off the page: over)
@@ -155,5 +249,41 @@ const FxThumbs = (() => {
     requestAnimationFrame(tick);
     return el;
   }
-  return { url, img, draw, play };
+  // 7 Dec 2026: Cyberpunk RED's own eleven areas have a picture for their tile in the looks (styles.css: the block
+  // "Cyberpunk RED's area tiles"): each drawn once by grenades.js at its fullest moment on concrete, then set as
+  // --cp-tile-<id> on the page. Until then (and if it fails) the tile shows its icon.
+  // [shape, squares long (a circle: its radius), squares wide (a line), the moment (else its fullest, Grenades.PEAK)]: smaller than the presets, so they fill a tile
+  const AREA_PIC = { autofire: ['line', 5, 1], suppress: ['line', 5, 2], shotgun: ['cone', 3, 0, 0.05], flamer: ['cone', 3.4], burnground: ['cube', 2], incendiary: ['sphere', 2.5], charge: ['cube', 2.4],
+    teargas: ['sphere', 2.5], poisongas: ['sphere', 2.5], acidspill: ['cube', 2], sonicblast: ['sphere', 2.6] };
+  const AREA_FIT = { sphere: [2, 2, 0.62], cone: [1, 1, 0.9], cube: [1, 1, 0.86], line: [1, 1, 0.9] }; // ([across, along] in sizes, the share of the tile it takes)
+  function areaPic(id, bg, w = 128, h = 60) {
+    const [shape, n, wid, at] = AREA_PIC[id]; const C = Geom.unit().cell;
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d');
+    g.fillStyle = '#2a2622'; g.fillRect(0, 0, w, h);
+    if (bg) g.drawImage(floorPic(bg, w, h, 0.32), 0, 0);
+    g.fillStyle = 'rgba(4,6,12,0.45)'; g.fillRect(0, 0, w, h);
+    // a square in dots: the area fits the tile (a round one is cut at top and bottom, as it is the gas that tells)
+    const k = shape === 'line' ? (w * 0.9) / n : shape === 'sphere' ? (h * 1.25) / (2 * n) : shape === 'cone' ? Math.min((w * 0.8) / n, (h * 0.92) / n) : (h * AREA_FIT.cube[2]) / n;
+    const ox = shape === 'line' ? w * 0.05 : shape === 'cone' ? (w - n * k) / 2 : w / 2; const oy = shape === 'cube' ? h / 2 - (n * k) / 2 : h / 2; // (a cube: from the middle of its near side)
+    const sp = { id: `tile-${id}`, skin: id, shape, size: n * C, width: (wid || 1) * C, angle: shape === 'cube' ? 90 : 0, x: ox, y: oy, t0: 1e6, mode: 'burst' };
+    const tpl = Geom.template({ type: 'square', size: k, angle: 0, ox: 0, oy: 0 }, sp);
+    FX.scratchSet('thumb');
+    try { FX.spell(g, sp, tpl, null, sp.t0 + (at || (typeof Grenades === 'object' && Grenades.PEAK[id]) || 1) * 1000, { cell: k, px: 0.9, alpha: 1 }); } finally { FX.scratchSet(''); }
+    return c.toDataURL('image/webp', 0.9);
+  }
+  let areaTiles = null;
+  function areaTilesOn() {
+    if (areaTiles || typeof Grenades !== 'object' || !Grenades.CP) return areaTiles;
+    const gl = typeof SpellGL === 'object' && SpellGL.warmCP ? SpellGL.warmCP().catch(() => null) : Promise.resolve();
+    areaTiles = Promise.all([ground('concrete_slabs-small.webp'), gl]).then(([bg]) => {
+      const root = document.documentElement.style; let made = 0;
+      for (const id of Grenades.CP) { try { root.setProperty(`--cp-tile-${id}`, `url("${areaPic(id, bg)}")`); made++; } catch (err) { console.warn(`area picture ${id}: ${err && err.message}`); } }
+      if (made) root.setProperty('--cp-tile-ico', '0');
+      return made;
+    });
+    return areaTiles;
+  }
+  // (the GM screen: made in the background a little after the start, once the spells' drawing is built)
+  if (typeof window === 'object' && !/role=(table|sound)/.test(location.search)) setTimeout(() => { try { areaTilesOn(); } catch { /* the icons stay */ } }, 1500);
+  return { url, img, draw, play, areaPic, areaTilesOn, AREA_PIC };
 })();

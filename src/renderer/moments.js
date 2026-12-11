@@ -36,9 +36,9 @@
     { id: 'holy', label: 'Holy light', icon: 'sun-high', dur: 4800, spot: true, cols: ['#ffe0a0', '#f4f6ff', '#9cc4ff', '#a8e09a'], tip: 'Golden rays and rising motes', words: ['holy', 'choir', 'angel', 'heaven', 'divine', 'bless'] },
     { id: 'madness', label: 'Madness', icon: 'spiral', dur: null, spot: false, cols: ['#461868', '#7a1a1a', '#1d5a3a', '#1c2f6e'], tip: 'Colours drift, ink crawls at the edges', words: ['whisper', 'madness', 'insanity', 'psychic', 'voices'] },
     { id: 'timestop', label: 'Time stop', icon: 'clock-pause', dur: null, spot: false, tip: 'Colours drain and every effect stands still', words: ['clock', 'tick', 'time'] },
-    { id: 'nat20', label: 'Natural 20', icon: 'confetti', dur: 3200, spot: false, tip: 'Gold sparks burst across the table', words: ['fanfare', 'victory', 'success', 'tada', 'critical'] },
+    { id: 'nat20', get label() { return FX().current().turn.die === 20 ? 'Natural 20' : 'Critical'; }, icon: 'confetti', dur: 3200, spot: false, tip: 'Gold sparks burst across the table', words: ['fanfare', 'victory', 'success', 'tada', 'critical'] },
     // Beta 2
-    { id: 'teleport', label: 'Teleport', icon: 'sparkle', dur: 2000, spot: true, cols: ['#a8b4ff', '#c79cff', '#8fe0b0', '#ffd27a', '#ff8a7a'], tip: 'Sparks pull inward and vanish in a flash: Misty Step, something appearing', words: ['teleport', 'blink', 'warp', 'shimmer'] },
+    { id: 'teleport', label: 'Teleport', icon: 'sparkle', dur: 2000, spot: true, cols: ['#a8b4ff', '#c79cff', '#8fe0b0', '#ffd27a', '#ff8a7a'], tip: 'Sparks pull inward and vanish in a flash: a teleport, something appearing', words: ['teleport', 'blink', 'warp', 'shimmer'] },
     { id: 'puff', label: 'Smoke puff', icon: 'cloud', dur: 2400, spot: true, cols: ['#a8a6ac', '#3a3838', '#e8e6ea', '#8a5cc4', '#6fa04a'], tip: 'A puff of smoke: someone vanishes or appears', words: ['puff', 'poof', 'smoke', 'vanish'] },
     { id: 'lightsout', label: 'Lights out', icon: 'bulb-off', dur: null, spot: false, tip: 'Every light and flame gutters and dies, one by one; they catch again when you stop it', words: ['gust', 'wind', 'extinguish', 'lights out'] },
     { id: 'rockfall', label: 'Rockfall', icon: 'meteor', dur: 4500, spot: true, tip: 'Stones fall, dust bursts up, the ground jolts', words: ['rockfall', 'cave-in', 'collapse', 'rubble', 'rocks'] },
@@ -868,6 +868,8 @@
     },
   };
 
+  // (5 Dec 2026, the review) the game's die for the Natural 20's name: FXDATA is a global in the windows; the main process requires it
+  function FX() { return typeof FXDATA !== 'undefined' ? FXDATA : require('./fx-data'); }
   const api = { LIST, BY, FADE_OUT, level, alive, screen, draw, setQuality, preload, preloaded: () => ({ ...pre }) };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Moments = api;

@@ -56,7 +56,9 @@ const Home = (() => {
         h('button', { class: 'btn hm-tb hm-ic', 'aria-label': 'Ko-fi', 'data-tip': 'Support Tablescape on Ko-fi', onclick: () => window.ts.app('link.open', { to: 'kofi' }) }, iconEl('logo-kofi'))));
 
     // the left: the campaign
-    el.label = h('div', { class: 'hm-label' }, 'Campaign');
+    el.labelText = h('span', {}, 'Campaign');
+    el.link = h('span', { class: 'hm-link gone' }); // (Cyberpunk RED: "connecting · …" types itself here)
+    el.label = h('div', { class: 'hm-label' }, el.labelText, el.link);
     el.name = h('h1', { class: 'hm-name' });
     el.meta = h('div', { class: 'hm-meta' });
     el.party = h('div', { class: 'hm-party' });
@@ -74,10 +76,23 @@ const Home = (() => {
     el.drawers = h('div', { class: 'hm-drawers' });
     el.top = top; el.main = h('div', { class: 'hm-main' }, left, el.right); el.foot = foot;
     el.stage = h('div', { class: 'hm-stage' }, top, el.main, foot, el.drawers);
-    root.append(el.bg, el.shade, el.stage);
+    // (7 Dec 2026) the moving layers of both games, between the shade and the stage (see "Motion" below)
+    el.cv = h('canvas', { class: 'hm-fxc' });
+    const layer = (kind, name, ...kids) => h('div', { class: `hm-fxl ${kind}`, dataset: { l: name } }, ...kids);
+    const d = (cls) => h('div', { class: cls });
+    el.fx = h('div', { class: 'hm-fx', 'aria-hidden': 'true' },
+      layer('cp', 'spill', d('hm-spill-a'), d('hm-spill-b')),
+      layer('cp', 'rain', h('div', { class: 'hm-rain-wrap' }, d('hm-rain far'), d('hm-rain near'))),
+      layer('cp', 'scan', d('hm-scan-lines'), d('hm-scan-band')),
+      layer('dd', 'clouds', d('hm-clouds')),
+      layer('dd', 'torch', d('hm-torch-l'), d('hm-torch-l2'), d('hm-torch-r')),
+      layer('dd', 'shaft', d('hm-shaft')),
+      layer('dd', 'canvas', el.cv));
+    root.append(el.bg, el.shade, el.fx, el.stage);
     fit();
     window.addEventListener('resize', fit);
     window.addEventListener('keydown', onKey, true);
+    motionHooks();
     window.ts.app('about').then((a) => { about = a; el.release.textContent = a ? a.label : ''; }).catch(() => {});
   }
   // scaled to the window like a game: drawn for W0 x H0; a wider or taller window gets more room, not bigger type.
@@ -95,6 +110,8 @@ const Home = (() => {
     const s = Math.min(window.innerWidth / W0, window.innerHeight / needH());
     const v = String(Math.max(0.4, Math.round(s * 1000) / 1000));
     if (root.style.getPropertyValue('--hs') !== v) root.style.setProperty('--hs', v);
+    hsNow = Number(v);
+    if (wantCanvas) sizeCanvas();
   }
 
   // =====================================================================
@@ -126,7 +143,9 @@ const Home = (() => {
   // a slow fade in each time the home screen comes back (from the maps, after the splash)
   function arrive() {
     if (!root) return;
+    el.stage.classList.remove('hm-swap'); // (its breath would out-rank the fade in)
     root.classList.remove('hm-arrive'); void root.offsetWidth; root.classList.add('hm-arrive');
+    introId = undefined; // (the name is drawn in again, or connects again)
     setTimeout(() => { fitName(); fit(); }, 0);
   }
 
@@ -152,9 +171,20 @@ const Home = (() => {
   // =====================================================================
   // Painting
   // =====================================================================
+  // (7 Dec 2026, Glinn: "When switching campaigns with different rulesets, change the theme right away in the menu")
+  // The screen's accents follow the game (styles.css body.gm[data-rules]); gm-play.js set that only on the maps, so the
+  // menu kept the colours of the campaign opened last. Here: the picked campaign's game, the moment it is picked (the
+  // open one from its live settings, another from the list). Not while the maps are shown: they are the open campaign's.
+  function paintRules(v) {
+    if (typeof FXDATA !== 'object' || document.body.dataset.screen === 'play') return;
+    const id = FXDATA.rulesOf(v ? (v.live ? S && S.settings && S.settings.rules : v.pv && v.pv.rules) : null).id;
+    if (document.body.dataset.rules !== id) document.body.dataset.rules = id;
+    setLook(id === 'cpred' ? 'cpred' : 'dnd'); // (Pathfinder wears the D&D set)
+  }
   function paint() {
     if (!root || !list) return;
     const v = view();
+    paintRules(v);
     root.classList.toggle('hm-empty', !v);
     paintBg(v);
     paintLeft(v);
@@ -163,6 +193,9 @@ const Home = (() => {
     for (const f of refs) f();
     if (window.App && App.updateSlot) App.updateSlot();
     fit(); // the party or the menu may have grown
+    motion();
+    const iid = v && !v.broken ? `${v.id} ${v.name}` : null; // (a new name arrives again too)
+    if (iid !== introId) { introId = iid; if (iid) intro(); else introStop(); }
   }
 
   // the cover map behind it all, full size, drifting slowly; a new campaign's fades in over the last
@@ -186,15 +219,15 @@ const Home = (() => {
 
   function paintLeft(v) {
     if (!v) {
-      el.label.textContent = 'Tablescape';
+      el.labelText.textContent = 'Tablescape';
       el.name.textContent = 'No campaign yet';
       el.meta.textContent = 'Start one, or bring one in from a .tablescape file.';
       el.party.replaceChildren();
       paintMenu(null);
       return;
     }
-    el.label.textContent = 'Campaign';
-    if (el.name.textContent !== v.name) { el.name.textContent = v.name; fitName(); }
+    el.labelText.textContent = 'Campaign';
+    if (el.name.textContent !== v.name) { nameText(v.name); fitName(); }
     if (v.broken) {
       el.meta.textContent = 'This campaign\'s file is damaged';
       el.party.replaceChildren();
@@ -206,12 +239,19 @@ const Home = (() => {
     paintMenu(v);
   }
 
-  // a long name gets smaller type until it fits on one line
+  // the name with one letter in a span of its own: under Cyberpunk RED that letter is the neon sign's bad tube
+  function nameText(s) {
+    if (s.length < 3) { el.name.textContent = s; return; }
+    const i = Math.max(1, Math.min(s.length - 2, Math.floor(s.length * 0.62)));
+    const j = s[i] === ' ' ? i + 1 : i;
+    el.name.replaceChildren(s.slice(0, j), h('span', { class: 'hm-tube' }, s[j]), s.slice(j + 1));
+  }
+  // a long name gets smaller type until it fits on one line (from the game's own size: 80 Alegreya, 88 Bahnschrift)
   function fitName() {
     el.name.style.fontSize = '';
     requestAnimationFrame(() => {
       if (!el.name.clientWidth) return; // (hidden: fitted when the home comes back)
-      let px = 80;
+      let px = parseFloat(getComputedStyle(el.name).fontSize) || 80;
       while (px > 46 && el.name.scrollWidth > el.name.clientWidth + 1) { px -= 4; el.name.style.fontSize = `${px}px`; }
     });
   }
@@ -233,7 +273,7 @@ const Home = (() => {
   const openSettings = () => { closeDrawer(true); App.openOptions(problems().length ? 'check' : undefined); };
   function menuItems(v) {
     const settingsLine = { id: 'options', label: 'Tablescape settings', run: openSettings, gap: true };
-    if (!v) return [{ id: 'new', label: 'New campaign', run: create, main: true }, { id: 'import', label: 'Import', run: () => TransferUI.importPick(), tip: 'A .tablescape file from another DM or another PC' }, settingsLine];
+    if (!v) return [{ id: 'new', label: 'New campaign', run: create, main: true }, { id: 'import', label: 'Import', run: () => TransferUI.importPick(), tip: 'A .tablescape file from another GM or another PC' }, settingsLine];
     if (v.broken) return [{ id: 'backups', label: 'Backups', run: () => earlier(v.item), main: true, tip: 'This campaign\'s file is damaged: bring back a backup' }, settingsLine];
     return [
       { id: 'play', label: v.session ? 'Back to the table' : 'Play', run: () => play(), main: true, tip: v.session ? 'The maps, as you left them' : 'Start the session: the title shows on the table until you send the first map (T)' },
@@ -323,7 +363,7 @@ const Home = (() => {
       h('span', { class: 'hm-slot-name' }, isOpen(c.id) && openName ? openName : c.name));
     });
     slots.push(h('button', { class: 'hm-slot new', onclick: create }, iconEl('plus'), h('span', {}, 'New')),
-      h('button', { class: 'hm-slot new', onclick: () => TransferUI.importPick(), 'data-tip': 'A .tablescape file from another DM or another PC' }, iconEl('file-import'), h('span', {}, 'Import')));
+      h('button', { class: 'hm-slot new', onclick: () => TransferUI.importPick(), 'data-tip': 'A .tablescape file from another GM or another PC' }, iconEl('file-import'), h('span', {}, 'Import')));
     el.slots.replaceChildren(...slots);
     const on = el.slots.querySelector('.hm-slot.on');
     if (on) on.scrollIntoView({ block: 'nearest', inline: 'nearest' });
@@ -844,11 +884,221 @@ const Home = (() => {
     }
   }
 
-  // a video cover rests while the maps are open (the home is hidden then)
+  // =====================================================================
+  // Motion (7 Dec 2026, Glinn approved the mock-up notes/mockups/menu-anim: "all elements, all on", no switches).
+  //   The menu wears the picked campaign's game. Cyberpunk RED: Bahnschrift in capitals, a scan line, the name as a
+  //   neon sign with one bad tube, rain, a glitch on the card under the mouse, "connecting" typed after the label, neon
+  //   spill, a block cursor. D&D (Pathfinder shares it): torchlight, embers, a light shaft with dust, the name drawn in
+  //   ink, a candle on the picked card, a glint on the marker, cloud shadows. Most of it is CSS (styles.css, "the menu
+  //   follows the game"); here: which game (#home[data-look]), the one canvas (embers and dust), the two arrivals (ink,
+  //   connecting) and the glitch.
+  //   Nothing runs unseen: on the maps and in the Draw editor the home is hidden (CSS stops by itself, the canvas loop
+  //   ends); a minimised window, reduced motion (Windows) and Animated assets on your screen: Still set #home.hm-still.
+  // =====================================================================
+  const reduce = window.matchMedia ? window.matchMedia('(prefers-reduced-motion: reduce)') : { matches: false };
+  let shown = false; // the home is on screen (Home.active)
+  let minimised = false; // (the GM window never reports itself hidden: backgroundThrottling is off for the TV's sake)
+  let look = null; // 'cpred' or 'dnd'
+  let introId; // the campaign (id and name) whose arrival (ink or connecting) has played
+  let hsNow = 1; // the stage's scale (fit)
+  const still = () => !shown || minimised || document.hidden || reduce.matches || !!(S && S.settings && S.settings.gmAnim === 'still');
+  let wasStill = null;
+  function motion() {
+    if (!root) return;
+    const off = still();
+    if (off === wasStill) return;
+    wasStill = off;
+    root.classList.toggle('hm-still', off);
+    if (off) introStop();
+    canvasOn(look === 'dnd' && !off);
+  }
+  function motionHooks() {
+    if (reduce.addEventListener) reduce.addEventListener('change', motion);
+    document.addEventListener('visibilitychange', motion);
+    // minimised: Windows parks the window at -32000 (looked at once a second, only while the window is not in front)
+    let poll = 0;
+    const check = () => { const m = window.screenX <= -30000 && window.screenY <= -30000; if (m !== minimised) { minimised = m; motion(); } };
+    window.addEventListener('blur', () => { clearInterval(poll); if (shown) poll = setInterval(check, 1000); check(); });
+    window.addEventListener('focus', () => { clearInterval(poll); poll = 0; check(); });
+    // a glitch on the card the mouse comes onto (Cyberpunk RED)
+    root.addEventListener('pointerover', (e) => {
+      if (look !== 'cpred' || still()) return;
+      const c = e.target.closest && e.target.closest('.hm-slot:not(.new), .hm-cont, .hm-recent');
+      if (!c || (e.relatedTarget && c.contains(e.relatedTarget))) return;
+      c.classList.remove('hm-gl'); void c.offsetWidth; c.classList.add('hm-gl');
+      clearTimeout(c.glT); c.glT = setTimeout(() => c.classList.remove('hm-gl'), 360);
+    });
+  }
+  // the game changed: the letters, the layers; the stage takes a short breath while the colours fade (styles.css)
+  function setLook(l) {
+    if (look === l) return;
+    const was = look;
+    look = l;
+    root.dataset.look = l;
+    if (was && !still()) { el.stage.classList.remove('hm-swap'); void el.stage.offsetWidth; el.stage.classList.add('hm-swap'); }
+    if (l === 'cpred') rainTiles();
+    introStop();
+    introId = undefined;
+    wasStill = null; // (the canvas follows the game)
+    fitName();
+  }
+
+  // the arrivals, when a campaign is picked or the home comes back: the name drawn in ink (D&D), "connecting" (Cyberpunk RED)
+  let introT = [];
+  const later = (fn, ms) => introT.push(setTimeout(fn, ms));
+  function introStop() {
+    for (const x of introT) clearTimeout(x);
+    introT = [];
+    if (!root) return;
+    for (const s of root.querySelectorAll('.hm-ink')) s.remove();
+    el.name.classList.remove('hm-inking');
+    el.link.classList.add('gone'); el.link.replaceChildren();
+  }
+  function intro() {
+    introStop();
+    if (still()) return;
+    const v = view(); if (!v) return;
+    if (look === 'dnd') { el.name.classList.add('hm-inking'); later(ink, 120); } // (after fitName has sized the name)
+    else later(() => typeLink(v.name), 250);
+  }
+  const NS = 'http://www.w3.org/2000/svg';
+  function ink() {
+    const n = el.name; const left = n.parentNode;
+    if (look !== 'dnd' || !n.clientWidth) { n.classList.remove('hm-inking'); return; }
+    const s = left.getBoundingClientRect().width / left.offsetWidth || 1; // the stage's scale
+    const pr = document.createElement('span'); pr.style.cssText = 'display:inline-block;width:0;height:0;vertical-align:baseline';
+    n.append(pr); const base = pr.getBoundingClientRect().top; pr.remove();
+    const lr = left.getBoundingClientRect(); const nr = n.getBoundingClientRect();
+    const svg = document.createElementNS(NS, 'svg');
+    svg.setAttribute('class', 'hm-ink'); svg.setAttribute('width', n.clientWidth); svg.setAttribute('height', n.offsetHeight + 40);
+    svg.style.left = `${(nr.left - lr.left) / s}px`; svg.style.top = `${(base - lr.top) / s - n.offsetHeight}px`;
+    if (n.scrollWidth > n.clientWidth + 1) svg.style.overflow = 'hidden'; // (a name too long even at the smallest size)
+    for (const cls of ['line', 'fill']) {
+      const t = document.createElementNS(NS, 'text');
+      t.setAttribute('x', 0); t.setAttribute('y', n.offsetHeight); t.setAttribute('class', cls); t.style.fontSize = getComputedStyle(n).fontSize;
+      t.textContent = n.textContent; svg.append(t);
+    }
+    left.append(svg);
+    later(() => n.classList.remove('hm-inking'), 2300);
+    later(() => svg.remove(), 2400);
+  }
+  function typeLink(name) {
+    const text = `connecting · ${name.toLowerCase()} ··· ok`;
+    const tx = document.createTextNode('');
+    el.link.replaceChildren(tx, h('i', { class: 'car' }));
+    el.link.classList.remove('gone');
+    let k = 0;
+    const step = () => {
+      k++; tx.textContent = text.slice(0, k);
+      if (k < text.length) later(step, text[k - 1] === '·' ? 140 : 34 + Math.random() * 30);
+      else later(() => { el.link.classList.add('gone'); later(() => el.link.replaceChildren(), 650); }, 1400);
+    };
+    step();
+  }
+
+  // the rain: two tiles drawn once, at twice the size (a big window scales them up)
+  let rained = false;
+  function rainTiles() {
+    if (rained) return;
+    rained = true;
+    for (const [cls, w, ht, n, len, a] of [['far', 220, 300, 16, 34, 0.55], ['near', 330, 450, 9, 70, 0.7]]) {
+      const c = document.createElement('canvas'); c.width = w * 2; c.height = ht * 2;
+      const g = c.getContext('2d'); g.scale(2, 2);
+      for (let i = 0; i < n; i++) {
+        const x = Math.random() * w; const y = Math.random() * ht; const l = len * rnd(0.6, 1.3);
+        const gr = g.createLinearGradient(x, y, x, y + l); gr.addColorStop(0, 'rgba(200, 235, 255, 0)'); gr.addColorStop(1, `rgba(200, 235, 255, ${a * rnd(0.5, 1)})`);
+        g.strokeStyle = gr; g.lineWidth = rnd(0.7, 1.2); g.beginPath();
+        for (const dy of [0, -ht, ht]) { g.moveTo(x, y + dy); g.lineTo(x, y + dy + l); } // (a streak over the edge comes in again on the other side)
+        g.stroke();
+      }
+      el.fx.querySelector(`.hm-rain.${cls}`).style.backgroundImage = `url(${c.toDataURL()})`;
+    }
+  }
+
+  // the one canvas (D&D): embers rising, dust drifting in the light shaft. Drawn at 60 % and stretched (soft glows do
+  // not need more), about 30 frames a second; each step moves by the time since the last one. Off: no frame is asked for.
+  const RES = 0.6;
+  let wantCanvas = false; let raf = 0; let lastT = 0; let runT = 0; let frames = 0; let cost = 0; // (frames drawn, ms spent drawing them)
+  let embers = []; let motes = []; let EMBER = null; let MOTE = null;
+  const rnd = (a, b) => a + Math.random() * (b - a);
+  function sprite(r, stops) {
+    const c = document.createElement('canvas'); c.width = c.height = r * 2;
+    const g = c.getContext('2d'); const gr = g.createRadialGradient(r, r, 0, r, r, r);
+    for (const [o, col] of stops) gr.addColorStop(o, col);
+    g.fillStyle = gr; g.fillRect(0, 0, r * 2, r * 2);
+    return c;
+  }
+  function sizeCanvas() {
+    const w = Math.max(1, Math.round(window.innerWidth * RES)); const ht = Math.max(1, Math.round(window.innerHeight * RES));
+    if (el.cv.width !== w || el.cv.height !== ht) { el.cv.width = w; el.cv.height = ht; }
+  }
+  function canvasOn(on) {
+    if (on === wantCanvas) return;
+    wantCanvas = on;
+    if (on) {
+      if (!EMBER) {
+        EMBER = sprite(16, [[0, 'rgba(255, 236, 190, 1)'], [0.18, 'rgba(255, 170, 70, 0.95)'], [0.45, 'rgba(255, 110, 30, 0.28)'], [1, 'rgba(255, 90, 20, 0)']]);
+        MOTE = sprite(8, [[0, 'rgba(255, 246, 225, 0.9)'], [0.4, 'rgba(255, 236, 200, 0.35)'], [1, 'rgba(255, 230, 190, 0)']]);
+      }
+      sizeCanvas(); lastT = 0; runT = 0; embers = [];
+      if (!raf) raf = requestAnimationFrame(drawFrame);
+    } else {
+      if (raf) cancelAnimationFrame(raf);
+      raf = 0;
+      const g = el.cv.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, el.cv.width, el.cv.height);
+    }
+  }
+  function newEmber(W, H, anywhere) {
+    const k = hsNow;
+    const x = Math.random() < 0.65 ? rnd(0.45, 1.02) * W : rnd(-0.02, 0.45) * W; // more on the right, where the picture shows
+    return { x, y: anywhere ? rnd(0.35, 1) * H : H + rnd(0, 40) * k, vy: rnd(18, 42) * k, sw: rnd(6, 18) * k, ph: rnd(0, 6.28), fr: rnd(0.5, 1.3), size: rnd(3, 6) * k, life: 0, max: rnd(7, 13), tw: rnd(2, 5) };
+  }
+  function drawFrame(t) {
+    raf = wantCanvas ? requestAnimationFrame(drawFrame) : 0;
+    if (!raf || (lastT && t - lastT < 32)) return;
+    const dt = lastT ? Math.min(0.1, (t - lastT) / 1000) : 0;
+    lastT = t; runT += dt; frames++;
+    const t0 = performance.now();
+    const g = el.cv.getContext('2d');
+    const W = el.cv.width / RES; const H = el.cv.height / RES; const k = hsNow;
+    g.setTransform(RES, 0, 0, RES, 0, 0); g.clearRect(0, 0, W, H);
+    g.globalCompositeOperation = 'lighter';
+    while (embers.length < 18) embers.push(newEmber(W, H, runT < 2));
+    for (const e of embers) {
+      e.life += dt; e.y -= e.vy * dt; e.ph += e.fr * dt;
+      const x = e.x + Math.sin(e.ph) * e.sw;
+      const fade = Math.min(1, e.life / 1.2) * Math.max(0, 1 - e.life / e.max) * (0.65 + 0.35 * Math.sin(e.life * e.tw));
+      const s = e.size * (0.6 + 0.4 * (1 - e.life / e.max));
+      g.globalAlpha = Math.max(0, fade); g.drawImage(EMBER, x - s * 2, e.y - s * 2, s * 4, s * 4);
+    }
+    embers = embers.filter((e) => e.life < e.max && e.y > -20);
+    while (motes.length < 46) motes.push({ u: Math.random(), v: Math.random(), du: rnd(-0.006, 0.006), dv: rnd(0.002, 0.012), ph: rnd(0, 6.28), size: rnd(1.2, 3) });
+    for (const m of motes) {
+      m.ph = (m.ph + dt * 0.7) % (20 * Math.PI); m.u += (m.du + Math.sin(m.ph) * 0.004) * dt; m.v += m.dv * dt * 0.6;
+      if (m.v > 1.05) { m.v = -0.05; m.u = Math.random(); }
+      if (m.u < 0) m.u += 1; if (m.u > 1) m.u -= 1;
+      // (the phase comes round at 20 pi, where both of its waves do) the shaft (.hm-shaft): 22 % wide, hung at 63 % of the top, turned 22 degrees
+      const y = m.v * H; const across = (m.u - 0.5) * 0.22 * W;
+      const x = 0.63 * W + across * 0.927 - (y + 0.08 * H) * 0.404; const yy = y + across * 0.375;
+      const edge = 1 - Math.abs(m.u - 0.5) * 2; // dimmer near the shaft's sides
+      g.globalAlpha = Math.max(0, Math.min(1, edge * 1.8)) * (0.4 + 0.35 * Math.sin(m.ph * 1.7)) * Math.max(0, 1 - m.v * 0.9);
+      const s = m.size * k;
+      g.drawImage(MOTE, x - s * 2, yy - s * 2, s * 4, s * 4);
+    }
+    g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+    cost += performance.now() - t0;
+  }
+  // for the self-test: which game, whether it moves, the canvas loop
+  const motionInfo = () => ({ look, still: still(), shown, minimised, canvas: !!raf, want: wantCanvas, frames, cost: Math.round(cost),
+    layers: [...el.fx.querySelectorAll('.hm-fxl')].filter((x) => getComputedStyle(x).visibility === 'visible' && Number(getComputedStyle(x).opacity) > 0.5).map((x) => x.dataset.l) });
+
+  // a video cover rests while the maps are open (the home is hidden then); the motion stops with it
   function active(on) {
+    shown = !!on;
+    motion();
     if (!el.bg) return;
     for (const v of el.bg.querySelectorAll('video')) { if (on) v.play().catch(() => {}); else v.pause(); }
   }
 
-  return { picked: () => { const v = view(); return v && !v.broken ? v.id : null; }, mount, update, show, page, earlier, refresh, isDrawerOpen, closeDrawer, drawer, active, see, screensOff, screensSection, campaignSection, campaignSettings, checkSection, coverBack: () => { coverOpen = false; } };
+  return { picked: () => { const v = view(); return v && !v.broken ? v.id : null; }, motionInfo, mount, update, show, page, earlier, refresh, isDrawerOpen, closeDrawer, drawer, active, see, screensOff, screensSection, campaignSection, campaignSettings, checkSection, coverBack: () => { coverOpen = false; } };
 })();

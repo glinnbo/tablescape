@@ -84,8 +84,10 @@ const FX = (() => {
     switch (fx.preset) {
       case 'torch':
       case 'campfire':
-      case 'candle': {
-        const big = fx.preset === 'campfire';
+      case 'candle':
+      case 'barrel': // (5 Dec 2026: the flames of Cyberpunk RED: a burning barrel and a fire are the campfire, small or as it is)
+      case 'fire': {
+        const big = fx.preset !== 'torch' && fx.preset !== 'candle';
         const glow = C || '#ff8a2a';
         const core = C ? mix(C, '#ffffff', 0.6) : '#ffd27a';
         const fA = C || '#ff9a2e'; const fB = C ? mix(C, '#ffffff', 0.45) : '#ffd36b';
@@ -110,7 +112,8 @@ const FX = (() => {
         if (big) smoke(ctx, s, x, y - r * 1.2, r * 0.8, t, 0.6 * I, '#8a8a8e', 10);
         break;
       }
-      case 'glow': {
+      case 'glow':
+      case 'lightglow': { // (5 Dec 2026: Cyberpunk RED's Glow, a flame that gives light)
         const p = 0.82 + 0.18 * Math.sin(t * 1.7 + s);
         dot(ctx, sprite(C || '#7fa8ff'), x, y, r * 2.2 * p, 0.42 * I);
         dot(ctx, sprite(C ? mix(C, '#ffffff', 0.7) : '#ffffff'), x, y, r * 0.5 * p, 0.35 * I);
@@ -588,6 +591,7 @@ const FX = (() => {
   // after that stroke
   function hits(fx, x, y) {
     const S = fx.strokes || []; if (!S.length) return false;
+    if (fx.sign && typeof NeonText === 'object') return NeonText.inside(fx.sign.q, x, y); // (7 Dec 2026: a sign of letters: anywhere between its four corners)
     const later = cutsAfter(S);
     for (let i = 0; i < S.length; i++) { const st = S[i]; if (st.cut || st.nm || !st.pts || !st.pts.length) continue; if (inCut([st], x, y) && !inCut(later[i], x, y)) return true; }
     return false;
@@ -691,6 +695,38 @@ const FX = (() => {
     }
     g.putImageData(img, 0, 0);
     tiles.set('noise', c);
+    return c;
+  }
+  // (10 Dec 2026, Glinn: fog banks and cloud shadows with real shapes) a tileable cloud: fbm on lattices that wrap,
+  // white with the shape in its alpha. cloud: soft-edged clouds with gaps of sky between them, thicker in their
+  // middles; fog: banks and wisps, more of them, softer
+  function cloudTile(kind) {
+    const key = `cloud|${kind}`;
+    if (tiles.has(key)) return tiles.get(key);
+    const N = kind === 'cloud' ? 512 : 256;
+    const c = document.createElement('canvas'); c.width = N; c.height = N;
+    const g = c.getContext('2d'); const img = g.createImageData(N, N);
+    const sm = (x) => x * x * (3 - 2 * x);
+    const oct = (G, salt, x, y) => {
+      const fx = (x / N) * G; const fy = (y / N) * G; const i = Math.floor(fx); const j = Math.floor(fy); const u = sm(fx - i); const w = sm(fy - j);
+      const v = (a, b) => h((((a % G) + G) % G) * 57.31 + (((b % G) + G) % G) * 131.7 + salt * 17.3);
+      const A = v(i, j) * (1 - u) + v(i + 1, j) * u; const B = v(i, j + 1) * (1 - u) + v(i + 1, j + 1) * u;
+      return A * (1 - w) + B * w;
+    };
+    const ss = (a, b, x) => { const q = Math.min(1, Math.max(0, (x - a) / (b - a))); return q * q * (3 - 2 * q); };
+    // the noise ranked (0 … 1: how much of the tile lies below it), so how much of it is cloud is said exactly
+    const vals = new Float32Array(N * N);
+    for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) vals[y * N + x] = 0.5 * oct(3, 1, x, y) + 0.25 * oct(6, 2, x, y) + 0.13 * oct(12, 3, x, y) + 0.07 * oct(24, 4, x, y) + 0.05 * oct(48, 5, x, y);
+    const sorted = vals.slice().sort();
+    const rank = (v) => { let lo = 0; let hi2 = sorted.length - 1; while (lo < hi2) { const mid = (lo + hi2) >> 1; if (sorted[mid] < v) lo = mid + 1; else hi2 = mid; } return lo / sorted.length; };
+    for (let i = 0; i < N * N; i++) {
+      const r = rank(vals[i]);
+      const a = kind === 'cloud' ? ss(0.52, 0.7, r) * (0.72 + 0.28 * ss(0.72, 0.93, r)) : ss(0.42, 0.95, r) ** 1.5; // (cloud: about 40 % of the sky; fog: banks over about half, thin at their edges)
+      const o = i * 4;
+      img.data[o] = 255; img.data[o + 1] = 255; img.data[o + 2] = 255; img.data[o + 3] = Math.round(a * 255);
+    }
+    g.putImageData(img, 0, 0);
+    tiles.set(key, c);
     return c;
   }
   // a texture in one colour (its alpha kept)
@@ -1230,6 +1266,7 @@ const FX = (() => {
   // ten over each other). keep(stroke): which strokes count. Counted on a grid, kept until the strokes change.
   const areaCache = new Map();
   function areaOf(fx, tag = '', keep = null) {
+    if (fx.sign && typeof NeonText === 'object') return NeonText.areaOf(fx.sign.q); // (a sign of letters: its four corners)
     const S = fx.strokes || []; const key = `${fx.id}|${tag}`; const sig = `${strokeSig(fx)}|${S.length}`;
     const e = areaCache.get(key); if (e && e.sig === sig) return e.a;
     const later = cutsAfter(S); const use = [];
@@ -1358,6 +1395,7 @@ const FX = (() => {
     return { ...fx, strokes: e.strokes };
   }
   function region(ctx, fx, t, k = 1) {
+    if (fx.preset === 'neon') { if (typeof Neon === 'object') Neon.sign(ctx, fx, t, k); return; } // (6 Dec 2026: neon.js)
     const u = inSquares(fx, k);
     if (u === fx) { regionRaw(ctx, fx, t); return; }
     ctx.save();
@@ -2342,64 +2380,174 @@ const FX = (() => {
     if (ba > 0) bolt(ctx, W, H, seed, ba, Math.max(2.2, Math.min(W, H) / 6), col); // (I8: bigger, across much of the table; was / 9)
   }
 
+  // (10 Dec 2026, Glinn: "change them in a way that they actually fall from top to bottom, so they fall inwards when
+  // you're looking at the TV screen. Right now, they just fly over the screen") rain, hail, snow, ash, leaves and petals
+  // are seen from above the middle of the screen (as Drop looks down): high up a thing lies further out and is bigger,
+  // and it comes down onto the table toward the middle. Each one falls, lands where its round says, lies a moment there
+  // (a splash, a bounce, a flake melting, a leaf) and starts again elsewhere. Their clock is the layer's anchored travel
+  // (P.ts), so Speed never makes anything jump; the wind (the layer's way) has carried what is higher up the less far,
+  // so it comes in from upwind; a gust shoves what is still in the air.
+  // EYE: how high the eye is, times the drawing's longer side. FALL: n (at Amount 1), top (how high it starts, times the
+  // eye's height), dur (seconds to come down at Speed 1), lie (seconds it lies), wind (inches it drifts a second),
+  // gust (how much a gust has hold of it)
+  const EYE = 1.1;
+  const FALL = {
+    rain: { n: 520, top: 0.56, dur: 0.85, lie: 0.55, wind: 2.2, gust: 0.35 }, // (more than when they flew across: near the middle a drop is a short dash)
+    hail: { n: 190, top: 0.56, dur: 0.7, lie: 0.9, wind: 1.6, gust: 0.25 },
+    snow: { n: 380, top: 0.5, dur: 8.5, lie: 2.2, wind: 0.9, gust: 1 },
+    ash: { n: 260, top: 0.5, dur: 11, lie: 2.6, wind: 0.5, gust: 1 },
+    leaves: { n: 80, top: 0.45, dur: 9, lie: 3.5, wind: 0.8, gust: 1.2 },
+    petals: { n: 120, top: 0.45, dur: 12, lie: 3, wind: 0.8, gust: 1.2 },
+  };
+  // a hash of two whole numbers (a thing's number, its round), 0 … 1
+  const hi = (a, b) => { let n = Math.imul(a | 0, 374761393) + Math.imul(b | 0, 668265263); n = Math.imul(n ^ (n >>> 13), 1274126177); return ((n ^ (n >>> 16)) >>> 0) / 4294967296; };
+  // a gust's hold on a spot (drift's, for what does not travel with the layer): its shove and how much it has hold
+  function gustAt(P, x, y) {
+    const u = x * P.dx + y * P.dy; let ox = 0; let oy = 0; let q = 0;
+    for (const F of P.fronts) {
+      const tau = F.age - (u - P.u0) / P.uc;
+      if (tau <= 0 || tau >= GR + GD) continue;
+      let b;
+      if (tau < GR) { const z = tau / GR; b = z * z * (3 - 2 * z); } else { const z = (tau - GR) / GD; b = 1 - z * z * (3 - 2 * z); }
+      ox += F.a * b * F.cx; oy += F.a * b * F.cy; q = Math.max(q, F.a * (tau < GR ? 1 : b));
+    }
+    return { ox, oy, q: q * P.g };
+  }
+  // the eye the weather is seen from: over the middle of the drawing, EYE times its longer side up (P.G, with Drop or Rise
+  // on the map: theirs, over the middle of the TV). pr(x, y, z): where a point z high over the spot (x, y) is seen, and how
+  // much bigger (s; z below 0: down in a pit, smaller). seen(x, y, z): nothing stands between it and the eye (11 Dec 2026)
+  function eyeOf(P) {
+    const G = P.G; const eye = G ? G.eye : EYE * Math.max(P.W, P.H); const cx = G ? G.cx : P.W / 2; const cy = G ? G.cy : P.H / 2;
+    const pr = (x, y, z) => { const s = eye / (eye - z); return [cx + (x - cx) * s, cy + (y - cy) * s, s]; };
+    // (the way up from it to the eye, eight steps up to the highest top: it must not pass through a pit's wall, the roof
+    // round a pit, or a rise)
+    const seen = G ? (x, y, z) => {
+      const top = Math.max(0, G.zHi); if (z >= top) return true;
+      for (let k = 1; k <= 8; k++) { const zz = z + ((top - z) * k) / 8; const f = (eye - zz) / (eye - z); if (G.at(cx + (x - cx) * f, cy + (y - cy) * f) > zz - 1e-4) return false; }
+      return true;
+    } : null;
+    return { eye, cx, cy, pr, seen, at: G ? G.at : null };
+  }
+  // what of one kind is in the air now and what lies on the ground. fly: { i, c (its round), x, y (the spot below it), z
+  // (how high), zf (0 where it lands, 1 at the top), u (0 … 1 of its fall), q (a gust's hold), k (how much faster than
+  // its pace it falls), zg (the ground right under it) }, the highest last; lie: { i, c, x, y, z, ph (0 … 1 of its
+  // lying) }; pr(x, y, z): where a point z high is seen, and how much bigger (s).
+  // (11 Dec 2026, Glinn: "we also have to look at effects that affect ground. Like rain. It's hitting an invisible floor
+  // right now") with Drop or Rise on the map it lands where the ground is: on a rise's top (it starts later, so it lands
+  // when it would have), at the bottom of a pit (it falls on, faster the deeper, and lies there for what is left of its
+  // round, a third of its lying at least); and what a wall or a rise hides is not drawn
+  function falling(P, kind) {
+    const F = FALL[kind]; const E = eyeOf(P); const { eye, pr } = E; const top = F.top * eye;
+    const n = Math.floor(F.n * P.amt * Q); const cyc = F.dur + F.lie; const D = P.g * GUST_MAX * F.gust; const v = top / F.dur;
+    const fly = []; const lie = [];
+    for (let i = 0; i < n; i++) {
+      const tt = P.ts + h(i * 7.31 + P.s) * cyc; const c = Math.floor(tt / cyc); const at = tt - c * cyc;
+      const lx = hi(i * 3 + P.s, c) * P.W; const ly = hi(i * 5 + 1 + P.s, c + 7919) * P.H; // (where it lands this round)
+      const zL = E.at ? Math.min(top * 0.9, E.at(lx, ly)) : 0; // (the ground there)
+      const land = zL > 0 ? F.dur : zL < 0 ? Math.min(F.dur + 0.7 * F.lie, (top - zL) / v) : F.dur; const start = land - (zL > 0 ? (top - zL) / v : land);
+      if (at < start) continue; // (a rise's top: not yet in the air)
+      if (at >= land) { if (!E.seen || E.seen(lx, ly, zL)) lie.push({ i, c, x: lx, y: ly, z: zL, ph: (at - land) / (cyc - land) }); continue; }
+      const left = land - at; const zf = left / (land - start);
+      let x = lx - P.dx * F.wind * left; let y = ly - P.dy * F.wind * left; let q = 0;
+      if (D > 0 && P.fronts.length) { const gq = gustAt(P, x, y); x += D * gq.ox * zf; y += D * gq.oy * zf; q = gq.q; }
+      const z = zL + zf * (top - zL);
+      if (E.seen && !E.seen(x, y, z)) continue;
+      fly.push({ i, c, x, y, z, zf, u: (at - start) / (land - start), q, k: (top - zL) / (land - start) / v, zg: E.at ? E.at(x, y) : 0 });
+    }
+    fly.sort((a, b) => a.z - b.z);
+    return { fly, lie, pr, top, eye, F, E };
+  }
+  // a leaf (almond, its midrib) or a petal (a rounded drop), rx long, flat: how much of its width shows (it tumbles)
+  function leafAt(ctx, x, y, rx, ang, flat, a, col, petal) {
+    if (a <= 0.004 || rx <= 0) return;
+    ctx.save(); ctx.translate(x, y); ctx.rotate(ang); ctx.scale(1, Math.max(0.08, flat)); ctx.globalAlpha = Math.min(1, a);
+    ctx.fillStyle = col; ctx.beginPath();
+    if (petal) { ctx.moveTo(-rx, 0); ctx.quadraticCurveTo(-rx * 0.2, -rx * 0.75, rx * 0.55, -rx * 0.42); ctx.quadraticCurveTo(rx * 1.05, 0, rx * 0.55, rx * 0.42); ctx.quadraticCurveTo(-rx * 0.2, rx * 0.75, -rx, 0); }
+    else { ctx.moveTo(-rx, 0); ctx.quadraticCurveTo(0, -rx * 0.62, rx, 0); ctx.quadraticCurveTo(0, rx * 0.62, -rx, 0); }
+    ctx.fill();
+    if (!petal) { ctx.strokeStyle = 'rgba(30,18,8,0.45)'; ctx.lineWidth = rx * 0.07; ctx.beginPath(); ctx.moveTo(-rx * 1.15, 0); ctx.lineTo(rx * 0.85, 0); ctx.stroke(); }
+    ctx.restore();
+  }
+
   const WDRAW = {
     rain(ctx, P) {
-      const n = Math.floor(320 * P.amt * P.dens * Q);
-      ctx.lineWidth = 0.022 * P.size;
+      const R = falling(P, 'rain'); const vz = R.top / R.F.dur;
+      const blur = vz * 0.05 * Math.min(2, 0.7 + 0.3 * P.speed); // (how far it falls while the eye takes it in: its streak)
       ctx.lineCap = 'round';
-      const stretch = Math.min(3, 0.6 + 0.4 * P.speed);
-      const calm = new Path2D(); const gust = new Path2D(); // in a gust: longer and brighter
-      for (let i = 0; i < n; i++) {
-        const p = drift(P, i, 26 + h(i * 3) * 12);
-        const len = (0.45 + h(i * 7) * 0.35) * P.size * stretch * (1 + 0.6 * p.q);
-        const path = p.q > 0.3 ? gust : calm;
-        path.moveTo(p.x, p.y);
-        path.lineTo(p.x - P.dx * len, p.y - P.dy * len);
+      const bins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()]; const gust = new Path2D();
+      for (const p of R.fly) {
+        const dz = blur * (1 + 0.6 * p.q) * p.k; const back = (dz / (vz * p.k)) * R.F.wind; // (a moment ago: higher, a little upwind; 11 Dec 2026: down a pit it falls faster)
+        const [ax, ay] = R.pr(p.x - P.dx * back, p.y - P.dy * back, Math.min(p.z + dz, R.eye * 0.9));
+        const [bx, by] = R.pr(p.x, p.y, p.z);
+        const path = p.q > 0.3 ? gust : bins[Math.min(3, Math.floor(p.zf * 4))];
+        path.moveTo(ax, ay); path.lineTo(bx, by);
       }
-      ctx.strokeStyle = rgba(P.col, 0.42 * P.A); ctx.stroke(calm);
-      ctx.strokeStyle = rgba(P.col, Math.min(1, 0.68 * P.A)); ctx.stroke(gust);
+      // low down thin and clear; higher up, nearer the eye, wider and fainter, the highest coming out of the grey
+      const A = [0.6, 0.52, 0.38, 0.2]; const Wd = [0.022, 0.028, 0.036, 0.046];
+      bins.forEach((b, j) => { ctx.lineWidth = Wd[j] * P.size; ctx.strokeStyle = rgba(P.col, A[j] * P.A); ctx.stroke(b); });
+      ctx.lineWidth = 0.028 * P.size; ctx.strokeStyle = rgba(P.col, Math.min(1, 0.68 * P.A)); ctx.stroke(gust);
     },
+    // (10 Dec 2026) with rain or hail: where their drops land (as many of them as Amount says); alone: here and there
     splash(ctx, P) {
-      const n = Math.floor(70 * P.amt * Q);
-      ctx.strokeStyle = P.col;
-      ctx.fillStyle = P.col;
-      ctx.lineWidth = 0.012 * P.size;
+      ctx.strokeStyle = P.col; ctx.fillStyle = P.col;
+      const ring = (x, y, ph, i, s = 1) => { // (s: how much bigger it is seen: smaller down a pit, bigger on a rise)
+        ctx.lineWidth = 0.012 * P.size * s;
+        ctx.globalAlpha = (1 - ph) * 0.55 * P.A;
+        ctx.beginPath(); ctx.arc(x, y, (0.025 + ph * 0.11) * P.size * s, 0, TAU); ctx.stroke();
+        if (ph < 0.25) { // (a crown of droplets thrown up)
+          ctx.globalAlpha = (0.25 - ph) * 2.4 * P.A;
+          for (let q = 0; q < 3; q++) { const a = h(i * 3.1 + q) * TAU; const r = (0.03 + ph * 0.35) * P.size * s; ctx.beginPath(); ctx.arc(x + Math.cos(a) * r, y + Math.sin(a) * r, 0.008 * P.size * s, 0, TAU); ctx.fill(); }
+        }
+      };
+      const RP = P.peer && P.peer();
+      if (RP) {
+        const R = falling(RP, RP.kind); const share = Math.min(1, P.amt * 0.8);
+        for (const p of R.lie) { if (hi(p.i * 13 + 5, p.c) >= share) continue; const [x, y, s] = R.pr(p.x, p.y, p.z); ring(x, y, p.ph, p.i, s); }
+        return;
+      }
+      const E = eyeOf(P); const n = Math.floor(70 * P.amt * Q);
       for (let i = 0; i < n; i++) {
         const u = P.ts / (0.45 + h(i * 3) * 0.4) + h(i * 11);
         const k = Math.floor(u); const ph = u - k;
-        const x = h(i * 7 + k * 1.37 + P.s) * P.W; const y = h(i * 13 + k * 2.71 + P.s) * P.H;
-        ctx.globalAlpha = (1 - ph) * 0.55 * P.A;
-        ctx.beginPath(); ctx.arc(x, y, (0.025 + ph * 0.11) * P.size, 0, TAU); ctx.stroke();
-        if (ph < 0.25) { ctx.globalAlpha = (0.25 - ph) * 2 * P.A; ctx.beginPath(); ctx.arc(x, y, 0.012 * P.size, 0, TAU); ctx.fill(); }
+        const x0 = h(i * 7 + k * 1.37 + P.s) * P.W; const y0 = h(i * 13 + k * 2.71 + P.s) * P.H;
+        if (!E.at) { ring(x0, y0, ph, i); continue; }
+        const z = E.at(x0, y0); if (!E.seen(x0, y0, z)) continue; // (11 Dec 2026: where the ground is, and only where it is seen)
+        const [x, y, s] = E.pr(x0, y0, z); ring(x, y, ph, i, s);
       }
     },
     hail(ctx, P) {
-      const n = Math.floor(150 * P.amt * P.dens * Q);
-      const img = sprite(P.col, 0.6);
-      const pts = [];
-      ctx.strokeStyle = rgba(P.col, 0.35 * P.A);
-      ctx.lineWidth = 0.016 * P.size;
-      ctx.beginPath();
-      for (let i = 0; i < n; i++) {
-        const p = drift(P, i, 30 + h(i * 3) * 10);
-        ctx.moveTo(p.x, p.y); ctx.lineTo(p.x - P.dx * 0.18 * P.size, p.y - P.dy * 0.18 * P.size);
-        pts.push(p);
+      const R = falling(P, 'hail'); const vz = R.top / R.F.dur;
+      const crisp = sprite(P.col, 0.6); const shade = sprite('#000000');
+      // on the table: a bounce, then it lies and melts
+      for (const p of R.lie) {
+        const r = (0.025 + h(p.i * 9) * 0.02) * P.size;
+        const hop = p.ph < 0.4 ? Math.sin((p.ph / 0.4) * Math.PI) * (0.04 + 0.05 * h(p.i * 5)) * R.top : 0;
+        const a = h(p.i * 3.7) * TAU; const go = Math.min(1, p.ph / 0.4) * 0.35 * P.size;
+        const [gx, gy, gs] = R.pr(p.x + Math.cos(a) * go, p.y + Math.sin(a) * go, p.z);
+        if (hop > 0) dot(ctx, shade, gx, gy, r * 1.6 * gs, 0.25 * P.A);
+        const [x, y, s] = R.pr(p.x + Math.cos(a) * go, p.y + Math.sin(a) * go, p.z + hop);
+        dot(ctx, crisp, x, y, r * s, 0.9 * (1 - Math.max(0, p.ph - 0.4) / 0.6) * P.A);
       }
+      ctx.strokeStyle = rgba(P.col, 0.3 * P.A); ctx.lineWidth = 0.016 * P.size; ctx.lineCap = 'round';
+      ctx.beginPath();
+      for (const p of R.fly) { const dz = vz * 0.025 * p.k; const [ax, ay] = R.pr(p.x, p.y, Math.min(p.z + dz, R.eye * 0.9)); const [bx, by] = R.pr(p.x, p.y, p.z); ctx.moveTo(ax, ay); ctx.lineTo(bx, by); }
       ctx.stroke();
-      pts.forEach((p, i) => dot(ctx, img, p.x, p.y, (0.025 + h(i * 9) * 0.02) * P.size, 0.9 * P.A));
+      for (const p of R.fly) { const [x, y, s] = R.pr(p.x, p.y, p.z); dot(ctx, crisp, x, y, (0.025 + h(p.i * 9) * 0.02) * P.size * s, 0.95 * (1 - 0.45 * p.zf) * P.A); }
     },
     snow(ctx, P, L) {
-      const ash = L.type === 'ash';
-      const n = Math.floor((ash ? 150 : 190) * P.amt * P.dens * Q);
-      const img = sprite(P.col, 0.35);
-      for (let i = 0; i < n; i++) {
-        const p = drift(P, i, (ash ? 0.5 : 0.9) * (0.6 + h(i * 3) * 0.7), 0.5);
-        const sw = Math.sin(P.t * 0.8 + i) * 0.35; // sway across the wind
-        const x = p.x - P.dy * sw; const y = p.y + P.dx * sw;
-        dot(ctx, img, x, y, (0.03 + h(i * 9) * 0.05) * P.size, (ash ? 0.6 : 0.85) * P.A);
-        if (ash && i % 9 === 0) {
+      const ash = L.type === 'ash'; const R = falling(P, ash ? 'ash' : 'snow');
+      const crisp = sprite(P.col, 0.35); const soft = sprite(P.col, 0); const glow = ash ? sprite('#ff8a2a', 0.4) : null;
+      // on the table: it lies a moment and melts (ash greys away)
+      for (const p of R.lie) { const [x, y, s] = R.pr(p.x, p.y, p.z); dot(ctx, crisp, x, y, (0.03 + h(p.i * 9) * 0.04) * P.size * s, (ash ? 0.5 : 0.7) * (1 - p.ph) * P.A); }
+      for (const p of R.fly) {
+        const sw = Math.sin(P.t * 0.8 + p.i) * 0.35 * p.zf; // (sways across the wind, less as it nears the table)
+        const [x, y, s] = R.pr(p.x - P.dy * sw, p.y + P.dx * sw, p.z);
+        const a = (ash ? 0.62 : 0.88) * Math.min(1, p.u / 0.12) * (1 - 0.3 * p.zf) * P.A; // (out of the sky; near the eye a little see-through)
+        const r = (0.035 + h(p.i * 9) * 0.055) * P.size * s;
+        if (p.zf > 0.55) dot(ctx, soft, x, y, r * 1.3, a); else dot(ctx, crisp, x, y, r, a); // (near the eye: out of focus)
+        if (ash && p.i % 9 === 0) {
           ctx.globalCompositeOperation = 'lighter';
-          dot(ctx, sprite('#ff8a2a', 0.4), x, y, 0.05 * P.size, (0.5 + 0.5 * Math.sin(P.t * 5 + i)) * P.A);
+          dot(ctx, glow, x, y, 0.05 * P.size * s, (0.5 + 0.5 * Math.sin(P.t * 5 + p.i)) * Math.min(1, p.u / 0.12) * P.A);
           ctx.globalCompositeOperation = 'source-over';
         }
       }
@@ -2418,22 +2566,22 @@ const FX = (() => {
       }
     },
     leaves(ctx, P, L) {
-      const petals = L.type === 'petals';
-      const n = Math.floor((petals ? 70 : 45) * P.amt * P.dens * Q);
+      const petals = L.type === 'petals'; const R = falling(P, petals ? 'petals' : 'leaves');
       const cols = L.color ? [L.color] : petals ? ['#f6b8c9', '#f9d6e0', '#eea3bb', '#fff0f4'] : ['#a0522d', '#c58b2b', '#6b8e23', '#8b3a1a'];
-      const rx = (petals ? 0.07 : 0.14) * P.size;
-      for (let i = 0; i < n; i++) {
-        const p = drift(P, i, 0.7 * (0.6 + h(i * 3) * 0.6), 0.5);
-        const sw = Math.sin(P.t * 0.9 + i) * 0.6;
-        ctx.save();
-        ctx.translate(p.x - P.dy * sw, p.y + P.dx * sw);
-        ctx.rotate(P.t * (0.8 + h(i * 7)) * 2 + i);
-        ctx.globalAlpha = 0.85 * P.A;
-        ctx.fillStyle = cols[i % cols.length];
-        ctx.beginPath();
-        ctx.ellipse(0, 0, rx, rx * 0.43 * Math.abs(Math.cos(P.t * 2 + i)) + rx * 0.1, 0, 0, TAU);
-        ctx.fill();
-        ctx.restore();
+      const rx = (petals ? 0.09 : 0.17) * P.size; const shade = sprite('#000000');
+      // on the table: flat and still, fading
+      for (const p of R.lie) { const [x, y, s] = R.pr(p.x, p.y, p.z); leafAt(ctx, x, y, rx * s, hi(p.i, p.c) * TAU, 0.85, 0.85 * (1 - p.ph * p.ph) * P.A, cols[p.i % cols.length], petals); }
+      // their shadows on the ground right below them, smaller and darker as they come down (11 Dec 2026: on a rise's top or
+      // down a pit where that is the ground; not where it is hidden)
+      for (const p of R.fly) {
+        if (R.E.seen && !R.E.seen(p.x, p.y, p.zg)) continue;
+        const [x, y, s] = R.pr(p.x, p.y, p.zg); dot(ctx, shade, x, y, rx * s * (1 + 2.2 * p.zf), 0.2 * (1 - p.zf) * Math.min(1, p.u / 0.15) * P.A);
+      }
+      for (const p of R.fly) {
+        const sw = Math.sin(P.t * 1.1 + p.i) * 0.6 * p.zf; // (flutters from side to side)
+        const [x, y, s] = R.pr(p.x - P.dy * sw, p.y + P.dx * sw, p.z);
+        const ang = ((P.t * (0.8 + h(p.i * 7)) * 2) % TAU) + p.i;
+        leafAt(ctx, x, y, rx * s, ang, Math.abs(Math.cos(P.t * 2 + p.i)), 0.88 * Math.min(1, p.u / 0.12) * P.A, cols[p.i % cols.length], petals);
       }
     },
     sand(ctx, P) {
@@ -2454,26 +2602,36 @@ const FX = (() => {
       ctx.strokeStyle = rgba(P.col, 0.45 * P.A); ctx.stroke(calm);
       ctx.strokeStyle = rgba(P.col, Math.min(1, 0.75 * P.A)); ctx.stroke(gust);
     },
+    // (10 Dec 2026) fog banks: shaped banks and wisps in three layers, as if at three heights: the lowest small and slow,
+    // the highest (nearest the eye) bigger, faster and fainter, each stretched along the wind; a thin veil under them
     fog(ctx, P) {
-      const img = sprite(P.col);
-      const n = Math.max(1, Math.round(12 * P.amt));
-      for (let i = 0; i < n; i++) {
-        const r = (2.2 + h(i * 3) * 2.6) * P.size;
-        const p = drift(P, i, 0.22 + h(i * 7) * 0.12, r * 1.4);
-        dot(ctx, img, p.x, p.y, r * (0.85 + 0.15 * Math.sin(P.t * 0.2 + i * 1.7)), 0.2 * P.A, 1.4);
+      const m = ctx.getTransform(); const tile = tinted(cloudTile('fog'), P.col);
+      const ang = (Math.atan2(P.dy, P.dx) * 180) / Math.PI; const k = clamp(P.amt, 0.1, 3);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const Wd = ctx.canvas.width; const Hd = ctx.canvas.height;
+      ctx.globalAlpha = Math.min(1, 0.02 * k * P.A); ctx.fillStyle = P.col; ctx.fillRect(0, 0, Wd, Hd);
+      for (const [sz, v, al, rot, sx, o] of [[14, 0.22, 0.14, 0, 1.7, 0], [21, 0.36, 0.1, 23, 1.5, 7.3], [32, 0.58, 0.07, -17, 1.4, 19.1]]) {
+        ctx.globalAlpha = Math.min(1, al * Math.min(1.7, 0.4 + 0.6 * k) * P.A);
+        ctx.fillStyle = patternAt(ctx, tile, m, sz * P.size, P.T.x * v + o * sz, P.T.y * v + o * 0.6 * sz, ang + rot, sx);
+        ctx.fillRect(0, 0, Wd, Hd);
       }
+      ctx.restore();
     },
+    // (10 Dec 2026) cloud shadows: shaped clouds, two layers of different size and pace over each other, so the shapes
+    // change as they pass and never repeat in sight
     clouds(ctx, P) {
-      const img = sprite(P.col);
-      const n = Math.max(1, Math.round(5 * P.amt));
-      for (let i = 0; i < n; i++) {
-        const R = (3 + h(i * 3) * 3) * P.size;
-        const c = drift(P, i, 0.32 + h(i * 7) * 0.12, R * 1.8);
-        for (let j = 0; j < 4; j++) {
-          const a = h(i * 17 + j * 5) * TAU; const d = R * 0.55 * h(i * 19 + j * 3);
-          dot(ctx, img, c.x + Math.cos(a) * d, c.y + Math.sin(a) * d * 0.7, R * (0.55 + 0.35 * h(i * 23 + j)), 0.2 * P.A, 1.3);
-        }
+      const m = ctx.getTransform(); const tile = tinted(cloudTile('cloud'), P.col);
+      const ang = (Math.atan2(P.dy, P.dx) * 180) / Math.PI; const k = clamp(0.5 + 0.5 * P.amt, 0.3, 2);
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      const Wd = ctx.canvas.width; const Hd = ctx.canvas.height;
+      for (const [sz, v, al, rot, sx, o] of [[28, 0.38, 0.3, 0, 1.25, 0], [41, 0.3, 0.18, 31, 1.15, 0.37]]) {
+        ctx.globalAlpha = Math.min(1, al * k * P.A);
+        ctx.fillStyle = patternAt(ctx, tile, m, sz * P.size, P.T.x * v + o * sz, P.T.y * v + o * 1.7 * sz, ang + rot, sx);
+        ctx.fillRect(0, 0, Wd, Hd);
       }
+      ctx.restore();
     },
     lightning(ctx, P, L) {
       const f = flashOf(L, P.t, P.amt, P.s);
@@ -2596,14 +2754,15 @@ const FX = (() => {
     },
   };
   WDRAW.ash = WDRAW.snow;
+  WDRAW.neon = () => {}; // (Neon fog lies on the map, on a layer of its own: scene-view.js drawWet)
   WDRAW.petals = WDRAW.leaves;
 
-  function weather(ctx, w, W, H, t, now = Date.now()) {
+  // G (11 Dec 2026): with Drop or Rise on the map, the ground under the weather: { eye, cx, cy, zHi, at(x, y) } (falling)
+  function weather(ctx, w, W, H, t, now = Date.now(), G = null) {
     if (!w || !Array.isArray(w.layers)) return;
     const fadeMs = (w.fade || 0) * 1000;
-    for (const L of w.layers) {
-      const A = layerAlpha(L, now, fadeMs);
-      if (A <= 0.003 || !WDRAW[L.type]) continue;
+    // (10 Dec 2026) a layer's frame; peer: for Splashes, the rain or hail they splash for
+    const mk = (L, A) => {
       const def = wtype(L.type);
       const s = seedOf(L.id || L.type);
       const speed = clamp(L.speed ?? 1, 0.05, 10);
@@ -2618,8 +2777,16 @@ const FX = (() => {
         fronts: gustFronts(t, g, s % 7, ang), u0, uc: (u1 - u0) / GUST_CROSS,
         dens: ((W + 2 + 2 * GUST_MAX) * (H + 2 + 2 * GUST_MAX)) / ((W + 2) * (H + 2)), // the wider wrap margin, made up for
         amt: clamp(L.amount ?? 1, 0.05, 4), size: clamp(L.size ?? 1, 0.2, 4),
-        col: L.color || def.color || '#ffffff',
+        col: L.color || def.color || '#ffffff', kind: L.type, G,
       };
+      return P;
+    };
+    const falls = w.layers.find((x) => (x.type === 'rain' || x.type === 'hail') && !x.hidden && layerAlpha(x, now, fadeMs) > 0.003);
+    for (const L of w.layers) {
+      const A = layerAlpha(L, now, fadeMs);
+      if (A <= 0.003 || !WDRAW[L.type]) continue;
+      const P = mk(L, A);
+      if (L.type === 'splash' && falls) P.peer = () => mk(falls, 1);
       ctx.save();
       ctx.globalAlpha = 1;
       WDRAW[L.type](ctx, P, L);
@@ -2672,10 +2839,14 @@ const FX = (() => {
   }
 
   function spell(ctx, sp, tpl, cells, now, opts = {}) {
+    // (7 Dec 2026) a Cyberpunk RED area placed before its preset had a look of its own: drawn in the new one (a copy
+    // only for such old areas)
+    if (typeof RULES_CPRED === 'object' && RULES_CPRED.lookOf) { const k = RULES_CPRED.lookOf(sp); if (k !== sp.skin) sp = { ...sp, skin: k }; }
     const sk = skinOf(sp);
     const env = envelope(sp, now);
     const { tb, level } = env;
-    const A = env.A * (opts.alpha ?? 1);
+    // (7 Dec 2026) Cyberpunk RED's eleven play their own arrival (a shot, a blast): not faded in over the first third of a second
+    const A = (typeof Grenades === 'object' && Grenades.CP && Grenades.CP.has(sp.skin) ? (sp.expires ? Math.min(1, Math.max(0, (sp.expires - now) / 1200)) : 1) : env.A) * (opts.alpha ?? 1);
     if (A <= 0.003) return;
     const t = now / 1000;
     const S = tpl.S || tpl.extent;
@@ -2695,7 +2866,9 @@ const FX = (() => {
 
     // Second Builder (second-spell-looks): with a graphics card the area is drawn by spell-gl.js; the old drawing
     // below stays for PCs without one
-    const gpu = !opts.flat && typeof SpellGL === 'object' && SpellGL.draw(ctx, sp, tpl, sk, env, now, { alpha: A, cell: opts.cell, seed: s, quality: Q });
+    // (6 Dec 2026: the grenades and the EMP of Cyberpunk RED have a drawing of their own, grenades.js)
+    const own = typeof Grenades === 'object' && Grenades.has(sp.skin) && Grenades.draw(ctx, sp, tpl, env, now, { ...opts, alpha: A, quality: Q }); // (7 Dec 2026: and the other eleven of that game, their fields by SpellGL at the effects' quality)
+    const gpu = own || (!opts.flat && typeof SpellGL === 'object' && SpellGL.draw(ctx, sp, tpl, sk, env, now, { alpha: A, cell: opts.cell, seed: s, quality: Q }));
     if (!gpu) {
     ctx.save();
     Geom.tracePath(ctx, tpl);
@@ -2736,9 +2909,14 @@ const FX = (() => {
     }
     } // (the old drawing)
     // outline
+    // (7 Dec 2026, Glinn's mock-ups) Cyberpunk RED's own areas: a dark line under it, so it reads on a bright map too; a
+    // burst that is over keeps its outline faint and dashed: where it was
+    const cp = typeof Grenades === 'object' && Grenades.CP && Grenades.CP.has(sp.skin); const spent = cp && !opts.selected ? Grenades.spent(sp, now) : 0;
     Geom.tracePath(ctx, tpl);
-    ctx.strokeStyle = rgba(opts.selected ? '#e3963e' : sk.l, (opts.selected ? 1 : 0.75) * A);
-    ctx.lineWidth = opts.selected ? lw * 3 : lw * 2;
+    if (spent > 0.5) ctx.setLineDash([lw * 5, lw * 5]);
+    if (cp && !opts.selected) { ctx.strokeStyle = rgba('#000000', 0.55 * A * (1 - 0.6 * spent)); ctx.lineWidth = lw * 3.5; ctx.stroke(); }
+    ctx.strokeStyle = rgba(opts.selected ? '#e3963e' : sk.l, (opts.selected ? 1 : cp ? 0.9 - 0.55 * spent : 0.75) * A);
+    ctx.lineWidth = opts.selected ? lw * 3 : cp ? lw * 1.6 : lw * 2;
     if (opts.selected) ctx.setLineDash([lw * 8, lw * 5]);
     ctx.stroke();
     ctx.setLineDash([]);
@@ -2746,7 +2924,7 @@ const FX = (() => {
 
   function particles(ctx, sp, tpl, sk, t, tb, S, s, A, lw) {
     const P = (i, salt = 0) => inside(tpl, i + s, salt);
-    switch (sp.skin) {
+    switch (FXDATA.lookOf(sp.skin)) { // (5 Dec 2026: a Remaster damage name is drawn as the look it is a name over)
       case 'fire': {
         ctx.globalCompositeOperation = 'lighter';
         for (let i = 0; i < 46; i++) {

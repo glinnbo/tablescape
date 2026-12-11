@@ -54,7 +54,7 @@ module.exports = (area) => {
     const sd = ph.stream(D.token);
     try {
       await t.until(() => sd.last, 4000, 'the DM phone\'s state');
-      const dmOnly = Object.keys(sd.last).filter((k) => !['role', 'campaign', 'party', 'fight', 'handouts', 'ctl', 'msg'].includes(k));
+      const dmOnly = Object.keys(sd.last).filter((k) => !['role', 'campaign', 'party', 'fight', 'handouts', 'ctl', 'msg', 'rules'].includes(k));
       t.ok(dmOnly.length >= 3, 'the DM phone has its own things', dmOnly);
       t.eq(dmOnly.filter((k) => k in sa.last), [], 'of them on a player\'s phone');
       t.eq(sa.last.role, 'player', 'the player phone\'s role');
@@ -625,6 +625,46 @@ module.exports = (area) => {
       await t.until(() => sa.last && sb.last, 6000, 'the two phones back');
       await ph.run(Q.token, 'unpick', {});
     }
+  });
+
+  // 7 Dec 2026 (Glinn: "player phone blue dark hologram style"): the phones learn the game by its id alone
+  area.quick('the phones get the game\'s id and nothing more: cpred under Cyberpunk RED, still no handout\'s name or path', async (t) => {
+    const rules0 = t.settings.rules;
+    const sd = ph.stream(D.token);
+    try {
+      await t.until(() => sa.last && sd.last && sa.last.rules === (rules0 || 'dnd2014') && sd.last.rules === sa.last.rules, 4000, 'the game\'s id on both kinds of phone');
+      await t.g(`window.ts.settings({ rules: 'cpred' })`);
+      t.handle('handout.bag', { path: HO });
+      await t.until(() => sa.last.rules === 'cpred' && sd.last.rules === 'cpred' && (sa.last.handouts || []).length === 1, 4000, 'cpred on the phones, with a handout in the bag');
+      const all = JSON.stringify(sa.last); const stem = path.parse(HO).name;
+      t.ok(!/Cyberpunk/i.test(all) && !/Cyberpunk/i.test(JSON.stringify(sd.last)), 'the game\'s name is not sent, only its id', all.slice(0, 200));
+      t.ok(!all.includes(stem) && !all.includes(path.basename(HO)) && !all.includes(path.dirname(HO).replace(/\\/g, '\\\\')), `"${stem}" and its folder are nowhere in what the phone gets`, all.slice(0, 300));
+    } finally {
+      t.handle('handout.unbag', { path: HO }); sd.close();
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`);
+    }
+    await t.until(() => sa.last.rules !== 'cpred', 4000, 'the game back');
+  });
+
+  area.deep('the real phone page: under Cyberpunk RED a dark blue hologram with cyan accents; under D&D the warm colours as before', async (t) => {
+    const { BrowserWindow } = require('electron');
+    const rules0 = t.settings.rules;
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-rules' } });
+    const look = () => w.webContents.executeJavaScript(`(() => { const b = getComputedStyle(document.body); return { rules: document.body.dataset.rules || '', bg: b.backgroundColor, text: b.color, torch: b.getPropertyValue('--torch').trim(), rgb: b.getPropertyValue('--torch-rgb').trim(), line: b.getPropertyValue('--line-2').trim(), muted: b.getPropertyValue('--muted').trim() }; })()`);
+    try {
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${D.token}`); // (the DM's deck: no character to pick, no seat to look for)
+      const d = await t.until(async () => { const x = await look(); return x.rules && x.rules !== 'cpred' && x; }, 8000, 'the phone page under D&D');
+      t.eq([d.bg, d.text, d.torch, d.rgb, d.line, d.muted], ['rgb(13, 14, 17)', 'rgb(236, 230, 216)', '#e3963e', '227, 150, 62', '#3b404a', '#9b968b'], 'D&D: the warm colours of before');
+      await t.g(`window.ts.settings({ rules: 'cpred' })`);
+      const c = await t.until(async () => { const x = await look(); return x.rules === 'cpred' && x; }, 5000, 'the page told the game');
+      t.eq([c.bg, c.torch, c.rgb], ['rgb(4, 10, 23)', '#4fd6ff', '79, 214, 255'], 'Cyberpunk RED: a navy ground and the cyan accent');
+      t.ok(c.text === 'rgb(228, 246, 255)' && c.muted === '#8fb6cf', 'its text cool and as clear as before', c);
+      const fx = await w.webContents.executeJavaScript(`(() => { const a = getComputedStyle(document.body, '::after'); const s = getComputedStyle(document.body, '::before'); return { sweep: a.animationName, scan: s.backgroundImage.includes('repeating-linear-gradient') }; })()`);
+      t.ok(fx.sweep === 'holo-sweep' && fx.scan, 'the scan lines and the slow shimmer', fx);
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`);
+      const back = await t.until(async () => { const x = await look(); return x.rules !== 'cpred' && x; }, 5000, 'another game');
+      t.eq([back.bg, back.torch], ['rgb(13, 14, 17)', '#e3963e'], 'another game: the warm colours again');
+    } finally { await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`); w.destroy(); }
   });
 
   // (the last one: it goes back to Home)

@@ -90,7 +90,7 @@ const CommandSearch = (() => {
         }
       }
       // spells
-      for (const sp of ctx.spells()) put({ key: `spell:${sp.name}`, group: 'Spells', rank: 2, label: sp.name, sub: `${sp.size} ft ${sp.shape} · ${(FXDATA.SKINS[sp.skin] || {}).label || sp.skin}`, icon: (FXDATA.SKINS[sp.skin] || {}).icon || 'wand', acts: [act('Cast', () => ctx.hot({ kind: 'spell', ref: sp.name, label: sp.name }))] });
+      for (const sp of ctx.spells()) put({ key: `spell:${sp.name}`, group: ctx.areasWord ? ctx.areasWord() : 'Spells', rank: 2, label: sp.name, sub: `${sp.rank != null ? `${FXDATA.rankLabel(sp.rank)} · ` : ''}${Geom.dist(sp.size)} ${sp.shape === 'sphere' && sp.rank != null ? 'burst' : sp.shape === 'aura' && sp.rank != null ? 'emanation' : sp.shape} · ${(FXDATA.SKINS[sp.skin] || {}).label || sp.skin}`, icon: (FXDATA.SKINS[sp.skin] || {}).icon || 'wand', acts: [act('Cast', () => ctx.hot({ kind: 'spell', ref: sp.name, label: sp.name }))] });
       // effects, weather, the time of day
       if (m) {
         for (const e of FXDATA.ELEMENTS || []) {
@@ -167,7 +167,7 @@ const CommandSearch = (() => {
     const kbd = h('span', { class: 'ck-kbd' }, 'Ctrl K');
     const list = h('div', { class: 'ck-list', role: 'listbox', hidden: true });
     const bar = h('div', { id: 'cmdk', class: 'ck' }, h('label', { class: 'ck-bar' }, iconEl('search'), input, kbd), list);
-    const TRY = [['search', 'a name', 'a token, a map, a spell, a sound, a panel, a setting'], ['dice', 'd20, 2d6+3', 'to roll'], ['hourglass', '5 min, 90 s', 'a countdown']];
+    const TRY = () => { const R = ctx.rules ? ctx.rules() : FXDATA.current(); return [['search', 'a name', `a token, a map, a ${R.areas.one}, a sound, a panel, a setting`], ['dice', `d${R.turn.die}, 2d6+3`, 'to roll'], ['hourglass', '5 min, 90 s', 'a countdown']]; }; // (5 Dec 2026, the review: the ruleset's words)
     function render() {
       const q = input.value;
       list.replaceChildren(); rowsNow = [];
@@ -190,7 +190,7 @@ const CommandSearch = (() => {
         const rec = recent().map((k) => byKey.get(k)).filter(Boolean).slice(0, 5);
         if (rec.length) { list.append(h('div', { class: 'ck-grp' }, 'Just now')); rec.forEach((it) => row(it)); }
         list.append(h('div', { class: 'ck-grp' }, 'Try'));
-        for (const [icon, b, sm] of TRY) list.append(h('div', { class: 'ck-row ck-try' }, h('span', { class: 'ck-ic' }, iconEl(icon)), h('div', { class: 'ck-txt' }, h('b', {}, b), h('small', {}, sm))));
+        for (const [icon, b, sm] of TRY()) list.append(h('div', { class: 'ck-row ck-try' }, h('span', { class: 'ck-ic' }, iconEl(icon)), h('div', { class: 'ck-txt' }, h('b', {}, b), h('small', {}, sm))));
       } else {
         const res = found(q);
         for (const it of res.lead) row(it);

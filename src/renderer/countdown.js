@@ -44,7 +44,8 @@ const Countdown = (() => {
   // A round countdown dial: the remaining time as a ring that empties clockwise, the time written
   // twice (one facing each long side of the table) or once. Used by the calm timer and the break screen.
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
-  const calmColor = (frac, secs) => (secs <= 10 ? '#e4675e' : frac <= 0.25 ? '#e3963e' : '#eadcbc');
+  // (7 Dec 2026: the last quarter in the accent of the game, orange or the NET's cyan: the dial's --c takes it as a variable)
+  const calmColor = (frac, secs) => (secs <= 10 ? '#e4675e' : frac <= 0.25 ? 'var(--torch)' : '#eadcbc');
   function makeDial(cls = '') {
     const el = document.createElement('div');
     el.className = `tt-dial ${cls}`;

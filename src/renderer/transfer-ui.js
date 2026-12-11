@@ -11,7 +11,7 @@ const TransferUI = (() => {
   const size = (b) => (b >= 1e9 ? `${(b / 1e9).toFixed(1)} GB` : b >= 1e6 ? `${Math.round(b / 1e6)} MB` : `${Math.max(1, Math.round(b / 1e3))} KB`);
   const plural = (n, one, many) => `${n} ${n === 1 ? one : many}`;
   const KINDS = [
-    { id: 'adventure', label: 'Share as an adventure', icon: 'book', text: 'As you prepared it, for another DM: fog covered again, nothing from your sessions; your players and session log stay here.' },
+    { id: 'adventure', label: 'Share as an adventure', icon: 'book', text: 'As you prepared it, for another GM: fog covered again, nothing from your sessions; your players and session log stay here.' },
     { id: 'full', label: 'Full copy', icon: 'copy', text: 'Everything as it is now, fog and session log included: for another PC of yours, or to keep.' },
   ];
 

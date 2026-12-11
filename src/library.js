@@ -39,7 +39,11 @@ const EXT_KIND = {
   '.mp3': 'audio', '.ogg': 'audio', '.opus': 'audio', '.wav': 'audio', '.flac': 'audio', '.m4a': 'audio',
   // Universal VTT maps (Dungeon Alchemist, Dungeondraft ...): a picture with walls, doors and lights
   '.dd2vtt': 'image', '.uvtt': 'image', '.df2vtt': 'image',
+  // (6 Dec 2026) a text handout: Markdown or plain text. Only a handout: listed under Handouts alone (the wheel's
+  // tables in Tables are .txt and .md too, and stay theirs)
+  '.md': 'text', '.markdown': 'text', '.txt': 'text',
 };
+const TEXT_MAX = 200 * 1024; // (a text handout larger than this is refused: mdtext.js)
 
 // Demo files shipped with the app and copied into a fresh library.
 const DEMO_FILES = {
@@ -272,6 +276,7 @@ function walkLibrary(root = ROOT) {
       const kind = kindOf(e.name);
       if (!kind) continue;
       const rel = path.relative(root, full).split(path.sep).join('/');
+      if (kind === 'text' && categoryOf(rel, kind) !== 'handouts') continue;
       let stat = null;
       try { stat = fs.statSync(full); } catch { continue; }
       const thumb = thumbFile(full, stat);
@@ -300,7 +305,7 @@ function walkLibrary(root = ROOT) {
     }
   };
   walk(root, 0);
-  if (root === ROOT) items.push(...builtinItems(meta), ...builtinTileItems(meta)); // (Beta 3.20: the living trees, under Assets; 3.22: the tiles)
+  if (root === ROOT) items.push(...builtinItems(meta), ...builtinTileItems(meta), ...builtinDroneItems(meta)); // (8 Dec 2026: the drones, under Tokens) // (Beta 3.20: the living trees, under Assets; 3.22: the tiles)
   return items;
 }
 
@@ -435,6 +440,7 @@ function loadLights() {
   try { data = require('./renderer/light-data'); } catch { return; }
   const dir = path.join(__dirname, 'renderer', 'lights');
   for (const d of data.lights) {
+    if (!d.file) { LIGHTS.set(d.id, { ...d, rel: null, path: null }); continue; } // (5 Dec 2026: a holder whose picture is still to come)
     const e = { rel: `${LIGHT_FOLDER}/${d.label}.png`, path: path.join(dir, d.file), name: d.label, light: { ...d } };
     BUILTIN.set(e.rel, e); BUILTIN_AT.set(e.path, e);
     LIGHTS.set(d.id, { ...d, rel: e.rel, path: e.path });
@@ -457,6 +463,26 @@ function loadTiles() {
   }
 }
 loadTiles();
+// ---------- 8 Dec 2026: Cyberpunk RED drones, tokens that come with the app (security-data.js DRONES) ----------
+// Their pictures lie with the security pieces (renderer/security); kept by name like the trees.
+const DRONE_FOLDER = 'Tokens/Cyberpunk drones';
+function loadDrones() {
+  let data = null;
+  try { data = require('./renderer/security-data'); } catch { return; }
+  const dir = path.join(__dirname, 'renderer', 'security');
+  for (const d of data.DRONES) {
+    const e = { rel: `${DRONE_FOLDER}/${d.label}.webp`, path: path.join(dir, `${d.file}.webp`), name: d.label, drone: true };
+    BUILTIN.set(e.rel, e); BUILTIN_AT.set(e.path, e);
+  }
+}
+loadDrones();
+function builtinDroneItems(meta) {
+  const fav = new Set(meta.favs);
+  return [...BUILTIN.values()].filter((e) => e.drone).map((e) => ({
+    path: e.path, url: pathToFileURL(e.path).href, walls: false, rel: e.rel, name: e.name, kind: 'image', section: 'Tokens', cat: 'tokens', pack: null,
+    folder: DRONE_FOLDER, mtime: 0, fav: fav.has(e.rel), recent: meta.recent.indexOf(e.rel), thumb: pathToFileURL(e.path).href, builtin: true,
+  }));
+}
 const tileOf = (ref) => { const e = ref && ((ref.rel && BUILTIN.get(ref.rel)) || (ref.path && BUILTIN_AT.get(path.resolve(ref.path)))); return e && e.tile ? { ...e.tile } : null; };
 function builtinTileItems(meta) {
   const fav = new Set(meta.favs);
@@ -658,7 +684,9 @@ async function importFilesSoonNow(files, { cat, folder } = {}) {
     const src = path.resolve(String(raw));
     const kind = kindOf(src);
     if (!kind || !fs.existsSync(src)) continue;
+    if (kind === 'text' && cat !== 'handouts') continue; // (a text is a handout, nothing else)
     try {
+      if (kind === 'text' && fs.statSync(src).size > TEXT_MAX) { failed.push({ name: path.basename(src), why: 'it is over 200 KB of text' }); continue; }
       const ref = toRef(src);
       if (ref.rel) { done.push({ path: src, rel: ref.rel, copied: false }); continue; } // already in the library
       const rel = folder && !/(^|[\\/])\.\.([\\/]|$)/.test(folder) ? folder : defaultFolder(cat, kind);
@@ -688,6 +716,7 @@ function importFiles(files, { cat, folder } = {}) {
     const src = path.resolve(String(raw));
     const kind = kindOf(src);
     if (!kind || !fs.existsSync(src)) continue;
+    if (kind === 'text' && (cat !== 'handouts' || fs.statSync(src).size > TEXT_MAX)) continue;
     const ref = toRef(src);
     if (ref.rel) { out.push({ path: src, rel: ref.rel, copied: false }); continue; } // already in the library
     const rel = folder && !/(^|[\\/])\.\.([\\/]|$)/.test(folder) ? folder : defaultFolder(cat, kind);

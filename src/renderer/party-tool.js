@@ -17,7 +17,6 @@ const PartyTool = (() => {
     { id: 'daylight', label: 'Daylight', icon: 'sun', tip: 'The Daylight spell: 60 ft bright, 60 ft dim' },
   ];
   const COLORS = ['#ffcf8a', '#8fd3ff', '#b5f28c', '#ff9fd2', '#d7b4ff'];
-  const CARRY_FT = { none: 0, candle: 10, torch: 40, lantern: 60, light: 40, daylight: 120 };
   const OPEN_FT = 30; // vision.js: without walls the party sees this far unless its range says otherwise
 
   function create(ctx) {
@@ -30,6 +29,12 @@ const PartyTool = (() => {
     const parties = () => (map() ? map().fx.filter((f) => f.kind === 'light' && f.preset === 'party' && !f.eye) : []); // (Prototype 17: the player tokens' eyes are not parties)
     const current = () => { const list = parties(); return list.find((f) => f.id === ui.party.sel) || list[0] || null; };
     const walled = () => { const m = map(); return !!(m && m.vision && m.vision.on && m.walls && m.walls.length); };
+    // (5 Dec 2026: the ruleset's lights and words: Cyberpunk RED carries a phone, a headlamp … and speaks metres; the engine
+    // keeps feet, a square 5 ft there and 2 m here: m = ft / 5 × 2. Its darkvision is one switch, "Sees in the dark")
+    const R = () => FXDATA.rulesOf(S() && S().settings && S().settings.rules);
+    const word = (ft) => (R().grid.unit === 'm' ? `${Math.round(ft / 2.5)} m` : `${ft} ft`);
+    const carries = () => R().light.carry.map((c) => ({ ...c, tip: c.id === 'none' ? 'No light of their own' : `${c.tip ? `${c.tip}: ` : ''}${word(c.bright)} bright, ${word(c.dim - c.bright)} dim` }));
+    const dvSwitch = () => R().card.dark === 'switch';
     function select(id) {
       ui.party.sel = id;
       view().selectFx(id);
@@ -39,11 +44,11 @@ const PartyTool = (() => {
     function carryOf(f) {
       if (!f) return null;
       if (f.carry) return f.carry;
-      const hit = { 'none': [0, 0], candle: [5, 10], torch: [20, 40], lantern: [30, 60], daylight: [60, 120] };
-      return Object.keys(hit).find((k) => hit[k][0] === (f.bright || 0) && hit[k][1] === (f.dim || 0)) || 'custom';
+      const hit = FXDATA.CARRIES; // (every ruleset's)
+      return Object.keys(hit).find((k) => hit[k].bright === (f.bright || 0) && hit[k].dim === (f.dim || 0)) || 'custom';
     }
     const at = (f, x, y) => {
-      const q = f && f.snap === false ? { x, y } : Geom.snap(map().grid, x, y, 1);
+      const q = !f || f.snap === false ? { x, y } : Geom.snap(map().grid, x, y, 1); // (5 Dec 2026, Glinn: a new party is not locked to the grid)
       return { x: round(q.x, 3), y: round(q.y, 3) };
     };
 
@@ -64,7 +69,7 @@ const PartyTool = (() => {
     }
     function hideGhost() { if (ghost) ghost.style.display = 'none'; document.body.classList.remove('placing-party'); }
     // how far the new party will see: without walls the circle it reveals, with walls the reach of its torch
-    const ringFt = () => (walled() ? CARRY_FT.torch : OPEN_FT);
+    const ringFt = () => (walled() ? (FXDATA.carryOf(R().light.first) || { dim: 40 }).dim : OPEN_FT);
     function hover(e, pt) {
       if (!armed() || !pt) { hideGhost(); return; }
       const v = view();
@@ -85,7 +90,7 @@ const PartyTool = (() => {
       const p = where || ctx.viewCenter();
       const q = at(null, p.x, p.y);
       const r = await cmd('fx.add', {
-        kind: 'light', preset: 'party', x: q.x, y: q.y, carry: 'torch', snap: true, intensity: 1, flicker: false, sat: 0.25,
+        kind: 'light', preset: 'party', x: q.x, y: q.y, carry: R().light.first, snap: false, intensity: 1, flicker: false, sat: 0.25,
         color: COLORS[list.length % COLORS.length], name: list.length ? `Party ${list.length + 1}` : 'Party',
       });
       if (r && r.selected) select(r.selected);
@@ -157,7 +162,7 @@ const PartyTool = (() => {
 
     // ---------- the popover ----------
     function buildPop() {
-      const { seg, toggle, slider, btn, row, hint, sep, bind, tiles } = c();
+      const { seg, toggle, slider, btn, row, hint, sep, bind } = c();
       const out = [];
       const list = parties();
       const cur = current();
@@ -201,15 +206,15 @@ const PartyTool = (() => {
         const sel = () => parties().find((f) => f.id === ui.party.sel) || current();
         const set = (patch) => { const f = sel(); if (f) cmd('fx.update', { id: f.id, ...patch, coalesce: `party-set-${f.id}` }); };
         out.push(sep());
-        out.push(h('div', { class: 'ctl-label' }, 'Light they carry'));
-        out.push(tiles(CARRY, () => carryOf(sel()), (v) => set({ carry: v })));
-        out.push(seg({ label: 'Darkvision', options: [{ value: 0, label: 'None' }, { value: 60, label: '60 ft' }, { value: 120, label: '120 ft' }],
+        // (5 Dec 2026, Glinn's mockup) the six lights in one row, a choice like Darkvision: the panel a third shorter
+        out.push(seg({ label: 'Light they carry', cls: 'lt-seg', options: carries().map((c) => ({ value: c.id, label: c.label, icon: c.icon, tip: c.tip })), get: () => carryOf(sel()), set: (v) => set({ carry: v }) }));
+        out.push(seg({ label: dvSwitch() ? 'In the dark' : 'Darkvision', options: dvSwitch() ? [{ value: 0, label: 'None' }, { value: FXDATA.DARK_FAR, label: 'Sees in the dark' }] : [{ value: 0, label: 'None' }, { value: 60, label: '60 ft' }, { value: 120, label: '120 ft' }],
           get: () => (sel() || {}).darkvision || 0, set: (v) => set({ darkvision: v }) }));
         // 4.2: what the character cards say (the best darkvision of those here today)
         const fromCards = Characters.darkvision(S());
-        if (fromCards && fromCards !== ((sel() || {}).darkvision || 0)) out.push(h('button', { class: 'link-btn', 'data-tip': 'The best darkvision of the characters here today (their cards)', onclick: () => set({ darkvision: fromCards }) }, `From the character cards: ${fromCards} ft`));
+        if (fromCards && fromCards !== ((sel() || {}).darkvision || 0)) out.push(h('button', { class: 'link-btn', 'data-tip': 'The best darkvision of the characters here today (their cards)', onclick: () => set({ darkvision: fromCards }) }, `From the character cards: ${dvSwitch() ? 'sees in the dark' : `${fromCards} ft`}`));
         out.push(slider({ label: 'They see', min: 0, max: 120, step: 5, get: () => (sel() || {}).range || 0, set: (v, k) => { const f = sel(); if (f) send(k, 'fx.update', { id: f.id, range: v }); },
-          fmt: (v) => (v ? `${v} ft` : walled() ? 'As far as the walls allow' : `${OPEN_FT} ft (no walls)`) }));
+          fmt: (v) => (v ? word(v) : walled() ? 'As far as the walls allow' : `${word(OPEN_FT)} (no walls)`) }));
         out.push(toggle({ label: 'Locked to the grid', get: () => (sel() || {}).snap !== false, set: (v) => { const f = sel(); if (!f) return; set({ snap: v }); if (v) { const q = at({ snap: true }, f.x, f.y); cmd('fx.update', { id: f.id, x: q.x, y: q.y }); } } }));
       }
       // fog: the party reveals as it goes
@@ -236,7 +241,7 @@ const PartyTool = (() => {
       else if (ui.party.sel && ui.selFx !== ui.party.sel) view().selectFx(ui.selFx || null);
     }
 
-    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, parties, owns: (k) => k === 'partymove', CARRY, arm, cancel, hover, leave, armed };
+    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, parties, owns: (k) => k === 'partymove', CARRY, carries, arm, cancel, hover, leave, armed, carryOf };
   }
 
   return { create, CARRY };

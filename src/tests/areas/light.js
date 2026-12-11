@@ -660,34 +660,39 @@ module.exports = (area) => {
     await noCard(t, true); try { // (written for a PC without a graphics card: with one the engine draws these, see Trees)
     const m = await clean(t); const k = m.grid.size;
     t.gm().webContents.focus();
-    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.fxMode = 'weather'; Play.ui.fxMoreWx = false; Play.ui.fxMoreLight = false; Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxFly = false; Play.ui.paintShape = 'box'`);
+    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxFly = false; Play.ui.paintShape = 'box'`);
     await t.key('E');
     const groups = () => t.g(`[...document.querySelectorAll('#pop .fx-groups .tile')].map((b) => b.textContent + (b.classList.contains('open') ? '*' : ''))`);
     const group = async (g) => { await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="${g}"]').click()`); await t.sleep(300); };
     t.eq(await groups(), ['Scene*', 'Lights', 'Elements'], 'three groups at the side, Scene open');
     // Scene: the whole map on one screen
     t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-moods .tile')].map((b) => b.textContent)`), ['Day', 'Dawn', 'Dusk', 'Night', 'Cave'], 'time of day, five in a row');
-    t.ok((await t.count('#pop .wx-presets .tile')) >= 14 && (await t.count('#pop .wx-add')) === 0, 'the mixes, no single-layer tiles');
+    const mixes = await t.g(`[...document.querySelectorAll('#pop .wx-presets .tile')].map((b) => b.textContent)`);
+    t.ok(mixes.length >= 8 && mixes[mixes.length - 1] === 'More' && (await t.count('#pop .wx-add')) === 0, 'the game\'s mixes, then More (8 Dec 2026); no single-layer tiles', mixes);
     await t.g(`document.querySelector('#pop .fx-moods .tile[data-v="night"]').click()`);
     await t.clickText('#pop .wx-presets .tile', 'Rain');
     await t.until(() => M(t).light.mood === 'night' && M(t).weather.layers.length === 2, 4000, 'night and rain: two clicks on one screen');
     t.eq([await t.count('#pop .fx-wind'), await t.count('#pop .fx-wind input[type="range"]'), await t.count('#pop .fx-fold[data-v="fxMoreWind"]'), !!(await t.findText('#pop .fx-fold[data-v="fxMoreWind"] button', 'Storm'))], [1, 1, 1, true], 'one Wind slider; Storm and the rest under Advanced wind (Beta 3.66)');
-    t.ok(await t.g(`[...document.querySelectorAll('#pop .fx-fold')].every((d) => !d.open)`), 'the rest is folded');
-    await t.g(`document.querySelector('#pop .fx-fold[data-v="fxMoreWx"] summary').click()`);
-    await t.until(async () => (await t.count('#pop .fx-fold[data-v="fxMoreWx"] .wx-list .layer-row')) === 2, 3000, 'Fine-tune the weather: this mix\'s layers');
-    await t.clickSel('#pop .fx-addlayer');
-    t.ok(((await t.menu()) || []).includes('Lightning') && (await t.menu()).length === 20, 'Add a layer: the 20 kinds in a menu', await t.menu()); // (second-birds: 18 and Birds; second-sun-sand-gears: Tumbleweeds)
+    t.ok(await t.g(`[...document.querySelectorAll('#pop .fx-fold')].every((d) => !d.open)`) && (await t.count('#pop .fx-om')) === 1, 'the folds folded; On this map slid out beside the rail (fixes C 3)');
+    t.eq(await t.count('#pop .fx-fold[data-v="fxMoreWx"]'), 0, 'no Fine-tune the weather any more');
+    // (8 Dec 2026) On this map: a tile for each layer; Add puts one in, and its card opens beside the panel
+    await t.until(async () => (await t.count('#pop .fx-onmap .om-t[data-k^="wx:"]')) === 2, 3000, 'On this map: the two layers of the rain');
+    await t.clickSel('#pop .fx-onmap .om-add');
+    t.ok(((await t.menu()) || []).includes('Lightning') && (await t.menu()).length === 21, 'Add: the 21 kinds in a menu', await t.menu()); // (second-birds: 18 and Birds; second-sun-sand-gears: Tumbleweeds; 6 Dec 2026: Wet ground)
     await t.menuPick('Lightning');
     await t.until(() => M(t).weather.layers.some((l) => l.type === 'lightning'), 3000, 'lightning in the mix');
     await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-strike'); return !!b && !b.closest('[hidden]'); })()`), 3000, 'the Lightning button');
-    // H5 (open point): a layer's trash shows Undo, and Undo brings the layer back
+    await t.until(() => t.g(`(() => { const f = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!f && f.textContent === 'Lightning'; })()`), 3000, 'the new layer\'s card beside the panel');
+    const lbl = await t.g(`[...document.querySelectorAll('#pop .wx-fly .ctl-label')].map((e) => e.textContent)`);
+    t.ok(lbl.includes('How often') && lbl.includes('Bolt size') && (await t.count('#pop .fx-onmap .om-t.sel[data-k^="wx:"]')) === 1, 'its sliders; its tile marked', lbl);
+    // H5 (open point): the trash on a layer's card shows Undo, and Undo brings the layer back
     const lit = () => M(t).weather.layers.some((l) => l.type === 'lightning' && !l.dying);
-    await t.g(`[...document.querySelectorAll('#pop .wx-list .layer-row')].find((r) => r.textContent.includes('Lightning')).querySelector('.icon-btn[aria-label="Remove"]').click()`);
+    await t.g(`document.querySelector('#pop .wx-fly .icon-btn[aria-label="Remove"]').click()`);
     await t.until(() => !lit(), 3000, 'the trash to take Lightning out');
+    await t.until(async () => (await t.count('#pop .wx-fly')) === 0, 3000, 'its card goes with it');
     await t.until(() => t.rect('.toast .toast-undo'), 3000, 'a note with Undo');
     await t.clickSel('.toast .toast-undo');
     await t.until(lit, 3000, 'Undo to bring Lightning back');
-    await t.g(`document.querySelector('#pop .fx-fold[data-v="fxMoreWx"] summary').click()`);
     // Indoors: the Roof of before; the shape tools come out, the group stays Scene
     await t.g(`document.querySelector('#pop .fx-indoors').click()`); await t.sleep(300);
     t.eq([await t.g('[Play.ui.fxMode, Play.ui.region].join()'), await t.count('#pop .os-tabs2 .tile'), (await groups())[0]], ['paint,roof', 5, 'Scene*'], 'Indoors paints roofs, in Scene (Beta 3.66: Select and the four ways to paint)');
@@ -700,12 +705,12 @@ module.exports = (area) => {
     t.eq([await groups(), await t.count('#pop .lt-groups'), await t.count('#pop .lt-kinds .tile') > 0], [['Scene', 'Lights*', 'Elements'], 1, true], 'Lights: the Light panel');
     // Elements: every effect a tile with a picture, sorted by family; a chip narrows them
     await group('elements');
-    t.eq(await t.count('#pop .fx-gal .fx-t'), 40, 'every element on one screen'); // (Beta 3.66: and Bats, painted) // (Beta 3.64: 41 less Light shaft and Window light, now Lights → Daylight) // (Beta 3.63: 42 less Sun through leaves, held back for the one engine) // (second-water-works: 29 and Rapids, Whirlpool, Bubbling pool, Geyser; second-birds: Circling birds; second-bats-insects: Bats, Insects; second-ground-life: Fish, Critters; second-sun-sand-gears: Turning parts, Sun through leaves, Drifting sand, Dust devil)
+    t.eq(await t.count('#pop .fx-gal .fx-t'), 43, 'every element on one screen'); // (8 Dec 2026: and Traffic) (6 Dec 2026: and Crowd, Neon sign) (Beta 3.66: and Bats, painted) // (Beta 3.64: 41 less Light shaft and Window light, now Lights → Daylight) // (Beta 3.63: 42 less Sun through leaves, held back for the one engine) // (second-water-works: 29 and Rapids, Whirlpool, Bubbling pool, Geyser; second-birds: Circling birds; second-bats-insects: Bats, Insects; second-ground-life: Fish, Critters; second-sun-sand-gears: Turning parts, Sun through leaves, Drifting sand, Dust devil)
     await t.until(() => t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t img')].filter((i) => /^data:image/.test(i.src)).length >= 20`), 15000, 'their pictures, drawn by the effects themselves');
     const gal = await t.g(`(() => { const g = document.querySelector('#pop .fx-gal'); const t0 = g.querySelector('.fx-t'); return { rows: Math.round(g.clientHeight / (t0.offsetHeight + 5)), scrolls: g.scrollHeight > g.clientHeight + 10, cols: getComputedStyle(g).gridTemplateColumns.split(' ').length }; })()`);
     t.eq(gal, { rows: 4, scrolls: true, cols: 5 }, 'five in a row, four rows show, the rest scrolls');
-    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Fire').click()`); await t.sleep(250);
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Lava', 'Burning ground', 'Vent', 'Smoke', 'Steam'], 'the chip Fire');
+    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Elements').click()`); await t.sleep(250);
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Water', 'River current', 'Surf', 'Swamp', 'Ice', 'Falling water', 'Rapids', 'Whirlpool', 'Bubbling pool', 'Geyser', 'Lava', 'Burning ground', 'Vent', 'Smoke', 'Steam', 'Acid', 'Oil', 'Blood'], 'the chip Elements: water, fire, then acid, oil, blood (8 Dec 2026; no card: no Wet floor, no Ember glow)');
     // the effect knows how it goes down: Smoke with a click (no shape tools), Mist with a box
     await element(t, 'e:smoke');
     t.eq([await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')).join()`), await t.text('#pop .fx-ban .cap b'), await t.findText('#pop .ctl-label', 'Size') !== null], ['Select,Place*', 'Smoke', true], 'Smoke: a click (Beta 3.66: Select and Place at the side), its size');
@@ -748,6 +753,175 @@ module.exports = (area) => {
     await t.g(`Play.ui.fxFly = false; Play.ui.looks = {}; Play.closePop(); Play.setTool('select')`);
   } finally { await noCard(t, false); } }, { ms: 120000 });
 
+  // 8 Dec 2026 (fix 8, Glinn's layout A): Scene in three blocks: On this map (a tile per thing), Light, Weather
+  area.deep('Scene, layout A (8 Dec 2026): On this map has a tile for each weather layer, each kind of effect and the lights; a click opens its settings, the eye hides it; the game\'s weather first (Neon fog under More in D&D, in front under Cyberpunk RED); Changes come in from the foot', async (t) => {
+    const F = require('../../renderer/fx-data');
+    const m = await clean(t); const k = m.grid.size;
+    const rules0 = await t.g(`Play.state().settings.rules || null`);
+    const setRules = async (id) => { await t.g(`window.ts.settings({ rules: ${JSON.stringify(id)} })`); await t.sleep(400); };
+    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.openPop('fx'); })()`); await t.sleep(400); };
+    const tiles = () => t.g(`[...document.querySelectorAll('#pop .fx-onmap .om-t:not(.om-add)')].map((e) => [e.dataset.k, e.querySelector('.om-nm').textContent, e.querySelector('.om-ty').textContent, e.classList.contains('off')])`);
+    const tileOf = (key) => `#pop .fx-onmap .om-t[data-k="${key}"]`;
+    const mixes = () => t.g(`[...document.querySelectorAll('#pop .wx-presets .tile')].map((b) => b.textContent)`);
+    try {
+      await setRules('dnd2014');
+      // a street: Neon fog (two layers), two neon signs, Traffic, a wet floor, smoke, three lights, a roof (not shown)
+      const nf = F.WEATHER.find((w) => w.id === 'neonfog');
+      await t.cmd('weather.preset', { mapId: own, name: nf.label, layers: nf.layers.map((l) => ({ dir: (F.WEATHER_TYPES.find((d) => d.id === l.type) || {}).dir, ...l })) });
+      t.handle('fx.stroke', { mapId: own, id: 'om-sign1', preset: 'neon', variant: 'steady', color: '#ff2ec8', sid: 's1', r: 0.3 * k, pts: [3 * k, 2 * k, 6 * k, 2 * k] });
+      t.handle('fx.stroke', { mapId: own, id: 'om-sign2', preset: 'neon', variant: 'steady', color: '#31e0ff', sid: 's1', r: 0.3 * k, pts: [9 * k, 2 * k, 12 * k, 2 * k] });
+      t.handle('fx.stroke', { mapId: own, id: 'om-road', preset: 'traffic', sid: 's1', r: 1.2 * k, pts: [1 * k, 7 * k, 22 * k, 7 * k] });
+      t.handle('fx.shape', { mapId: own, id: 'om-wet', preset: 'wet', sid: 's1', shape: 'rect', x: 14 * k, y: 2 * k, w: 5 * k, h: 3 * k });
+      t.handle('fx.shape', { mapId: own, id: 'om-roof', preset: 'roof', sid: 's1', shape: 'rect', x: 20 * k, y: 2 * k, w: 3 * k, h: 3 * k });
+      await t.cmd('fx.add', { mapId: own, kind: 'emitter', preset: 'smoke', x: 12 * k, y: 10 * k, r: k });
+      for (const x of [3, 6, 9]) await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: x * k, y: 11 * k, bright: 20, dim: 40 });
+      t.handle('light.update', { mapId: own, darkness: 0.74, mood: 'night' });
+      await t.settle();
+      t.gm().webContents.focus();
+      await open();
+      const L = M(t).weather.layers;
+      t.eq(await tiles(), [
+        [`wx:${L[0].id}`, 'Fog banks', 'weather', false], [`wx:${L[1].id}`, 'Neon fog', 'weather', false],
+        ['fx:region:neon', 'Neon sign', 'element', false], ['fx:region:traffic', 'Traffic', 'element', false], ['fx:region:wet', 'Wet floor', 'element', false], ['fx:emitter:smoke', 'Smoke', 'element', false],
+        ['lights', 'Lights', '3 lights', false]], 'On this map: each weather layer, each kind of effect (two signs one tile), the lights; no roof');
+      t.eq([await t.text(`${tileOf('fx:region:neon')} .om-count`), await t.count('#pop .fx-onmap .om-count')], ['×2', 1], 'two signs: one tile, ×2 on its picture');
+      t.eq([await t.text('#pop .fx-om .os-fly-head .om-n'), await t.count('#pop .fx-onmap .om-add'), await t.g(`document.querySelector('#pop .fx-onmap').lastElementChild.classList.contains('om-add')`)], ['7', 1, true], 'its count, Add last');
+      t.ok(await t.g(`[...document.querySelectorAll('#pop .fx-onmap .om-t[data-k^="fx:"] .om-pic img')].length >= 3`), 'effects with their pictures');
+      // the game's weather: D&D has no Neon fog before More
+      const dnd = await mixes();
+      t.ok(!dnd.includes('Neon fog') && dnd[dnd.length - 1] === 'More' && dnd.length === 15, 'D&D: its 14 mixes, then More; no Neon fog', dnd);
+      t.ok(await t.g(`document.querySelector('#pop .wx-presets .wx-more').classList.contains('on')`), 'More is lit: the weather on the map is under it');
+      await t.clickSel('#pop .wx-presets .wx-more');
+      await t.until(async () => (await mixes()).includes('Neon fog'), 3000, 'More opens the rest');
+      const all = await mixes();
+      t.ok(all.indexOf('More') < 0 && all[14] === 'Less' && all.slice(15).includes('Neon fog'), 'the others after it; it says Less', all);
+      await t.shot(t.gm(), 'scene-panel-a-dnd');
+      await t.clickSel('#pop .wx-presets .wx-more');
+      // a click on a weather tile: its sliders beside the panel; again: closed
+      await t.clickSel(`${tileOf(`wx:${L[1].id}`)} .om-main`);
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon fog'; })()`), 3000, 'Neon fog\'s card beside the panel');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .wx-fly input[type=range]')].map((e) => e.getAttribute('aria-label'))`), ['Amount', 'Haze', 'Streaks', 'Lens flare', 'Opacity', 'Size'], 'its six sliders');
+      await t.g(`(() => { const i = [...document.querySelectorAll('#pop .wx-fly input[type=range]')].find((e) => e.getAttribute('aria-label') === 'Haze'); i.value = 0.2; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await t.until(() => Math.abs((M(t).weather.layers.find((l) => l.type === 'neon') || {}).haze - 0.2) < 0.01, 3000, 'Haze set from the card');
+      await t.clickSel(`${tileOf(`wx:${L[1].id}`)} .om-main`);
+      await t.until(async () => (await t.count('#pop .wx-fly')) === 0, 3000, 'a second click closes the card');
+      // the eye hides a layer, and all of a kind at once
+      await t.clickSel(`${tileOf(`wx:${L[0].id}`)} .om-eye`);
+      await t.until(() => M(t).weather.layers.find((l) => l.id === L[0].id).hidden === true, 3000, 'the eye hides Fog banks');
+      await t.until(() => t.g(`document.querySelector('${tileOf(`wx:${L[0].id}`)}').classList.contains('off')`), 3000, 'its tile dimmed');
+      await t.clickSel(`${tileOf('fx:region:neon')} .om-eye`);
+      await t.until(() => M(t).fx.filter((f) => f.preset === 'neon').every((f) => f.hidden), 3000, 'the eye hides both signs');
+      await t.clickSel(`${tileOf('fx:region:neon')} .om-eye`);
+      await t.until(() => M(t).fx.filter((f) => f.preset === 'neon').every((f) => !f.hidden), 3000, 'and shows them again');
+      await t.clickSel(`${tileOf(`wx:${L[0].id}`)} .om-eye`);
+      await t.until(() => !M(t).weather.layers.find((l) => l.id === L[0].id).hidden, 3000, 'Fog banks shown again');
+      // Changes come in: a small dropdown in the foot
+      t.eq([await t.count('#pop .os-status .wx-fade'), await t.text('#pop .os-status .wx-fade'), await t.count('#pop .seg[aria-label="Changes come in"]')], [1, 'At once', 0], 'Changes come in: in the foot, At once');
+      await t.clickSel('#pop .os-status .wx-fade');
+      t.eq(await t.menu(), ['At once', 'Over 10 s', 'Over a minute'], 'its three choices');
+      await t.menuPick('Over 10 s');
+      await t.until(() => M(t).weather.fade === 10, 3000, 'Over 10 s from the foot');
+      await t.until(async () => (await t.text('#pop .os-status .wx-fade')) === 'Over 10 s', 3000, 'and it says so');
+      t.handle('weather.fade', { mapId: own, fade: 0 }); await t.settle();
+      // a click on an effect's tile picks the first of them: its card in Elements (also with Indoors in hand)
+      await t.clickSel('#pop .fx-indoors'); await t.sleep(300);
+      t.eq(await t.g('[Play.ui.fxMode, Play.ui.region].join()'), 'paint,roof', 'Indoors in hand');
+      await t.clickSel(`${tileOf('fx:region:neon')} .om-main`);
+      await t.until(async () => (await t.g('Play.ui.selFx')) === 'om-sign1', 3000, 'the first sign picked');
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .fx-groups .tile.open'); return !!b && b.dataset.g === 'elements'; })()`), 3000, 'Elements open with its card');
+      t.eq(await t.text('#pop .fx-ban .cap b'), 'Neon sign', 'the sign\'s card');
+      await t.g(`Play.selectFx(null); document.querySelector('#pop .fx-groups .tile[data-g="scene"]').click()`); await t.sleep(300);
+      // the Lights tile opens Lights
+      await t.clickSel(`${tileOf('lights')} .om-main`);
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .fx-groups .tile.open'); return !!b && b.dataset.g === 'lights'; })()`), 3000, 'the Lights tile opens Lights');
+      // Cyberpunk RED: its weather, Neon fog among it
+      await setRules('cpred');
+      await open();
+      t.eq(await mixes(), ['None', 'Rain', 'Thunderstorm', 'Foggy morning', 'Neon fog', 'Gale', 'Desert heat', 'More'], 'Cyberpunk RED: its mixes, Neon fog among them, then More');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .wx-presets .tile.on')].map((b) => b.textContent)`), ['Neon fog'], 'Neon fog lit');
+      await t.clickSel(`${tileOf(`wx:${L[1].id}`)} .om-main`);
+      await t.until(() => t.count('#pop .wx-fly'), 3000, 'the card again');
+      await t.shot(t.gm(), 'scene-panel-a');
+      const fit = await t.g(`(() => { const p = document.querySelector('#pop').getBoundingClientRect(); const s = document.querySelector('#pop .fx-om').getBoundingClientRect(); const f = document.querySelector('#pop .wx-fly').getBoundingClientRect(); return { top: p.top >= 0, fly: f.bottom <= innerHeight + 1 && f.left >= s.right - 2 && f.right <= innerWidth }; })()`);
+      t.eq(fit, { top: true, fly: true }, 'the card stands beside On this map, on the screen');
+    } finally {
+      await setRules(rules0 || 'dnd2014');
+      await t.g(`Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.closePop(); Play.setTool('select')`);
+      await clean(t);
+    }
+  }, { ms: 90000 });
+
+  // fixes C 3 (8 Dec 2026, Glinn's mock-up A): On this map leaves the Scene panel for a slide-out beside the rail
+  area.deep('On this map as a slide-out (fixes C 3): out beside the rail at first, its tiles two in a row; a tile\'s card beside it; ‹ slides it in to a tab with the count, the tab slides it out; it stays as left, also in the app\'s storage; only in Scene', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const rules0 = await t.g(`Play.state().settings.rules || null`);
+    const stored0 = await t.g(`localStorage.getItem('fxOnMap')`);
+    const setRules = async (id) => { await t.g(`window.ts.settings({ rules: ${JSON.stringify(id)} })`); await t.sleep(400); };
+    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.openPop('fx'); })()`); await t.sleep(500); };
+    const names = () => t.g(`[...document.querySelectorAll('#pop .fx-om .om-t:not(.om-add)')].map((e) => e.querySelector('.om-nm').textContent)`);
+    const box = (sel) => t.g(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) }; })()`);
+    const outNow = async () => [await t.count('#pop .fx-om:not(.out)'), await t.count('#pop .fx-omtab')];
+    try {
+      if (stored0 === null) t.ok(await t.g('Play.ui.fxOnMap === true'), 'out the first time (nothing kept yet)');
+      await setRules('cpred');
+      // a Cyberpunk RED street as in the mock-up: rain, splashes and neon fog, three neon signs, a wet floor, 8 lights
+      const F = require('../../renderer/fx-data'); const dir = (type) => (F.WEATHER_TYPES.find((d) => d.id === type) || {}).dir;
+      await t.cmd('weather.preset', { mapId: own, name: 'Neon rain', layers: [{ type: 'rain' }, { type: 'splash', amount: 0.6 }, { type: 'neon' }].map((l) => ({ dir: dir(l.type), ...l })) });
+      for (const [i, c] of [[1, '#ff2ec8'], [2, '#31e0ff'], [3, '#ffd23f']]) t.handle('fx.stroke', { mapId: own, id: `so-sign${i}`, preset: 'neon', variant: 'steady', color: c, sid: 's1', r: 0.3 * k, pts: [(3 * i) * k, 2 * k, (3 * i + 2) * k, 2 * k] });
+      t.handle('fx.shape', { mapId: own, id: 'so-wet', preset: 'wet', sid: 's1', shape: 'rect', x: 4 * k, y: 5 * k, w: 12 * k, h: 5 * k });
+      for (let i = 0; i < 8; i++) await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: (3 + i * 2) * k, y: 11 * k, bright: 15, dim: 30 });
+      t.handle('light.update', { mapId: own, darkness: 0.74, mood: 'night' });
+      await t.settle();
+      t.gm().webContents.focus();
+      await t.g(`Play.ui.fxOnMap = true`);
+      await open();
+      // the Scene panel keeps Light and Weather; On this map is beside the rail
+      t.eq([await t.count('#pop .pop-body .fx-onmap'), await t.count('#pop .pop-body .om-t'), await t.g(`document.querySelector('#pop .pop-body').textContent.includes('On this map')`)], [0, 0, false], 'the Scene panel has no On this map any more');
+      t.eq(await outNow(), [1, 0], 'On this map slid out, no tab');
+      t.eq(await names(), ['Rain', 'Splashes', 'Neon fog', 'Neon sign', 'Wet floor', 'Lights'], 'its tiles: the three layers, the signs, the wet floor, the lights');
+      t.eq([await t.text('#pop .fx-om .os-fly-head b'), await t.text('#pop .fx-om .os-fly-head .om-n'), await t.text('#pop .fx-om .om-t[data-k="fx:region:neon"] .om-count'), await t.text('#pop .fx-om .om-t[data-k="lights"] .om-ty'), await t.g(`document.querySelector('#pop .fx-om .fx-onmap').lastElementChild.classList.contains('om-add')`)], ['On this map', '6', '×3', '8 lights', true], 'its head with the count; Neon sign ×3, Lights 8 lights, Add last');
+      t.eq(await t.g(`getComputedStyle(document.querySelector('#pop .fx-om .fx-onmap')).gridTemplateColumns.split(' ').length`), 2, 'two in a row');
+      const pop = await box('#pop'); const rail = await box('#pop .fx-groups'); const so = await box('#pop .fx-om');
+      t.ok(so.l >= rail.r && so.l - rail.r <= 16 && Math.abs(so.t - pop.t) <= 2, 'beside the rail, level with the panel', { pop, rail, so });
+      // a tile: its card beside the slide-out, the tile marked
+      const neon = M(t).weather.layers.find((l) => l.type === 'neon');
+      await t.clickSel(`#pop .fx-om .om-t[data-k="wx:${neon.id}"] .om-main`);
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon fog'; })()`), 3000, 'Neon fog\'s card');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-om .om-t.sel .om-nm')].map((e) => e.textContent)`), ['Neon fog'], 'its tile marked');
+      await t.sleep(400);
+      const card = await box('#pop .wx-fly'); const so2 = await box('#pop .fx-om');
+      t.ok(card.l >= so2.r && card.l - so2.r <= 20 && card.r <= (await t.g('innerWidth')) && card.b <= (await t.g('innerHeight')) + 1, 'the card to the right of the slide-out, on the screen', { so2, card, w: await t.g('innerWidth') });
+      t.ok(card.r <= 1920, 'panel, rail, slide-out and card fit beside each other at 1920 wide', card.r);
+      await t.shot(t.gm(), 'scene-onmap-out');
+      // ‹ slides it in: a tab on the rail's edge with the count; the card goes with it
+      await t.clickSel('#pop .fx-om .om-in');
+      await t.until(async () => (await outNow()).join() === '0,1', 3000, 'slid in to a tab');
+      t.eq([await t.count('#pop .wx-fly'), await t.g('Play.ui.fxOnMap'), await t.g(`localStorage.getItem('fxOnMap')`)], [0, false, '0'], 'the card gone; kept as slid in (the app\'s storage)');
+      t.eq(await t.text('#pop .fx-omtab'), 'On this map6', 'the tab: On this map and the count');
+      await t.sleep(450);
+      const tab = await box('#pop .fx-omtab'); const rail2 = await box('#pop .fx-groups');
+      t.ok(tab.r > rail2.r + 20 && tab.r - rail2.r <= 40 && Math.abs(tab.t - rail2.t) <= 2 && (await t.count('#pop .fx-om')) === 0, 'a narrow tab out from behind the rail, nothing else beside it', { tab, rail2 });
+      await t.shot(t.gm(), 'scene-onmap-in');
+      // it stays so: Effects closed and opened, another group and back
+      await t.g('Play.closePop()'); await open();
+      t.eq(await outNow(), [0, 1], 'Effects opened again: still slid in');
+      await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="lights"]').click()`); await t.sleep(300);
+      t.eq([await t.count('#pop .fx-om'), await t.count('#pop .fx-omtab')], [0, 0], 'Lights: neither the slide-out nor the tab');
+      await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="scene"]').click()`); await t.sleep(300);
+      t.eq(await outNow(), [0, 1], 'back in Scene: the tab');
+      // the tab slides it out again
+      await t.clickSel('#pop .fx-omtab');
+      await t.until(async () => (await outNow()).join() === '1,0', 3000, 'slid out again');
+      t.eq([await t.g('Play.ui.fxOnMap'), await t.g(`localStorage.getItem('fxOnMap')`), (await names()).length], [true, '1', 6], 'kept as slid out; its tiles');
+      await t.g('Play.closePop()'); await open();
+      t.eq(await outNow(), [1, 0], 'Effects opened again: still out');
+    } finally {
+      await t.g(`(() => { const v = ${JSON.stringify(stored0)}; if (v === null) localStorage.removeItem('fxOnMap'); else localStorage.setItem('fxOnMap', v); Play.ui.fxOnMap = v !== '0'; Play.ui.wxOpen = null; Play.closePop(); Play.setTool('select'); })()`);
+      await setRules(rules0 || 'dnd2014');
+      await clean(t);
+    }
+  }, { ms: 90000 });
+
   // Second Builder (second-water-works)
   area.deep('Water: Rapids, Whirlpool (its direction, Swirl the water), Bubbling pool (a kind per area) and a Geyser; they draw the same moment the same way', async (t) => {
     const m = await clean(t); const k = m.grid.size;
@@ -755,8 +929,8 @@ module.exports = (area) => {
     await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.looks = {}; Play.ui.fxFly = false; Play.ui.paintShape = 'box'; Play.ui.look = { ...Play.ui.look, variant: 'steam' }`);
     await t.key('E');
     await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="elements"]').click()`); await t.sleep(300);
-    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Water').click()`); await t.sleep(250);
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Water', 'River current', 'Surf', 'Swamp', 'Ice', 'Falling water', 'Rapids', 'Whirlpool', 'Bubbling pool', 'Geyser'], 'the chip Water');
+    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Elements').click()`); await t.sleep(250);
+    t.eq((await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`)).slice(0, 11), ['Water', 'Wet floor', 'River current', 'Surf', 'Swamp', 'Ice', 'Falling water', 'Rapids', 'Whirlpool', 'Bubbling pool', 'Geyser'], 'the chip Elements: the water first (8 Dec 2026: was the chip Water)');
     // Bubbling pool: its kinds (a Vent's "steam" in hand does not reach it); each kind an area of its own
     await element(t, 'r:bubbling');
     const kinds = () => t.g(`(() => { const l = [...document.querySelectorAll('#pop .ctl-label')].find((e) => e.textContent === 'Kind'); const c = l && l.closest('.ctl'); return c ? [...c.querySelectorAll('.seg-btn')].map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')) : null; })()`);
@@ -903,8 +1077,8 @@ module.exports = (area) => {
     // Circling birds: in Animals, with its kinds; drawn on the fly layer (not the effects layer)
     await t.g(`Play.ui.look = { ...Play.ui.look, variant: 'steam' }`);
     await element(t, 'e:circling');
-    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Animals').click()`); await t.sleep(200);
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Fish', 'Circling birds', 'Bats', 'Bat stream', 'Critters', 'Insects'], 'the chip Animals'); // (Beta 3.66: Bats is painted, the old one is Bat stream) // (second-bats-insects: and Bats, Insects; second-ground-life: Fish, Critters)
+    await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Life').click()`); await t.sleep(200);
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Fish', 'Circling birds', 'Bats', 'Bat stream', 'Critters', 'Crowd', 'Traffic', 'Insects', 'Fireflies', 'Webs'], 'the chip Life (8 Dec 2026: was Animals; and Traffic, Fireflies, Webs)'); // (6 Dec 2026: and Crowd) // (Beta 3.66: Bats is painted, the old one is Bat stream) // (second-bats-insects: and Bats, Insects; second-ground-life: Fish, Critters)
     const at = await t.scr(20 * k, 8 * k); await t.click(at.x, at.y);
     const c = await t.until(() => M(t).fx.find((f) => f.preset === 'circling'), 3000, 'circling birds');
     t.eq(c.variant, 'vultures', 'Vultures first (a Vent\'s steam in hand does not reach it)');
@@ -1147,9 +1321,10 @@ module.exports = (area) => {
     t.ok(res.birds === 3 && res.near < 0.15 && res.apart > 1.2, 'three vultures circle: none jumps from one frame to the next, and they keep apart round the circle', [res.birds, res.near, res.apart]);
     // the family chips
     await t.g(`(() => { Play.setTool('fx'); Play.ui.fxMode = 'place'; Play.ui.fxFam = 'all'; Play.openPop('fx'); })()`);
-    await t.until(async () => (await t.count('#pop .fx-chips .cs-chip')) >= 7, 4000, 'the family chips');
+    await t.until(async () => (await t.count('#pop .fx-chips .cs-chip')) >= 5, 4000, 'the family chips');
     const chips = await t.g(`(() => { const b = document.querySelector('#pop .pop-body').getBoundingClientRect(); return [...document.querySelectorAll('#pop .fx-chips .cs-chip')].map((c) => { const r = c.getBoundingClientRect(); return [c.textContent, r.right <= b.right + 0.5 && c.scrollWidth <= c.clientWidth]; }); })()`);
-    t.ok(chips.length === 7 && chips.every((c) => c[1]), 'All and six families: every chip inside the panel, none cut off', chips);
+    t.ok(chips.length === 5 && chips.every((c) => c[1]), 'All and four families: every chip inside the panel, none cut off', chips);
+    t.eq(chips.map((c) => c[0]), ['All', 'Elements', 'Nature', 'Life', 'Magic'], 'the families (8 Dec 2026): All, Elements, Nature, Life, Magic');
     await t.g(`Play.closePop(); Play.setTool('select')`);
   }, { ms: 120000 });
 

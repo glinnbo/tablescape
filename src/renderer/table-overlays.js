@@ -242,7 +242,7 @@ const TableOverlays = (() => {
       talkEl.classList.remove('leaving');
       talkEl.classList.add('on');
       // 4.4: the look (ink, smoke, parchment, embers): its band and how the portraits come and go
-      const LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest']; // (Prototype 9: stone, meadow, city; 10: winter, sand; 27: dungeon, necro, forest)
+      const LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp']; // (Prototype 9: stone, meadow, city; 10: winter, sand; 27: dungeon, necro, forest; 5 Dec 2026: Cyberpunk)
       const look = LOOKS.includes(t.look) ? t.look : 'ink';
       for (const k of LOOKS) talkEl.classList.toggle(`look-${k}`, k === look);
       talkEl.style.setProperty('--talk-h', `${Math.round(t.size * geom.H)}px`);
@@ -345,8 +345,8 @@ const TableOverlays = (() => {
       s.ink.style.clipPath = c.base;
     }
     function drawInk() {
-      const look = talk && ['smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest'].includes(talk.look) ? talk.look : 'ink';
-      const hgt = Math.round(geom.H * ({ parchment: 0.1, city: 0.1, ink: 0.14, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24 }[look] || 0.2));
+      const look = talk && ['smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'].includes(talk.look) ? talk.look : 'ink';
+      const hgt = Math.round(geom.H * ({ parchment: 0.1, city: 0.1, ink: 0.19, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24, neon: 0.15, glitch: 0.13, data: 0.1, lockdown: 0.15, crime: 0.18, corp: 0.11 }[look] || 0.2));
       const key = `${talkId}|${geom.W}x${hgt}|${look}|${document.body.dataset.vTalk || ''}`; // (Prototype 9: Autumn's leaves differ)
       if (key === inkKey) return;
       inkKey = key;
@@ -370,13 +370,29 @@ const TableOverlays = (() => {
     // size (its longer side as a part of the TV's short side) and rot (any angle). The last in the list lies on top.
     // A handout burns in out of glowing embers and burns away from its edges inward, in the table style's colour
     // (burnHandout). While the GM drags one in the Handout table, its place comes as a small message (moveHandout).
+    // (6 Dec 2026) a text handout (hd.text) comes with a key instead of its path (its file's name stays on the GM's
+    // screen) and is drawn by MdHandout in its look; it fades in and out (the fire burns pictures)
+    const hoId = (hd) => hd.key || hd.path;
     function setHandouts(list) {
       list = list || [];
-      const keep = new Set(list.map((h) => h.path));
+      const keep = new Set(list.map(hoId));
       for (const [p, it] of hItems) if (!keep.has(p) && !it.leaving) burnAway(it);
       list.forEach((hd, i) => {
-        let it = hItems.get(hd.path);
+        let it = hItems.get(hoId(hd));
         if (it && it.leaving) { dropHandout(it); it = null; } // (shown again while it still burnt away)
+        if (!it && hd.text && typeof MdHandout === 'object') {
+          const box = el('div', 'ho-item ho-text');
+          const f = el('div', 'ho-one');
+          const md = MdHandout.make(hd);
+          f.append(md.el); box.append(f);
+          it = { path: hoId(hd), el: box, f, img: null, md, faces: [{ f, img: null }], data: hd, shown: false };
+          hItems.set(it.path, it);
+          handoutEl.append(box);
+          const born = it;
+          f.style.opacity = '0';
+          md.onLayout = () => { if (hItems.get(born.path) !== born) return; placeOne(born); if (!born.shown && !born.leaving) { born.shown = true; f.style.opacity = ''; fadeHandout(born, true); } };
+        }
+        if (it && it.md) it.md.set(hd);
         if (!it) {
           const box = el('div', 'ho-item');
           const f = el('div', 'ho-one'); const img = el('img'); img.alt = ''; img.draggable = false;
@@ -406,6 +422,7 @@ const TableOverlays = (() => {
     }
     function burnAway(it) {
       it.leaving = true;
+      if (it.md) { if (!it.shown) dropHandout(it); else fadeHandout(it, false, () => dropHandout(it)); return; } // (a text fades)
       if (!it.shown || !it.img.naturalWidth) { dropHandout(it); return; } // (never seen: nothing to burn)
       burnHandout(it, false, () => dropHandout(it));
     }
@@ -414,10 +431,10 @@ const TableOverlays = (() => {
       if (!d) return;
       const W = handoutEl.clientWidth || window.innerWidth; const H = handoutEl.clientHeight || window.innerHeight;
       const L = (d.size || 0.7) * Math.min(W, H);
-      const a = it.img.naturalWidth && it.img.naturalHeight ? it.img.naturalWidth / it.img.naturalHeight : 1;
+      const a = it.md ? it.md.w0 / it.md.h0 : it.img.naturalWidth && it.img.naturalHeight ? it.img.naturalWidth / it.img.naturalHeight : 1;
       const w = a >= 1 ? L : L * a; const h = a >= 1 ? L / a : L;
       it.w = w; it.h = h;
-      it.img.style.width = `${w}px`; it.img.style.height = `${h}px`;
+      if (it.md) it.md.fit(w, h); else { it.img.style.width = `${w}px`; it.img.style.height = `${h}px`; }
       it.f.style.left = `${(d.x ?? 0.5) * 100}%`; it.f.style.top = `${(d.y ?? 0.5) * 100}%`;
       it.f.style.transform = `translate(-50%, -50%) rotate(${d.rot || 0}deg)`;
       if (it.fit) it.fit();
@@ -549,8 +566,8 @@ void main() {
     let burnFailed = false; // (once it failed on this PC, don't try every time)
     // without WebGL (or if it fails): the handout simply fades
     function fadeHandout(it, into, done) {
-      const a = it.f.animate([{ opacity: into ? 0 : 1 }, { opacity: into ? 1 : 0 }], { duration: 350, easing: 'ease', fill: 'forwards' });
-      it.img.style.visibility = '';
+      const a = it.f.animate([{ opacity: into ? 0 : 1 }, { opacity: into ? 1 : 0 }], { duration: it.md ? 600 : 350, easing: 'ease', fill: 'forwards' });
+      if (it.img) it.img.style.visibility = '';
       it.stop = () => { a.cancel(); it.stop = null; };
       a.onfinish = () => { it.stop = null; if (into) a.cancel(); if (done) done(); };
     }
@@ -644,7 +661,7 @@ void main() {
         if (!brk) return;
         const ms = Math.max(0, brk.endsAt - Date.now());
         const secs = Math.ceil(ms / 1000);
-        dial.update(secs > 0 ? ms / 1000 / brk.total : 0, secs > 0 ? Countdown.clock(secs) : 'Time', look.label || 'Break', secs > 0 ? '#eadcbc' : '#e3963e');
+        dial.update(secs > 0 ? ms / 1000 / brk.total : 0, secs > 0 ? Countdown.clock(secs) : 'Time', look.label || 'Break', secs > 0 ? '#eadcbc' : 'var(--torch)'); // (7 Dec 2026: "Time" in the game's accent)
         if (secs === 0 && brkChimed !== brk.id) { brkChimed = brk.id; Countdown.chime(0.6); }
       };
       tick();
@@ -773,7 +790,9 @@ void main() {
           ink: !!sides[0].ink.querySelector('.ink'), drops: sides[0].ink.querySelectorAll('.drop').length, opaque: sides[0].cast.querySelectorAll('.talk-npc.opaque').length,
           mirrored: sides[0].cast.querySelectorAll('.talk-npc img[style*="scaleX(-1)"]').length,
         } : null,
-        handout: handout ? (() => { const all = [...hItems.values()].filter((it) => !it.leaving); return { name: handout.name, count: all.length, faces: all.filter((it) => vis(it.f)).length, loaded: !!all.length && all[0].img.complete && all[0].img.naturalWidth > 0, burning: [...hItems.values()].filter((it) => it.stop).length, style: burnStyle, fire: BURN[burnStyle] || BURN.ink, gl: !burnFailed && burnOn, compiled: burnMs, ready: burnPool.length }; })() : null,
+        handout: handout ? (() => { const all = [...hItems.values()].filter((it) => !it.leaving); return { name: handout.name, count: all.length, faces: all.filter((it) => vis(it.f)).length, loaded: !!all.length && (all[0].md ? all[0].shown : all[0].img.complete && all[0].img.naturalWidth > 0),
+          texts: all.filter((it) => it.md).map((it) => ({ key: it.path, ...it.md.info(), shown: it.shown })), // (6 Dec 2026)
+          burning: [...hItems.values()].filter((it) => it.stop).length, style: burnStyle, fire: BURN[burnStyle] || BURN.ink, gl: !burnFailed && burnOn, compiled: burnMs, ready: burnPool.length }; })() : null,
         brk: brk ? { text: dial.el.querySelector('.tt-time').textContent, faces: [...dial.el.querySelectorAll('.tt-face')].filter(vis).length,
           label: dial.el.querySelector('.tt-label').textContent, note: brkNotes[0].textContent, bg: breakEl.dataset.bg, pic: !!brkPic.firstChild } : null,
         title: title ? { title: ttlFaces[0].name.textContent, sub: ttlFaces[0].sub.textContent, faces: ttlFaces.filter((f) => vis(f.f)).length, pic: !!ttlBg.firstChild, shown: vis(titleEl) } : null,

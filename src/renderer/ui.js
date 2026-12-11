@@ -351,6 +351,7 @@ const UI = (() => {
       }
     }, { rootMargin: '200px' });
     function img(path, kind, hint, cls = 'thumb') {
+      if (kind === 'text' || /\.(md|markdown|txt)$/i.test(path || '')) return h('span', { class: `${cls} thumb-text` }, iconEl('file-text')); // (6 Dec 2026: a text handout has no picture; known by its name where a list does not say its kind)
       const el = h('img', { class: cls, alt: '', draggable: 'false', dataset: { thumbPath: path || '', thumbKind: kind || '', thumbHint: hint || '' } });
       if (path && (kind === 'image' || kind === 'video')) io.observe(el);
       return el;

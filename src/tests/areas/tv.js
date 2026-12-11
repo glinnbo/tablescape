@@ -753,4 +753,49 @@ module.exports = (area) => {
     t.handle('table.send', { id: home });
     await t.until(async () => (await t.tvDebug()).liveId === home, 15000, 'the first map back');
   }, { ms: 150000 });
+
+  // 7 Dec 2026 (Glinn, "Both as shown"): under Cyberpunk RED the TV's own accents are the NET's cyan, and only through
+  // variables: a table style that paints the turn order and the round's banner keeps its own colours
+  area.quick('under Cyberpunk RED the TV carries the game: round badge, turn glow, name tags, timer and ruler turn cyan; D&D stays as it was; every table style keeps its own turn order and round banner', async (t) => {
+    await t.send();
+    const fs = require('fs'); const path = require('path');
+    const src = fs.readFileSync(path.join(__dirname, '..', '..', 'main.js'), 'utf8');
+    const STY = Object.fromEntries([.../const TABLE_STYLES = \{([^}]*)\}/.exec(src)[1].matchAll(/(\w+): '(\w+)'/g)].map((m) => [m[1], m[2]]));
+    t.ok(Object.keys(STY).length >= 20 && STY.neon === 'neon' && STY.blood === 'ink', 'the table styles, read from main.js', Object.keys(STY));
+    // a sample of every part, off screen (the turn order and the banner are drawn in the table's style by body's data-)
+    const READ = `(() => { let box = document.getElementById('acc-probe'); if (!box) { box = document.createElement('div'); box.id = 'acc-probe'; box.style.cssText = 'position:fixed;left:-4000px;top:0;width:900px';
+      box.innerHTML = '<div class="sv-round"><span>Round</span><b>3</b></div><div class="sv-round-banner go"><div class="rb-band"><span>Round</span><b>3</b></div></div><div class="init-rib"><span class="rib-round">Round 3</span><span class="rib-name cur">Mira</span><span class="rib-name">Goblin</span></div><div class="sv-token is-turn"><div class="sv-token-pic"></div></div><svg class="sv-token-tag"><path class="tg-edge" d="M0 0"/></svg><div class="tt-dial"><b class="tt-time">0:42</b></div><svg class="sv-ruler"><circle class="end" r="3"/></svg>';
+      document.body.append(box); }
+      box.querySelector('.tt-dial').style.setProperty('--c', Countdown.calmColor(0.2, 42));
+      const g = (sel, pe) => getComputedStyle(box.querySelector(sel), pe || null);
+      return { rules: document.body.dataset.rules || '', look: [document.body.dataset.lookInit, document.body.dataset.vInit, document.body.dataset.lookRound, document.body.dataset.vRound],
+        badge: [g('.sv-round').borderTopColor, g('.sv-round b').color], glow: g('.sv-token.is-turn > .sv-token-pic', '::before').backgroundImage, tag: g('.tg-edge').stroke, timer: g('.tt-time').color, ruler: g('.sv-ruler circle.end').fill,
+        band: ['borderTopColor', 'borderBottomColor', 'color', 'backgroundImage', 'boxShadow', 'outlineColor'].map((k) => g('.rb-band')[k]).concat([g('.rb-band b').color, g('.rb-band b').textShadow, g('.rb-band span').color]),
+        order: ['borderTopColor', 'borderBottomColor', 'color', 'backgroundImage', 'boxShadow'].map((k) => g('.init-rib')[k]).concat([g('.rib-name.cur').color, g('.rib-name.cur').backgroundColor, g('.rib-name.cur').textShadow, g('.rib-name.cur', '::before').color]) }; })()`;
+    const blue = (c) => { let n = (String(c).match(/[\d.]+/g) || []).map(Number); if (/color\(srgb/.test(c)) n = n.map((x) => x * 255); return n.length >= 3 && n[2] > n[0] + 80; };
+    const style0 = t.settings.tableStyle; const looks0 = t.settings.looks; const rules0 = t.settings.rules;
+    const ALL = { map: 'style', talk: 'style', init: 'style', round: 'style' };
+    const setTo = async (o) => { await t.g(`window.ts.settings(${JSON.stringify(o)})`); };
+    const read = async (rules, id) => t.until(async () => { const x = await t.t(READ); const b = STY[id]; return x.rules === (rules === 'cpred' ? 'cpred' : rules) && x.look[0] === b && x.look[1] === (id === b ? '' : id) && x.look[2] === b && x; }, 4000, `the TV in ${id} under ${rules}`);
+    const seen = { dnd2014: {}, cpred: {} };
+    try {
+      for (const rules of ['dnd2014', 'cpred']) {
+        await setTo({ rules });
+        for (const id of Object.keys(STY)) { await setTo({ tableStyle: id, looks: ALL }); seen[rules][id] = await read(rules, id); }
+      }
+      const D = seen.dnd2014.ink; const C = seen.cpred.ink;
+      t.eq([D.badge, D.tag, D.timer, D.ruler, D.order[5], D.band[6]], [['rgba(226, 180, 79, 0.6)', 'rgb(240, 196, 99)'], 'rgba(201, 166, 106, 0.65)', 'rgb(227, 150, 62)', 'rgb(227, 150, 62)', 'rgb(240, 162, 74)', 'rgb(240, 196, 99)'], 'D&D: gold, orange and the warm rim as before');
+      t.ok(/rgba\(255, 186, 90, 0\.75\)/.test(D.glow), 'D&D: the turn glow warm', D.glow);
+      t.eq([C.badge[0], C.tag, C.timer, C.ruler], ['rgba(79, 214, 255, 0.6)', 'rgba(79, 214, 255, 0.6)', 'rgb(79, 214, 255)', 'rgb(79, 214, 255)'], 'Cyberpunk RED: the badge\'s edge, the name tags, the timer\'s last quarter and the ruler cyan');
+      t.ok(/rgba\(79, 214, 255, 0\.75\)/.test(C.glow), 'Cyberpunk RED: the turn glow cyan', C.glow);
+      t.ok([C.badge[1], C.order[5], C.band[6]].every(blue) && blue(C.band[0]), 'Cyberpunk RED in Ink: the round\'s number, the current name and the banner cyan', [C.badge[1], C.order[5], C.band[6], C.band[0]]);
+      // every other style (and Ink's Blood) paints its own: the same turn order and banner under both games
+      const lost = Object.keys(STY).filter((id) => id !== 'ink').filter((id) => JSON.stringify([seen.dnd2014[id].band, seen.dnd2014[id].order]) !== JSON.stringify([seen.cpred[id].band, seen.cpred[id].order]));
+      t.eq(lost, [], 'table styles whose turn order or banner changed under Cyberpunk RED');
+      t.ok(Object.keys(STY).every((id) => blue(seen.cpred[id].badge[1]) && /79, 214, 255/.test(seen.cpred[id].glow)), 'in every style the badge and the turn glow follow the game');
+    } finally {
+      await setTo({ rules: rules0 || 'dnd2014', tableStyle: style0 || 'ink', looks: looks0 || ALL });
+      await t.t(`(() => { const b = document.getElementById('acc-probe'); if (b) b.remove(); 1 })()`);
+    }
+  }, { ms: 150000 });
 };

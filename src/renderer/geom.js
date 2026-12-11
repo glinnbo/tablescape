@@ -103,20 +103,45 @@ const Geom = (() => {
 
   // ---------- 5e area templates ----------
   const CONE_HALF = Math.atan(0.5); // a 5e cone is as wide as it is long
-  const ftToIn = (g, ft) => (ft / 5) * g.size;
+  const ftToIn = (g, ft) => (ft / 5) * g.size; // (feet: the lights' reaches, which stay in feet under every ruleset)
+  // 5 Dec 2026 (rulesets): what one cell stands for in the game: 5 ft under D&D, 2 m under Cyberpunk RED. Area sizes,
+  // the ruler and the phones' steps count in it. Each window sets it from the campaign's rules (fx-data.js RULES.grid).
+  let UNIT = { cell: 5, unit: 'ft' };
+  const setUnit = (u) => { if (u && Number(u.cell) > 0) UNIT = { cell: Number(u.cell), unit: String(u.unit || 'ft') }; };
+  const unit = () => UNIT;
+  const distToIn = (g, d) => (d / UNIT.cell) * g.size;
+  // (8 Dec 2026, Glinn: "Rules + Grid = Scale") how many metres one square is: the map's own (the grid panel's One
+  // square, grid.real) or the game's (2 m under Cyberpunk RED, 5 ft = 1.524 m under D&D and Pathfinder). Things with a
+  // real size (security pieces, vehicles, Traffic's cars, Crowd's people) are drawn by it.
+  const M_PER = { m: 1, ft: 0.3048 };
+  const gameMetres = () => UNIT.cell * (M_PER[UNIT.unit] || 1);
+  const metresPerCell = (g) => (g && Number(g.real) > 0 ? Number(g.real) : gameMetres());
+  const squaresOf = (metres, g) => metres / metresPerCell(g);
+  const dist = (d) => `${d} ${UNIT.unit}`;
 
   // sp: { shape, x, y, angle, size, width }   tokenR: radius of the token an aura sits on
   function template(g, sp, at, tokenR = 0) {
     const ox = at ? at.x : sp.x; const oy = at ? at.y : sp.y;
     const a = (sp.angle || 0) * D2R;
     const dx = Math.cos(a); const dy = Math.sin(a);
-    const L = ftToIn(g, sp.size);
+    const L = distToIn(g, sp.size);
     let t;
     if (sp.shape === 'sphere' || sp.shape === 'cylinder' || sp.shape === 'aura') {
       const R = L + (sp.shape === 'aura' ? tokenR : 0);
       t = { kind: 'circle', cx: ox, cy: oy, R, origin: { x: ox, y: oy },
         contains: (x, y) => Math.hypot(x - ox, y - oy) <= R,
         bbox: [ox - R, oy - R, ox + R, oy + R] };
+    } else if (sp.shape === 'cone' && sp.cone === 'quarter') {
+      // 5 Dec 2026: the Pathfinder 2e cone, a quarter circle: as far to each side as it reaches (45°), its far edge an arc
+      const N = 16; const poly = [ox, oy];
+      for (let i = 0; i <= N; i++) { const b = a - Math.PI / 4 + (i / N) * (Math.PI / 2); poly.push(ox + Math.cos(b) * L, oy + Math.sin(b) * L); }
+      t = { kind: 'poly', poly, origin: { x: ox, y: oy }, quarter: true,
+        contains: (x, y) => {
+          const px = x - ox; const py = y - oy;
+          const along = px * dx + py * dy;
+          if (along <= 0 || px * px + py * py > L * L) return false;
+          return Math.abs(-px * dy + py * dx) <= along;
+        } };
     } else if (sp.shape === 'cone') {
       const hw = L * Math.tan(CONE_HALF);
       const p1 = { x: ox + dx * L - dy * hw, y: oy + dy * L + dx * hw };
@@ -130,7 +155,7 @@ const Geom = (() => {
           return across <= along * Math.tan(CONE_HALF);
         } };
     } else if (sp.shape === 'line') {
-      const W = ftToIn(g, sp.width || 5) / 2;
+      const W = distToIn(g, sp.width || UNIT.cell) / 2;
       const nx = -dy; const ny = dx;
       t = { kind: 'poly', origin: { x: ox, y: oy },
         poly: [ox + nx * W, oy + ny * W, ox + dx * L + nx * W, oy + dy * L + ny * W, ox + dx * L - nx * W, oy + dy * L - ny * W, ox - nx * W, oy - ny * W],
@@ -150,7 +175,7 @@ const Geom = (() => {
     if (t.cx == null) { t.cx = (t.bbox[0] + t.bbox[2]) / 2; t.cy = (t.bbox[1] + t.bbox[3]) / 2; }
     t.extent = Math.max(t.bbox[2] - t.bbox[0], t.bbox[3] - t.bbox[1]);
     // typical size for effect details: a thin line gets small sparks, a big sphere big flames
-    t.S = sp.shape === 'line' ? Math.min(L, ftToIn(g, sp.width || 5) * 5) : t.kind === 'circle' ? 2 * t.R : L;
+    t.S = sp.shape === 'line' ? Math.min(L, distToIn(g, sp.width || UNIT.cell) * 5) : t.kind === 'circle' ? 2 * t.R : L;
     return t;
   }
 
@@ -191,23 +216,24 @@ const Geom = (() => {
     return inside;
   }
 
-  // Distance between two points in feet, counted the 5e way. Ends snap to cell centres unless `free`.
-  // rule: 'phb' (every diagonal step is 5 ft), 'dmg' (5-10-5), 'real' (straight line)
+  // Distance between two points in the game's unit (ft: the number, unit: its name), counted the 5e way. Ends snap to
+  // cell centres unless `free`. rule: 'phb' (every diagonal step is one cell), 'dmg' (5-10-5), 'real' (straight line)
   function measure(g, a, b, rule = 'phb', free = false) {
+    const C = UNIT.cell; const u = UNIT.unit;
     if (isHex(g)) {
       const A = hexAt(g, a.x, a.y); const B = hexAt(g, b.x, b.y);
       const dq = B.q - A.q; const dr = B.r - A.r;
       const steps = (Math.abs(dq) + Math.abs(dr) + Math.abs(dq + dr)) / 2;
-      return { ft: steps * 5, cells: steps, a: free ? a : hexCenter(g, A.q, A.r), b: free ? b : hexCenter(g, B.q, B.r) };
+      return { ft: steps * C, unit: u, cells: steps, a: free ? a : hexCenter(g, A.q, A.r), b: free ? b : hexCenter(g, B.q, B.r) };
     }
     const sa = free ? a : snap(g, a.x, a.y, 1); const sb = free ? b : snap(g, b.x, b.y, 1);
     const la = toLocal(g, sa.x, sa.y); const lb = toLocal(g, sb.x, sb.y);
     const du = Math.abs(lb.u - la.u) / g.size; const dv = Math.abs(lb.v - la.v) / g.size;
-    if (rule === 'real') { const c = Math.hypot(du, dv); return { ft: Math.round(c * 5), cells: c, a: sa, b: sb }; }
+    if (rule === 'real') { const c = Math.hypot(du, dv); return { ft: Math.round(c * C), unit: u, cells: c, a: sa, b: sb }; }
     const nu = Math.round(du); const nv = Math.round(dv);
     const diag = Math.min(nu, nv); const straight = Math.max(nu, nv) - diag;
     const cells = rule === 'dmg' ? straight + diag + Math.floor(diag / 2) : straight + diag;
-    return { ft: cells * 5, cells, a: sa, b: sb };
+    return { ft: cells * C, unit: u, cells, a: sa, b: sb };
   }
 
   // ---------- Beta 3.11: what one grid cell stands for, and routes counted in cells ----------
@@ -256,6 +282,6 @@ const Geom = (() => {
     }
     return k * (Number(own) > 0 ? Number(own) : 1);
   }
-  return { isHex, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel };
+  return { isHex, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, distToIn, setUnit, unit, dist, gameMetres, metresPerCell, squaresOf, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Geom; // (Prototype 1: the main process steps tokens on the grid too)

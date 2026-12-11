@@ -91,8 +91,8 @@ window.TalkStage = (() => {
   }
 
   // the band of each look, as high as on the TV (table-overlays.js drawInk)
-  const BAND_H = { parchment: 0.1, city: 0.1, ink: 0.14, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24 };
-  const LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest'];
+  const BAND_H = { parchment: 0.1, city: 0.1, ink: 0.14, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24, neon: 0.15, glitch: 0.13, data: 0.1, lockdown: 0.15, crime: 0.18, corp: 0.11 };
+  const LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'];
   function bandSvg(look, W, hgt, seed) {
     try {
       if (look === 'ink') return TableOverlays.inkBand(W, hgt, seed, { sweep: 0.45, unit: 0.1, every: 95 });

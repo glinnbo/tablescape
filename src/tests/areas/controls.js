@@ -745,7 +745,7 @@ module.exports = (area) => {
     t.ok(secs.includes('players:Seating'), 'Campaign settings: Seating', secs.filter((x) => x.startsWith('players')));
     const lines = await t.g(`App.settingLines().map((x) => x.label)`);
     t.ok(lines.includes('Players see the numbers (Goblin 1, 2, 3)') && lines.includes('New copies get a number (Goblin 1, 2, 3)'), 'the two number switches read differently');
-    await t.g(`Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
+    await t.g(`Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = true; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
     const tips = await t.g(`[...document.querySelectorAll('#pop .swatches button.swatch')].map((b) => b.dataset.tip || '')`);
     t.ok(tips.length >= 4 && tips.every((x) => x && !x.startsWith('#')), 'the Grid\'s swatches have names', tips);
   });

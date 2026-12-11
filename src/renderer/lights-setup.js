@@ -74,7 +74,7 @@ const LightsSetup = (() => {
         (d) => { if (d.from === 'fx' || d.from === 'amb') act('member', { id: d.id, [d.from]: false }); });
       return h('div', { class: 'rl-groups' },
         h('div', { class: 'rl-zones' },
-          zone('fx', 'Effects', 'bolt', 'Flash with lightning, explosions, spells, a natural 20 …', ls.filter((x) => x.fx)),
+          zone('fx', 'Effects', 'bolt', 'Flash with lightning, explosions, area effects, a critical …', ls.filter((x) => x.fx)),
           zone('amb', 'Ambience', 'sun', v.ambience === 'mood' ? 'The colours of the moods' : 'The colours on the TV', ls.filter((x) => x.amb))),
         pool,
         h('small', { class: 'rl-zone-tip' }, 'A lamp can be in both groups. In neither: left alone.'));
@@ -183,7 +183,7 @@ const LightsSetup = (() => {
         return [
           h('h3', {}, 'Find your lamps'),
           hint('Lamps on your network are found by themselves; some only after the next step.'),
-          h('label', { class: 'ls-card ls-noflash' }, iconEl('eye-off'), h('div', { class: 'grow' }, h('b', {}, 'No flashing'), h('small', {}, 'Lightning, explosions and spells become soft colour swells. Turn it on if someone at the table is sensitive to flashing light.')), nf, h('span', { class: 'switch' })),
+          h('label', { class: 'ls-card ls-noflash' }, iconEl('eye-off'), h('div', { class: 'grow' }, h('b', {}, 'No flashing'), h('small', {}, 'Lightning, explosions and area effects become soft colour swells. Turn it on if someone at the table is sensitive to flashing light.')), nf, h('span', { class: 'switch' })),
           h('div', { class: 'ls-found' },
             h('div', { class: 'ls-found-head' }, h('b', { class: 'grow' }, ls.length ? `${ls.length} lamp${ls.length === 1 ? '' : 's'} found` : 'Looking for lamps …'), c().btn('Search again', 'refresh', () => act('scan'), { kind: 'small ghost' })),
             ...ls.map((x) => { const k = KIND[x.kind] || { icon: 'bulb', brand: '', speed: '' }; return h('div', { class: 'ls-lamp' }, iconEl(k.icon), h('b', { class: 'grow ellipsis' }, x.name), h('small', {}, k.brand), h('span', { class: `ls-speed ${x.fast ? 'fast' : ''}` }, k.speed), h('button', { class: 'icon-btn', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it', onclick: () => act('test', { id: x.id }) }, iconEl('bulb'))); })),
@@ -253,7 +253,7 @@ const LightsSetup = (() => {
       function groupsStep(v) {
         return [
           h('h3', {}, 'What should each lamp do?'),
-          hint('Ambience follows the TV\'s colours. Effects flashes for lightning, explosions, spells and a natural 20. A lamp can be in both.'),
+          hint('Ambience follows the TV\'s colours. Effects flashes for lightning, explosions, area effects and a critical. A lamp can be in both.'),
           groupsEl(v),
           segEl('Ambience shows', [{ value: 'table', label: 'Colours on the TV' }, { value: 'mood', label: 'Time-of-day colours', tip: 'The colour of the map\'s time of day (Day, Dusk, Night, Cave …)' }], v.ambience, (x) => act('set', { ambience: x })),
           v.ambience === 'mood' ? null : areaSeg(v, (x) => act('set', { tvArea: x })),
@@ -263,7 +263,7 @@ const LightsSetup = (() => {
       function tryStep(v) {
         const restore = h('input', { type: 'checkbox', role: 'switch', checked: v.restore, 'aria-label': 'Put the lamps back when Tablescape closes' });
         restore.addEventListener('change', () => act('set', { restore: restore.checked }));
-        const fx = [['lightning', 'Lightning'], ['explosion', 'Explosion'], ['nat20', 'Natural 20'], ['holy', 'Holy light'], ['teleport', 'Teleport'], ['roar', 'Dragon roar'], ['flood', 'Flood']];
+        const fx = [['lightning', 'Lightning'], ['explosion', 'Explosion'], ['nat20', FXDATA.current().turn.die === 20 ? 'Natural 20' : 'Critical'], ['holy', 'Holy light'], ['teleport', 'Teleport'], ['roar', 'Dragon roar'], ['flood', 'Flood']];
         return [
           h('h3', {}, 'Try it'),
           h('div', { class: 'ls-demo' }, c().btn('Demo storm', 'cloud-storm', () => act('demo'), { kind: 'primary', tip: 'A stormy night with lightning for a few seconds, then back' }),

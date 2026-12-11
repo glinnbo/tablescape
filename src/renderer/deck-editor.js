@@ -93,7 +93,7 @@ const DeckEditor = (() => {
       };
       return h('div', { class: 'dk-opts' },
         sw('The turn order', D.top === 'turn', (v) => { D.top = v ? 'turn' : 'none'; }),
-        sw('The players', !!D.info, (v) => { D.info = v; }, 'AC, HP, passives, senses, inspiration of those here today'),
+        sw('The players', !!D.info, (v) => { D.info = v; }, `${FXDATA.current().card.ac}, HP, passives, senses${FXDATA.current().card.insp ? ', inspiration' : ''} of those here today`), // (5 Dec 2026, the review: the ruleset's words)
         h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Buttons'), seg),
         D.source === 'custom' ? h('div', { class: 'dk-steps' }, stepper('Columns', () => D.cols, (v) => resize(v, D.rows), lim.cols[0], lim.cols[1]), stepper('Lines', () => D.rows, (v) => resize(D.cols, v), lim.rows[0], lim.rows[1])) : null);
     }
@@ -216,7 +216,7 @@ const DeckEditor = (() => {
       const list = cs.length ? cs : ['Fenric', 'Cadhla', 'Six'].map((name) => ({ name, ac: null, maxHp: null }));
       return h('div', { class: 'dk-info' }, ...list.slice(0, 6).map((c) => h('div', { class: 'dk-pc', style: c.color ? `--cc:${c.color}` : '' },
         c.face ? h('img', { src: c.face, alt: '' }) : h('i', { class: 'dk-face' }),
-        h('b', { class: 'ellipsis' }, c.name), h('small', {}, `AC ${c.ac ?? '–'} · HP ${c.hp ? `${c.hp.cur ?? '–'}/${c.hp.max ?? '–'}` : c.maxHp ?? '–'} · Perc. ${c.pp ?? '–'}`))));
+        h('b', { class: 'ellipsis' }, c.name), h('small', {}, `${FXDATA.current().card.ac} ${c.ac ?? '–'} · HP ${c.hp ? `${c.hp.cur ?? '–'}/${c.hp.max ?? '–'}` : c.maxHp ?? '–'} · Perc. ${c.pp ?? '–'}`))));
     }
     // ---- what can go on a button
     function catalogEl() {

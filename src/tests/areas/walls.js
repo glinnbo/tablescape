@@ -163,4 +163,34 @@ module.exports = (area) => {
     await t.cmd('wall.remove', { mapId: own, id: M(t).walls[M(t).walls.length - 1].id });
     t.ok(w && r, 'done');
   });
+
+  // (Glinn, 5 Dec 2026) the marker's sheet, like a token's: light, darkvision and the grid lock as chips; the Party
+  // panel with its six lights in one row; a new party is not locked to the grid
+  area.quick('5 Dec 2026: a click on the party marker in Select opens its sheet, a drag shuts it; the Party panel: the lights in one row, a new party unlocked', async (t) => {
+    await t.key('V');
+    await t.clickSel(`.sv-handle.party[data-id="${party.id}"]`);
+    await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-carry')`), 3000, "the marker's sheet");
+    t.eq(await t.g(`document.querySelector('#token-sheet .ts-namebtn b').textContent`), 'Party', 'its name');
+    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-chip')].map((c) => c.textContent)`), ['Torch', 'No darkvision', 'Grid'], 'its chips');
+    await t.sleep(1000); // (once the lines have slid out: a chip clicked while it moves is missed)
+    await t.clickSel('#token-sheet .ts-lock');
+    await t.until(() => M(t).fx.find((f) => f.id === party.id).snap === false, 3000, 'the lock chip frees it');
+    await t.until(() => t.g(`(document.querySelector('#token-sheet .ts-lock span') || {}).textContent === 'Free'`), 3000, 'the chip says so');
+    const r = await t.rect(`.sv-handle.party[data-id="${party.id}"]`);
+    await t.drag({ x: r.cx, y: r.cy }, { x: r.cx + 60, y: r.cy + 40 }, 8);
+    await t.sleep(400);
+    t.ok(!(await t.g(`!!document.querySelector('#token-sheet.on')`)), 'a drag shuts the sheet');
+    await t.key('Escape');
+    await t.key('U');
+    await t.until(async () => (await t.popTitle()) === 'Party marker', 3000, 'the panel');
+    t.eq(await t.count('#pop .lt-seg .seg-btn'), 6, 'the six lights in one row');
+    await t.clickText('#pop .btn', 'Another party');
+    const q = await t.scr(3.5 * k, 3.3 * k); await t.click(q.x, q.y);
+    await t.until(() => M(t).fx.filter((f) => f.preset === 'party').length === 2, 4000, 'the second party');
+    const p2 = M(t).fx.filter((f) => f.preset === 'party').find((f) => f.id !== party.id);
+    t.ok(p2.snap === false && Math.abs(p2.x / k - 3.5) < 0.05 && Math.abs(p2.y / k - 3.3) < 0.05, 'not locked to the grid: it stands where it was put', [p2.snap, p2.x / k, p2.y / k]);
+    await t.cmd('fx.remove', { mapId: own, id: p2.id });
+    await t.cmd('fx.update', { mapId: own, id: party.id, x: 8.5 * k, y: 8.5 * k, snap: true }); // (back where the other checks expect it)
+    await t.key('Escape');
+  });
 };

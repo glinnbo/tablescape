@@ -15,7 +15,8 @@
  */
 'use strict';
 const SpellGL = (() => {
-  const SKIN_IDS = { fire: 0, cold: 1, lightning: 2, thunder: 3, acid: 4, poison: 5, necrotic: 6, radiant: 7, force: 8, psychic: 9, cloud: 10, nature: 11, darkness: 12, arcane: 13, water: 14, earth: 15, swarm: 16 };
+  const SKIN_IDS = { fire: 0, cold: 1, lightning: 2, thunder: 3, acid: 4, poison: 5, necrotic: 6, radiant: 7, force: 8, psychic: 9, cloud: 10, nature: 11, darkness: 12, arcane: 13, water: 14, earth: 15, swarm: 16,
+    flamer: 17, burnground: 18, incendiary: 19, charge: 20, teargas: 21, poisongas: 21, acidspill: 22, sonicblast: 23 }; // (7 Dec 2026: the fields of Cyberpunk RED's areas, drawn for grenades.js)
 
   const VS = `#version 300 es
 layout(location = 0) in vec2 aPos;
@@ -26,7 +27,7 @@ void main() { vP = uBox.xy + aPos * uBox.zw; gl_Position = vec4(aPos.x * 2.0 - 1
   const FS = `#version 300 es
 precision highp float;
 in vec2 vP; out vec4 o;
-uniform int uSkin, uKind, uN, uPass, uBurst, uShape; // uShape: 0 round, 1 cone, 2 line, 3 cube
+uniform int uSkin, uKind, uN, uPass, uBurst, uShape, uQuarter; // uShape: 0 round, 1 cone, 2 line, 3 cube; uQuarter: the cone is a quarter circle (PF2)
 uniform vec3 uCirc; uniform vec2 uPoly[4];
 uniform vec2 uO, uDir;      // the point of origin; the way it points (cone, line, cube)
 uniform float uCell;        // map units a 5 ft square
@@ -74,7 +75,16 @@ float sdPoly(vec2 p) {
   }
   return s * sqrt(d);
 }
-float sdArea(vec2 p) { return uKind == 0 ? length(p - uCirc.xy) - uCirc.z : sdPoly(p); }
+// 5 Dec 2026: a quarter circle from the caster (the PF2 cone): the signed distance to a pie slice of 90° along uDir
+float sdQuarter(vec2 p) {
+  vec2 q = p - uO; q = vec2(q.x * uDir.x + q.y * uDir.y, -q.x * uDir.y + q.y * uDir.x); // along, across
+  q = vec2(abs(q.y), q.x); // the slice's axis along +y, mirrored
+  float r = uLen * uCell; vec2 c = vec2(0.70710678, 0.70710678); // half-angle 45°
+  float l = length(q) - r;
+  float m = length(q - c * clamp(dot(q, c), 0.0, r));
+  return max(l, m * sign(c.y * q.x - c.x * q.y));
+}
+float sdArea(vec2 p) { return uKind == 0 ? length(p - uCirc.xy) - uCirc.z : uQuarter == 1 ? sdQuarter(p) : sdPoly(p); }
 
 // ---------- shared pieces ----------
 vec3 ramp3(float x, vec3 a, vec3 b, vec3 c) { return x < 0.5 ? mix(a, b, x * 2.0) : mix(b, c, x * 2.0 - 1.0); }
@@ -560,6 +570,184 @@ Look swarm(vec2 p, float ed, float R, float t, float age) {
   return L;
 }
 
+// ---------- Cyberpunk RED (7 Dec 2026, Glinn's approved mock-ups) ----------
+// The fields of eight of its areas: grenades.js draws the rest of each look (what flies, what lies about) over them.
+// They work in metres along the area (lv: x along the way it points from the origin, y across; pm: the map in metres;
+// edm: metres inside the edge); u: seconds since it was placed. uX: x its length (a circle's radius), y its half width,
+// z a cone's half width a metre along, w which gas (1: poison). Written after the code that drew the mock-ups
+// (notes/mockups/areas-cpred), number for number where it could be. They are a program of their own (CPONLY): in the one big
+// program they doubled its build (51 s to 100 s in the self-test), and the start screen waits for that one
+#ifdef CPONLY
+uniform vec4 uX;
+float ss(float a, float b, float x) { float k = sat((x - a) / (b - a)); return k * k * (3.0 - 2.0 * k); } // (either way round)
+vec3 fireRGB(float h) { h = max(h, 0.0); return vec3(min(1.0, h * 1.9), sat(h * 1.6 - 0.45), sat(h * 2.2 - 1.5)); }
+vec4 over(vec4 a, vec4 b) { float o = a.a + b.a * (1.0 - a.a); return o < 1e-4 ? vec4(0.0) : vec4((a.rgb * a.a + b.rgb * b.a * (1.0 - a.a)) / o, o); }
+float glowF(float d) { return d < 0.4 ? mix(1.0, 0.45, d / 0.4) : max(0.0, mix(0.45, 0.0, (d - 0.4) / 0.6)); } // (the mock-ups' soft glow, d: 1 at its edge)
+vec2 cpS(float k) { return uSeed * 1.3 + vec2(k * 7.31, k * 3.17); }
+vec2 cpMid() { return uShape == 0 ? vec2(0.0) : vec2(uX.x * 0.5, 0.0); }
+
+Look cpFlamer(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L; L.light = vec3(0.0);
+  float Lm = max(uX.x, 0.5); float a = uShape == 0 ? length(lv) : lv.x; float c = uShape == 0 ? 0.0 : lv.y;
+  float hw = uShape == 1 ? max(a, 0.05) * uX.z : max(uX.y, 0.3);
+  float rel = uShape == 0 ? a / Lm * 0.8 : abs(c) / (hw + 0.2);
+  // the scorch: dark streaks along the way it points, browner in places; it stays
+  float n0 = fbm(vec2(a / 2.4, c / 0.32) + cpS(40.0));
+  float al = ss(0.25, 1.1, u) * ss(-0.05, 0.14, edm) * ss(0.3, 1.5, a) * (0.4 + 0.5 * ss(0.4, 0.7, n0));
+  float br = ss(0.55, 0.75, n0) * ss(0.6, 0.9, abs(c) / (a * 0.5 + 0.05));
+  L.body = br > 0.3 ? vec4(vec3(72.0, 48.0, 28.0) / 255.0, al * 0.7) : vec4(vec3(8.0, 6.0, 5.0) / 255.0, al);
+  // burning puddles left behind, cooling to red embers
+  float pa = ss(0.6, 1.3, u) * (1.0 - 0.75 * ss(3.0, 12.0, u));
+  if (pa > 0.0) {
+    float n = fbm3(lv / 0.22 + vec2(t * 0.9, -t * 0.7) + cpS(3.0)); float best = 0.0;
+    for (int i = 0; i < 8; i++) {
+      float fi = float(i); float ax = Lm * (0.3 + 0.65 * h1(vec2(fi, 3.0) + uSeed));
+      vec2 c0 = vec2(ax, (h1(vec2(fi, 5.0) + uSeed) - 0.5) * (uShape == 1 ? ax * uX.z * 2.0 : 2.0 * hw) * 0.8);
+      float pr = 0.18 + 0.25 * h1(vec2(fi, 7.0) + uSeed);
+      best = max(best, ss(1.4, 0.3, length(lv - c0) / pr + (n - 0.5) * 0.9));
+    }
+    float h = pa * best * (0.4 + 0.8 * n);
+    L.light += fireRGB(h) * ss(0.03, 0.35, h);
+  }
+  // the jet: a thin hot core, then a rolling body that blooms, out to a front that runs to the end in a third of a second
+  float fa = u < 1.15 ? 1.0 : max(0.0, 1.0 - (u - 1.15) / 0.45);
+  float front = Lm * min(1.0, u / 0.32);
+  if (fa > 0.0 && a > 0.0 && a < front + 0.1) {
+    float n = fbm(vec2((a - u * 9.0) / 1.3, c / 0.85) + cpS(0.0)); float n2 = fbm(vec2((a - u * 15.0) / 0.5, c / 0.4) + cpS(7.0));
+    float bloom = ss(0.3, 2.6, a);
+    float body = ss(1.0, 0.45, rel + (n - 0.5) * 0.9) * bloom * ss(front, front - 1.2, a);
+    float h = min(0.78, body * (0.3 + 2.0 * n * n2) * (1.0 - 0.3 * a / Lm));
+    float jw = c / (0.1 + 0.035 * a);
+    h = max(h, exp(-jw * jw) * ss(front, front - 0.4, a) * (1.0 - 0.55 * bloom) * 1.05) * fa;
+    // black smoke where the fire ends
+    float ns = fbm(vec2(a - u * 5.0, c) + cpS(3.0));
+    float w = max(ss(0.62 * Lm, Lm, a), 0.7 * ss(0.75, 1.0, rel) * ss(0.35 * Lm, 0.7 * Lm, a));
+    float smoke = ss(0.2, 0.6, u) * fa * w * ss(0.38, 0.72, ns) * ss(-0.09, 0.14, edm) * ss(front, front - 1.5, a);
+    L.light += fireRGB(h) * ss(0.03, 0.4, h) * (0.55 + 0.45 * ss(0.2, 0.6, n2)) * (1.0 - 0.62 * smoke);
+    L.body = over(vec4(vec3(22.0, 17.0, 15.0) / 255.0, 0.62 * smoke), L.body);
+  }
+  // sparks glowing in the char after, and the fire's warm light on the ground
+  float ea = ss(0.8, 1.4, u) * (1.0 - ss(3.0, 14.0, u));
+  if (ea > 0.0) { float h = ea * ss(0.72, 0.9, fbm3(lv / 0.12 + cpS(50.0))) * ss(0.45, 0.7, n0) * ss(0.3, 1.5, a); L.light += vec3(1.0, (110.0 + 60.0 * h) / 255.0, 0.12) * h; }
+  L.light += vec3(1.0, 0.43, 0.12) * 0.38 * fa * ss(0.0, 0.1, u) * glowF(length(lv - vec2(0.55 * Lm, 0.0)) / (0.95 * Lm));
+  return L;
+}
+
+Look cpBurn(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L;
+  vec2 mid = cpMid(); float far = uShape == 0 ? uX.x : length(vec2(uX.x * 0.5, uX.y));
+  float n = fbm(pm / 0.5 + vec2(t * 0.55, -t * 0.4) + cpS(1.0));
+  // it catches from the middle out in under a second
+  float k = ss(0.0, 0.9, u); float reach = ss(k * 1.3 * far + 0.2, k * 1.3 * far - 0.6, length(lv - mid) + (n - 0.5) * 0.8);
+  float v = fbm3(pm / 0.7 + cpS(0.0));
+  L.body = vec4(vec3(16.0, 11.0, 8.0) / 255.0, ss(-0.045, 0.09, edm) * (0.45 + 0.45 * ss(0.35, 0.65, v)) * reach);
+  float n2 = fbm3(pm / 0.2 + vec2(-t * 1.6, t * 1.2) + cpS(2.0));
+  float h = ss(0.46, 0.74, n) * (0.35 + 0.8 * n2) * ss(0.0, 0.15, edm) * 0.95 * reach;
+  float gr = 0.95 * (uShape == 0 ? uX.x * 1.4 : max(uX.x, 2.0 * uX.y));
+  L.light = fireRGB(h * 0.95) * (200.0 / 255.0) * ss(0.03, 0.3, h) + vec3(1.0, 0.35, 0.08) * 0.32 * glowF(length(lv - mid) / gr) * reach + fireRGB(0.6) * 0.3 * exp(-u * 4.0) * reach;
+  return L;
+}
+
+Look cpIncend(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L;
+  vec2 mid = cpMid(); float R0 = uShape == 0 ? uX.x : max(uX.y, 0.5);
+  vec2 dv = lv - mid; float d = length(dv) / R0; float th = atan(dv.y, dv.x + 1e-5);
+  // a spattered burn mark: the thermite splashed out from the middle (in a third of a second)
+  float ray = fbm3(vec2(cos(th), sin(th)) * 3.0 + 20.0 + cpS(4.0));
+  float sp = (0.5 + 0.5 * pow(ray, 1.5) + (fbm3(pm / 0.7 + cpS(0.0)) - 0.5) * 0.5) * ss(0.0, 0.35, u) - d;
+  L.body = vec4(vec3(16.0, 11.0, 9.0) / 255.0, 0.7 * ss(-0.05, 0.12, sp));
+  // low flames on the splash, patchy, with dark gaps between
+  float fl = fbm(pm / 0.3 + vec2(t * 0.9, -t * 0.7) + cpS(1.0));
+  float h = sp > 0.0 ? ss(0.0, 0.1, sp) * ss(0.42, 0.72, fl) * (0.45 + 0.35 * (1.0 - d)) : 0.0;
+  L.light = fireRGB(h) * ss(0.03, 0.3, h) + vec3(1.0, 0.47, 0.16) * 0.22 * glowF(d / 1.2) * ss(0.0, 0.2, u);
+  return L;
+}
+
+Look cpCharge(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L; L.light = vec3(0.0);
+  float hs = uShape == 0 ? uX.x : uX.x * 0.5; vec2 dv = lv - cpMid(); float d = length(dv); float th = atan(dv.y, dv.x + 1e-5);
+  // the scorch: a ragged star, dark in the middle, brown round it
+  float spk = fbm3(vec2(cos(th), sin(th)) * 2.2 + 9.0 + cpS(1.0));
+  float lim = hs * (0.35 + 0.55 * pow(spk, 1.6));
+  float v = fbm3(pm / 0.35 + cpS(2.0)); float on = ss(0.06, 0.14, u);
+  float a1 = ss(lim, lim * 0.3, d) * (0.6 + 0.4 * v) * on; float a2 = ss(lim * 1.45, lim * 0.85, d) * 0.4 * (0.5 + 0.5 * v) * on;
+  L.body = a1 >= a2 ? vec4(vec3(9.0, 7.0, 6.0) / 255.0, 0.92 * a1) : vec4(vec3(78.0, 52.0, 30.0) / 255.0, a2);
+  // dust thrown up, settling to a thin haze
+  float da = ss(0.12, 0.8, u) * (1.0 - 0.5 * ss(3.0, 10.0, u));
+  L.body = over(vec4(vec3(128.0, 116.0, 98.0) / 255.0, 0.6 * da * ss(-0.6, 0.8, edm) * ss(0.32, 0.7, fbm(pm + vec2(t * 0.25, -t * 0.1) + cpS(5.0)))), L.body);
+  // the fireball, and the flash that fills the area for a moment
+  float fb = ss(0.0, 0.05, u) * (1.0 - ss(0.2, 0.8, u));
+  if (fb > 0.01) { float rf = hs * (0.45 + 0.6 * ss(0.0, 0.3, u)); float nf = fbm(pm / 0.45 + vec2(u * 2.0, 0.0) + cpS(6.0)); float h = fb * ss(1.15, 0.2, d / rf + (nf - 0.5) * 0.7) * (0.6 + 0.8 * nf); L.light += fireRGB(h * 1.2) * ss(0.02, 0.35, h); }
+  L.light += vec3(1.0, 0.96, 0.88) * 0.55 * (1.0 - ss(0.0, 0.14, u));
+  return L;
+}
+
+Look cpGas(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L; L.light = vec3(0.0); L.body = vec4(0.0);
+  bool poison = uX.w > 0.5;
+  // how deep its middle lies, and how far in this point is (0 in the middle, 1 at the edge)
+  float R0 = uShape == 0 ? uX.x : uShape == 1 ? max(0.5, uX.x * uX.z / (1.0 + uX.z)) : max(0.5, min(uX.y, uX.x * 0.5));
+  vec2 mid = uShape == 1 ? vec2(uX.x * 0.62, 0.0) : cpMid();
+  float d0 = uShape == 0 ? length(lv) / R0 : 1.0 - edm / R0;
+  float sw = 1.0 - exp(-u / (poison ? 1.6 : 0.85)); // (it swells out from the can)
+  float d = d0 / max(sw, 0.01);
+  if (d > 1.0) return L;
+  float tw = t * 0.05; vec2 q = rot(lv - mid, tw); float px = q.x, py = q.y; // (it turns slowly)
+  if (!poison) {
+    // tear gas: light, billowy, pale yellow-white, lit from one side
+    float b = fbm(vec2(px / 1.5 + t * 0.15, py / 1.5 - t * 0.1) + cpS(0.0)); float b2 = fbm(vec2(px / 0.6 - t * 0.2, py / 0.6) + cpS(1.0));
+    float bo = fbm(vec2((px + 0.3) / 1.5 + t * 0.15, (py + 0.3) / 1.5 - t * 0.1) + cpS(0.0));
+    float dens = ss(0.36, 0.7, b * 0.72 + b2 * 0.28 + 0.1 * (1.0 - d)) * ss(1.0, 0.93, d + (b - 0.5) * 0.08);
+    float li = sat(0.6 + (b - bo) * 6.0);
+    L.body = vec4(mix(vec3(176.0, 168.0, 112.0), vec3(255.0, 251.0, 212.0), li) / 255.0, 0.16 * ss(1.0, 0.97, d) + 0.55 * dens); // (it fills its circle to the edge, as in the mock-up)
+  } else {
+    // poison gas: heavy, a flat murky green sheet, fingers creeping at its rim, slow
+    float b = fbm(vec2(px / 2.2 + t * 0.05, py / 2.2 + t * 0.03) + cpS(0.0)); float bo = fbm(vec2((px + 0.35) / 2.2 + t * 0.05, (py + 0.35) / 2.2 + t * 0.03) + cpS(0.0));
+    float th = atan(py, px + 1e-5); float fing = fbm3(vec2(cos(th), sin(th)) * 4.0 + 30.0 + vec2(t * 0.04, 0.0) + cpS(5.0));
+    float rim = d + (fing - 0.5) * ss(0.35, 0.9, d);
+    float mask = ss(1.0, 0.86, rim) * ss(1.0, 0.985, d);
+    float fine = fbm3(vec2(px / 0.5 - t * 0.08, py / 0.5) + cpS(2.0));
+    float dens = sat(0.45 + 0.5 * ss(0.3, 0.7, b) + 0.25 * (fine - 0.5));
+    float li = sat(0.35 + (b - bo) * 5.0 + 0.3 * (fine - 0.5));
+    L.body = vec4(mix(vec3(52.0, 74.0, 14.0), vec3(188.0, 214.0, 52.0), li) / 255.0, mask * (0.26 + 0.34 * dens));
+    L.light = vec3(150.0, 200.0, 40.0) / 255.0 * 0.12 * glowF(d / 0.95) * sw; // (a faint chemical sheen, so it reads on a dark map)
+  }
+  return L;
+}
+
+float cpAcidH(vec2 pm, float t) { return fbm3(pm / 0.9 + vec2(t * 0.2, -t * 0.15) + cpS(7.0)); }
+Look cpAcid(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L; L.light = vec3(0.0);
+  float hs = uShape == 0 ? uX.x : max(0.3, min(uX.y, uX.x * 0.5)); vec2 dv = lv - cpMid();
+  // the pool: a blob that spreads out in a second, rounder than the square; a pale etched ring round it
+  float pf = 0.78 - (0.5 * max(abs(dv.x), abs(dv.y)) / hs + 0.5 * length(dv) / hs) + (fbm3(pm / 1.1 + cpS(0.0)) - 0.5) * 0.5 + (fbm3(pm / 0.3 + cpS(1.0)) - 0.5) * 0.08 - (1.0 - ss(0.0, 1.2, u)) * 0.9;
+  vec4 body = vec4(0.0);
+  if (pf <= 0.0) { float a = ss(-0.3, -0.01, pf) * ss(0.0, 0.1, edm) * (0.25 + 0.75 * ss(0.45, 0.7, fbm3(pm / 0.15 + cpS(4.0)))) * ss(0.6, 2.0, u); body = vec4(vec3(168.0, 186.0, 140.0) / 255.0, 0.42 * a); }
+  if (pf >= -0.01) {
+    // glossy, darker where deep, a bright meniscus; glints move on it
+    float m = ss(-0.01, 0.03, pf); float depth = ss(0.0, 0.3, pf); float rim = ss(0.08, 0.0, pf);
+    float h0 = cpAcidH(pm, t); float gx = cpAcidH(pm + vec2(0.136, 0.0), t) - h0; float gy = cpAcidH(pm + vec2(0.0, 0.136), t) - h0;
+    float spec = pow(sat(0.5 + (-gx - gy) * 3.2), 9.0) * depth * 0.8;
+    vec3 c = vec3(30.0 + 70.0 * rim + 200.0 * spec, 125.0 - 35.0 * depth + 110.0 * rim + 120.0 * spec, 20.0 + 25.0 * rim + 170.0 * spec) / 255.0;
+    body = over(vec4(clamp(c, 0.0, 1.0), sat(m * (0.55 + 0.25 * rim + 0.35 * spec))), body);
+    L.light = vec3(100.0, 255.0, 50.0) / 255.0 * (0.28 * ss(0.06, 0.0, abs(pf - 0.01)) + 0.08 * ss(0.0, 0.1, pf));
+  }
+  L.body = body;
+  return L;
+}
+
+Look cpSonic(vec2 pm, vec2 lv, float edm, float t, float u) {
+  Look L; L.light = vec3(0.0);
+  float R0 = max(uX.x, 0.5); float front = u * R0 / 0.42; float d = length(lv);
+  // dust lifted just behind the front as it runs out, then collected at the edge
+  float a = front > 0.0 ? ss(front, front - 0.5, d) * ss(front - 2.4, front - 0.8, d) * (1.0 - ss(0.4, 1.2, u)) * 0.55 : 0.0;
+  float sc = max(0.3, R0 / 6.0);
+  a = max(a, ss(0.4, 1.4, u) * ss(1.7 * sc, 0.18 * sc, edm) * ss(0.0, 0.18 * sc, edm) * 0.55) * ss(0.3, 0.7, fbm3(pm / 0.5 + cpS(2.0)));
+  L.body = vec4(vec3(165.0, 150.0, 135.0) / 255.0, a);
+  return L;
+}
+
+#endif
 void main() {
   float d = sdArea(vP);              // map units, < 0 inside
   if (d > 0.02 * uCell) discard;
@@ -573,6 +761,7 @@ void main() {
   float ac = uShape == 0 ? 0.0 : dot(rel, vec2(-uDir.y, uDir.x));
   float t = uT; float age = uAge;
   Look L;
+#ifndef CPONLY
   if (uSkin == 0) L = fire(p, r, al, ed, R, t, age);
   else if (uSkin == 1) L = cold(p, r, al, ed, R, t, age);
   else if (uSkin == 2) L = lightning(p, r, al, ac, ed, R, t, age);
@@ -591,6 +780,19 @@ void main() {
   else if (uSkin == 15) L = earth(p, r, ed, R, t, age);
   else L = swarm(p, ed, R, t, age);
   float inside = smoothstep(-0.02, 0.18, ed);
+#else
+  { // (7 Dec 2026: Cyberpunk RED's areas, in metres along the area)
+    vec2 lv = vec2(dot(rel, uDir), dot(rel, vec2(-uDir.y, uDir.x))) * 2.0; vec2 pm = p * 2.0; float edm = ed * 2.0;
+    if (uSkin == 17) L = cpFlamer(pm, lv, edm, t, age);
+    else if (uSkin == 18) L = cpBurn(pm, lv, edm, t, age);
+    else if (uSkin == 19) L = cpIncend(pm, lv, edm, t, age);
+    else if (uSkin == 20) L = cpCharge(pm, lv, edm, t, age);
+    else if (uSkin == 21) L = cpGas(pm, lv, edm, t, age);
+    else if (uSkin == 22) L = cpAcid(pm, lv, edm, t, age);
+    else L = cpSonic(pm, lv, edm, t, age);
+  }
+  float inside = smoothstep(-0.02, 0.05, ed); // (they reach their edge, as in the mock-ups)
+#endif
   if (uPass == 0) {
     float a = sat(L.body.a) * inside * uA;
     o = vec4(L.body.rgb, a);
@@ -610,6 +812,10 @@ void main() {
   // card too slow for it (timed once when built) or the GM's switch in Options → Performance: the old drawing.
   // state: idle → building → ready, or slow / off / failed (all three: the old drawing)
   let state = 'idle'; let soft = false; let off = false; let ext = null; let fsh = null; let t0 = 0; let pollT = 0;
+  // (7 Dec 2026) Cyberpunk RED's fields: a second program, built once the first is (cp: its gl, program, uniforms, state)
+  const cp = { gl: null, prog: null, U: null, fsh: null, state: 'idle', ms: 0, why: '' };
+  const FS_CP = FS.replace('#version 300 es\n', '#version 300 es\n#define CPONLY 1\n');
+  const which = (id) => (id >= 17 ? [cp.prog, cp.U] : [prog, U]);
   let renderer = ''; let waiters = [];
   const info = { buildMs: 0, testMs: 0, parallel: false };
   const SOFTWARE = /swiftshader|llvmpipe|software|basic render|softpipe/i; // (as trees.js)
@@ -657,19 +863,37 @@ void main() {
       pollT = setTimeout(poll, ext ? 50 : 0); // (without the extension the first status waits for the build: once, here)
     } catch (err) { quit('failed', (err && err.message) || err); }
   }
+  const NAMES = ['uBox', 'uSkin', 'uKind', 'uN', 'uPass', 'uBurst', 'uShape', 'uQuarter', 'uCirc', 'uPoly', 'uO', 'uDir', 'uCell', 'uT', 'uAge', 'uLevel', 'uA', 'uLen', 'uC', 'uL', 'uD', 'uSeed'];
   function poll() {
     if (state !== 'building' || !gl) return;
     if (ext && !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR)) { pollT = setTimeout(poll, 50); return; }
     try {
       if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getShaderInfoLog(fsh) || gl.getProgramInfoLog(prog) || 'the program did not build');
       U = {};
-      for (const n of ['uBox', 'uSkin', 'uKind', 'uN', 'uPass', 'uBurst', 'uShape', 'uCirc', 'uPoly', 'uO', 'uDir', 'uCell', 'uT', 'uAge', 'uLevel', 'uA', 'uLen', 'uC', 'uL', 'uD', 'uSeed']) U[n] = gl.getUniformLocation(prog, n);
+      for (const n of NAMES) U[n] = gl.getUniformLocation(prog, n);
       buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
       info.buildMs = Math.round(performance.now() - t0);
+      buildCP();
       timeIt();
     } catch (err) { quit('failed', (err && err.message) || err); }
+  }
+  function buildCP() {
+    try {
+      const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; };
+      const p = gl.createProgram(); const a = performance.now(); let f;
+      gl.attachShader(p, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(p, (f = sh(gl.FRAGMENT_SHADER, FS_CP))); gl.linkProgram(p);
+      Object.assign(cp, { gl, prog: p, U: null, fsh: f, state: 'building', why: '' });
+      const look = () => {
+        if (cp.gl !== gl || cp.prog !== p) return;
+        if (ext && !gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR)) { setTimeout(look, 50); return; }
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) { cp.state = 'failed'; cp.why = gl.getShaderInfoLog(f) || gl.getProgramInfoLog(p) || 'did not build'; return; }
+        cp.U = {}; for (const n of [...NAMES, 'uX']) cp.U[n] = gl.getUniformLocation(p, n);
+        cp.ms = Math.round(performance.now() - a); cp.state = 'ready';
+      };
+      setTimeout(look, ext ? 50 : 0);
+    } catch (err) { cp.state = 'failed'; cp.why = String((err && err.message) || err); }
   }
   // how long this graphics card takes: three looks, the fastest of two runs each, at a quarter of the most pixels a
   // spell takes (times four). One draw a turn, so the window never waits long even on a very slow card; a first look
@@ -727,14 +951,14 @@ void main() {
   function setTest(skin) {
     gl.useProgram(prog);
     gl.uniform4f(U.uBox, 0, 0, 10, 10); gl.uniform1i(U.uSkin, skin); gl.uniform1i(U.uKind, 0); gl.uniform1i(U.uShape, 0); gl.uniform1i(U.uBurst, 0);
-    gl.uniform3f(U.uCirc, 5, 5, 5); gl.uniform1i(U.uN, 0); gl.uniform2f(U.uO, 5, 5); gl.uniform2f(U.uDir, 1, 0); gl.uniform1f(U.uCell, 1); gl.uniform1f(U.uLen, 5);
+    gl.uniform3f(U.uCirc, 5, 5, 5); gl.uniform1i(U.uN, 0); gl.uniform1i(U.uQuarter, 0); gl.uniform2f(U.uO, 5, 5); gl.uniform2f(U.uDir, 1, 0); gl.uniform1f(U.uCell, 1); gl.uniform1f(U.uLen, 5);
     gl.uniform1f(U.uT, 12.3); gl.uniform1f(U.uAge, 4); gl.uniform1f(U.uLevel, 1); gl.uniform1f(U.uA, 1);
     gl.uniform3f(U.uC, 1, 0.5, 0.15); gl.uniform3f(U.uL, 1, 0.85, 0.5); gl.uniform3f(U.uD, 0.3, 0.08, 0.02); gl.uniform2f(U.uSeed, 1.37, 2.11);
   }
   // both passes side by side: body on the left, light on the right (W × H each)
-  function paint(W, H) {
+  function paint(W, H, pg = prog, u = U) {
     if (canvas.width < 2 * W || canvas.height < H) { canvas.width = Math.max(canvas.width, 2 * W); canvas.height = Math.max(canvas.height, H); }
-    gl.useProgram(prog);
+    gl.useProgram(pg);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
     gl.enableVertexAttribArray(0);
     gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -744,13 +968,15 @@ void main() {
     gl.clearColor(0, 0, 0, 0);
     gl.clear(gl.COLOR_BUFFER_BIT);
     gl.viewport(0, 0, W, H);
-    gl.uniform1i(U.uPass, 0);
+    gl.uniform1i(u.uPass, 0);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
     gl.viewport(W, 0, W, H);
-    gl.uniform1i(U.uPass, 1);
+    gl.uniform1i(u.uPass, 1);
     gl.drawArrays(gl.TRIANGLES, 0, 6);
   }
-  function status() { return { state, why: stats.why, renderer, buildMs: info.buildMs, testMs: info.testMs, parallel: info.parallel, off }; }
+  function status() { return { state, why: stats.why, renderer, buildMs: info.buildMs, testMs: info.testMs, parallel: info.parallel, off, cp: cp.gl === gl ? cp.state : 'idle', cpMs: cp.ms, cpWhy: cp.why }; }
+  // (7 Dec 2026) and until Cyberpunk's program is built too (tests)
+  const warmCP = () => warm().then(() => new Promise((res) => { const k = () => (cp.gl === gl && cp.state === 'building' ? setTimeout(k, 100) : res(status())); k(); }));
   // start building (if not yet) and wait until it is ready or given up
   function warm() {
     begin();
@@ -775,6 +1001,9 @@ void main() {
     if (off) return false;
     if (state === 'idle') begin(); // (Second Builder, second-spell-warmup: never waits for the build)
     if (state !== 'ready') return false;
+    const id = SKIN_IDS[FXDATA.lookOf(sp.skin)] ?? 13;
+    if (id >= 17 && !(cp.gl === gl && cp.state === 'ready')) return false; // (Cyberpunk's: until their program is built, grenades.js draws them without it)
+    const [pg, U] = which(id);
     const m = ctx.getTransform();
     const k = Math.hypot(m.a, m.b); // layer pixels a map unit
     const cell = opts.cell || cellOf(sp, tpl);
@@ -785,13 +1014,14 @@ void main() {
     let W = Math.max(2, Math.ceil(w * k * lin)); let H = Math.max(2, Math.ceil(hgt * k * lin));
     const over = (W * H) / MAXPX;
     if (over > 1) { const f = Math.sqrt(over); W = Math.ceil(W / f); H = Math.ceil(H / f); }
-    gl.useProgram(prog);
+    gl.useProgram(pg);
     const shape = { sphere: 0, cylinder: 0, aura: 0, cone: 1, line: 2, cube: 3 }[sp.shape] ?? 0;
     const a = ((sp.angle || 0) * Math.PI) / 180;
     gl.uniform4f(U.uBox, x0, y0, w, hgt);
-    gl.uniform1i(U.uSkin, SKIN_IDS[sp.skin] ?? 13);
+    gl.uniform1i(U.uSkin, id); // (5 Dec 2026: a Remaster name is drawn as its look)
     gl.uniform1i(U.uKind, tpl.kind === 'circle' ? 0 : 1);
     gl.uniform1i(U.uShape, shape);
+    gl.uniform1i(U.uQuarter, tpl.quarter ? 1 : 0); // (the PF2 cone: the polygon is an arc of many points; the mask is the slice itself)
     gl.uniform1i(U.uBurst, sp.mode === 'burst' ? 1 : 0);
     if (tpl.kind === 'circle') { gl.uniform3f(U.uCirc, tpl.cx, tpl.cy, tpl.R); gl.uniform1i(U.uN, 0); } else {
       const n = Math.min(4, tpl.poly.length / 2);
@@ -811,6 +1041,7 @@ void main() {
     gl.uniform3f(U.uC, ...c); gl.uniform3f(U.uL, ...l); gl.uniform3f(U.uD, ...d);
     const s = opts.seed || 0;
     gl.uniform2f(U.uSeed, (s % 97) * 1.37, (s % 89) * 2.11);
+    const X = opts.x; gl.uniform4f(U.uX, X ? X[0] : 0, X ? X[1] : 0, X ? X[2] : 0, X ? X[3] : 0); // (7 Dec 2026: the size of a Cyberpunk RED area, grenades.js)
     const alpha = opts.alpha ?? 1;
     // both passes side by side in one picture, handed to the 2D layer once (what costs most is that hand-over)
     const put = (sx, op) => {
@@ -821,25 +1052,27 @@ void main() {
       ctx.drawImage(canvas, sx, canvas.height - H, W, H, x0, y0, w, hgt);
       ctx.restore();
     };
-    paint(W, H);
+    paint(W, H, pg, U);
     put(0, 'source-over');
     put(W, 'lighter');
     stats.drawn++; stats.px = W * H;
     return true;
   }
-  // a square's size from the spell itself (when the caller does not say): its size in feet against its template
+  // a square's size from the spell itself (when the caller does not say): its size in the game's unit (5 ft or 2 m a
+  // square, Geom.unit) against its template
   function cellOf(sp, tpl) {
-    const ft = Math.max(5, sp.size || 5);
-    if (tpl.kind === 'circle') return sp.shape === 'aura' ? (tpl.R / (ft / 5 + 0.5)) : tpl.R / (ft / 5);
+    const C = Geom.unit().cell;
+    const ft = Math.max(C, sp.size || C);
+    if (tpl.kind === 'circle') return sp.shape === 'aura' ? (tpl.R / (ft / C + 0.5)) : tpl.R / (ft / C);
     const P = tpl.poly; const L = Math.hypot(P[2] - P[0], P[3] - P[1]);
-    if (sp.shape === 'cone') return Math.hypot((P[2] + P[4]) / 2 - P[0], (P[3] + P[5]) / 2 - P[1]) / (ft / 5);
-    return L / (ft / 5);
+    if (sp.shape === 'cone') return Math.hypot((P[2] + P[4]) / 2 - P[0], (P[3] + P[5]) / 2 - P[1]) / (ft / C);
+    return L / (ft / C);
   }
   const supported = () => { begin(); return state === 'ready'; }; // (never waits: warm() does)
   // Second Builder (second-spell-warmup): the GM's switch; tests on software graphics (as Trees.allowSoft)
   const setOff = (v) => { off = !!v; };
   const allowSoft = (v) => { soft = !!v; if (soft && state === 'off') { state = 'idle'; gl = null; prog = null; } return soft; };
-  return { draw, supported, stats, SKIN_IDS, cellOf, warm, retry, status, setOff, allowSoft, TEST };
+  return { draw, supported, stats, SKIN_IDS, cellOf, warm, warmCP, retry, status, setOff, allowSoft, TEST };
 })();
 // Second Builder (second-spell-warmup): build it from the start, in the background (the start screen waits for it)
 // The TV builds the program only once the GM screen's build is over. A build from nothing takes ~20 s on Windows;

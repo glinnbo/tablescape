@@ -20,22 +20,28 @@ const Fixtures = (() => {
   const picture = (d) => new URL(`lights/${d.file}`, document.baseURI).href;
   const isLight = (f) => FXDATA.isLight(f);
   const groupOf = (f) => (f.holder ? 'holder' : f.kind === 'emitter' ? 'flame' : 'plain');
-  const plainIcon = (id) => ({ moon: 'moon', candle: 'candle', bullseye: 'cone', light: 'sparkles' }[id] || 'bulb');
-  const holderIcon = (d) => ({ torch: 'flame', campfire: 'campfire', candle: 'candle' }[d.fx.preset] || 'bulb');
+  const plainIcon = (id) => ({ moon: 'moon', candle: 'candle', bullseye: 'cone', light: 'sparkles' }[id] || (FXDATA.carryOf(id) || {}).icon || 'bulb'); // (5 Dec 2026: a carried light of a ruleset has its icon there)
+  const holderIcon = (d) => ({ torch: 'flame', campfire: 'campfire', candle: 'candle', barrel: 'barrel' }[d.fx.preset] || 'bulb');
+  const STEADY = ['moon', 'light', 'phone', 'headlamp', 'flashlight', 'worklight', 'headlights']; // (plain lights that do not flicker: a spell's, an electric one)
   // what a kind of light is: its name, picture or icon, its light, its colour, its flame's size (in squares)
   function defOf(group, id) {
     if (group === 'holder') {
       const d = BY[id] || HOLDERS[0]; if (!d) return null;
-      return { group, id: d.id, label: d.label, thumb: thumb(d), icon: holderIcon(d), bright: d.fx.bright, dim: d.fx.dim, color: d.fx.color || null, r: d.fx.r, wall: d.wall, preset: d.fx.preset, w: d.w, h: d.h };
+      // (5 Dec 2026: no picture yet: its icon; wave, flicker, intensity: how its light lives when placed, the kind's own)
+      return { group, id: d.id, label: d.label, thumb: d.thumb ? thumb(d) : null, icon: d.icon || holderIcon(d), bright: d.fx.bright, dim: d.fx.dim, color: d.fx.color || null, r: d.fx.r, wall: d.wall, preset: d.fx.preset, w: d.w, h: d.h, wave: d.fx.wave || null, flicker: d.fx.flicker, intensity: d.fx.intensity };
     }
     if (group === 'flame') {
       const e = FLAMES.find((x) => x.id === id) || FLAMES[0];
       return { group, id: e.id, label: e.label, icon: e.icon, bright: e.light.bright, dim: e.light.dim, color: null, r: e.r, preset: e.id };
     }
     const l = PLAIN.find((x) => x.id === id) || PLAIN.find((x) => x.id === 'torch');
-    return { group: 'plain', id: l.id, label: l.label, icon: plainIcon(l.id), bright: l.bright, dim: l.dim, color: l.color, cone: l.cone || 0, preset: l.id, flicker: !['moon', 'light'].includes(l.id) };
+    return { group: 'plain', id: l.id, label: l.label, icon: plainIcon(l.id), bright: l.bright, dim: l.dim, color: l.color, cone: l.cone || 0, preset: l.id, flicker: !STEADY.includes(l.id) };
   }
-  const kinds = (group) => (group === 'holder' ? HOLDERS.map((d) => d.id) : group === 'flame' ? FLAMES.map((e) => e.id) : PLAIN.map((l) => l.id)).map((id) => defOf(group, id));
+  // the kinds of a group: the ruleset's (L: FXDATA.rulesOf(…).light, 5 Dec 2026: Cyberpunk RED has its own holders, flames
+  // and plain lights), every one without it; kindOf: an id that is not among them (kept from another ruleset) is the first
+  const idsOf = (group, L) => (group === 'holder' ? (L && L.holders) || HOLDERS.map((d) => d.id) : group === 'flame' ? (L && L.flames) || FLAMES.map((e) => e.id) : (L && L.plain) || PLAIN.map((l) => l.id));
+  const kinds = (group, L) => idsOf(group, L).map((id) => defOf(group, id)).filter(Boolean);
+  const kindOf = (group, id, L) => { const ids = idsOf(group, L); return ids.includes(id) ? id : ids[0]; };
   const defOfLight = (f) => (f.preset === 'party' ? { group: 'plain', id: 'party', label: 'Party light', icon: 'users-group', bright: f.bright, dim: f.dim, color: '#ffcf8a', preset: 'party' } : defOf(groupOf(f), f.holder || f.preset));
   function labelOf(f, map) {
     const d = defOfLight(f);
@@ -118,5 +124,5 @@ const Fixtures = (() => {
     setTimeout(() => { if (ask && ask.el === el) { window.addEventListener('pointerdown', ask.away, true); window.addEventListener('keydown', ask.key, true); } }, 0);
     yes.focus();
   }
-  return { HOLDERS, BY, FLAMES, PLAIN, GROUPS, thumb, picture, isLight, groupOf, defOf, defOfLight, kinds, labelOf, ownColor, isOwnColor, at, under, isLit, askLit, closeAsk, asking: () => (ask ? ask.id : null) };
+  return { HOLDERS, BY, FLAMES, PLAIN, GROUPS, thumb, picture, isLight, groupOf, defOf, defOfLight, kinds, kindOf, labelOf, ownColor, isOwnColor, at, under, isLit, askLit, closeAsk, asking: () => (ask ? ask.id : null) };
 })();

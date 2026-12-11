@@ -202,6 +202,8 @@ const Table = (() => {
   }
   async function apply(s) {
     last = s; prepStats.states++;
+    Geom.setUnit(FXDATA.rulesOf(s.rules).grid); // (5 Dec 2026, rulesets: 5 ft or 2 m a square)
+    { const id = FXDATA.rulesOf(s.rules).id; if (document.body.dataset.rules !== id) document.body.dataset.rules = id; } // (7 Dec 2026: the accents follow the game, styles.css body.table[data-rules])
     applyStyles(s.styles); // (Prototype 10: first: a map change and Talk below are drawn in them; before, they used the style picked before)
     // ---- live map ----
     if (s.live) {
@@ -337,6 +339,7 @@ const Table = (() => {
     if (typeof AnimCache === 'object' && s.view) AnimCache.setMemory(s.view.memGB);
     const lvw = views.get(liveId);
     if (lvw) lvw.view.setTurn(s.init ? s.init.glow : [], !!s.init);
+    for (const [id, v] of views) v.view.setNet(id === liveId ? s.netrun || null : null); // (6 Dec 2026: the NET, netrun-view.js)
     soundOut(s.soundOut || '');
     drawCalibration(s);
     applyPicture(s.picture);
@@ -665,6 +668,7 @@ const Table = (() => {
       fx: lv ? { ...lv.view.stats, animating: !!lv.view.raf } : null,
       assets: lv ? [...lv.view.assetsEl.children, ...lv.view.assetsFrontEl.children].filter((el) => el.style.display !== 'none').length : 0,
       trees: lv ? { ...(lv.view.stats.trees || {}), live: Trees.supported(), mask: (lv.view.tcv.over && lv.view.tcv.over.mask) || '' } : null, // (Beta 3.20)
+      wxGround: lv ? lv.view.stats.wxGround || null : null, // (11 Dec 2026: the weather lands in Drop's pits, on Rise's tops)
       living: lv ? { ...(lv.view.stats.living || {}), want: lv.view.livingOn(), mask: !!(lv.view.map && lv.view.map.bg && lv.view.map.bg.live), can: Living.supported(), moving: !!lv.view.treeRaf, playing: !!lv.view.playing } : null, // (Beta 3.42: living tiles)
       // 2.3: animated assets drawn from frame sheets, videos still playing, assets resting off the table
       anim: lv ? lv.view.animInfo() : null,
@@ -698,7 +702,7 @@ const Table = (() => {
       world: lv ? { w: lv.view.W, h: lv.view.H } : null,
       light: lv && lv.view.map ? { ...Vision.lightNow(lv.view.map.light), drawn: lv.view.stats.darkness, mood: lv.view.map.light.mood || null } : null,
       gridUnder: lv ? lv.view.cv.grid.el.nextElementSibling === lv.view.mapA2 : null,
-      mapInk: Ink.debug(), mapLook: Look ? Look.debug() : null, mapChange: { ...changeStats, covering }, liveMap: liveId, liveMoves: lv ? lv.view.stats.liveMoves || 0 : 0, viewLive: !!(lv && lv.view.live), // 4.4
+      mapInk: Ink.debug(), mapLook: Look ? Look.debug() : null, mapChange: { ...changeStats, covering }, liveMap: liveId, liveMoves: lv ? lv.view.stats.liveMoves || 0 : 0, net: lv && lv.view.stats.net ? { ...lv.view.stats.net, ind: [...document.querySelectorAll('.sv-net-ind.on')].length } : null, // (6 Dec 2026) viewLive: !!(lv && lv.view.live), // 4.4
       fps,
       hitches,
       heavy: heaviest(),
@@ -753,6 +757,6 @@ const Table = (() => {
 
   // self-test: whether the TV shows an effect or light of the live map
   function fxShown(id) { const lv = views.get(liveId); const f = lv && lv.view.map && lv.view.map.fx.find((x) => x.id === id); return f ? lv.view.shown(f) : null; }
-  return { start, debug, mapOf: (id) => { const v = views.get(id || liveId); return v ? v.view.map : null; }, probe, probeMap, coverage, sees, fogAt, fxShown, treeProbe: (p) => { const lv = views.get(liveId); if (lv) { lv.view.treeProbe = p; lv.view.redrawSoon(); } return !!lv; }, burn: (on) => overlays && overlays.burn(on), atlasProject: (x, y) => (atlas ? atlas.project(x, y) : null), atlasUnproject: (x, y) => (atlas ? atlas.unproject(x, y) : null) };
+  return { start, debug, liveView: () => { const v = views.get(liveId); return v ? v.view : null; }, mapOf: (id) => { const v = views.get(id || liveId); return v ? v.view.map : null; }, probe, probeMap, coverage, sees, fogAt, fxShown, treeProbe: (p) => { const lv = views.get(liveId); if (lv) { lv.view.treeProbe = p; lv.view.redrawSoon(); } return !!lv; }, burn: (on) => overlays && overlays.burn(on), atlasProject: (x, y) => (atlas ? atlas.project(x, y) : null), atlasUnproject: (x, y) => (atlas ? atlas.unproject(x, y) : null) };
 })();
-window.__table = { mapOf: (id) => Table.mapOf(id), /* (for the self-test: the map a view holds) */ treeProbe: (p) => Table.treeProbe(p), atlasProject: (x, y) => Table.atlasProject(x, y), atlasUnproject: (x, y) => Table.atlasUnproject(x, y), burn: (on) => Table.burn(on), debug: () => Table.debug(), probe: (l, x, y) => Table.probe(l, x, y), probeMap: (l, x, y) => Table.probeMap(l, x, y), coverage: (l) => Table.coverage(l), sees: (x, y) => Table.sees(x, y), fogAt: (x, y) => Table.fogAt(x, y), fxShown: (id) => Table.fxShown(id) };
+window.__table = { gridAt: (x, y, part) => { const v = Table.liveView && Table.liveView(); return v ? v.gridAlphaAt(x, y, part) : -1; }, /* (11 Dec 2026, self-test: the grid's lines round a map point) */ mapOf: (id) => Table.mapOf(id), /* (for the self-test: the map a view holds) */ treeProbe: (p) => Table.treeProbe(p), atlasProject: (x, y) => Table.atlasProject(x, y), atlasUnproject: (x, y) => Table.atlasUnproject(x, y), burn: (on) => Table.burn(on), debug: () => Table.debug(), probe: (l, x, y) => Table.probe(l, x, y), probeMap: (l, x, y) => Table.probeMap(l, x, y), coverage: (l) => Table.coverage(l), sees: (x, y) => Table.sees(x, y), fogAt: (x, y) => Table.fogAt(x, y), fxShown: (id) => Table.fxShown(id) };

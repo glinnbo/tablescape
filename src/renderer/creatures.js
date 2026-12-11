@@ -891,7 +891,7 @@ const Creatures = (() => {
   let SCENE = { dark: 0, cell: 1 };
   function scene(s) { SCENE = { dark: 0, cell: 1, ...(s || {}) }; }
 
-  // ---------- Birds: a weather layer (Scene → Weather → Add a layer), drawn on the fly layer ----------
+  // ---------- Birds: a weather layer (Scene → On this map → Add), drawn on the fly layer ----------
   // Every so often a flock crosses the table and leaves. The flocks come by distance travelled (FXDATA.wxTravel's s,
   // anchored), so a change of Speed never makes them jump.
   const FLOCKS = {
@@ -1854,7 +1854,7 @@ const Creatures = (() => {
     blob(M, M, M * 0.34, cols[1], 0.5); blob(M, M, M * 0.2, cols[0], 0.55); blob(M - M * 0.02, M - M * 0.03, M * 0.1, cols[2], 0.5);
     whirls.set(key, c); return c;
   }
-  // Tumbleweeds (a weather layer, Scene → Weather → Add a layer): now and then one rolls across the table with the
+  // Tumbleweeds (a weather layer, Scene → On this map → Add): now and then one rolls across the table with the
   // wind, bouncing, spinning, and is gone. Drawn in table units (sq: a square), on the fly layer
   const weeds = new Map();
   function weedPic(seed) {
@@ -2038,6 +2038,8 @@ const Creatures = (() => {
       case 'bubbling': bubbling(ctx, fx, t, o); return true;
       case 'fish': fish(ctx, fx, t, o); return true; // (second-ground-life)
       case 'critters': critters(ctx, fx, t, o); return true; // (second-ground-life)
+      case 'crowd': if (typeof Crowd === 'object') Crowd.draw(ctx, fx, t, o); return true; // (Crowd, crowd.js)
+      case 'traffic': if (typeof Traffic === 'object') Traffic.draw(ctx, fx, t, o); return true; // (Traffic, traffic.js, 8 Dec 2026)
       case 'batflight': batsOver(ctx, fx, t, o); return true; // (Beta 3.66)
       case 'birdflight': birdsOver(ctx, fx, t, o); return true; // (C14)
       case 'dapple': dapple(ctx, fx, t, o); return true; // (second-sun-sand-gears)

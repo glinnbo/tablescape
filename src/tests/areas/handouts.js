@@ -545,4 +545,187 @@ Typed while it was shown`, base });
     t.handle('handout.spread.remove', { id: sp.id });
     await away(t);
   });
+
+  // ---------- a text as a handout (6 Dec 2026, Glinn: a .md file as a handout, in three looks; 7 Dec 2026: a fourth, nomad) ----------
+  // The file's name carries a word of its own (Zq7): it must show nowhere on the TV and reach no phone.
+  const NAME = 'Zq7 vault secret';
+  const SAMPLE = ['# Data Shard 7-Delta', '', '## Courier manifest', '', 'Pulled from the **courier\'s** deck at *03:12*. The seal was `broken`.', '',
+    '- Three crates of medical nanites', '- One sealed case, no code on it', '  - its lock warm to the touch', '', '> Do not open before the drop. Whoever reads this is already late.', '',
+    '| Cargo | Qty | Value |', '|---|--:|--:|', '| Nanites | 3 | 9,000 eb |', '| Sealed case | 1 | ??? |', '', '---', '',
+    'Raw HTML stays text: <script>window.mdRan = 1</script> <img src="x" onerror="window.mdRan = 2"> and a [link](javascript:window.mdRan=3).', ''].join('\n');
+  // a long one: the same and many more lines, so it turns pages in every look
+  const LONG = `${SAMPLE}\n${Array.from({ length: 30 }, (_, i) => `## Log entry ${i + 1}\n\nThe drone circled the tower twice before it landed on the roof; nobody in the street looked up, and the rain went on as before. Entry ${i + 1} ends here.\n`).join('\n')}`;
+  const texts = new Map(); // which → its path in the library
+  const textOf = async (t, which, body) => {
+    if (texts.has(which) && fs.existsSync(texts.get(which))) return texts.get(which);
+    const src = path.join(t.dir, `${NAME} ${which}.md`);
+    fs.writeFileSync(src, body);
+    const r = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [src], cat: 'handouts' })})`);
+    const it = r && r.ok && (r.items || []).find((x) => x.kind === 'text');
+    t.ok(it, `the text (${which}) is in the library`, r);
+    texts.set(which, it.path);
+    return it.path;
+  };
+  const tvText = (t) => t.tvDebug().then((d) => ((d.over || {}).handout || {}).texts || []);
+  const shownText = async (t, n = 1) => { let last = null; try { return await t.until(async () => { const x = await tvText(t); last = x; return x.length === n && x.every((i) => i.shown && i.w0 > 0 && i.pages >= 1) && x; }, 6000, `${n} text${n === 1 ? '' : 's'} on the TV`); } catch (e) { throw new Error(`${e.message} ${JSON.stringify(last)} ${JSON.stringify(((await t.tvDebug()).over || {}).handout)}`); } };
+  const lookOn = (t, which) => { const e = Object.entries(t.settings.handoutLook || {}).find(([k]) => k.includes(`${NAME} ${which}`)); return e ? e[1] : undefined; };
+
+  area.quick('a .md file is a handout: it goes into Handouts only, too long a text is refused, and the TV shows it as a hologram titled by its first heading', async (t) => {
+    forget(t); await away(t);
+    const P = await textOf(t, 'sample', SAMPLE);
+    t.ok(t.lib('handouts').some((x) => x.path === P && x.kind === 'text'), 'it is listed under Handouts as a text');
+    const other = path.join(t.dir, `${NAME} map.md`); fs.writeFileSync(other, '# Not a map');
+    const asMap = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [other], cat: 'maps' })})`);
+    t.ok(!asMap.ok && !t.lib('maps').some((x) => /\.md$/i.test(x.path)), 'as a map it is not taken', asMap);
+    const big = path.join(t.dir, `${NAME} big.md`); fs.writeFileSync(big, `# Big\n\n${'word '.repeat(45000)}`);
+    const tooBig = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [big], cat: 'handouts' })})`);
+    t.ok(!tooBig.ok && /200 KB/.test(tooBig.error || ''), 'over 200 KB it is refused, saying why', tooBig);
+    t.handle('handout.show', { path: P });
+    const [x] = await shownText(t);
+    t.eq([x.look, x.title], ['holo', 'Data Shard 7-Delta'], 'the hologram, titled by the first heading');
+    const g = (await t.g('Play.state().handouts'))[0];
+    t.eq([g.kind, g.look, g.text && g.text.title], ['text', 'holo', 'Data Shard 7-Delta'], 'what the GM screen knows of it');
+    const tv = await t.t(`(() => { const d = document.querySelector('.tv-handout .mdh-holo .mdh-doc'); return d && { h1: d.querySelector('h1').textContent, li: d.querySelectorAll('li').length, quote: !!d.querySelector('blockquote'), cells: d.querySelectorAll('td').length, right: d.querySelectorAll('td.right').length }; })()`);
+    t.eq(tv, { h1: 'Data Shard 7-Delta', li: 3, quote: true, cells: 6, right: 4 }, 'heading, list, quote and table on the TV');
+    await away(t);
+  });
+
+  area.quick('HTML in a text is shown as text, never run: no script, no picture, no link', async (t) => {
+    forget(t); await away(t);
+    const P = await textOf(t, 'sample', SAMPLE);
+    await t.t('delete window.mdRan'); await t.g('delete window.mdRan');
+    t.handle('handout.show', { path: P });
+    await shownText(t);
+    await t.sleep(300);
+    const probe = `(() => { const ds = [...document.querySelectorAll('.mdh-doc')]; return { docs: ds.length, bad: ds.reduce((n, d) => n + d.querySelectorAll('script, img, a, iframe, [onerror]').length, 0), ran: window.mdRan === undefined ? null : window.mdRan, shows: ds.some((d) => d.textContent.includes('<script>window.mdRan = 1</script>') && d.textContent.includes('onerror=')) }; })()`;
+    t.eq(await t.t(probe), { docs: 1, bad: 0, ran: null, shows: true }, 'on the TV: the markup as words, nothing of it run');
+    await table(t);
+    await t.until(() => t.rect(`${HT} .hot-item .mdh-doc`), 4000, 'the text on the small TV');
+    const gm = await t.g(probe);
+    t.ok(gm.docs >= 1 && gm.bad === 0 && gm.ran === null && gm.shows, 'on the GM\'s small TV the same', gm);
+    t.ok(!/javascript:/.test(JSON.stringify((await t.g('Play.state().handouts'))[0].text)), 'the link kept only its words');
+    await away(t); await closeTable(t);
+  });
+
+  area.quick('the file\'s name reaches neither the TV nor the phones; the phones get the text and its look, no address', async (t) => {
+    forget(t); await away(t);
+    const P = await textOf(t, 'sample', SAMPLE);
+    const WORD = 'Zq7';
+    await t.t(`window.__leak = []; window.ts.onTableState((s) => window.__leak.push(JSON.stringify(s))); window.ts.onEvent((e) => window.__leak.push(JSON.stringify(e))); 1`);
+    t.handle('handout.show', { path: P });
+    await shownText(t);
+    t.handle('handout.layout', { path: P, patch: { x: 0.4, y: 0.45 }, live: true });
+    t.handle('handout.layout', { path: P, patch: { x: 0.5, y: 0.5 } });
+    t.handle('handout.look', { path: P, look: 'wide' });
+    await t.until(async () => (await tvText(t))[0].look === 'wide', 4000, 'the wide pad on the TV');
+    const got = await t.t(`({ n: window.__leak.length, hit: window.__leak.filter((s) => s.includes(${JSON.stringify(WORD)}) || /\\.md\\b/.test(s)).map((s) => { const i = Math.max(s.indexOf(${JSON.stringify(WORD)}), s.search(/\\.md\\b/)); return s.slice(Math.max(0, i - 150), i + 60); }), page: document.documentElement.outerHTML.includes(${JSON.stringify(WORD)}), deb: JSON.stringify(window.__table.debug()).includes(${JSON.stringify(WORD)}) })`);
+    t.ok(got.n >= 2, 'the TV heard what changed', got.n);
+    t.eq([got.hit, got.page, got.deb], [[], false, false], 'no file name in what the TV got, in its page, in what it knows');
+    // the phones: in the Party bag it goes to them as text
+    const ph = await t.phonesOn();
+    const C = await ph.pair(t.settings.remote.playerKey, 'st-md', 'Phone MD');
+    const s = ph.stream(C.token);
+    try {
+      t.handle('handout.bag', { path: P });
+      const hs = await t.until(() => s.last && (s.last.handouts || []).some((h) => h.text) && s.last.handouts, 5000, 'the text in the bag on the phone');
+      const h = hs.find((x) => x.text);
+      t.eq([Object.keys(h).sort(), h.look, h.text.title, h.url], [['id', 'look', 'mine', 'text'], 'wide', 'Data Shard 7-Delta', undefined], 'the phone gets the text, its title and look, no address');
+      const all = JSON.stringify(s.last);
+      t.ok(!all.includes(WORD) && !/\.md\b/.test(all) && !/<script/i.test(h.text.html), 'no file name in all a phone gets, no markup that runs', all.slice(0, 200));
+    } finally { s.close(); t.handle('handout.unbag', { path: P }); t.handle('handout.look', { path: P, look: 'holo' }); }
+    await away(t);
+  });
+
+  area.quick('a text\'s look is kept for it: put away and shown again it comes in the same look; Hologram is the default', async (t) => {
+    forget(t); await away(t);
+    const P = await textOf(t, 'sample', SAMPLE);
+    t.handle('handout.look', { path: P, look: 'holo' });
+    t.handle('handout.show', { path: P });
+    t.eq((await shownText(t))[0].look, 'holo', 'at first: the hologram');
+    for (const L of ['nomad', 'up', 'wide']) {
+      t.ok(t.handle('handout.look', { path: P, look: L }).ok, `${L} picked`);
+      const x = await t.until(async () => { const v = (await tvText(t))[0]; return v && v.look === L && v.shown && v; }, 4000, `the look ${L} on the TV`);
+      const frame = await t.until(() => t.t(`(() => { const f = document.querySelector('.tv-handout .mdh-${L} .mdh-frame'); return !!f && f.complete && f.naturalWidth > 0 && !f.hidden; })()`), 3000, `its datapad frame (${L})`);
+      t.ok(frame, `its datapad frame is drawn (${L})`);
+      t.ok(L === 'wide' ? x.w0 > x.h0 : x.h0 > x.w0, `the ${L === 'wide' ? 'wide' : L === 'up' ? 'upright' : 'nomad'} pad stands so`, x);
+    }
+    t.eq(lookOn(t, 'sample'), 'wide', 'the look is kept with the handout');
+    await away(t);
+    t.handle('handout.show', { path: P });
+    t.eq((await shownText(t))[0].look, 'wide', 'shown again: still the wide pad');
+    t.eq(t.handle('handout.look', { path: P, look: 'nonsense' }).ok, false, 'no other looks');
+    t.handle('handout.look', { path: P, look: 'holo' });
+    t.eq(lookOn(t, 'sample'), undefined, 'back to the hologram, nothing kept');
+    t.eq(t.handle('handout.look', { path: A, look: 'up' }).ok, false, 'a picture has no looks');
+    await away(t);
+  });
+
+  area.quick('the Handouts window: four tiles for a text\'s look; a long text turns pages with the arrows and the arrow keys, the TV alike', async (t) => {
+    forget(t); await away(t); await table(t);
+    const P = await textOf(t, 'long', LONG);
+    t.handle('handout.look', { path: P, look: 'up' });
+    t.handle('handout.show', { path: P });
+    t.handle('handout.layout', { path: P, patch: { x: 0.5, y: 0.5, rot: 0, size: 0.9 } });
+    const [x] = await shownText(t);
+    await t.until(() => t.rect(`${HT} .ho-textbar:not([hidden]) .ho-pages`), 4000, 'the looks and the pages under the small TV');
+    t.eq(await t.g(`[...document.querySelectorAll('${HT} .ho-look')].map((b) => [b.dataset.look, b.getAttribute('aria-label'), b.getAttribute('aria-pressed')])`),
+      [['holo', 'Hologram', 'false'], ['up', 'Datapad upright', 'true'], ['wide', 'Datapad wide', 'false'], ['nomad', 'Datapad nomad', 'false']], 'the four tiles, the look on marked');
+    const num = () => t.text(`${HT} .ho-pages .hot-num`);
+    t.ok(x.pages >= 3, 'a long text has pages', x);
+    t.eq(await num(), `1 / ${x.pages}`, 'the GM\'s small TV counts as many pages as the TV');
+    await t.clickSel(`${HT} .ho-pg[data-by="1"]`);
+    await t.until(async () => (await tvText(t))[0].page === 1, 3000, 'page 2 on the TV');
+    t.eq([t.state.handouts[0].page, await num()], [1, `2 / ${x.pages}`], 'the next page');
+    await t.g(`document.querySelector('${HT} .hot-stage').focus()`);
+    await t.key('Right');
+    await t.until(async () => (await tvText(t))[0].page === 2, 3000, 'page 3 on the TV (arrow key)');
+    await t.key('Left'); await t.key('Left'); await t.key('Left');
+    await t.until(async () => (await tvText(t))[0].page === 0, 3000, 'back to the first page, no further');
+    t.eq(t.handle('handout.page', { path: P, page: 99, pages: x.pages }).page, x.pages - 1, 'not past the last page');
+    await t.until(async () => (await tvText(t))[0].page === x.pages - 1, 3000, 'the last page on the TV');
+    t.eq(await t.t(`document.querySelector('.tv-handout .mdh-bar .mdh-pg').textContent`), `${x.pages} / ${x.pages}`, 'the TV says which page');
+    await t.clickSel(`${HT} .ho-look.wide`);
+    await t.until(async () => (await tvText(t))[0].look === 'wide', 3000, 'a tile changes the look on the TV');
+    await t.until(async () => { const v = (await tvText(t))[0]; const n = await num(); return n ? Number(n.split('/')[1]) === v.pages : v.pages === 1; }, 3000, 'the wide pad\'s pages counted alike');
+    t.handle('handout.show', { path: A });
+    await t.until(() => t.g(`document.querySelector('${HT} .ho-textbar').hidden`), 3000, 'for a picture no tiles');
+    t.handle('handout.look', { path: P, look: 'holo' });
+    await away(t); await closeTable(t);
+  });
+
+  // the pictures for Glinn: the TV in each look, the GM's window with its tiles, a phone
+  area.deep('pictures: a text on the TV in each look, the Handouts window, a phone', async (t) => {
+    forget(t); await away(t);
+    const P = await textOf(t, 'sample', SAMPLE);
+    t.handle('handout.show', { path: P });
+    for (const [L, name, size] of [['holo', 'handout-hologram', 0.8], ['up', 'handout-pad-upright', 0.95], ['nomad', 'handout-pad-nomad', 0.95], ['wide', 'handout-pad-wide', 0.9]]) {
+      t.handle('handout.look', { path: P, look: L });
+      t.handle('handout.layout', { path: P, patch: { x: 0.5, y: 0.5, rot: 0, size } });
+      await t.until(async () => { const v = (await tvText(t))[0]; return v && v.look === L && v.shown; }, 4000, `the look ${L}`);
+      await t.sleep(900);
+      await t.shot(t.tv(), name);
+    }
+    await table(t);
+    await t.until(() => t.rect(`${HT} .ho-textbar:not([hidden]) .ho-look`), 4000, 'the tiles');
+    await t.sleep(500);
+    await t.shot(t.gm(), 'handout-gm');
+    await closeTable(t);
+    const { BrowserWindow } = require('electron');
+    const ph = await t.phonesOn();
+    const C = await ph.pair(t.settings.remote.playerKey, 'st-mdp', 'Phone pic');
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-md' } });
+    try {
+      t.handle('handout.bag', { path: P });
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${C.token}`);
+      const js = (code) => w.webContents.executeJavaScript(code);
+      await t.until(() => js(`!!document.querySelector('.pl-ho') && !document.querySelector('.pl-ho').hidden`), 8000, 'the Party bag button on the phone');
+      await js(`document.querySelector('.pl-ho').click()`);
+      const v = await t.until(() => js(`(() => { const d = document.querySelector('.ho-textview .ho-doc'); return d && { h1: d.querySelector('h1').textContent, look: d.className, bad: d.querySelectorAll('script, img, a').length, all: document.body.textContent }; })()`), 4000, 'the text on the phone');
+      t.ok(v.h1 === 'Data Shard 7-Delta' && /look-wide/.test(v.look) && !v.bad && !v.all.includes('Zq7'), 'the phone shows the text, in the look\'s colours, without the file name', v.look);
+      await t.sleep(400);
+      const img = await w.webContents.capturePage();
+      fs.writeFileSync(path.join(t.dir, 'handout-phone.png'), img.toPNG());
+    } finally { t.handle('handout.unbag', { path: P }); t.handle('handout.look', { path: P, look: 'holo' }); w.destroy(); }
+    await away(t);
+  });
 };

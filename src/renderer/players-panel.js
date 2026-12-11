@@ -19,7 +19,8 @@ const PlayersPanel = (() => {
     return `${Math.round(s / 3600)} h ago`;
   };
   const WHY = { off: 'switched off', noMap: 'nothing on the table', noToken: 'no token on this map', paused: 'paused', hex: 'hex grid', turn: 'not their turn', spent: 'no movement left', rest: 'resting' };
-  const CARRY_LABEL = { none: 'No light', candle: 'Candle', torch: 'Torch', lantern: 'Lantern', light: 'Light', daylight: 'Daylight', custom: 'Own light' };
+  // (5 Dec 2026: the carried lights of every ruleset, fx-data.js CARRIES: their names and icons)
+  const carryLook = (k) => (k === 'custom' ? { label: 'Own light', icon: 'bulb' } : k === 'none' || !FXDATA.carryOf(k) ? { label: 'No light', icon: 'circle-off' } : FXDATA.carryOf(k));
 
   function create(ctx) {
     const S = () => ctx.state();
@@ -89,8 +90,8 @@ const PlayersPanel = (() => {
       // into the row that is there, and its "12 s ago" counts on by itself. (The whole list was built anew with every
       // step, under the mouse; and "moving" stood there until something else changed.)
       const stateOf = (d) => {
-        const ft = d.max != null ? ` · ${d.left} of ${d.max} ft` : '';
-        return !d.char ? 'no character yet' : !d.token ? 'no token on this map' : d.can ? `may move${ft} · ${ago(d.lastStep)}` : `${WHY[d.why] || 'waiting'}${d.why === 'spent' ? ` (${d.max} ft)` : ''} · ${ago(d.lastStep)}`;
+        const u = FXDATA.current().grid.unit; const ft = d.max != null ? ` · ${d.left} of ${d.max} ${u}` : ''; // (5 Dec 2026, the review: metres under Cyberpunk RED)
+        return !d.char ? 'no character yet' : !d.token ? 'no token on this map' : d.can ? `may move${ft} · ${ago(d.lastStep)}` : `${WHY[d.why] || 'waiting'}${d.why === 'spent' ? ` (${d.max} ${u})` : ''} · ${ago(d.lastStep)}`;
       };
       const paint = () => {
         const by = new Map(P().phones.map((d) => [d.id, d]));
@@ -115,8 +116,8 @@ const PlayersPanel = (() => {
             ...P().tokens.filter((t) => !t.hidden || (d.token && d.token.id === t.id)).slice(0, 40).map((t) => ({ icon: 'circle', label: `${t.name}${t.owner ? ` (${t.owner})` : ''}`, disabled: !!(d.token && d.token.id === t.id), action: () => act('hand', { id: d.id, tokenId: t.id }) })),
           ]) }, iconEl('hand-move'), d.token ? (d.token.handed ? `Moves ${d.token.name}` : 'Hand a token …') : 'Hand a token …') : null;
           const carryBtn = d.char ? h('button', { class: 'btn small ghost', 'data-tip': 'The light this token carries (its eye on a dark map)', onclick: (e) => openMenu(e.clientX, e.clientY,
-            (v.carries || ['none', 'candle', 'torch', 'lantern']).map((k) => ({ icon: k === 'none' ? 'circle-off' : k === 'candle' ? 'candle' : k === 'lantern' ? 'lamp' : 'flame', label: CARRY_LABEL[k] || k, disabled: d.carry === k, action: () => act('carry', { id: d.id, carry: k }) }))) },
-          iconEl(d.carry === 'none' ? 'circle-off' : d.carry === 'candle' ? 'candle' : d.carry === 'lantern' ? 'lamp' : 'flame'), CARRY_LABEL[d.carry] || 'No light') : null;
+            (v.carries || ['none', 'candle', 'torch', 'lantern']).map((k) => ({ icon: carryLook(k).icon, label: carryLook(k).label, disabled: d.carry === k, action: () => act('carry', { id: d.id, carry: k }) }))) },
+          iconEl(carryLook(d.carry).icon), carryLook(d.carry).label) : null;
           const more = (e) => {
             e.preventDefault();
             const b = e.currentTarget.getBoundingClientRect();

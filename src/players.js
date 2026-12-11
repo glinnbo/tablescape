@@ -19,10 +19,11 @@
 
 const Vision = require('./renderer/vision');
 const Geom = require('./renderer/geom');
+const FXDATA = require('./renderer/fx-data'); // (5 Dec 2026: the ruleset's second move: Dash once, or Stride again, twice)
 
 const DIRS = { n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0], nw: [-1, -1] };
 const DEFAULTS = { on: false, pace: 'free', rest: 0, pings: true, eyes: true, speed: 30, trace: true };
-const CARRIES = ['none', 'candle', 'torch', 'lantern', 'light', 'daylight'];
+const CARRIES = Object.keys(FXDATA.CARRIES); // (5 Dec 2026: every ruleset's carried lights; the panel's menu offers the campaign's, carriesOf)
 const OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'dash', 'point', 'extra']; // ('point': the Ping button; "ping" is remote.js's own "are you there")
 
 // do two segments cross (parallel ones never do: a path along a wall is not through it)
@@ -40,6 +41,9 @@ function create(o) {
   // o: { store, state, settings: () => settings, save, handle, charOf, charFile, charTokOwner, initInfo, faceUrl, faceFor, ping, calib, devices: () => [...], connected: (dev) => bool, log }
   const S = () => { const s = o.settings(); if (!s.players || typeof s.players !== 'object') s.players = {}; return s.players; };
   const opt = () => ({ ...DEFAULTS, ...S() });
+  // 5 Dec 2026 (rulesets): the game's unit (5 ft or 2 m a square) and its movement rule (fx-data.js RULES.grid, .move)
+  const R = () => (o.rules ? o.rules() : { grid: { cell: 5, unit: 'ft' }, move: { diag: 'dmg', second: 'Dash', secondDone: 'Dashed', times: 1, stat: null, statDefault: 0 } });
+  const cell = () => R().grid.cell;
   const mem = new Map(); // device id → { lastStep, pingAt, aimAt, actAt, aiming, handed: { mapId, id } }
   const M = (dev) => { let m = mem.get(dev.id); if (!m) { m = { lastStep: 0, pingAt: 0, aimAt: 0, actAt: 0, aiming: false, handed: null }; mem.set(dev.id, m); } return m; };
   // Prototype 3: what a turn allows belongs to the character, not to the phone (a second phone is no second turn)
@@ -92,17 +96,28 @@ function create(o) {
     return { key: `g${groupN}:${map ? map.id : ''}:${map && map.round ? map.round.n : ''}`, group: true, who: 'Everyone', pcs: party(), mapId: map ? map.id : null };
   }
   // the character card's speed and extra moves (Cunning Action …: feet once a turn; no feet given: the speed again)
-  const speedOf = (name) => { const v = Number((o.charOf(name) || {}).speed); return v >= 5 ? v : 30; }; // (P3: a card without a speed walks 30 ft; the campaign speed of before F4 no longer counts)
-  const movesOf = (name) => { const sp = speedOf(name); return ((o.charOf(name) || {}).moves || []).map((x) => ({ name: x.name, ft: Number(x.ft) >= 5 ? Number(x.ft) : sp })); };
+  // (5 Dec 2026, Cyberpunk RED: the card holds a MOVE stat instead; a turn is MOVE times 2 m, a card without one walks 4 squares)
+  const speedOf = (name) => {
+    const ch = o.charOf(name) || {}; const mv = R().move;
+    if (mv.stat) { const n = Number(ch.move); return (n >= 1 ? n : mv.statDefault) * cell(); }
+    const v = Number(ch.speed); return v >= 5 ? v : 30; // (P3: a card without a speed walks 30 ft; the campaign speed of before F4 no longer counts)
+  };
+  const movesOf = (name) => { const sp = speedOf(name); return R().move.stat ? [] : ((o.charOf(name) || {}).moves || []).map((x) => ({ name: x.name, ft: Number(x.ft) >= 5 ? Number(x.ft) : sp })); };
+  // 5 Dec 2026: the second move of the ruleset (fx-data.js RULES.move): 5e has Dash, once (the speed again); Pathfinder 2e
+  // has three actions, each a Stride: Stride again, twice (m.dashed counts them); Cyberpunk RED has Run, once
+  const again = () => R().move;
+  const againOf = (n) => { const A = again(); return { name: A.second, n, times: A.times || 1, done: A.secondDone }; };
   function budget(dev, F) {
     if (!F) return null;
     const m = T(dev.char);
-    if (m.turnKey !== F.key) { m.turnKey = F.key; m.used = 0; m.dashed = false; m.extra = []; m.diag = 0; m.trail = null; }
+    if (m.turnKey !== F.key) { m.turnKey = F.key; m.used = 0; m.dashed = 0; m.extra = []; m.diag = 0; m.trail = null; }
     const speed = speedOf(dev.char);
     const moves = movesOf(dev.char);
+    const A = again();
     m.extra = m.extra.filter((i) => i < moves.length);
-    const max = speed * (m.dashed ? 2 : 1) + m.extra.reduce((a, i) => a + moves[i].ft, 0);
-    return { left: Math.max(0, max - m.used), max, speed, dashed: m.dashed, extras: moves.map((x, i) => ({ i, name: x.name, ft: x.ft, used: m.extra.includes(i) })) };
+    const n = Math.min(Number(m.dashed) || 0, A.times || 1);
+    const max = speed * (1 + n) + m.extra.reduce((a, i) => a + moves[i].ft, 0);
+    return { left: Math.max(0, max - m.used), max, speed, dashed: n >= (A.times || 1), again: againOf(n), extras: moves.map((x, i) => ({ i, name: x.name, ft: x.ft, used: m.extra.includes(i) })) };
   }
 
   // ---------- what blocks a step ----------
@@ -163,16 +178,16 @@ function create(o) {
   // ---------- may this phone move right now? ----------
   function allowed(dev, map, tok) {
     const P = opt();
-    if (!P.on) return { ok: false, why: 'off', error: 'The DM has not switched on moving by phone' };
+    if (!P.on) return { ok: false, why: 'off', error: 'The GM has not switched on moving by phone' };
     if (!map) return { ok: false, why: 'noMap', error: 'Nothing is on the table yet' };
     if (!tok) return { ok: false, why: 'noToken', error: 'Your token is not on this map' };
-    if (P.pace === 'paused') return { ok: false, why: 'paused', error: 'Paused by the DM' };
+    if (P.pace === 'paused') return { ok: false, why: 'paused', error: 'Paused by the GM' };
     if (Geom.isHex(map.grid)) return { ok: false, why: 'hex', error: 'Hex grids come later' };
     const F = round();
     if (F) {
       if (!F.pcs.includes(dev.char)) return { ok: false, why: 'turn', error: `Not your turn: ${F.who}`, F };
       const B = budget(dev, F);
-      if (B.left < 5) return { ok: false, why: 'spent', error: !B.dashed ? 'No movement left: Dash?' : B.extras.some((x) => !x.used) ? `No movement left: ${B.extras.find((x) => !x.used).name}?` : F.group ? 'No movement left: the DM gives more' : 'No movement left this turn', F, B };
+      if (B.left < cell()) return { ok: false, why: 'spent', error: !B.dashed ? `No movement left: ${B.again.n ? `${B.again.name} again` : B.again.name}?` : B.extras.some((x) => !x.used) ? `No movement left: ${B.extras.find((x) => !x.used).name}?` : F.group ? 'No movement left: the GM gives more' : 'No movement left this turn', F, B };
       return { ok: true, F, B };
     }
     const m = T(dev.char);
@@ -207,7 +222,7 @@ function create(o) {
     if (!open() && op !== 'unpick' && !(op === 'calib' && !a.on) && !(op === 'aim' && !a.dir)) return CLOSED;
     // Prototype 3: switched off means off for everything a phone does on the table (leaving and letting go still work)
     // (Beta 3.7: saying who you are works without it too: a table with miniatures still sends handouts to single players)
-    if (!P.on && op !== 'pick' && op !== 'unpick' && !(op === 'calib' && !a.on) && !(op === 'aim' && !a.dir)) return { ok: false, why: 'off', error: 'The DM has not switched on moving by phone' };
+    if (!P.on && op !== 'pick' && op !== 'unpick' && !(op === 'calib' && !a.on) && !(op === 'aim' && !a.dir)) return { ok: false, why: 'off', error: 'The GM has not switched on moving by phone' };
     if (op === 'pick') {
       const name = String(a.name || '');
       if (!party().includes(name)) return { ok: false, error: 'That character is not in the party' };
@@ -231,7 +246,7 @@ function create(o) {
     if (op === 'calib') { o.calib(!!a.on, dev); return { ok: true }; } // the TV's top edge glows while this phone finds its seat (counted per phone, UI audit VE8)
     if (op === 'point') {
       if (!map || !tok) return { ok: false, error: 'Your token is not on this map' };
-      if (!P.pings) return { ok: false, error: 'The DM switched pings off' };
+      if (!P.pings) return { ok: false, error: 'The GM switched pings off' };
       const m = M(dev); const now = Date.now();
       if (now - m.pingAt < 1200) return { ok: true };
       m.pingAt = now; o.ping({ mapId: map.id, x: tok.x, y: tok.y, kind: 'ping', phone: true });
@@ -259,8 +274,8 @@ function create(o) {
       if (!F.pcs.includes(dev.char)) return { ok: false, error: `Not your turn: ${F.who}` };
       const m = T(dev.char); const B = budget(dev, F);
       if (op === 'dash') {
-        if (m.dashed) return { ok: false, error: 'You already dashed this turn' };
-        m.dashed = true;
+        if (B.dashed) return { ok: false, error: B.again.times > 1 ? `${B.again.times + 1} ${B.again.name}s are all your actions this turn` : B.again.name === 'Dash' ? 'You already dashed this turn' : `${B.again.name}: already used this turn` };
+        m.dashed = (Number(m.dashed) || 0) + 1;
         return { ok: true };
       }
       // an extra move of the character card: its feet on top, once a turn
@@ -281,10 +296,13 @@ function create(o) {
     if (!can.ok) return { ok: false, error: can.error, why: can.why };
     const t = target(map, tok, a.dir);
     if (!t.ok) return { ok: false, error: t.error };
-    // in a fight: 5 ft a square, every second diagonal of the turn 10 ft (5-10-5, the Dungeon Master's Guide's rule)
+    // in a fight: one cell a square (5 ft, or 2 m under Cyberpunk RED); under D&D and Pathfinder 2e every second diagonal of
+    // the turn costs two (5-10-5: the Dungeon Master's Guide's rule for 5e, the rule of the game in PF2); under Cyberpunk RED
+    // a diagonal is a square like any other (RULES.move.diag; the ruler on the GM screen follows RULES.diag)
     const tn = T(dev.char);
-    const cost = can.F ? (t.diagonal && tn.diag % 2 === 1 ? 10 : 5) : 0;
-    if (can.F && cost > can.B.left) return { ok: false, error: `This diagonal step costs 10 ft: ${can.B.left} ft left`, why: 'spent' };
+    const C = cell(); const u = R().grid.unit;
+    const cost = can.F ? (t.diagonal && R().move.diag === 'dmg' && tn.diag % 2 === 1 ? 2 * C : C) : 0;
+    if (can.F && cost > can.B.left) return { ok: false, error: `This diagonal step costs ${cost} ${u}: ${can.B.left} ${u} left`, why: 'spent' };
     m.lastStep = now; m.noAimUntil = now + 300;
     o.ping({ kind: 'slide', mapId: map.id, id: tok.id }); // (the TV slides it there instead of jumping)
     o.handle('layer.update', { mapId: map.id, id: tok.id, x: t.to.x, y: t.to.y, final: true, noHistory: true, byPhone: true });
@@ -320,8 +338,8 @@ function create(o) {
       can: can.ok, why: can.ok ? null : can.why, error: can.ok ? null : can.error,
       // (UI audit VE13: how long the rest still lasts, not when it ends: the phone's clock is not the PC's)
       restLeft: P.rest > 0 ? Math.max(0, (T(dev.char).restUntil || 0) - Date.now()) : 0, rest: P.rest,
-      fight: F ? { mine: F.pcs.includes(dev.char), group: !!F.group, who: F.who, key: F.key, left: B ? B.left : 0, max: B ? B.max : 0, dashed: !!(B && B.dashed), extras: B ? B.extras : [] } : null,
-      rules: { pings: P.pings },
+      fight: F ? { mine: F.pcs.includes(dev.char), group: !!F.group, who: F.who, key: F.key, left: B ? B.left : 0, max: B ? B.max : 0, dashed: !!(B && B.dashed), again: B ? B.again : againOf(0), extras: B ? B.extras : [] } : null,
+      rules: { pings: P.pings, unit: R().grid.unit, step: cell() }, // (5 Dec 2026: the phone reads no settings: the unit and one square's worth travel here; the second move's name rides in fight.again)
     };
     return out;
   }
@@ -342,7 +360,7 @@ function create(o) {
     // Prototype 17: the player menu: how far each character may still walk now (in a fight or Movement), their speed
     const R = round();
     const moves = Object.fromEntries(party().map((n) => { const B = R && R.pcs.includes(n) ? budget({ char: n }, R) : null; return [n, { speed: speedOf(n), left: B ? B.left : null, max: B ? B.max : null, dashed: !!(B && B.dashed) }]; }));
-    return { ...P, hex: !!(map && Geom.isHex(map.grid)), map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: CARRIES, moves };
+    return { ...P, hex: !!(map && Geom.isHex(map.grid)), map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: o.rules ? o.rules().light.carry.map((c) => c.id) : CARRIES, moves }; // (R here is the round)
   }
   async function action(a, p = {}) {
     const dev = p.id ? o.devices().find((d) => d.id === p.id) : null;
@@ -410,7 +428,7 @@ function create(o) {
     for (const name of F.pcs) {
       const t = turns.get(name);
       if (!t || t.turnKey !== F.key || !t.trail || t.trail.pts.length < 2) continue;
-      out.push({ mapId: t.trail.mapId, id: t.trail.id, color: (o.charOf(name) || {}).color || null, total: t.used, pts: t.trail.pts });
+      out.push({ mapId: t.trail.mapId, id: t.trail.id, color: (o.charOf(name) || {}).color || null, total: t.used, unit: R().grid.unit, pts: t.trail.pts });
     }
     return out;
   }

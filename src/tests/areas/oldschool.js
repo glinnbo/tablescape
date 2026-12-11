@@ -44,9 +44,10 @@ module.exports = (area) => {
     await K.g('Oldschool.noPill = true'); // (and no running maid: drawing it all the while starves the picture here)
   });
 
-  area.quick('the tiles come with the app: 62 floors in Library → Tiles (Beta 3.30: 37 more; Beta 3.42: 13 for the living tiles), five materials for walls, rock and cliffs', async (t) => {
+  area.quick('the tiles come with the app: 110 floors in Library → Tiles (Beta 3.30: 37 more; Beta 3.42: 13 for the living tiles; 5 Dec 2026: 48 futuristic), five materials for walls, rock and cliffs', async (t) => {
     const list = t.lib('tiles').filter((x) => x.builtin);
-    t.eq(list.length, 62, 'floors in the library');
+    t.eq(list.length, 110, 'floors in the library');
+    t.eq(L.tileOf({ rel: 'Tiles/Tablescape/Hex steel.webp' }).squares, 6, 'a futuristic one, known by name');
     t.eq(L.tileOf({ rel: 'Tiles/Tablescape/Grassy flagstones.webp' }).squares, 7, 'a new one, known by name');
     t.ok(list.every((x) => x.rel.startsWith('Tiles/Tablescape/') && fs.existsSync(x.path) && x.thumb && x.squares > 0), 'each with its picture, a small one and its squares', list[0]);
     t.ok(!list.some((x) => /stone_wall|hedge|Mossy rock/i.test(x.name)), 'the materials are not floors', list.map((x) => x.name));
@@ -70,7 +71,7 @@ module.exports = (area) => {
     t.eq(await t.popTitle(), 'Draw', 'its panel');
     t.ok(await t.g(`!document.querySelector('#empty.on')`), 'no "no background" card in the way');
     t.ok(await t.g(`(() => { const b = document.querySelector('#rail [data-id="oldschool"]'); return !!b && !b.hidden && b.offsetParent !== null; })()`), 'Draw is on the rail');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((c) => [...c.querySelectorAll('.tile')].map((b) => b.dataset.v))`), [['g-terrain', 'g-structure', 'g-texture', 'g-style'], ['room', 'round', 'shape', 'brush', 'erase']], 'its tools: six, and with Room picked its five parts beside it (Beta 3.38)');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((c) => [...c.querySelectorAll('.tile')].map((b) => b.dataset.v))`), [['g-ground', 'g-terrain', 'g-structure', 'g-texture', 'g-style'], ['room', 'round', 'shape', 'brush', 'erase']], 'its groups (9 Dec 2026: Ground above Terrain), and with Terrain picked its five tools beside them');
     t.eq([await t.count('.os-floors .tile[data-v]'), await t.count('.os-floors .tile.os-plus'), await t.count('#pop .btn.os-tile-list')], [4, 1, 0], 'the four tiles used last and a "+" for all of them, one row; no button List … (XA5, 26 Nov 2026; it was five and the button)');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .ctl-label.os-sec')].map((x) => x.textContent)`), ['Edge', 'Made of', 'Floor', 'Blending'], 'the headings, larger; Tiles is called Floor (XA5)');
     await t.clickSel('.os-tile-list');
@@ -197,7 +198,7 @@ module.exports = (area) => {
     // the tools stand close together and begin under the groups; no tool hangs below the last group (Glinn: "connect to the main menu")
     t.ok(await t.g(`(() => { const r = [...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.getBoundingClientRect()); const gs = [...document.querySelectorAll('#pop .os-groups .tile')].map((b) => b.getBoundingClientRect()); return r.length === 6 && r.every((b, i) => !i || Math.abs(b.top - r[i - 1].bottom) <= 1.5) && r.every((b) => b.left <= gs[0].right - 8) && r[r.length - 1].bottom <= gs[gs.length - 1].bottom + 2; })()`), 'six things in one block, none below the groups');
     t.eq(await t.g(`getComputedStyle(document.querySelector('#pop .pop-body')).scrollbarWidth`), 'none', 'no scroll bar in the panel');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-groups .tile')].map((b) => getComputedStyle(b).getPropertyValue('--gc').trim()).filter((v, i, a2) => v && a2.indexOf(v) === i).length`), 4, 'each group a colour of its own');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-groups .tile')].map((b) => getComputedStyle(b).getPropertyValue('--gc').trim()).filter((v, i, a2) => v && a2.indexOf(v) === i).length`), 5, 'each group a colour of its own');
     await tool(t, 'shape');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Erase'], 'Terrain: its painting tools');
     // the tabs come out from behind the panel when it opens; a group's tools from behind the groups when it is picked
@@ -248,7 +249,7 @@ module.exports = (area) => {
     for (let i = 0; i < 4; i++) await t.g(`document.querySelector('#pop .os-level [data-v="lower"]').click()`);
     t.eq([await t.g('Play.ui.os.level'), await t.g(`document.querySelector('#pop .os-level-now').textContent`)], [-3, '\u22123'], 'three down is the bottom');
     await t.clickSel('#pop .os-level [data-v="now"]');
-    t.eq(await t.count('#pop .os-edges .os-pick .os-art'), 5, 'the five edges as pictures');
+    t.eq(await t.count('#pop .os-edges .os-pick .os-art'), 5, 'the five edges as pictures (10 Dec 2026: Drop and Rise are tiles in Effects, not edges)');
     await t.clickSel('.os-floors .tile[data-v="Tiles/Tablescape/Slate.webp"]');
     t.eq(await t.g('Play.ui.os.floor.rel'), 'Tiles/Tablescape/Slate.webp', 'a floor picked');
     t.ok(await t.g(`document.querySelector('.os-floors .tile[data-v="Tiles/Tablescape/Slate.webp"]').classList.contains('on')`), 'shown as picked');
@@ -268,6 +269,7 @@ module.exports = (area) => {
     await t.clickSel('#pop .os-mapbtn');
     await cardOut(t);
     t.ok(await t.g(`!!document.querySelector('#pop .os-fly .os-sun-dial')`), 'behind their button: the light on a dial');
+    { const s0 = M(t).os.sun; await t.g(`document.querySelector('#pop .os-fly .os-sun-dial').dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }))`); await t.until(() => M(t).os.sun === (s0 + 15) % 360, 4000, 'the dial turns the light (9 Dec 2026: the dial shared with the Drop card)'); }
     t.ok(await t.g(`['Shadow length', 'Shadows all around', 'Walls for sight', 'Clear'].every((l) => document.querySelector('#pop .os-fly').textContent.includes(l))`), 'the shadows, walls for sight and Clear with it');
     t.ok(await t.g(`(() => { const f = document.querySelector('#pop .os-fly').getBoundingClientRect(); const tb = document.querySelector('#pop .os-tabs').getBoundingClientRect(); const p = document.querySelector('#pop').getBoundingClientRect(); const docked = Math.abs(f.left - p.right) <= 2 && f.top >= tb.bottom && Math.abs(f.bottom - p.bottom) <= 2; return (docked || f.left >= tb.right) && f.right <= innerWidth && f.top >= 0; })()`), 'in a card lined up with the panel under the tabs (Beta 3.41), or beside the tabs where the panel is short');
     await t.clickSel('#pop .os-fly .icon-btn');
@@ -721,7 +723,7 @@ module.exports = (area) => {
     await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await tool(t, 'floor'); await tabsOut(t);
     t.ok(!(await t.count('#pop .os-fxkinds')) && (await t.count('#pop .os-floors')) === 1, 'Texture has its tiles and no effects');
     await group(t, 'style');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-fxkinds .os-pick')].map((b) => b.textContent)`), ['Grass', 'Water', 'Ember glow', 'Shimmer', 'Pulse', 'Ripple'], 'Style (Beta 3.49): the six effects, picked in the panel');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-fxkinds .os-pick')].map((b) => b.textContent)`), ['Grass', 'Water', 'Wet floor', 'Ember glow', 'Shimmer', 'Pulse', 'Ripple'], 'Style (Beta 3.49): the seven effects, picked in the panel (6 Dec 2026: Wet floor)');
     await fxPick(t, 'grass');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Fill', 'Erase'], 'Grass: six ways to draw it, as the tabs');
     t.ok(!(await t.count('#pop .os-level')) && !(await t.count('#pop .os-edges')) && !(await t.count('#pop .os-blend')) && !(await t.count('#pop .os-floors')), 'no height, no edge, no blending, no tiles');
@@ -768,7 +770,7 @@ module.exports = (area) => {
     t.handle('live.set', { mapId: own, fx: 'grass', set: { grow: 'colour' } }); await t.settle();
     t.ok((await card()).sliders.includes('Range'), 'Grows on a colour: its range');
     t.handle('live.set', { mapId: own, fx: 'grass', set: { grow: 'all' } }); await t.settle();
-    for (const [fx, want] of [['water', ['Transparency', 'Speed']], ['lava', ['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Pick-up range']], ['shimmer', ['Intensity', 'Speed', 'Pick-up range']], ['pulse', ['Intensity', 'Speed', 'Pick-up range']], ['ripple', ['Intensity', 'Speed', 'Pick-up range']]]) {
+    for (const [fx, want] of [['water', ['Transparency', 'Speed']], ['wet', ['Water', 'Reflection', 'Glow', 'Drops']], ['lava', ['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Pick-up range']], ['shimmer', ['Intensity', 'Speed', 'Pick-up range']], ['pulse', ['Intensity', 'Speed', 'Pick-up range']], ['ripple', ['Intensity', 'Speed', 'Pick-up range']]]) {
       await fxPick(t, fx); await tabsOut(t);
       c = await card();
       t.eq(c && c.sliders, want, `${fx}: its own sliders`, c);
@@ -821,6 +823,678 @@ module.exports = (area) => {
     t.ok(M(t).bg && M(t).bg.live && M(t).bg.live.path === old && fs.existsSync(old), 'undo brings the picture back with its living map', M(t).bg && M(t).bg.live);
     t.handle('history.redo', { mapId: own }); t.handle('history.redo', { mapId: own }); await t.settle(); await baked(t);
   }, { ms: 500000 });
+
+  // 6 Dec 2026 (Glinn): Wet floor, painted like Water: water lies in the joints between the tiles and floods some of
+  // them, where the floor is low (oldschool.js wetMask); Amount on its card; no joints: puddles
+  area.deep('Wet floor: water in a tiled floor\'s joints, some tiles flooded and most dry; Amount floods more or less; a floor without joints gets puddles; Water stays as it was; lights mirror in it', async (t) => {
+    await clear(t);
+    const T = (n) => ({ rel: `Tiles/Tablescape/${n}.webp` });
+    const A = (x0, y0, x1, y1, tile) => ({ kind: 'area', shape: 'rect', pts: [[x0 * k, y0 * k], [x1 * k, y1 * k]], tile: T(tile), edge: 'walls', mat: 'stone_wall', level: 0, mixW: 0 });
+    const Wf = (x0, y0, x1, y1, extra = {}) => ({ kind: 'live', shape: 'rect', pts: [[x0 * k, y0 * k], [x1 * k, y1 * k]], fx: 'wet', mixW: 1.5, ...extra });
+    // where the joints lie: one tile a square, four, none
+    const J = await t.g(`(async () => { const out = {}; for (const n of ['Black glossy tiles', 'Grey ceramic tiles', 'Worn grey tiles', 'Grey mosaic', 'Wasteland dirt', 'Concrete slabs', 'Wood parquet', 'Meadow', 'Snowfield', 'Dune sand', 'Sandy floor']) { const ti = Oldschool.tileInfo({ rel: 'Tiles/Tablescape/' + n + '.webp' }); const im = new Image(); im.src = ti.url; await im.decode(); out[n] = Oldschool.jointsOf(ti, im); } return out; })()`);
+    t.ok(['Black glossy tiles', 'Grey ceramic tiles'].every((n) => J[n].kx === 1 && J[n].ky === 1 && J[n].sx > 0.6 && J[n].sy > 0.6), 'black glossy and grey ceramic tiles: one tile a square, clear joints', J);
+    t.note(JSON.stringify(J));
+    t.ok(J['Worn grey tiles'].kx === 4 && J['Worn grey tiles'].ky === 4 && J['Worn grey tiles'].sx > 0.6, 'worn grey tiles: four tiles a square', J['Worn grey tiles']);
+    t.ok(['Wasteland dirt', 'Dune sand', 'Sandy floor'].every((n) => J[n].sx < 0.3 && J[n].sy < 0.3), 'earth, dunes and sand: no joints', J);
+    t.ok(Math.min(J['Black glossy tiles'].jx, 1 - J['Black glossy tiles'].jx) < 0.06 && Math.min(J['Grey ceramic tiles'].jy, 1 - J['Grey ceramic tiles'].jy) < 0.06, 'their joints on the grid lines (the tiles are laid that way)', J);
+    // a room of black glossy tiles and one of dirt, a wet floor painted over most of each
+    t.handle('os.add', { mapId: own, items: [A(2, 2, 16, 12, 'Black glossy tiles'), A(18, 2, 28, 12, 'Wasteland dirt')] });
+    await t.settle(); await baked(t);
+    t.handle('os.add', { mapId: own, items: [Wf(2.5, 2.5, 15.5, 11.5), Wf(18.5, 2.5, 27.5, 11.5)] });
+    await t.settle(); let m = await baked(t);
+    const st = await t.g('Oldschool.stats.last');
+    t.ok(m.bg.live && st.wetMade === 2, 'the picture comes with a living map; each wet floor\'s mask made once', [m.bg.live, st.wetMade, st.wetMs]);
+    t.eq(M(t).os.items.filter((x) => x.kind === 'live').map((x) => [x.fx, x.mixW, x.tint]), [['wet', 1.5, undefined], ['wet', 1.5, undefined]], 'kept as drawn: no colour of its own');
+    // the living map's c red: how far under the water line; measured per tile at Amount 0, 0.5 and 1
+    const measure = (x0, y0, x1, y1, Jt) => t.g(`(async () => {
+      const m = Play.state().map; const b = m.bg; const k = m.grid.size;
+      const pic = new Image(); pic.src = b.url; await pic.decode();
+      const img = new Image(); img.src = b.live.url; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight;
+      const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const w = img.naturalWidth / 2; const hh = img.naturalHeight / 2; const f = w / pic.naturalWidth;
+      const D = g.getImageData(0, hh, w, hh).data;
+      const pot = (x, y) => { const px = Math.round(((x * k - b.x) / b.scale) * f); const py = Math.round(((y * k - b.y) / b.scale) * f); return D[(py * w + px) * 4] / 255; };
+      const J = ${JSON.stringify(Jt || { kx: 1, ky: 1, jx: 0, jy: 0 })};
+      const out = {};
+      for (const amt of [0, 0.5, 1]) {
+        const lift = Living.wetLift({ wet: { amount: amt } }); const wet = (x, y) => (pot(x, y) * 1.2 - 0.6 + lift > 0.016 ? 1 : 0);
+        let full = 0; let dry = 0; let n = 0; let all = 0; let alln = 0; let joint = 0; let jn = 0; let mid = 0; let mn = 0;
+        for (let i = Math.ceil(${x0} * J.kx - J.jx); (i + 1 + J.jx) / J.kx <= ${x1}; i++) for (let j = Math.ceil(${y0} * J.ky - J.jy); (j + 1 + J.jy) / J.ky <= ${y1}; j++) {
+          const X = (i + J.jx) / J.kx; const Y = (j + J.jy) / J.ky; const sx = 1 / J.kx; const sy = 1 / J.ky;
+          let s = 0; for (let a = 0; a < 6; a++) for (let q = 0; q < 6; q++) s += wet(X + sx * (0.2 + 0.12 * a), Y + sy * (0.2 + 0.12 * q));
+          s /= 36; n++; if (s > 0.6) full++; if (s < 0.05) dry++;
+          for (let a = 0; a < 5; a++) { joint += wet(X, Y + sy * (0.25 + 0.12 * a)) + wet(X + sx * (0.25 + 0.12 * a), Y); jn += 2; mid += wet(X + sx * 0.5, Y + sy * (0.25 + 0.12 * a)) + wet(X + sx * (0.25 + 0.12 * a), Y + sy * 0.5); mn += 2; }
+          for (let a = 0; a < 10; a++) for (let q = 0; q < 10; q++) { all += wet(X + sx * (a + 0.5) / 10, Y + sy * (q + 0.5) / 10); alln++; }
+        }
+        out[amt] = { tiles: n, full: full / n, dry: dry / n, wet: all / alln, joint: joint / jn, mid: mid / mn };
+      }
+      return out;
+    })()`);
+    const tiled = await measure(4, 4, 14, 10, J['Black glossy tiles']);
+    const dirt = await measure(20, 4, 26, 10);
+    const r2 = (o) => Object.fromEntries(Object.entries(o).map(([a, v]) => [a, Object.fromEntries(Object.entries(v).map(([q, x]) => [q, Math.round(x * 100) / 100]))]));
+    t.note(JSON.stringify({ tiled: r2(tiled), dirt: r2(dirt) }));
+    const d0 = tiled[0.5];
+    t.ok(d0.full > 0 && d0.dry > 0.5, 'at the default: some tiles flooded, most of them dry', r2(tiled));
+    t.ok(d0.joint > d0.mid + 0.1, 'the water lies in the joints more than in the tiles\' middles', r2(tiled));
+    t.ok(tiled[0].wet < tiled[1].wet * 0.6 && tiled[0].wet < d0.wet && d0.wet < tiled[1].wet, 'Amount at its low end wets clearly less than at its high end', r2(tiled));
+    t.ok(tiled[1].full > d0.full * 2 && tiled[1].mid < 0.9, 'at its high end many more tiles flood, dry islands stay in the middle of some', r2(tiled));
+    t.ok(dirt[0.5].wet > 0.03 && dirt[0.5].wet < 0.6 && dirt[1].wet > dirt[0.5].wet, 'a floor without joints: puddles in its low places', r2(dirt));
+    // on the screen (software graphics here): water where a tile is flooded, the floor alone on a dry one
+    await t.g('Trees.allowSoft(true)');
+    const spots = (list) => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(list.map(([x, y]) => ({ x: x * k, y: y * k })))}; await new Promise((r) => setTimeout(r, 900)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+    const gm = await t.until(async () => { const s = await t.g('Play.view().stats.living'); return s && s.on && s.kinds && s.kinds.wet && s; }, 30000, 'the wet floor on the GM screen');
+    t.ok(gm.kinds.wet && !gm.kinds.water, 'found as a wet floor, not as water', gm.kinds);
+    const tilesAt = await t.g(`(async () => {
+      const m = Play.state().map; const b = m.bg; const k = m.grid.size;
+      const pic = new Image(); pic.src = b.url; await pic.decode(); const img = new Image(); img.src = b.live.url; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const w = img.naturalWidth / 2; const hh = img.naturalHeight / 2; const f = w / pic.naturalWidth;
+      const pot = (x, y) => g.getImageData(Math.round(((x * k - b.x) / b.scale) * f), hh + Math.round(((y * k - b.y) / b.scale) * f), 1, 1).data[0];
+      let wetT = null; let dryT = null;
+      for (let i = 5; i < 13 && !(wetT && dryT); i++) for (let j = 5; j < 9; j++) { const v = Math.min(pot(i + 0.45, j + 0.45), pot(i + 0.55, j + 0.55), pot(i + 0.5, j + 0.4)); const u = Math.max(pot(i + 0.45, j + 0.45), pot(i + 0.55, j + 0.55), pot(i + 0.5, j + 0.4)); if (!wetT && v > 150) wetT = [i + 0.5, j + 0.5]; if (!dryT && u < 100 && u > 0) dryT = [i + 0.5, j + 0.5]; }
+      return [wetT, dryT];
+    })()`);
+    t.ok(tilesAt[0] && tilesAt[1], 'a flooded and a dry tile found', tilesAt);
+    const [pw, pd] = await spots(tilesAt);
+    t.ok(pw && pw[3] > 150 && pd && pd[3] < 10, 'the flooded tile is drawn over with water, the dry one is left alone', [pw, pd]);
+    const fl = await spots([tilesAt[0]]);
+    t.ok(fl[0] && fl[0][2] >= fl[0][0], 'its water a touch blue', fl);
+    // its tile in Draw → Style, beside Water; its card has Amount
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await group(t, 'style');
+    t.eq((await t.g(`[...document.querySelectorAll('#pop .os-fxkinds .os-pick')].map((b) => b.textContent)`)).slice(0, 3), ['Grass', 'Water', 'Wet floor'], 'Wet floor: its own tile beside Water');
+    await fxPick(t, 'wet');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Fill', 'Erase'], 'painted as Water is: six ways');
+    t.ok(!(await t.count('#pop input.os-fxcolor')), 'no colour of its own', await t.g(`[...document.querySelectorAll('#pop input.os-fxcolor')].map((e) => [e.className, e.hidden, !!e.closest('.os-fly'), e.closest('.os-fly') && e.closest('.os-fly').className])`));
+    if (!(await t.count('#pop .os-fly-fx'))) await t.clickSel('#pop .os-fxset');
+    await cardOut(t);
+    t.eq(await t.g(`[document.querySelector('#pop .os-fly .os-fly-head b').textContent, [...document.querySelectorAll('#pop .os-fly input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label'))]`), ['Wet floor', ['Water', 'Reflection', 'Glow', 'Drops']], 'its card: four main sliders (7 Dec 2026: and the presets; was Amount, the rest folded under More)');
+    await t.until(() => t.g(`!!document.querySelector('#pop .os-fxkinds .os-pick[data-v="fx-wet"] img:not(.blank)')`), 8000, 'its picture');
+    await t.shot(t.gm(), 'wet-menu');
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 7 } }); await t.settle();
+    t.eq(M(t).live.wet.amount, 1, 'Amount has its ends');
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5 } }); await t.settle();
+    await t.clickSel('#pop .os-fly-head .icon-btn'); await cardGone(t);
+    // a pillar far away: the masks are kept
+    t.handle('os.add', { mapId: own, items: [{ kind: 'pillar', pts: [[30 * k, 14 * k]], r: 0.3 * k, round: false }] }); await t.settle(); await baked(t);
+    const st2 = await t.g('Oldschool.stats.last');
+    t.ok(st2.wetMade === 0, 'an edit away from it makes no wet mask again', st2);
+    // Water as it was: a pool beside the wet floor; its part of the living map is water alone, no wet in it
+    t.handle('os.add', { mapId: own, items: [{ kind: 'live', shape: 'rect', pts: [[19 * k, 9 * k], [22 * k, 11 * k]], fx: 'water', mixW: 0 }] }); await t.settle(); m = await baked(t);
+    const pool = await t.g(`(async () => {
+      const m = Play.state().map; const b = m.bg; const k = m.grid.size;
+      const pic = new Image(); pic.src = b.url; await pic.decode(); const img = new Image(); img.src = b.live.url; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const w = img.naturalWidth / 2; const hh = img.naturalHeight / 2; const f = w / pic.naturalWidth;
+      const at = (n, x, y) => [...g.getImageData((n % 2) * w + Math.round(((x * k - b.x) / b.scale) * f), Math.floor(n / 2) * hh + Math.round(((y * k - b.y) / b.scale) * f), 1, 1).data].slice(0, 3);
+      return [at(0, 20.5, 10), at(2, 20.5, 10), at(3, 20.5, 10)];
+    })()`);
+    t.ok(pool[0][0] > 240 && pool[1].every((v) => v === 0) && pool[2].every((v) => v === 0), 'water drawn over a wet floor takes its place there: water alone', pool);
+    t.handle('history.undo', { mapId: own }); await t.settle(); await baked(t);
+    // the pictures: on the TV at Amount low, default and high, over a floor without joints, with lights at night
+    await t.g('Trees.allowSoft(false)');
+    await t.send(own); await t.t('Trees.allowSoft(true)');
+    const tvWet = () => t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+    await tvWet();
+    // (close up, the TV's view on one room)
+    const [ppi, world] = await t.t(`(() => { const e = document.querySelector('[style*="--ppi"]'); return [parseFloat(e.style.getPropertyValue('--ppi')), window.__table.debug().world]; })()`);
+    const v0 = { ...M(t).view }; const z = v0.zoom * 3;
+    const look = async (cx, cy) => { t.handle('view.update', { mapId: own, zoom: z, x: world.w / (2 * ppi) - z * cx * k, y: world.h / (2 * ppi) - z * cy * k }); await t.settle(); await t.sleep(1500); };
+    await look(9, 7);
+    for (const [amt, name] of [[0, 'wet-low'], [0.5, 'wet-default'], [1, 'wet-high']]) { t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: amt } }); await t.settle(); await t.sleep(1200); await t.shot(t.tv(), name); }
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5 } }); await t.settle();
+    await look(23, 7); await t.shot(t.tv(), 'wet-no-joints'); await look(9, 7);
+    t.handle('light.update', { mapId: own, darkness: 0.75 });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 6 * k, y: 4 * k, bright: 10, dim: 20, color: '#31e0ff' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 12 * k, y: 6 * k, bright: 10, dim: 20, color: '#ff4fb0' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 23 * k, y: 5 * k, bright: 10, dim: 20, color: '#ffb347' });
+    await t.settle();
+    const mir = await t.until(async () => { const s = (await t.tvDebug()).fx; return s && s.wetFloor > 0 && s; }, 15000, 'the lights mirrored in the wet floor');
+    await t.sleep(800);
+    const band = (x, y0, y1) => t.t(`(() => { let s = 0; for (let y = ${y0 * k}; y <= ${y1 * k}; y += ${0.05 * k}) for (let x = ${(x - 0.3) * k}; x <= ${(x + 0.3) * k}; x += ${0.15 * k}) { const p = window.__table.probeMap('wet', x, y); if (p) s += p[3]; } return Math.round(s); })()`);
+    const inWet = await band(12, 6.5, 9); const offFloor = await band(12, 12.5, 14);
+    await t.shot(t.tv(), 'wet-neon');
+    t.ok(mir.wetFloor > 0 && inWet > 50 && offFloor === 0, 'the lights mirror in the wet floor, and nowhere past it', [mir.wetFloor, inWet, offFloor]);
+    t.handle('view.update', { mapId: own, ...v0 });
+    for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+    t.handle('light.update', { mapId: own, darkness: 0 }); await t.settle();
+    await t.t('Trees.allowSoft(false)'); await t.g('Trees.allowSoft(false)');
+  }, { ms: 400000 });
+
+  // 7 Dec 2026 (Glinn): the Wet floor customizable, "from over the top (almost mirror) to transparent and barely
+  // visible": four presets on its card, and under More what it mirrors, Reflection, Transparency, Ripples and their
+  // speed (living.js, uniforms only). Uses the rooms of the check before
+  area.deep('Wet floor\'s card: four presets set its four values, More folds out the rest; a map from before looks as it did; Reflection, Transparency, Reflects Colour and Ripples change its water as they should; its pictures on the TV', async (t) => {
+    if (!(M(t).os.items.some((x) => x.kind === 'live' && x.fx === 'wet'))) throw new Error('the check before left no wet floor');
+    // a map from before (Amount alone): the four new values are the look it had
+    const ms = require('../../mapstate');
+    const old = ms.normalize({ id: 'x', name: 'Old', live: { on: true, wet: { amount: 0.6 } } });
+    t.eq(old.live.wet, { amount: 0.6, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, drip: 0, bands: 0.6, mwob: 0, mwsp: 1, sees: 'map', color: '#46c85a', streaks: 'down', lies: 'grid' }, 'a map from before keeps its Amount and gets the look it had (7 Dec 2026: the street\'s values at theirs; 8 Dec: Wobble still, its Speed 1×)');
+    t.eq(ms.normalize({ id: 'x', name: 'Odd', live: { wet: { refl: 3, clear: -1, sees: 'sky', color: 'red', glow: 9, grain: -1, len: 0.1, drop: 2, streaks: 'up', mwob: 5, mwsp: 9 } } }).live.wet, { amount: 0.5, refl: 1, clear: 0, ripple: 0, speed: 1, dark: 0, film: 0, glow: 2, grain: 0, broken: 0, len: 0.5, width: 1, drop: 0.9, dropStr: 1, drip: 0, bands: 0.6, mwob: 1, mwsp: 3, sees: 'map', color: '#46c85a', streaks: 'down', lies: 'grid' }, 'values have their ends; what it mirrors, its colour and the streaks are checked');
+    // the card in Draw
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await fxPick(t, 'wet');
+    if (!(await t.count('#pop .os-fly-fx'))) await t.clickSel('#pop .os-fxset');
+    await cardOut(t);
+    await t.g(`ts.settings({ wetLooks: [] })`); await t.settle();
+    const shown = () => t.g(`[...document.querySelectorAll('#pop .os-fly input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label'))`);
+    const open = async (g) => { await t.clickSel(`#pop .wet-grp[data-g="${g}"] .wet-chev`); await t.settle(); await t.sleep(250); await cardOut(t); }; // (its arrow: opens its details, or shuts them)
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .wet-presets .wet-preset')].map((b) => b.textContent)`), ['Damp', 'Puddles', 'Flooded', 'Mirror', 'Asphalt'], 'five presets (7 Dec 2026: Asphalt)');
+    // (7 Dec 2026, Glinn: "so many sliders … consolidate it") four main sliders, each with its details under an arrow
+    t.eq([await shown(), await t.count('#pop .wet-grp.open'), await t.g(`[...document.querySelectorAll('#pop .wet-own .wet-preset')].map((b) => b.className)`)], [['Water', 'Reflection', 'Glow', 'Drops'], 0, ['wet-preset add']], 'at rest: four main sliders, no details open, and "+" for a look of one\'s own (was Amount and More)');
+    t.eq(await t.count('#pop .wet-preset.on'), 0, 'the look from before is none of them');
+    const P = { damp: [0.3, 0.25, 0.6, 0], puddles: [0.5, 0.4, 0.55, 0.15], flooded: [0.85, 0.5, 0.35, 0.3], mirror: [0.7, 0.95, 0.08, 0.05] };
+    const pick3 = (w) => [w.amount, w.refl, w.clear, w.sees];
+    for (const [id, [amount, refl, clear, ripple]] of Object.entries(P)) {
+      await t.clickSel(`#pop .wet-preset[data-v="${id}"]`); await t.settle();
+      const w = M(t).live.wet;
+      t.eq([w.amount, w.refl, w.clear, w.ripple, await t.g(`[...document.querySelectorAll('#pop .wet-preset.on')].map((b) => b.dataset.v).join()`)], [amount, refl, clear, ripple, id], `${id}: its four values, and it is the one marked`);
+    }
+    const D = { water: ['Water', 'Damp film', 'Ripples', 'Ripple speed', 'Reflection', 'Glow', 'Drops'], refl: ['Water', 'Reflection', 'Transparency', 'Dark ground', 'Wobble', 'Glow', 'Drops'],
+      glow: ['Water', 'Reflection', 'Glow', 'Moving bands', 'Streak length', 'Streak width', 'Grain', 'Broken', 'Drops'], drops: ['Water', 'Reflection', 'Glow', 'Drops', 'Drop size', 'Drop strength'] };
+    for (const [g, want] of Object.entries(D)) { await open(g); t.eq([await shown(), await t.g(`[...document.querySelectorAll('#pop .wet-grp.open')].map((e) => e.dataset.g).join()`)], [want, g], `${g}: its details open under it, the others shut`); }
+    await open('refl');
+    t.eq(await t.g(`[[...document.querySelectorAll('#pop .wet-sees .seg-btn')].map((b) => b.textContent), document.querySelector('#pop .wet-color').hidden, [...document.querySelectorAll('#pop .wet-dir .seg-btn')].filter((b) => b.offsetParent).length]`),
+      [['Map', 'Lights', 'Colour'], true, 0], 'Reflection: Reflects (Map, Lights, Colour), Transparency, Dark ground, Wobble; no colour picker unless Colour; Glow\'s Streaks are shut away');
+    await t.clickSel('#pop .wet-sees .seg-btn[data-v="colour"]'); await t.settle();
+    t.ok(M(t).live.wet.sees === 'colour' && !(await t.g(`document.querySelector('#pop .wet-color').hidden`)), 'Colour: its picker shows');
+    t.eq(await t.g(`document.querySelector('#pop .wet-preset.on') && document.querySelector('#pop .wet-preset.on').dataset.v`), 'mirror', 'what it mirrors is not part of a preset');
+    t.ok(await t.g(`document.querySelector('#pop .os-fly input[aria-label="Reflection"]').closest('.wet-main') !== null`), 'Reflection is one of the four main sliders');
+    await t.g(`(() => { const e = [...document.querySelectorAll('#pop .os-fly input[type="range"]')].find((x) => x.getAttribute('aria-label') === 'Reflection'); e.value = 0.6; e.dispatchEvent(new Event('input')); })()`); await t.settle(); await t.sleep(300);
+    t.ok(M(t).live.wet.refl === 0.6 && !(await t.count('#pop .wet-preset.on')), 'a slider moved: no preset marked', M(t).live.wet);
+    await t.shot(t.gm(), 'wet-card-draw');
+    // (7 Dec 2026, Glinn: "along with the custom ones to save") a look of one's own: "+" keeps the card's values under a
+    // name in the app's settings (as the weather's own mixes), for any map
+    const mine = () => t.g(`[...document.querySelectorAll('#pop .wet-own .wet-preset.own')].map((b) => [b.textContent, b.classList.contains('on')])`);
+    const name = async (text) => { await t.until(() => t.count('.modal-back .modal input'), 3000, 'the question for its name'); await t.g(`(() => { const i = document.querySelector('.modal-back .modal input'); i.value = ${JSON.stringify(text)}; i.closest('form').requestSubmit(); })()`); await t.settle(); await t.sleep(300); };
+    const menu = async (label) => { await t.clickSel('#pop .wet-own .wet-preset.own', 'right'); await t.until(() => t.g(`[...document.querySelectorAll('.menu-item')].some((b) => b.offsetParent && b.textContent.includes(${JSON.stringify(label)}))`), 3000, 'its menu'); await t.g(`[...document.querySelectorAll('.menu-item')].find((b) => b.textContent.includes(${JSON.stringify(label)})).click()`); };
+    await t.clickSel('#pop .wet-own .wet-preset.add'); await name('  Zz   sewer ');
+    t.eq([await mine(), t.settings.wetLooks.map((l) => [l.name, l.v.refl, l.v.clear, l.v.sees, 'lies' in l.v])], [[['Zz sewer', true]], [['Zz sewer', 0.6, 0.08, 'colour', false]]], 'saved: its tile under the presets, marked; in the settings its values, what it mirrors too, not Layout');
+    await t.clickSel('#pop .wet-presets .wet-preset[data-v="damp"]'); await t.settle();
+    await t.clickSel('#pop .wet-sees .seg-btn[data-v="map"]'); await t.settle();
+    t.eq([await mine(), M(t).live.wet.sees, M(t).live.wet.refl], [[['Zz sewer', false]], 'map', 0.25], 'another look picked: its own is no longer marked');
+    await t.clickSel('#pop .wet-own .wet-preset.own'); await t.settle();
+    t.eq([pick3(M(t).live.wet), await mine(), await t.count('#pop .wet-presets .wet-preset.on')], [[0.7, 0.6, 0.08, 'colour'], [['Zz sewer', true]], 0], 'its tile sets everything it kept: the values and what it mirrors');
+    await menu('Rename'); await name('Zz drain');
+    t.eq([await mine(), t.settings.wetLooks.map((l) => l.name)], [[['Zz drain', true]], ['Zz drain']], 'renamed from its right-click menu');
+    await menu('Delete this look'); await t.settle(); await t.sleep(300);
+    t.eq([await mine(), t.settings.wetLooks.length], [[], 0], 'deleted from its menu');
+    await t.g(`[...document.querySelectorAll('#toasts .toast')].find((x) => /Zz drain deleted/.test(x.textContent)).querySelector('.toast-undo').click()`); await t.settle(); await t.sleep(300);
+    t.eq(await mine(), [['Zz drain', true]], 'Undo brings it back');
+    // what main keeps: a name of 18 letters at most, values within their ends, no Layout, no name twice, twelve at most
+    await t.g(`ts.settings({ wetLooks: [{ name: ' A   name that is far too long for a tile ', v: { amount: 5, sees: 'sky', lies: 'puddles' } }, { name: '', v: {} }, 'x', { name: 'B' }, { name: 'B', v: { glow: 2 } }, { name: 'B', v: { glow: 0 } }, ...Array.from({ length: 20 }, (_, i) => ({ name: 'N' + i, v: {} }))] })`); await t.settle(); await t.sleep(300);
+    const kept = t.settings.wetLooks;
+    t.eq([kept.length, kept[0].name, kept[0].v.amount, kept[0].v.sees, 'lies' in kept[0].v, kept[1].name, kept[1].v.glow, kept[2].name], [12, 'A name that is far', 1, 'map', false, 'B', 2, 'N0'], 'the settings check a look: its name, its values, twelve at most');
+    t.eq(await t.count('#pop .wet-own .wet-preset'), 13, 'twelve of one\'s own and "+", in rows of five');
+    await t.g(`ts.settings({ wetLooks: [] })`); await t.settle(); await t.sleep(300);
+    t.eq([await mine(), await t.count('#pop .wet-own .wet-preset')], [[], 1], 'none left for the checks after');
+    await open('refl');
+    t.eq(await t.count('#pop .wet-grp.open'), 0, 'the arrow again: its details shut');
+    await t.clickSel('#pop .os-fly-head .icon-btn'); await cardGone(t);
+    // what it does, measured on the GM screen's layer over some flooded spots (software graphics here)
+    await t.g('Trees.allowSoft(true)');
+    const spots = await t.g(`(async () => {
+      const m = Play.state().map; const b = m.bg; const k = m.grid.size;
+      const pic = new Image(); pic.src = b.url; await pic.decode(); const img = new Image(); img.src = b.live.url; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const w = img.naturalWidth / 2; const hh = img.naturalHeight / 2; const f = w / pic.naturalWidth;
+      const pot = (x, y) => g.getImageData(Math.round(((x * k - b.x) / b.scale) * f), hh + Math.round(((y * k - b.y) / b.scale) * f), 1, 1).data[0];
+      const P = document.createElement('canvas'); P.width = pic.naturalWidth; P.height = pic.naturalHeight; const pg = P.getContext('2d', { willReadFrequently: true }); pg.drawImage(pic, 0, 0);
+      const out = [];
+      for (let y = 3.2; y < 11 && out.length < 16; y += 0.37) for (let x = 3.2; x < 15 && out.length < 16; x += 0.41) if (pot(x, y) > 165) { const d = pg.getImageData(Math.round((x * k - b.x) / b.scale) - 1, Math.round((y * k - b.y) / b.scale) - 1, 3, 3).data; let r = 0; let gg = 0; let bb = 0; for (let i = 0; i < 36; i += 4) { r += d[i]; gg += d[i + 1]; bb += d[i + 2]; } out.push({ x, y, pic: [r / 9, gg / 9, bb / 9] }); }
+      return out;
+    })()`);
+    t.ok(spots.length >= 8, 'flooded spots found', spots.length);
+    const read = async () => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(spots.map((q) => ({ x: q.x * k, y: q.y * k })))}; await new Promise((r) => setTimeout(r, 900)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+    const set = async (o) => { t.handle('live.set', { mapId: own, fx: 'wet', set: o }); await t.settle(); await t.sleep(300); return read(); };
+    const lum = (p) => 0.3 * p[0] + 0.59 * p[1] + 0.11 * p[2];
+    const avg = (px, f) => px.reduce((a, p, i) => a + f(p, spots[i]), 0) / px.length;
+    const off = (p, q) => Math.abs(p[0] - q.pic[0]) + Math.abs(p[1] - q.pic[1]) + Math.abs(p[2] - q.pic[2]); // (how far from the floor's own colour)
+    // the look from before: the floor at 54 % in a blue tint, a faint sky added, and a glint of at most (0.13, 0.16, 0.19) · (0.3 + its brightness)
+    const def = await set({ amount: 0.6, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map' });
+    const before = def.map((p, i) => { const q = spots[i].pic; const base = [q[0] * 0.54 * 0.76 + 3, q[1] * 0.54 * 0.94 + 10, q[2] * 0.54 * 1.14 + 18]; const gl = 0.3 + lum(q) / 255; const top = [base[0] + 33 * gl, base[1] + 41 * gl, base[2] + 48 * gl]; return p.slice(0, 3).every((v, c) => v >= base[c] - 7 && v <= top[c] + 7); });
+    t.ok(def.every((p) => p[3] > 240) && before.filter(Boolean).length >= def.length * 0.8, 'at the defaults its water is the look of before (within a small tolerance)', { def: def.slice(0, 4), spots: spots.slice(0, 4).map((q) => q.pic.map(Math.round)), before });
+    const r0 = await set({ refl: 0 }); const r1 = await set({ refl: 1 });
+    t.ok(avg(r1, lum) > avg(r0, lum) + 15, 'Reflection 100 % mirrors the map\'s colours and the sky: clearly brighter than 0 %', [avg(r0, lum), avg(r1, lum)]);
+    const c1 = await set({ refl: 0.3, clear: 1 }); const c0 = await set({ clear: 0 });
+    // (7 Dec 2026: 36, was 30. The map's own lights add about 2 here: this small lit room in the dark void counts faintly as a light)
+    t.ok(avg(c1, off) < 36 && avg(c0, off) > avg(c1, off) + 25, 'Transparency 100 %: the floor shows almost as it is; 0 %: hidden under the water', [avg(c1, off), avg(c0, off)]);
+    const map = await set({ refl: 0.7, clear: 0.4, sees: 'map' }); const red = await set({ sees: 'colour', color: '#ff2020' }); const lights = await set({ sees: 'lights' });
+    t.ok(avg(red, (p) => p[0] - p[1]) > avg(map, (p) => p[0] - p[1]) + 20, 'Reflects Colour: the water tinted towards that colour', [avg(map, (p) => p[0] - p[1]), avg(red, (p) => p[0] - p[1])]);
+    t.ok(avg(lights, lum) < avg(map, lum) - 10, 'Reflects Lights: a dark mirror', [avg(map, lum), avg(lights, lum)]);
+    const diff = (a, b) => a.reduce((s2, p, i) => s2 + Math.abs(p[0] - b[i][0]) + Math.abs(p[1] - b[i][1]) + Math.abs(p[2] - b[i][2]), 0) / a.length;
+    await set({ sees: 'map', refl: 0.4, clear: 0.75, ripple: 0 }); const s1 = await read(); const s2 = await read();
+    await set({ ripple: 1, speed: 2.5 }); const m1 = await read(); const m2 = await read();
+    t.ok(diff(s1, s2) < 4 && diff(m1, m2) > diff(s1, s2) + 4, 'Ripples 0: still (two moments alike, but for the slow glint); Ripples 100 %: it moves', [diff(s1, s2), diff(m1, m2)]);
+    await t.g('Trees.allowSoft(false)');
+    // the pictures: the same room on the TV at night with three lights, at each preset and with each Reflects
+    await t.send(own); await t.t('Trees.allowSoft(true)');
+    await t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+    const [ppi, world] = await t.t(`(() => { const e = document.querySelector('[style*="--ppi"]'); return [parseFloat(e.style.getPropertyValue('--ppi')), window.__table.debug().world]; })()`);
+    const v0 = { ...M(t).view }; const z = v0.zoom * 2.4;
+    t.handle('view.update', { mapId: own, zoom: z, x: world.w / (2 * ppi) - z * 9 * k, y: world.h / (2 * ppi) - z * 7 * k });
+    t.handle('light.update', { mapId: own, darkness: 0.5 });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 4 * k, y: 3.5 * k, bright: 10, dim: 20, color: '#ff4fd8' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 13 * k, y: 6 * k, bright: 10, dim: 20, color: '#31e0ff' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 9 * k, y: 10 * k, bright: 6, dim: 12, color: '#ffb347' });
+    await t.settle(); await t.sleep(1500);
+    const streaks = {};
+    for (const [id, [amount, refl, clear, ripple]] of Object.entries(P)) { t.handle('live.set', { mapId: own, fx: 'wet', set: { amount, refl, clear, ripple, speed: 1, sees: 'map' } }); await t.settle(); await t.sleep(1500); await t.shot(t.tv(), `wet-${id}`); streaks[id] = (await t.tvDebug()).fx.wetFloor; }
+    t.ok(Object.values(streaks).every((n) => n > 0), 'the lights mirror at every preset', streaks);
+    for (const s of ['map', 'lights', 'colour']) { t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.6, refl: 0.75, clear: 0.3, ripple: 0.1, sees: s, color: '#46c85a' } }); await t.settle(); await t.sleep(1500); await t.shot(t.tv(), `wet-reflects-${s}`); }
+    t.handle('view.update', { mapId: own, ...v0 });
+    for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+    t.handle('light.update', { mapId: own, darkness: 0 });
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map' } }); await t.settle();
+    await t.t('Trees.allowSoft(false)');
+  }, { ms: 400000 });
+
+  // 7 Dec 2026 (Glinn: a wet street at night, the look Asphalt of the mock-up): the street's settings under More, the
+  // preset Asphalt; its lights glitter in a small WebGL program of their own (wet-glint.js). Uses the rooms of the checks before
+  area.deep('Wet floor\'s street: Asphalt sets its values and the old presets set them back; at the defaults the plain streaks of before; Asphalt in its own program, its grain fixed on the map and still without rain; streaks down, both ways or round; Drop size reaches the rings; without the program (or its context lost) the plain streaks, and back', async (t) => {
+    if (!(M(t).os.items.some((x) => x.kind === 'live' && x.fx === 'wet'))) throw new Error('the checks before left no wet floor');
+    const A = { amount: 0.34, refl: 0.4, clear: 0.55, ripple: 0, dark: 0.88, film: 1, glow: 1.5, grain: 0.9, broken: 0, len: 2.2, width: 2.1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    const STREET = { dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    const pick = (w, o) => Object.fromEntries(Object.keys(o).map((x) => [x, w[x]]));
+    // the card
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await fxPick(t, 'wet');
+    if (!(await t.count('#pop .os-fly-fx'))) await t.clickSel('#pop .os-fxset');
+    await cardOut(t);
+    t.eq(await t.count('#pop .wet-lies'), 0, 'in Draw the card has no Layout: the tiles of the floor say where the water lies');
+    await t.clickSel('#pop .wet-preset[data-v="asphalt"]'); await t.settle();
+    t.eq([pick(M(t).live.wet, A), await t.g(`document.querySelector('#pop .wet-preset.on').dataset.v`)], [A, 'asphalt'], 'Asphalt: the values of the mock-up, and it is the one marked');
+    await t.clickSel('#pop .wet-preset[data-v="damp"]'); await t.settle();
+    t.eq(pick(M(t).live.wet, { amount: 0, refl: 0, clear: 0, ripple: 0, ...STREET }), { amount: 0.3, refl: 0.25, clear: 0.6, ripple: 0, ...STREET }, 'Damp after Asphalt: Damp again, the street\'s values at their defaults');
+    const glow = async () => { await t.clickSel('#pop .wet-grp[data-g="glow"] .wet-chev'); await t.settle(); await t.sleep(250); await cardOut(t); };
+    if (!(await t.count('#pop .wet-grp[data-g="glow"].open'))) await glow();
+    t.eq(await t.g(`[[...document.querySelectorAll('#pop .wet-main .ctl-label')].map((e) => e.textContent), [...document.querySelectorAll('#pop .wet-dir .seg-btn')].filter((b) => b.offsetParent).map((b) => b.textContent)]`), [['Water', 'Reflection', 'Glow', 'Drops'], ['Down', 'Both ways', 'Round']], 'four main sliders (7 Dec 2026: were three groups under More); under Glow, Streaks: Down, Both ways, Round');
+    await t.clickSel('#pop .wet-dir .seg-btn[data-v="both"]'); await t.settle();
+    await t.clickSel('#pop .wet-preset[data-v="asphalt"]'); await t.settle();
+    t.ok(M(t).live.wet.streaks === 'both' && (await t.g(`document.querySelector('#pop .wet-preset.on').dataset.v`)) === 'asphalt', 'the streaks are not part of a preset', M(t).live.wet);
+    await t.sleep(300); await t.shot(t.gm(), 'wet-card-street');
+    await glow();
+    await t.clickSel('#pop .os-fly-head .icon-btn'); await cardGone(t);
+    // on the TV at night, two lights
+    await t.send(own); await t.t('Trees.allowSoft(true)');
+    await t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+    const [ppi, world] = await t.t(`(() => { const e = document.querySelector('[style*="--ppi"]'); return [parseFloat(e.style.getPropertyValue('--ppi')), window.__table.debug().world]; })()`);
+    const v0 = { ...M(t).view }; const z = v0.zoom * 2.4;
+    const look = (x, y) => t.handle('view.update', { mapId: own, zoom: z, x: world.w / (2 * ppi) - z * x * k, y: world.h / (2 * ppi) - z * y * k });
+    look(9, 7);
+    t.handle('light.update', { mapId: own, darkness: 0.6 });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 13 * k, y: 6 * k, bright: 10, dim: 20, color: '#31e0ff' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 5 * k, y: 6 * k, bright: 10, dim: 20, color: '#ff4fd8' });
+    const set = async (o, ms = 1200) => { t.handle('live.set', { mapId: own, fx: 'wet', set: o }); await t.settle(); await t.sleep(ms); return (await t.tvDebug()).fx; };
+    const band = (x, y0, y1, dx = 0.5) => t.t(`(() => { let s = 0; for (let y = ${y0 * k}; y <= ${y1 * k}; y += ${0.05 * k}) for (let x = ${(x - dx) * k}; x <= ${(x + dx) * k}; x += ${0.1 * k}) { const p = window.__table.probeMap('wet', x, y); if (p) s += p[3]; } return Math.round(s); })()`);
+    const draws = () => t.t('WetGlint.stats.draws');
+    // the defaults: the plain streaks, the program not used
+    // (8 Dec 2026: counted once the TV has the defaults; counted before, Asphalt's last frames on the TV, still drawn by
+    // the program while the new values were on their way, made it look used)
+    await set({ amount: 0.6, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', ...STREET }, 1500);
+    const d0 = await draws(); await t.sleep(1000);
+    const def = (await t.tvDebug()).fx; const d1 = await draws();
+    t.ok(def.wetFloor > 0 && def.wetGL === false && d1 === d0, 'at the defaults: the plain streaks, as before; the program not used', [def.wetFloor, def.wetGL, d0, d1]);
+    await t.shot(t.tv(), 'street-default');
+    // (7 Dec 2026, Glinn: "Ripple speed didn't seem to do anything") the lights' mirror moves at Ripple speed too: its
+    // clock is the floor's own (0.35 of it a second at 1×)
+    const pace = async (speed) => { await set({ ripple: 0.2, speed }, 700); const a = (await t.tvDebug()).fx.wetTs; const t0 = Date.now(); await t.sleep(1500); const b = (await t.tvDebug()).fx.wetTs; return (b - a) / ((Date.now() - t0) / 1000); };
+    const slow = await pace(0.5); const fast = await pace(2.5);
+    t.ok(slow > 0.08 && slow < 0.3 && fast > 0.5 && fast < 1.2 && fast > 3 * slow, 'Ripple speed: the lights\' mirror moves five times as fast at 2.5× as at 0.5×', [slow, fast]);
+    // (7 Dec 2026, Glinn: "very straight lines. Can we make them a bit wavy?") with moving water the bands bend across
+    // the streak: the finished streaks are brought over in thin upright strips, each a little higher or lower
+    const bentPlain = (await set({ ripple: 0, speed: 1 }, 700)).wetBent;
+    const plainIn = await band(13, 6.5, 9);
+    // Asphalt
+    const asp = await set({ ...A, streaks: 'down' }, 1800);
+    const gl = await t.t('({ ...WetGlint.stats })');
+    t.ok(asp.wetFloor > 0 && asp.wetGL === true && gl.state === 'ok' && gl.draws > d0 && gl.cell > 0, 'Asphalt: drawn by its own program', [asp.wetFloor, asp.wetGL, gl]);
+    await t.shot(t.tv(), 'street-asphalt');
+    t.ok(bentPlain > 20 && bentPlain <= 1000 && asp.wetBent === 0, 'the lines of the plain mirror are wavy, not dead straight (bent in a few hundred strips); the mirror of Asphalt has no such lines and is drawn as before', [bentPlain, asp.wetBent]);
+    const down = { above: await band(13, 3.4, 5.4), below: await band(13, 6.6, 8.6), past: await band(12, 12.5, 14) };
+    t.ok(down.below > 50 && down.past === 0, 'its lights mirror in the wet floor, and nowhere past it', down);
+    // the grain: fixed on the map (the same grains lit after the view moves), still while it does not rain
+    const row = []; for (let i = 0; i < 160; i++) row.push([(12.2 + i * 0.01) * k, 7.3 * k]);
+    const grains = () => t.t(`${JSON.stringify(row)}.map(([x, y]) => { const p = window.__table.probeMap('wet', x, y); return p ? p[3] : 0; })`);
+    const agree = (a, b) => { const m = (v) => { const s = [...v].sort((p, q) => p - q); return s[Math.floor(s.length / 2)]; }; const ma = m(a); const mb = m(b); let n = 0; for (let i = 0; i < a.length; i++) if ((a[i] > ma) === (b[i] > mb)) n++; return n / a.length; };
+    const g1 = await grains(); await t.sleep(900); const g2 = await grains();
+    look(10.37, 7.61); await t.settle(); await t.sleep(1200); const g3 = await grains(); look(9, 7); await t.settle(); await t.sleep(800);
+    const spread = Math.max(...g1) - Math.min(...g1);
+    t.ok(spread > 40 && agree(g1, g2) > 0.95 && agree(g1, g3) > 0.75, 'its grain: grains lit and dark, still without rain, the same grains lit after the view moved', { spread, still: agree(g1, g2), moved: agree(g1, g3) });
+    // the streaks: down, both ways, round
+    await set({ streaks: 'both' }, 1500); await t.shot(t.tv(), 'street-both');
+    const both = { above: await band(13, 3.4, 5.4), below: await band(13, 6.6, 8.6) };
+    await set({ streaks: 'round' }, 1500); await t.shot(t.tv(), 'street-round');
+    const round = { above: await band(13, 3.4, 5.4), below: await band(13, 6.6, 8.6), side: await band(13, 5.4, 6.6, 1.6) };
+    await set({ streaks: 'down' }, 800);
+    t.ok(down.above < down.below * 0.6 && both.above > down.above * 1.4 && round.below < down.below, 'Down: the streak runs towards the viewer; Both ways: up as well; Round: a pool round the light, shorter', { down, both, round });
+    // the rain: Drop size reaches the rings
+    const wx = await t.g(`FXDATA.WEATHER.find((w) => w.id === 'rain')`);
+    t.handle('weather.preset', { mapId: own, name: wx.label, layers: wx.layers }); await t.settle(); await t.sleep(2000);
+    // (7 Dec 2026, Glinn: "Let's make Rain effect opacity 50% by default") Rain and Neon rain start half see-through, a
+    // storm at full; the rings in the wet floor follow how hard it rains, not how see-through its streaks are
+    const rainOp = () => M(t).weather.layers.filter((l) => l.type === 'rain' && !l.dying).map((l) => l.opacity);
+    t.eq(rainOp(), [0.5], 'Rain: its streaks start at 50 % opacity');
+    // (8 Dec 2026, Neon rain and Wet floor separated) the weather's rain no longer rings the floor: its own Drops do, below
+    for (const [id, want] of [['storm', [1]]]) { const w2 = await t.g(`FXDATA.WEATHER.find((w) => w.id === ${JSON.stringify(id)})`); t.handle('weather.preset', { mapId: own, name: w2.label, layers: w2.layers }); await t.settle(); t.eq(rainOp(), want, `${w2.label}: its rain at ${want[0] * 100} % opacity`); }
+    t.handle('weather.preset', { mapId: own, name: 'None', layers: [] }); await t.settle();
+    t.handle('weather.add', { mapId: own, type: 'rain' }); await t.settle();
+    t.eq(rainOp(), [0.5], 'a Rain layer added by hand starts at 50 % too');
+    t.handle('weather.preset', { mapId: own, name: wx.label, layers: wx.layers }); await t.settle(); await t.sleep(2000);
+    // (8 Dec 2026, Glinn: "Allow drops and ripples even when rain is not on. Allow 'Amounts' of drops") Drops, the floor's
+    // own: none, a few spots that drip (no rain rings yet), heavy rain. It reaches the floor and the mirror
+    const drops = () => t.t('[WetGlint.stats.drops, WetGlint.stats.rain].map((v) => Math.round(v * 100) / 100)');
+    await set({ drip: 0 }, 1200); const dr0 = await drops(); await t.shot(t.tv(), 'street-no-drops');
+    await set({ drip: 0.2 }, 1500); const dr1 = await drops(); await t.shot(t.tv(), 'street-drips');
+    await set({ drip: 1 }, 1500); const dr2 = await drops(); await t.shot(t.tv(), 'street-heavy-rain');
+    t.eq([dr0, dr1, dr2, M(t).live.wet.drip], [[0, 0], [0.35, 0], [0.6, 1.7], 1], 'Drops: none; a few spots that drip and no rain rings; heavy rain, rings everywhere as well');
+    await set({ drip: 0.8 }, 800);
+    await set({ drop: 0.15 }, 1500); const small = await t.t('WetGlint.stats.drop'); await t.shot(t.tv(), 'street-rain-small');
+    await set({ drop: 0.8, dropStr: 1.8 }, 1500); const big = await t.t('WetGlint.stats.drop'); await t.shot(t.tv(), 'street-rain-big');
+    t.ok(Math.abs(small - 0.15) < 0.01 && Math.abs(big - 0.8) < 0.01, 'Drop size reaches the rings', [small, big]);
+    // (7 Dec 2026, Glinn: "Many lights cause bad framedrops"; 33 lights on Asphalt took 21 ms a frame) while the view's
+    // loop draws (it rains here) and nothing but time moves, one of the mirror's three pictures is drawn anew a frame, in
+    // turn, and only that one goes to the graphics card; a change of the look draws all three at once
+    const parts = async (ms, during) => {
+      await t.t(`(() => { const P = SceneView.prototype; const o = P.drawWetGlint; window.__wp = { o, log: [] }; P.drawWetGlint = function (...a) { const r = o.apply(this, a); window.__wp.log.push([this.stats.wetPart, WetGlint.stats.ups]); return r; }; })()`);
+      try { if (during) await during(); await t.sleep(ms); } finally { await t.t(`(() => { SceneView.prototype.drawWetGlint = window.__wp.o; })()`); }
+      return t.t(`(() => { const l = window.__wp.log; window.__wp = null; return l; })()`);
+    };
+    const steady = await parts(700);
+    t.ok(steady.length > 15 && steady.every(([p, u]) => p === 1 && u === 1), 'in rain, with nothing else changing: one of the mirror\'s three pictures drawn anew a frame, and only that one handed to the graphics card', steady.slice(0, 12));
+    const len0 = M(t).live.wet.len;
+    const changed = await parts(600, async () => { t.handle('live.set', { mapId: own, fx: 'wet', set: { len: 1.9 } }); await t.settle(); });
+    const whole = changed.filter(([p, u]) => p === 3 && u === 3).length;
+    t.ok(whole >= 1 && whole <= 6 && changed[changed.length - 1][0] === 1, 'Streak length changed: all three at once, then in turn again', { whole, frames: changed.length });
+    await set({ len: len0 }, 400);
+    // a thing that glows and is a light as well (a neon strip) is mirrored once, not as its light and as its glow
+    const mir0 = await t.t('Neon.stats.wet');
+    const strip = await t.cmd('fx.add', { mapId: own, kind: 'emitter', preset: 'glow', x: 9 * k, y: 6 * k, r: 0.2, bright: 10, dim: 20, color: '#ff3344' });
+    await t.sleep(500);
+    const mir1 = await t.t('Neon.stats.wet'); const glows1 = (await t.tvDebug()).fx.glows;
+    t.ok(mir1 === mir0 + 1, 'a glowing thing that gives light too is mirrored once', [mir0, mir1, glows1]);
+    const stripId = (strip && strip.id) || (M(t).fx.find((f) => f.kind === 'emitter' && f.preset === 'glow') || {}).id;
+    if (stripId) { t.handle('fx.remove', { mapId: own, id: stripId }); await t.settle(); }
+    t.handle('weather.preset', { mapId: own, name: 'None', layers: [] }); await t.settle();
+    await set({ drop: 0.3, dropStr: 1 }, 600);
+    // no program: the plain streaks; back on, the program again
+    await t.t('WetGlint.setOff(true)'); const off = await set({}, 1200);
+    const offIn = await band(13, 6.5, 9);
+    t.ok(off.wetFloor > 0 && off.wetGL === false && offIn > 50, 'without its program: the plain streaks', [off.wetFloor, off.wetGL, offIn]);
+    await t.t('WetGlint.setOff(false)'); const on = await set({}, 1200);
+    t.ok(on.wetGL === true, 'on again: its program', on.wetGL);
+    // its context lost: the plain streaks; given back, the program again without a change on the map
+    t.ok(await t.t('WetGlint.lose()'), 'the context can be lost here');
+    const lost = await t.until(async () => { const s = (await t.tvDebug()).fx; return (await t.t('WetGlint.state')) === 'lost' && s.wetFloor > 0 && s.wetGL === false && s; }, 6000, 'the plain streaks while its context is lost');
+    await t.t('WetGlint.restore()');
+    const back = await t.until(async () => { const s = (await t.tvDebug()).fx; return (await t.t('WetGlint.state')) === 'ok' && s.wetGL === true && s; }, 8000, 'its program back');
+    t.ok(lost.wetFloor > 0 && back.wetGL, 'context lost: plain streaks; restored: its program', [lost.wetGL, back.wetGL, plainIn]);
+    t.handle('view.update', { mapId: own, ...v0 });
+    for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+    t.handle('light.update', { mapId: own, darkness: 0 });
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', ...STREET } }); await t.settle();
+    await t.t('Trees.allowSoft(false)');
+  }, { ms: 300000 });
+
+  // 8 Dec 2026 (Glinn: the mirror itself should ripple): Wobble, the last of Reflection's details. The mirrored map colours
+  // and lights wave sideways with the old Neon streets wave and soft rings (living.js, wet-glint.js and Neon.wet the same
+  // wave), the floor seen through the water stays where it is; at 0 nothing changes. Ripples stay as they were (the
+  // checks before). Uses the rooms of the checks before
+  area.deep('Wet floor\'s Wobble: last under Reflection, a look sets it back to 0; at 0 the mirror as before, at 100 % the mirrored map colours and lights move and the floor through the water does not; in the plain streaks and in Asphalt\'s program, never past the floor nor over a token', async (t) => {
+    if (!(M(t).os.items.some((x) => x.kind === 'live' && x.fx === 'wet'))) throw new Error('the checks before left no wet floor');
+    const STREET = { dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    const A = { amount: 0.34, refl: 0.4, clear: 0.55, ripple: 0, dark: 0.88, film: 1, glow: 1.5, grain: 0.9, broken: 0, len: 2.2, width: 2.1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    // the card
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await fxPick(t, 'wet');
+    if (!(await t.count('#pop .os-fly-fx'))) await t.clickSel('#pop .os-fxset');
+    await cardOut(t);
+    if (!(await t.count('#pop .wet-grp[data-g="refl"].open'))) { await t.clickSel('#pop .wet-grp[data-g="refl"] .wet-chev'); await t.settle(); await t.sleep(250); await cardOut(t); }
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .wet-grp[data-g="refl"] .wet-det input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label'))`), ['Transparency', 'Dark ground', 'Wobble'], 'Reflection\'s details: Wobble last');
+    await t.clickSel('#pop .wet-preset[data-v="puddles"]'); await t.settle();
+    await t.g(`(() => { const e = document.querySelector('#pop .os-fly input[aria-label="Wobble"]'); e.value = 0.6; e.dispatchEvent(new Event('input')); })()`); await t.settle(); await t.sleep(300);
+    const w1 = { mwob: M(t).live.wet.mwob, ripple: M(t).live.wet.ripple, marked: await t.count('#pop .wet-preset.on') };
+    await t.shot(t.gm(), 'wobble-card');
+    await t.clickSel('#pop .wet-preset[data-v="puddles"]'); await t.settle();
+    const w2 = { mwob: M(t).live.wet.mwob, on: await t.g(`document.querySelector('#pop .wet-preset.on') && document.querySelector('#pop .wet-preset.on').dataset.v`) };
+    t.ok(w1.mwob === 0.6 && w1.ripple === 0.15 && w1.marked === 0 && w2.mwob === 0 && w2.on === 'puddles', 'Wobble moved: kept with the map, Ripples untouched, no look marked; a look sets it back to 0', { w1, w2 });
+    await t.clickSel('#pop .wet-grp[data-g="refl"] .wet-chev'); await t.settle(); await t.sleep(250);
+    await t.clickSel('#pop .os-fly-head .icon-btn'); await cardGone(t);
+    // the map's colours in the mirror, measured on the GM screen's layer over some flooded spots (as the card's check)
+    await t.g('Trees.allowSoft(true)');
+    const spots = await t.g(`(async () => {
+      const m = Play.state().map; const b = m.bg; const k = m.grid.size;
+      const pic = new Image(); pic.src = b.url; await pic.decode(); const img = new Image(); img.src = b.live.url; await img.decode();
+      const c = document.createElement('canvas'); c.width = img.naturalWidth; c.height = img.naturalHeight; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(img, 0, 0);
+      const w = img.naturalWidth / 2; const hh = img.naturalHeight / 2; const f = w / pic.naturalWidth;
+      const pot = (x, y) => g.getImageData(Math.round(((x * k - b.x) / b.scale) * f), hh + Math.round(((y * k - b.y) / b.scale) * f), 1, 1).data[0];
+      const out = [];
+      for (let y = 3.2; y < 11 && out.length < 16; y += 0.37) for (let x = 3.2; x < 15 && out.length < 16; x += 0.41) if (pot(x, y) > 165) out.push({ x, y });
+      return out;
+    })()`);
+    t.ok(spots.length >= 8, 'flooded spots found', spots.length);
+    const read = async () => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(spots.map((q) => ({ x: q.x * k, y: q.y * k })))}; await new Promise((r) => setTimeout(r, 900)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+    const setGm = async (o) => { t.handle('live.set', { mapId: own, fx: 'wet', set: o }); await t.settle(); await t.sleep(300); return read(); };
+    const diff = (a, b) => a.reduce((s2, p, i) => s2 + Math.abs(p[0] - b[i][0]) + Math.abs(p[1] - b[i][1]) + Math.abs(p[2] - b[i][2]), 0) / a.length;
+    // (at Ripple speed 0.3×, the slowest: the floor's clock and its glint hardly drift, so Wobble's bend shows on its own; the motion is measured on the TV below)
+    const s1 = await setGm({ amount: 0.6, refl: 1, clear: 0.55, ripple: 0, speed: 0.3, sees: 'map', drip: 0, mwob: 0 }); const s2 = await read();
+    await t.shot(t.gm(), 'wobble-map-0');
+    const m1 = await setGm({ mwob: 1 });
+    await t.shot(t.gm(), 'wobble-map-1');
+    const f0 = await setGm({ refl: 0, clear: 1, mwob: 0 }); const f1 = await setGm({ mwob: 1 }); const f2 = await read();
+    t.ok(diff(s1, s2) < 3 && diff(s2, m1) > diff(s1, s2) + 4, 'Reflection 100 %: at Wobble 0 the mirror is still (two moments alike); Wobble 100 % bends the mirrored map', [diff(s1, s2), diff(s2, m1)]);
+    t.ok(diff(f0, f1) < 4 && diff(f1, f2) < 4, 'Reflection 0, nothing mirrored: Wobble moves nothing, the floor seen through the water stays as it is', [diff(f0, f1), diff(f1, f2)]);
+    await setGm({ refl: 0.4, clear: 0.55, mwob: 0 });
+    await t.g('Trees.allowSoft(false)');
+    // the lights' mirror on the TV at night, two lights
+    await t.send(own); await t.t('Trees.allowSoft(true)');
+    await t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+    const [ppi, world] = await t.t(`(() => { const e = document.querySelector('[style*="--ppi"]'); return [parseFloat(e.style.getPropertyValue('--ppi')), window.__table.debug().world]; })()`);
+    const v0 = { ...M(t).view }; const z = v0.zoom * 2.4;
+    t.handle('view.update', { mapId: own, zoom: z, x: world.w / (2 * ppi) - z * 9 * k, y: world.h / (2 * ppi) - z * 7 * k });
+    t.handle('light.update', { mapId: own, darkness: 0.6 });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 13 * k, y: 6 * k, bright: 10, dim: 20, color: '#31e0ff' });
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 5 * k, y: 6 * k, bright: 10, dim: 20, color: '#ff4fd8' });
+    const set = async (o, ms = 1200) => { t.handle('live.set', { mapId: own, fx: 'wet', set: o }); await t.settle(); await t.sleep(ms); return (await t.tvDebug()).fx; };
+    const band = (x, y0, y1, dx = 0.5) => t.t(`(() => { let s = 0; for (let y = ${y0 * k}; y <= ${y1 * k}; y += ${0.05 * k}) for (let x = ${(x - dx) * k}; x <= ${(x + dx) * k}; x += ${0.1 * k}) { const p = window.__table.probeMap('wet', x, y); if (p) s += p[3]; } return Math.round(s); })()`);
+    // where the cyan light's streak lies across, a little below it (its middle, in squares), at eight moments: how far it
+    // wanders. Read from the TV's wet layer in one go (dot by dot it took long enough for the streak to move meanwhile)
+    await t.t(`(() => { const P = SceneView.prototype; const o = P.drawWetFloor; window.__wv = null; window.__wvO = o; P.drawWetFloor = function (...a) { if (this.map && this.map.id === ${JSON.stringify(own)}) { window.__wv = this; P.drawWetFloor = o; } return o.apply(this, a); }; })()`);
+    const across = () => t.t(`(() => { const v = window.__wv; if (!v) return null; const c = v.cv.wet; const r = c.res; const a = v.mapToPx(11.6 * ${k}, 7.4 * ${k}); const b = v.mapToPx(14.4 * ${k}, 8.6 * ${k});
+      const x0 = Math.round(a.x * r); const y0 = Math.round(a.y * r); const w = Math.max(1, Math.round((b.x - a.x) * r)); const h = Math.max(1, Math.round((b.y - a.y) * r));
+      const d = c.el.getContext('2d').getImageData(x0, y0, w, h).data; let s = 0; let sx = 0;
+      for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { const al = d[(j * w + i) * 4 + 3]; s += al; sx += al * i; }
+      return s > 0 ? 11.6 + ((sx / s + 0.5) / w) * 2.8 : null; })()`);
+    const wander = async () => { const xs = []; for (let i = 0; i < 8; i++) { xs.push(await across()); await t.sleep(250); } const v = xs.filter((x) => x != null); return { n: v.length, spread: v.length ? Math.round((Math.max(...v) - Math.min(...v)) * 1000) / 1000 : 0 }; };
+    // the plain streaks: they had a small wave of their own (as the old Neon streets); Wobble adds the mirror's. (The
+    // floor flooded: in its joints alone the streak shows only where the water is, and its middle hardly moves; Reflection
+    // at its default: over it each light gets a still pool of its colour as well, which holds the middle in place)
+    const pl0 = await set({ amount: 1, refl: 0.4, clear: 0.55, ripple: 0, speed: 2.5, sees: 'map', streaks: 'down', drip: 0, ...STREET, mwob: 0, mwsp: 2.5 }, 1500); // (8 Dec 2026: Wobble at its own Speed, as fast as the floor's clock here)
+    const p0 = { gl: pl0.wetGL, mw: pl0.wetMwob, wob: await t.t('Neon.stats.wob'), ...(await wander()) };
+    await t.shot(t.tv(), 'wobble-0');
+    const pl1 = await set({ mwob: 1 }, 1500);
+    const p1 = { gl: pl1.wetGL, mw: pl1.wetMwob, wob: await t.t('Neon.stats.wob'), past: await band(12, 12.5, 14), ...(await wander()) };
+    await t.shot(t.tv(), 'wobble-1');
+    t.ok(p0.gl === false && p1.gl === false && p0.mw === 0 && p0.wob === 0 && p1.mw === 1 && p1.wob > 0.12 && p0.n === 8 && p1.n === 8 && p1.spread > 1.5 * p0.spread && p1.spread > p0.spread + 0.05 && p1.past === 0, 'the plain streaks: at Wobble 0 as before (their old small wave alone); at 100 % they wave sideways about twice as far, and never past the floor', { p0, p1 });
+    // Asphalt's program: no Ripples and no Drops, so the streaks stand still sideways; Wobble bends them in the program
+    const as0 = await set({ ...A, streaks: 'down', drip: 0, speed: 2.5, mwob: 0, mwsp: 2.5 }, 1800);
+    const a0 = { gl: as0.wetGL, wob: await t.t('WetGlint.stats.wob'), ...(await wander()) };
+    await t.shot(t.tv(), 'wobble-asphalt-0');
+    const as1 = await set({ mwob: 1 }, 1800);
+    const a1 = { gl: as1.wetGL, wob: await t.t('WetGlint.stats.wob'), past: await band(12, 12.5, 14), ...(await wander()) };
+    await t.shot(t.tv(), 'wobble-asphalt-1'); await t.sleep(700); await t.shot(t.tv(), 'wobble-asphalt-1b'); // (a moment later: it moved)
+    t.ok(a0.gl === true && a1.gl === true && a0.wob === 0 && a1.wob === 1 && a0.n === 8 && a1.n === 8 && a0.spread < 0.05 && a1.spread > a0.spread + 0.08 && a1.past === 0, 'Asphalt\'s program: at Wobble 0 its streaks stand still sideways, as before; at 100 % they wave, and never past the floor', { a0, a1 });
+    // a token standing in the bent mirror is not covered
+    const at = (x, y) => t.t(`(() => { let s = 0; for (let dy = -0.3; dy <= 0.31; dy += 0.1) for (let dx = -0.3; dx <= 0.31; dx += 0.1) { const p = window.__table.probeMap('wet', ${x} + dx * ${k}, ${y} + dy * ${k}); if (p) s += p[3]; } return Math.round(s); })()`);
+    const bare = await at(13 * k, 7.4 * k);
+    await t.cmd('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: 13 * k, y: 7.4 * k, size: 1 });
+    await t.settle(); await t.sleep(800);
+    const under = await at(13 * k, 7.4 * k);
+    await t.shot(t.tv(), 'wobble-asphalt-token');
+    t.ok(bare > 50 && under <= bare * 0.05, 'bent by Wobble, the mirror still leaves a token standing in it uncovered', { bare, under });
+    t.note(JSON.stringify({ map: [diff(s1, s2), diff(s2, m1), diff(f0, f1), diff(f1, f2)].map((x) => Math.round(x * 100) / 100), p0, p1, a0, a1, bare, under }));
+    for (const l of M(t).layers.filter((x) => x.role === 'token')) t.handle('layer.remove', { mapId: own, id: l.id });
+    t.handle('view.update', { mapId: own, ...v0 });
+    for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+    t.handle('light.update', { mapId: own, darkness: 0 });
+    t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', ...STREET, mwob: 0, mwsp: 1 } }); await t.settle();
+    await t.t(`(() => { if (window.__wvO) SceneView.prototype.drawWetFloor = window.__wvO; window.__wv = null; window.__wvO = null; })()`);
+    await t.t('Trees.allowSoft(false)');
+  }, { ms: 300000 });
+
+  // 8 Dec 2026 (Glinn: "Rain effect is on top of a placed car"): the wet floor's mirror lay over a car placed from
+  // Tactical in it (its layer is above the pieces and Traffic's cars, as above the tokens). It is cut round them as round
+  // the tokens; the weather's rain stays over them, as over the tokens. Uses the rooms of the checks before
+  area.deep('Wet floor: its mirror is cut round placed cars and Tactical pieces (a hidden one only where it is drawn, on the GM screen), turned with them, round Traffic\'s cars as they drive and round Crowd\'s people as they walk; the rain stays over them', async (t) => {
+    if (!(M(t).os.items.some((x) => x.kind === 'live' && x.fx === 'wet'))) throw new Error('the checks before left no wet floor');
+    const STREET = { dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    const ASP = { amount: 0.6, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, dark: 0.88, film: 1, glow: 1.5, grain: 0.9, broken: 0, len: 2.2, width: 2.1, drop: 0.3, dropStr: 1, bands: 0.6, streaks: 'down', drip: 0, mwob: 0 }; // (Asphalt: the mirror in its own program, the grain glittering)
+    const rules0 = t.settings.rules || null;
+    await t.g(`window.ts.settings({ rules: 'cpred' })`);
+    const v0 = { ...M(t).view };
+    try {
+      t.handle('live.set', { mapId: own, fx: 'wet', set: ASP }); await t.settle();
+      await t.send(own); await t.t('Trees.allowSoft(true)'); await t.g('Trees.allowSoft(true)');
+      await t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+      const [ppi, world] = await t.t(`(() => { const e = document.querySelector('[style*="--ppi"]'); return [parseFloat(e.style.getPropertyValue('--ppi')), window.__table.debug().world]; })()`);
+      const z = v0.zoom * 2.4;
+      t.handle('view.update', { mapId: own, zoom: z, x: world.w / (2 * ppi) - z * 11 * k, y: world.h / (2 * ppi) - z * 7.5 * k });
+      t.handle('light.update', { mapId: own, darkness: 0.6 });
+      t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 13 * k, y: 6 * k, bright: 10, dim: 20, color: '#31e0ff' });
+      t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 8 * k, y: 6 * k, bright: 10, dim: 20, color: '#ff4fd8' });
+      await t.settle(); await t.sleep(1800);
+      // a layer's alpha summed over a patch (squares) on the TV, and the wet layer's on the GM screen
+      const patch = (x, y, w, h, P) => `(() => { const P = ${P}; let s = 0; for (let dy = -${h}; dy <= ${h} + 0.01; dy += 0.1) for (let dx = -${w}; dx <= ${w} + 0.01; dx += 0.1) { const p = P((${x} + dx) * ${k}, (${y} + dy) * ${k}); if (p) s += p[3]; } return Math.round(s); })()`;
+      const tvAt = (x, y, w = 0.4, h = 1, layer = 'wet') => t.t(patch(x, y, w, h, `(a, b) => window.__table.probeMap(${JSON.stringify(layer)}, a, b)`));
+      const gmAt = (x, y, w = 0.4, h = 1) => t.g(patch(x, y, w, h, '(a, b) => { const v = Play.view(); const c = v.cv.wet; const q = v.mapToPx(a, b); const R = v.R; return [...c.el.getContext(\'2d\').getImageData(Math.round((q.x - (R ? R.x : 0)) * c.res), Math.round((q.y - (R ? R.y : 0)) * c.res), 1, 1).data]; }'));
+      const car = { x: 13, y: 8.6 }; const box = { x: 8, y: 8.6 };
+      const bare = { tv: await tvAt(car.x, car.y), tvBox: await tvAt(box.x, box.y, 0.2, 0.2), gmBox: await gmAt(box.x, box.y, 0.2, 0.2) };
+      // a placed car (Tactical → Vehicles) standing in the cyan light's mirror; a steel crate in the pink one's
+      const cid = (await t.cmd('mark.add', { mapId: own, kind: 'sec', sec: 'patrol', x: car.x * k, y: car.y * k })).selected;
+      const bid = (await t.cmd('mark.add', { mapId: own, kind: 'sec', sec: 'crate', x: box.x * k, y: box.y * k })).selected;
+      await t.sleep(1200);
+      const on = { tv: await tvAt(car.x, car.y), tvBox: await tvAt(box.x, box.y, 0.2, 0.2), gmBox: await gmAt(box.x, box.y, 0.2, 0.2), n: (await t.tvDebug()).fx.wetCutSec, gm: await t.g('Play.view().stats.wetCutSec') };
+      await t.shot(t.tv(), 'wet-cut-car');
+      t.ok(bare.tv > 300 && on.tv <= bare.tv * 0.05 && on.n === 2, 'a car placed in the mirror: the mirror is cut round it on the TV (it lay over it, glittering)', { bare, on });
+      t.ok(bare.tvBox > 50 && on.tvBox <= bare.tvBox * 0.05 && bare.gmBox > 50 && on.gmBox <= bare.gmBox * 0.05 && on.gm === 2, 'a piece of cover too, on the TV and on the GM screen', { bare, on });
+      // the weather's rain stays over them, as over the tokens
+      const wx = await t.g(`FXDATA.WEATHER.find((w) => w.id === 'rain')`);
+      t.handle('weather.preset', { mapId: own, name: wx.label, layers: wx.layers }); await t.settle();
+      const rain = await t.until(async () => { const r = await tvAt(car.x, car.y, 0.4, 1, 'weather'); return r > 0 ? r : null; }, 6000, 'the rain over the car');
+      const still = await tvAt(car.x, car.y);
+      t.handle('weather.preset', { mapId: own, name: 'None', layers: [] }); await t.settle();
+      t.ok(rain > 0 && still <= bare.tv * 0.05, 'in rain: the rain falls over the car, the mirror stays cut round it', { rain, still });
+      // hidden: the TV does not draw it, so its mirror is whole there; the GM screen draws it faint and cuts the mirror
+      await t.cmd('mark.update', { mapId: own, id: bid, hidden: true }); await t.sleep(1200);
+      const hid = { tvBox: await tvAt(box.x, box.y, 0.2, 0.2), gmBox: await gmAt(box.x, box.y, 0.2, 0.2), tv: (await t.tvDebug()).fx.wetCutSec, gm: await t.g('Play.view().stats.wetCutSec') };
+      t.ok(hid.tvBox > bare.tvBox * 0.5 && hid.tv === 1 && hid.gmBox <= bare.gmBox * 0.05 && hid.gm === 2, 'a hidden piece: not cut on the TV, which does not draw it; cut on the GM screen, which does', { bare, hid });
+      // turned across the streak: the cut turns with the picture (the streak shows again above and below it)
+      await t.cmd('mark.update', { mapId: own, id: cid, a: 0 }); await t.sleep(1200);
+      const turned = { mid: await tvAt(car.x, car.y, 0.4, 0.2), off: await tvAt(car.x, car.y + 1.3, 0.3, 0.2) };
+      t.ok(turned.mid <= bare.tv * 0.02 && turned.off > 30, 'turned across, the cut turns with it', turned);
+      for (const id of [cid, bid]) await t.cmd('mark.remove', { mapId: own, id });
+      // Traffic: a road across both streaks. Where its cars are, the mirror is cut; where a car was a moment before and
+      // no car is now, the mirror is back (three rows across the road; only spots where the mirror lies without cars)
+      t.handle('fx.stroke', { mapId: own, id: 'tr-wet', preset: 'traffic', sid: 's1', r: 0.8 * k, pts: [-4 * k, car.y * k, 26 * k, car.y * k], density: 1.6 });
+      await t.settle(); await t.sleep(400);
+      const pts = []; for (const y of [car.y - 0.2, car.y, car.y + 0.2]) for (let x = 6; x <= 15.001; x += 0.1) pts.push([Math.round(x * 100) / 100, Math.round(y * 100) / 100]);
+      const snap = () => t.t(`(() => ({ a: ${JSON.stringify(pts)}.map(([x, y]) => { const p = window.__table.probeMap('wet', x * ${k}, y * ${k}); return p ? p[3] : 0; }), cars: Traffic.stats.drawn.map((c) => [c.x, c.y, c.ang, c.len, c.wid, c.fa, c.bike]), n: window.__table.debug().fx.wetCutCars }))()`); // (in one go: the cars and the layer of one frame)
+      t.handle('fx.update', { mapId: own, id: 'tr-wet', hidden: true }); await t.settle(); await t.sleep(900);
+      const free = await snap(); const lit = free.a.map((a) => a >= 60);
+      t.handle('fx.update', { mapId: own, id: 'tr-wet', hidden: false }); await t.settle();
+      const inside = (c, [x, y], f) => { const dx = x - c[0]; const dy = y - c[1]; const u = dx * Math.cos(c[2]) + dy * Math.sin(c[2]); const w = -dx * Math.sin(c[2]) + dy * Math.cos(c[2]); return Math.abs(u) < (c[3] / 2) * f && Math.abs(w) < (c[4] / 2) * f; };
+      const sort = (s) => { const IN = []; const OUT = []; pts.forEach((p, i) => { if (!lit[i]) return; if (s.cars.some((c) => c[5] > 0.99 && !c[6] && inside(c, p, 0.55))) IN.push(i); else if (!s.cars.some((c) => inside(c, p, 1.5))) OUT.push(i); }); return { IN, OUT }; }; // (well inside a whole car, not a slim motorcycle; well away from every car)
+      const m1 = await t.until(async () => { const s = await snap(); const q = sort(s); return q.IN.length >= 4 ? { s, ...q } : null; }, 15000, 'a car crossing a streak');
+      await t.shot(t.tv(), 'wet-cut-traffic');
+      const m2 = await t.until(async () => { const s = await snap(); const q = sort(s); const back = m1.IN.filter((i) => q.OUT.includes(i)); return q.IN.length >= 4 && back.length >= 2 ? { s, ...q, back } : null; }, 15000, 'later: a car crossing a streak, and the place of the first one free');
+      const cut = (m) => m.IN.filter((i) => m.s.a[i] <= free.a[i] * 0.05).length;
+      const sum = { m1: { in: m1.IN.length, cut: cut(m1), out: m1.OUT.length, kept: m1.OUT.filter((i) => m1.s.a[i] > 0).length, n: m1.s.n }, m2: { in: m2.IN.length, cut: cut(m2), back: m2.back.length, again: m2.back.filter((i) => m2.s.a[i] > 0).length, n: m2.s.n }, lit: lit.filter(Boolean).length };
+      t.ok(sum.m1.cut === sum.m1.in && sum.m2.cut === sum.m2.in && sum.m1.kept >= sum.m1.out * 0.8 && sum.m2.again >= sum.m2.back * 0.8 && sum.m1.n >= 1, 'Traffic: the mirror is cut where its cars are, at two moments, and is back where a car was a moment before', sum);
+      // Crowd (8 Dec 2026, Glinn: "Yes, fix Crowd"): its people are cut out too, where they walk this frame. People in
+      // the mirror (whole ones, not fading), read with the mirror in one go; then the crowd hidden: the mirror there whole
+      t.handle('fx.remove', { mapId: own, id: 'tr-wet' }); await t.settle();
+      t.handle('fx.stroke', { mapId: own, id: 'cr-wet', preset: 'crowd', sid: 's1', r: 0.8 * k, pts: [5 * k, car.y * k, 16 * k, car.y * k], density: 2 });
+      await t.settle(); await t.sleep(600);
+      const ppl = () => t.t(`(() => { const L = (Crowd.stats.walk || []).filter((P) => P.a > 0.9); return { n: window.__table.debug().fx.wetCutPeople, at: L.map((P) => { const p = window.__table.probeMap('wet', P.x * ${k}, P.y * ${k}); return [P.x, P.y, p ? p[3] : 0]; }) }; })()`);
+      const probe = (at) => t.t(`${JSON.stringify(at)}.map(([x, y]) => { const p = window.__table.probeMap('wet', x * ${k}, y * ${k}); return p ? p[3] : 0; })`);
+      const crowdAt = async () => { const s = await ppl(); t.handle('fx.update', { mapId: own, id: 'cr-wet', hidden: true }); await t.settle(); await t.sleep(900); const b = await probe(s.at); t.handle('fx.update', { mapId: own, id: 'cr-wet', hidden: false }); await t.settle(); await t.sleep(600); const lit = s.at.map((q, i) => [q[2], b[i]]).filter(([, x]) => x >= 60); return { n: s.n, people: s.at.length, lit: lit.length, cut: lit.filter(([a, x]) => a <= x * 0.5).length }; };
+      let crowd = null;
+      for (let i = 0; i < 6 && !(crowd && crowd.lit >= 2); i++) crowd = await crowdAt(); // (until at least two whole people stand where the mirror lies)
+      await t.shot(t.tv(), 'wet-cut-crowd');
+      t.ok(crowd.n >= 1 && crowd.lit >= 2 && crowd.cut >= crowd.lit * 0.8, 'Crowd: the mirror is cut where its people walk', crowd);
+      t.note(JSON.stringify({ bare, on, rain, still, hid, turned, traffic: sum, crowd }));
+    } finally {
+      t.handle('fx.remove', { mapId: own, id: 'tr-wet' }); t.handle('fx.remove', { mapId: own, id: 'cr-wet' });
+      for (const m of M(t).marks.filter((x) => x.kind === 'sec')) t.handle('mark.remove', { mapId: own, id: m.id });
+      t.handle('view.update', { mapId: own, ...v0 });
+      for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+      t.handle('light.update', { mapId: own, darkness: 0 });
+      t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', ...STREET, mwob: 0 } }); await t.settle();
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`); await t.t('Trees.allowSoft(false)'); await t.g('Trees.allowSoft(false)');
+    }
+  }, { ms: 300000 });
+
+  // 8 Dec 2026 (Glinn: "Add a Speed slider for the wobble in the wet-floor effect"): Wobble has a Speed of its own, 0.2×
+  // to 3× (1×: the pace it had at Ripple speed 1×), right under it and only while it wobbles; a look sets it back to 1×.
+  // It runs Wobble's own clock (living.js clock.wob); the floor's clock (Ripples, bands, drops) keeps to Ripple speed.
+  // Uses the rooms of the checks before
+  area.deep('Wet floor\'s Wobble speed: right under Wobble and only while it wobbles, a look sets it back to 1×; Wobble\'s own clock runs three times as fast at 3×, the floor\'s clock as it was', async (t) => {
+    if (!(M(t).os.items.some((x) => x.kind === 'live' && x.fx === 'wet'))) throw new Error('the checks before left no wet floor');
+    const STREET = { dark: 0, film: 0, glow: 1, grain: 0, broken: 0, len: 1, width: 1, drop: 0.3, dropStr: 1, bands: 0.6 };
+    // the card
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`); await fxPick(t, 'wet');
+    if (!(await t.count('#pop .os-fly-fx'))) await t.clickSel('#pop .os-fxset');
+    await cardOut(t);
+    if (!(await t.count('#pop .wet-grp[data-g="refl"].open'))) { await t.clickSel('#pop .wet-grp[data-g="refl"] .wet-chev'); await t.settle(); await t.sleep(250); await cardOut(t); }
+    const shown = () => t.g(`[...document.querySelectorAll('#pop .wet-grp[data-g="refl"] .wet-det input[type="range"]')].filter((e) => e.offsetParent).map((e) => e.getAttribute('aria-label'))`);
+    const shows = () => t.g(`(() => { const e = document.querySelector('#pop .os-fly input[aria-label="Wobble speed"]'); return e ? e.closest('.ctl').querySelector('output').textContent : null; })()`);
+    await t.clickSel('#pop .wet-preset[data-v="puddles"]'); await t.settle();
+    const s0 = await shown(); const rip0 = M(t).live.wet.speed;
+    // Wobble dragged up from 0: Speed shows under it at once, and the slider in hand stays (the card is fitted again
+    // when it is let go)
+    const drag = await t.g(`(async () => { const e = document.querySelector('#pop .os-fly input[aria-label="Wobble"]'); e.focus(); e.value = 0.6; e.dispatchEvent(new Event('input'));
+      await new Promise((r) => setTimeout(r, 400));
+      const sp = document.querySelector('#pop .os-fly input[aria-label="Wobble speed"]');
+      const out = { kept: e.isConnected, speed: !!sp && !!sp.offsetParent, label: sp ? sp.closest('.ctl').querySelector('.ctl-label').textContent : null };
+      e.dispatchEvent(new Event('change')); e.blur(); return out; })()`);
+    await t.settle(); await t.sleep(300); await cardOut(t);
+    const s1 = await shown(); const x1 = await shows();
+    await t.g(`(() => { const e = document.querySelector('#pop .os-fly input[aria-label="Wobble speed"]'); e.value = 2.5; e.dispatchEvent(new Event('input')); })()`); await t.settle(); await t.sleep(300);
+    const w1 = { mwob: M(t).live.wet.mwob, mwsp: M(t).live.wet.mwsp, ripple: M(t).live.wet.speed, shows: await shows(), marked: await t.count('#pop .wet-preset.on') };
+    await t.shot(t.gm(), 'wobble-speed-card');
+    await t.clickSel('#pop .wet-preset[data-v="puddles"]'); await t.settle(); await t.sleep(300);
+    const w2 = { mwob: M(t).live.wet.mwob, mwsp: M(t).live.wet.mwsp, on: await t.g(`document.querySelector('#pop .wet-preset.on') && document.querySelector('#pop .wet-preset.on').dataset.v`), shown: await shown() };
+    t.eq(s0, ['Transparency', 'Dark ground', 'Wobble'], 'at Wobble 0: no Speed under it');
+    t.ok(drag.kept && drag.speed && drag.label === 'Speed' && s1.join() === 'Transparency,Dark ground,Wobble,Wobble speed' && x1 === '1×', 'Wobble moved up from 0: its Speed right under it, at 1×, while the Wobble slider stays in hand', { drag, s1, x1 });
+    t.ok(w1.mwob === 0.6 && w1.mwsp === 2.5 && w1.ripple === rip0 && w1.shows === '2.5×' && w1.marked === 0, 'Speed kept with the map and shown as ×; Ripple speed untouched; no look marked', w1);
+    t.ok(w2.mwob === 0 && w2.mwsp === 1 && w2.on === 'puddles' && w2.shown.join() === 'Transparency,Dark ground,Wobble', 'a look sets Wobble back to 0 and its Speed to 1×, and Speed goes', w2);
+    await t.clickSel('#pop .wet-grp[data-g="refl"] .wet-chev'); await t.settle(); await t.sleep(250);
+    await t.clickSel('#pop .os-fly-head .icon-btn'); await cardGone(t);
+    // the clocks, on the TV at night with a light in the floor (the plain streaks): Wobble's own and the floor's, in
+    // seconds a second
+    await t.send(own); await t.t('Trees.allowSoft(true)');
+    try {
+      await t.until(async () => { const s = (await t.tvDebug()).living; return s && s.on && s.kinds && s.kinds.wet && s; }, 40000, 'the wet floor on the TV');
+      t.handle('light.update', { mapId: own, darkness: 0.6 });
+      t.handle('fx.add', { mapId: own, kind: 'light', preset: 'light', x: 13 * k, y: 6 * k, bright: 10, dim: 20, color: '#31e0ff' });
+      const pace = async (o) => {
+        t.handle('live.set', { mapId: own, fx: 'wet', set: o }); await t.settle(); await t.sleep(700);
+        const a = (await t.tvDebug()).fx; const t0 = Date.now(); await t.sleep(1500); const b = (await t.tvDebug()).fx; const s = (Date.now() - t0) / 1000;
+        return { wob: Math.round(((b.wetWobT - a.wetWobT) / s) * 100) / 100, floor: Math.round(((b.wetTs - a.wetTs) / 0.35 / s) * 100) / 100, mw: b.wetMwob };
+      };
+      const p1 = await pace({ amount: 0.6, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', drip: 0, ...STREET, mwob: 0.6, mwsp: 1 });
+      const p3 = await pace({ mwsp: 3 });
+      const pr = await pace({ mwsp: 1, speed: 2.5 });
+      t.ok(p1.mw === 0.6 && p1.wob > 0.85 && p1.wob < 1.15 && Math.abs(p1.wob - p1.floor) < 0.12, 'at 1×: Wobble\'s clock as the floor\'s at Ripple speed 1×, as before', { p1 });
+      t.ok(p3.wob > 2.6 && p3.wob < 3.4 && p3.wob / p1.wob > 2.6 && p3.wob / p1.wob < 3.4 && Math.abs(p3.floor - p1.floor) < 0.12, 'at 3×: Wobble\'s clock three times as fast, the floor\'s clock as it was', { p1, p3 });
+      t.ok(Math.abs(pr.wob - p1.wob) < 0.12 && pr.floor > 2.2 && pr.floor < 2.8, 'Ripple speed 2.5×: the floor\'s clock faster, Wobble\'s as it was', { p1, pr });
+      t.note(JSON.stringify({ drag, w1, w2, p1, p3, pr }));
+    } finally {
+      for (const f of M(t).fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+      t.handle('light.update', { mapId: own, darkness: 0 });
+      t.handle('live.set', { mapId: own, fx: 'wet', set: { amount: 0.5, refl: 0.4, clear: 0.55, ripple: 0, speed: 1, sees: 'map', streaks: 'down', ...STREET, mwob: 0, mwsp: 1 } }); await t.settle();
+      await t.t('Trees.allowSoft(false)');
+    }
+  }, { ms: 300000 });
 
   // Beta 3.49: Texture with every painting tool (a box, a round, a shape as well as the brush; Fill the whole floor;
   // Erase takes painted textures away), and the lights that come with the app under Structure
@@ -1178,7 +1852,7 @@ module.exports = (area) => {
   // ---------- 25 Nov 2026: fifteen more walls, each a kit (tiles/walls/<id>/) ----------
   area.quick('wall kits: fifteen more walls; Made of shows the five used last, List … opens all of them', async (t) => {
     const kits = await t.g('Oldschool.WALLKITS.map((x) => [x.id, x.label, x.gain, x.small])');
-    t.eq(kits.map((x) => x[1]), ['Fieldstone', 'Brick', 'Sandstone', 'Marble', 'Mossy ruin', 'Rune stone', 'Dwarven', 'Obsidian', 'Wood', 'Timber frame', 'Palisade', 'Iron', 'Ice', 'Crystal', 'Bone'], 'the kits');
+    t.eq(kits.map((x) => x[1]), ['Fieldstone', 'Brick', 'Sandstone', 'Marble', 'Mossy ruin', 'Rune stone', 'Dwarven', 'Obsidian', 'Wood', 'Timber frame', 'Palisade', 'Iron', 'Ice', 'Crystal', 'Bone', 'Steel bulkhead', 'Concrete', 'Lab panel', 'Tech panel', 'Scrap metal', 'Corrugated sheet', 'Brushed chrome', 'Frosted glass', 'Carbon fibre', 'Neon panel', 'Chain-link fence', 'Razor-wire fence', 'Spiked palisade'], 'the kits (5 Dec 2026: twelve sci-fi ones; the four fences)');
     for (const [id, , gain] of kits) {
       t.ok(gain > 0.5 && gain <= 1, `${id}: how much darker it is painted`, gain);
       for (const p of ['run', 'cap', 'jamb', 'end', 'sill', 'small']) t.ok(fs.existsSync(path.join(__dirname, '..', '..', 'renderer', 'tiles', 'walls', id, `${p}.webp`)), `${id}: ${p}.webp`);
@@ -1194,8 +1868,18 @@ module.exports = (area) => {
     const row = () => t.g(`[...document.querySelectorAll('#pop .os-edgemat .os-mats .tile[data-v]')].map((b) => [b.dataset.v, b.classList.contains('on')])`);
     const was = await t.g('Play.ui.os.mats.walls');
     t.eq([(await row()).length, await t.count('#pop .os-edgemat .os-mats .tile.os-plus')], [4, 1], 'walls in the row, and the "+"');
+    // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too") the list: the walls, every floor, the GM's own
+    // tiles, each in a folder of its own
+    const more = (await t.g('Oldschool.FLOORS.length')) + lib.filter((x) => !x.builtin && (x.rel || x.path)).length;
+    const listAt = (id) => t.g(`(() => { const p = document.querySelector('.fp[data-id="${id}"]'); return p ? [parseInt(p.querySelector('.pl-count').textContent, 10), [...p.querySelectorAll('.pl-folder')].map((b) => b.textContent.replace(/\\d+/g, '').trim())] : null; })()`);
+    const intoWalls = async (id, n) => {
+      await t.until(async () => { const x = await listAt(id); return x && x[0] === n + more && x; }, 4000, `the list ${id}: ${n} walls and ${more} more`);
+      const fo = await listAt(id); t.ok(['Floors', 'Walls'].every((f) => fo[1].includes(f)), `${id}: in folders Walls and Floors`, fo);
+      await t.clickText(`.fp[data-id="${id}"] .pl-folder`, 'Walls');
+      await t.until(async () => (await t.count(`.fp[data-id="${id}"] .pl-it`)) === n, 4000, `${id}, its folder Walls: ${n}`);
+    };
     await t.clickSel('#pop .os-edgemat .os-mat-list');
-    await t.until(async () => (await t.count('.fp[data-id="osmats"] .pl-it')) === 18, 4000, 'List …: all 18 walls');
+    await intoWalls('osmats', 31);
     await t.shot(t.gm(), 'wall-kits-list');
     await t.clickText('.fp[data-id="osmats"] .pl-it', 'Wood');
     await t.until(async () => (await t.g('Play.ui.os.mats.walls')) === 'wood_wall', 3000, 'Wood to be picked');
@@ -1204,13 +1888,13 @@ module.exports = (area) => {
     await t.shot(t.gm(), 'wall-kits-row');
     await t.clickSel('#pop .os-edgemat .os-mat-list');
     await t.until(async () => (await t.count('.fp[data-id="osmats"]')) === 0, 3000, 'the list to close');
-    // Rock and Cliff: what was there, then the kits (19)
+    // Rock and Cliff: what was there, then the kits (33)
     const rockWas = await t.g('Play.ui.os.mats.rock');
     await t.clickText('#pop .os-pick', 'Rock');
     await t.until(async () => (await t.g('Play.ui.os.edge')) === 'rock', 3000, 'the Rock edge');
     t.eq((await row()).map((x) => x[0]), ['rock', 'cliff', 'stone_wall', 'dark_stone_wall'], 'Rock: the row');
     await t.clickSel('#pop .os-edgemat .os-mat-list');
-    await t.until(async () => (await t.count('.fp[data-id="osrockmats"] .pl-it')) === 19, 4000, 'List … for rock: 19');
+    await intoWalls('osrockmats', 32);
     await t.clickText('.fp[data-id="osrockmats"] .pl-it', 'Ice');
     await t.until(async () => (await t.g('Play.ui.os.mats.rock')) === 'ice_wall', 3000, 'Ice to be picked for rock');
     t.eq((await row())[0], ['ice_wall', true], 'Ice first in the row and lit');
@@ -1221,7 +1905,7 @@ module.exports = (area) => {
     // a wall line has two more to pick from (rock and mossy rock)
     await tool(t, 'wall');
     await t.clickSel('#pop .os-mat-list');
-    await t.until(async () => (await t.count('.fp[data-id="oslinemats"] .pl-it')) === 20, 4000, 'List … for a wall line: 20');
+    await intoWalls('oslinemats', 33);
     await t.clickSel('#pop .os-mat-list');
     await tool(t, 'room');
     await t.g(`Play.ui.os.mats.walls = ${JSON.stringify(was)}; 0`);
@@ -1312,6 +1996,47 @@ module.exports = (area) => {
     t.eq(out.smallKits.length, 2, 'the small map: two kits on rock and a cliff');
     t.ok(out.tiles && out.tiles.length >= 3 && out.tiles.every(Boolean), 'and its sharp tiles are made', out.tiles);
   }, { ms: 300000 });
+
+  // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too. Why set limits if we have already so many good
+  // textures") walls, rock, cliffs and wall lines made of any floor or of one of the GM's own tiles
+  area.deep('Made of a floor or an own tile: walls, rock, a cliff and a wall line show that tile', async (t) => {
+    const out = await t.g(`(async () => {
+      const pool = Oldschool.tileInfo({ rel: 'Tiles/Tablescape/Blue pool.webp' }, []);
+      const lib = [{ rel: 'Tiles/Test/My pool.webp', path: 'C:/nowhere/My pool.webp', url: pool.url, squares: 3, name: 'My pool' }];
+      const mats = ['stone_wall', 'meadow', 'blue_pool', 'lava_field', 'own:Tiles/Test/My pool.webp'];
+      const items = []; const at = {};
+      mats.forEach((mat, i) => {
+        const y = 4 + i * 10; const tile = { rel: 'Tiles/Tablescape/Slate.webp' };
+        items.push({ kind: 'area', shape: 'rect', pts: [[4, y], [9, y + 4]], tile, edge: 'walls', mat, level: 0 });
+        items.push({ kind: 'area', shape: 'rect', pts: [[16, y], [21, y + 4]], tile, edge: 'rock', mat, level: 0 });
+        items.push({ kind: 'area', shape: 'rect', pts: [[29, y], [34, y + 4]], tile, edge: 'cliff', mat, level: 0 });
+        items.push({ kind: 'line', pts: [[41, y], [41, y + 5]], w: 0.5, h: 1, mat });
+        Object.assign(at, { ['walls:' + mat]: [3.78, y + 2], ['rock:' + mat]: [14.8, y + 2], ['cliff:' + mat]: [28.65, y + 2], ['line:' + mat]: [41, y + 2.5] });
+      });
+      const os = { items, doors: [], sun: 135 };
+      Oldschool.setSharp(0); Oldschool.setHas(null);
+      const r = await Oldschool.bake({ os, grid: { size: 1, ox: 0, oy: 0 } }, lib, null, null, {});
+      const bmp = await createImageBitmap(r.blob);
+      const c = document.createElement('canvas'); c.width = bmp.width; c.height = bmp.height; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(bmp, 0, 0);
+      const P = 1 / r.scale;
+      const mean = ([mx, my]) => { const n = Math.max(2, Math.round(P * 0.22)); const d = g.getImageData(Math.round((mx - r.x) * P - n / 2), Math.round((my - r.y) * P - n / 2), n, n).data; const o = [0, 0, 0]; for (let i = 0; i < d.length; i += 4) { o[0] += d[i]; o[1] += d[i + 1]; o[2] += d[i + 2]; } return o.map((v) => Math.round(v / (d.length / 4))); };
+      const res = {}; for (const key of Object.keys(at)) res[key] = mean(at[key]);
+      const pc = document.createElement('canvas'); pc.width = Math.round(c.width / 2); pc.height = Math.round(c.height / 2); pc.getContext('2d').drawImage(c, 0, 0, pc.width, pc.height);
+      return { res, P, layers: Oldschool.slotsOf(os, lib).kits, lost: Oldschool.slotsOf(os, []).sig.includes('?'), pic: pc.toDataURL('image/jpeg', 0.85) };
+    })()`);
+    t.note(`at ${out.P} dots a square: ${JSON.stringify(out.res)}`);
+    fs.writeFileSync(path.join(t.dir, 'floor-walls.jpg'), Buffer.from(out.pic.split(',')[1], 'base64')); // (rows: Stone, Meadow, Blue pool, Lava field, an own tile; walls, rock, cliff, a wall line)
+    t.eq(out.layers, ['meadow', 'blue_pool', 'lava_field', 'own:Tiles/Test/My pool.webp'], 'a layer for each floor and the own tile; none for Stone (one of the five)');
+    t.ok(out.lost, 'an own tile not in the library is known to be missing (it is painted again once it is there)');
+    const far = (a, b) => Math.abs(a[0] - b[0]) + Math.abs(a[1] - b[1]) + Math.abs(a[2] - b[2]);
+    for (const edge of ['walls', 'rock', 'cliff', 'line']) {
+      const R = (m) => out.res[`${edge}:${m}`]; const stone = R('stone_wall');
+      for (const m of ['meadow', 'blue_pool', 'lava_field', 'own:Tiles/Test/My pool.webp']) t.ok(far(R(m), stone) > 20, `${edge} made of ${m}: not Stone`, [R(m), stone]);
+      t.ok(R('blue_pool')[2] > R('blue_pool')[0] + 10, `${edge} made of Blue pool: blue`, R('blue_pool'));
+      t.ok(R('own:Tiles/Test/My pool.webp')[2] > R('own:Tiles/Test/My pool.webp')[0] + 10, `${edge} made of an own tile (a pool): blue`, R('own:Tiles/Test/My pool.webp'));
+      t.ok(R('lava_field')[0] > R('lava_field')[2] + 10, `${edge} made of Lava field: red`, R('lava_field'));
+    }
+  }, { ms: 200000 });
 
   area.deep('a pillar placed on a wall corner covers it entirely; a room wall of a kit shows its rail on the floor side too', async (t) => {
     const out = await t.g(`(async () => {
@@ -1434,7 +2159,11 @@ module.exports = (area) => {
     t.eq(os() === marks[1], true, 'redone 80 times: the drawing as it was after the 100th');
     await t.settle(); await baked(t, 240000);
     // WC8: a change that is not the drawing's own does not make the tool look at the drawing
-    const h0 = await t.g('Oldschool.hashCount');
+    // (7 Dec 2026) counted once the tool has come to rest: the picture that just arrived, or the library read a moment
+    // late on a busy PC, makes it look at the drawing once more, and that one was counted against the light (seen 2
+    // times in 20 runs of this check alone)
+    const rest = async () => { let was = await t.g('Oldschool.hashCount'); for (let i = 0; i < 24; i++) { await t.sleep(250); const now = await t.g('Oldschool.hashCount'); if (now === was) return now; was = now; } return was; };
+    const h0 = await rest();
     for (const d of [0.1, 0.2, 0]) { t.handle('light.update', { mapId: own, darkness: d }); await t.settle(); await t.sleep(150); }
     const h1 = await t.g('Oldschool.hashCount');
     t.eq(h1 - h0, 0, 'fingerprints of the drawing worked out for three changes of the light');
@@ -1465,14 +2194,20 @@ module.exports = (area) => {
     t.eq([afterB.length, afterB.filter((x) => x.kind === 'cut').length], [6, 1], 'a floor that mixes with a neighbour, erased: it stays under its hole, as before');
     t.handle('history.undo', {}); t.handle('history.undo', {});
     t.eq(M(t).os.items.length, 7, 'undone twice: all seven are back');
+    // (7 Dec 2026) the tool makes its own picture of the drawing after these changes, with the same graphics card and the
+    // same Oldschool as the two pictures made by hand below: started at the same time they got in each other's way, and
+    // about every fourth run the first of the two differed (seen 2 times in 8 runs of this check alone; with the tool's
+    // picture waited for, 0 times in 12). The tool's picture first, then ours
+    await t.settle(); await baked(t);
     const same = await t.g(`(async () => {
       const sum = async (b) => { const a = new Uint8Array(await b.arrayBuffer()); let h = 2166136261; for (let i = 0; i < a.length; i++) h = Math.imul(h ^ a[i], 16777619); return [a.length, h >>> 0]; };
       const bake = async (items) => { Oldschool.forgetKept(); Oldschool.setSharp(0); Oldschool.setHas(null); const r = await Oldschool.bake({ os: { items, doors: [], sun: 135 }, grid: ${JSON.stringify(M(t).grid)} }, [], null, null, {}); return [String(await sum(r.blob)), JSON.stringify(r.walls), r.nw, r.nh]; };
       const withHoles = await bake(${JSON.stringify([...before, { ...cutA, id: 'ca' }, { ...cutB, id: 'cb' }])});
       const dropped = await bake(${JSON.stringify(afterB)});
-      return { picture: withHoles[0] === dropped[0], walls: withHoles[1] === dropped[1], size: [withHoles[2], withHoles[3], dropped[2], dropped[3]] };
+      const twice = await bake(${JSON.stringify(afterB)}); // (the same drawing once more: if this differs too, it is not the holes)
+      return { picture: withHoles[0] === dropped[0], walls: withHoles[1] === dropped[1], twice: dropped[0] === twice[0], size: [withHoles[2], withHoles[3], dropped[2], dropped[3]] };
     })()`);
-    t.eq([same.picture, same.walls], [true, true], 'the picture and the sight walls: with both holes on top of everything, and with the room gone', same);
+    t.eq([same.picture, same.walls, same.twice], [true, true, true], 'the picture and the sight walls: with both holes on top of everything, and with the room gone; made twice, the same picture', same);
   }, { ms: 400000 });
 
   // ---------- 26 Nov 2026 (Open Points WC4, WC10, WI5) ----------
@@ -1655,7 +2390,7 @@ module.exports = (area) => {
   area.deep('XA3: with the Draw tool a faint frame shows how far the drawing may still reach: far out for a small drawing, 300 × 300 squares for one that large; none on an empty map or with another tool in hand', async (t) => {
     await clear(t);
     await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`);
-    const frame = () => t.g(`(() => { Play.OS.redraw(); const r = document.querySelector('.os-reach'); if (!r) return null; const g = Play.state().map.grid.size; return ['x', 'y', 'width', 'height'].map((a) => Math.round(Number(r.getAttribute(a)) / g * 100) / 100); })()`);
+    const frame = () => t.g(`(() => { Play.OS.redraw(); const r = document.querySelector('.os-reach'); if (!r) return null; const g = Play.state().map.grid.size; return r.dataset.frame.split(' ').map((v) => Math.round(Number(v) / g * 100) / 100); })()`); // (5 Dec 2026: a path of the visible parts, its whole frame in data-frame)
     t.eq(await frame(), null, 'nothing drawn: no frame');
     t.handle('os.add', { mapId: own, item: room(10, 20, 16, 24) }); await t.settle();
     t.eq(await frame(), [16 - 300, 24 - 300, 594, 596], 'a room of 6 × 4 squares: the frame reaches 300 squares back from its far edges and 300 on from its near ones');
