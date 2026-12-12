@@ -1,8 +1,9 @@
 // Toolbox → Players' phones (Prototype 1): the players move their own tokens from their phones.
 //   switch        players may move (off: their phones show the party as before)
-//   pace          free, movement (everyone walks their speed once, then waits for more), or paused; a rest between steps if wanted;
+//   pace          free or paused (12 Dec 2026: no Movement pace, no rest between steps: a fight only counts the feet);
 //                 while a turn order runs: only on your turn. Speed: the character card's, else the one set here
-//   rules         the trace of a turn's steps, pings, an eye per token (a carried party light)
+//   rules         the trace of a turn's steps, pings, an eye per token (a carried party light); (12 Dec 2026) players end
+//                 their own turn (the phone's End turn), players set their own conditions (the phone's Character tab)
 //   phones        every phone that scanned the players' code: its character, the light it carries, a token handed to it
 //   join code     the players' QR code big on the TV for a minute and a half
 // main: players.js has the rules; S().players is what it reports; window.ts.players(action, p) sets things.
@@ -18,7 +19,7 @@ const PlayersPanel = (() => {
     if (s < 3600) return `${Math.round(s / 60)} min ago`;
     return `${Math.round(s / 3600)} h ago`;
   };
-  const WHY = { off: 'switched off', noMap: 'nothing on the table', noToken: 'no token on this map', paused: 'paused', hex: 'hex grid', turn: 'not their turn', spent: 'no movement left', rest: 'resting' };
+  const WHY = { off: 'switched off', noMap: 'nothing on the table', noToken: 'no token on this map', paused: 'paused', hex: 'hex grid', turn: 'not their turn' };
   // (5 Dec 2026: the carried lights of every ruleset, fx-data.js CARRIES: their names and icons)
   const carryLook = (k) => (k === 'custom' ? { label: 'Own light', icon: 'bulb' } : k === 'none' || !FXDATA.carryOf(k) ? { label: 'No light', icon: 'circle-off' } : FXDATA.carryOf(k));
 
@@ -64,25 +65,20 @@ const PlayersPanel = (() => {
       c().bind(() => { const on = !!P().join; if (joinBtn.dataset.sig !== String(on)) { joinBtn.dataset.sig = String(on); joinBtn.replaceChildren(iconEl(on ? 'x' : 'qrcode'), on ? 'Take the code off the table' : 'Join code on the table'); } joinBtn.onclick = () => act('join', { on: !on }); joinBtn.classList.toggle('primary', !on); });
 
       // ---- pace
-      const pace = c().seg({ label: 'Pace', get: () => (['paused', 'group'].includes(P().pace) ? P().pace : 'free'), set: (v) => set({ pace: v }), options: [
+      const pace = c().seg({ label: 'Pace', get: () => (P().pace === 'paused' ? 'paused' : 'free'), set: (v) => set({ pace: v }), options: [
         { value: 'free', label: 'Free', icon: 'walk', tip: 'Walk as they like (a fight still waits for their turn)' },
-        { value: 'group', label: 'Movement', icon: 'run', tip: 'Everyone walks their speed once, then waits for Movement again' },
         { value: 'paused', label: 'Paused', icon: 'player-pause', tip: 'Nobody moves until you let them again' }] });
-      const rest = c().stepper({ name: 'Rest', label: 'Rest between steps', get: () => P().rest || 0, set: (v) => set({ rest: v }), fmt: (v) => (v ? `${v} s` : 'none'),
-        prev: (v) => (v <= 0 ? 0 : v <= 5 ? v - 1 : v <= 15 ? v - 5 : v - 15), next: (v) => (v < 5 ? v + 1 : v < 15 ? v + 5 : Math.min(60, v + 15)) });
-      // (F4: no "Speed without a card": a player's speed is on their character card; a card without one walks 30 ft)
-      // (Prototype 8) the whole group moves: movement again for everyone
-      const again = Hotbar.offer(h('button', { class: 'btn', 'data-tip': 'Everyone may walk their speed again (Next round does the same)', onclick: () => act('again').then((r) => r && r.ok && toast('Movement again for everyone')) }, iconEl('refresh'), 'Movement again'), ctx.doHot('again'));
-      const againRow = c().row(again);
-      c().bind(() => { againRow.hidden = P().pace !== 'group' || !!P().fight; });
       const fightNote = h('p', { class: 'hint' });
       // (H4: only while a fight runs, as a state; how the pace works is behind "?")
       c().bind(() => { fightNote.hidden = !P().fight; fightNote.textContent = 'A turn order is running: only the player whose turn it is moves.'; });
 
       // ---- rules
       const rules = h('div', { class: 'stack' },
-        c().toggle({ label: 'A trace of the steps (a fight, Movement)', get: () => P().trace !== false, set: (v) => set({ trace: v }) }),
-        c().toggle({ label: 'Pings on the table', get: () => P().pings !== false, set: (v) => set({ pings: v }) }));
+        c().toggle({ label: 'A trace of the steps in a fight', get: () => P().trace !== false, set: (v) => set({ trace: v }) }),
+        c().toggle({ label: 'Pings on the table', get: () => P().pings !== false, set: (v) => set({ pings: v }) }),
+        // (Glinn, 12 Dec 2026) the phone's End turn corner (tap twice), and the player's own conditions in its Character tab
+        c().toggle({ label: 'Players end their own turn', get: () => P().selfEnd !== false, set: (v) => set({ selfEnd: v }) }),
+        c().toggle({ label: 'Players set their own conditions', get: () => P().selfCond !== false, set: (v) => set({ selfCond: v }) }));
 
       // ---- the phones
       const phones = h('div', { class: 'pp-phones' });
@@ -90,8 +86,8 @@ const PlayersPanel = (() => {
       // into the row that is there, and its "12 s ago" counts on by itself. (The whole list was built anew with every
       // step, under the mouse; and "moving" stood there until something else changed.)
       const stateOf = (d) => {
-        const u = FXDATA.current().grid.unit; const ft = d.max != null ? ` · ${d.left} of ${d.max} ${u}` : ''; // (5 Dec 2026, the review: metres under Cyberpunk RED)
-        return !d.char ? 'no character yet' : !d.token ? 'no token on this map' : d.can ? `may move${ft} · ${ago(d.lastStep)}` : `${WHY[d.why] || 'waiting'}${d.why === 'spent' ? ` (${d.max} ${u})` : ''} · ${ago(d.lastStep)}`;
+        const u = FXDATA.current().grid.unit; const ft = d.moved != null ? ` · ${d.moved} of ${d.speed} ${u}` : ''; // (5 Dec 2026, the review: metres under Cyberpunk RED; 12 Dec 2026: a count, no limit)
+        return !d.char ? 'no character yet' : !d.token ? 'no token on this map' : d.can ? `may move${ft} · ${ago(d.lastStep)}` : `${WHY[d.why] || 'waiting'} · ${ago(d.lastStep)}`;
       };
       const paint = () => {
         const by = new Map(P().phones.map((d) => [d.id, d]));
@@ -122,7 +118,7 @@ const PlayersPanel = (() => {
             e.preventDefault();
             const b = e.currentTarget.getBoundingClientRect();
             openMenu(e.clientX || b.left, e.clientY || b.bottom, [
-              { icon: 'refresh', label: 'Movement again (a fresh turn, no rest)', action: () => act('reset', { id: d.id }) },
+              { icon: 'refresh', label: 'Count the turn anew', action: () => act('reset', { id: d.id }) },
               { icon: 'user-off', label: 'Take the character away', disabled: !d.char, action: () => act('assign', { id: d.id, name: null }) },
               '-',
               { icon: 'pencil', label: 'Rename …', action: async () => { const n = await askText('Name of the phone', d.name, { ok: 'Rename' }); if (n) dev('rename', { id: d.id, name: n }); } },
@@ -144,7 +140,7 @@ const PlayersPanel = (() => {
         onSwitch, net, hexNote,
         c().row(joinBtn),
         h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Message on the join card'), msgBox), other,
-        pace, againRow, rest, fightNote,
+        pace, fightNote,
         h('div', { class: 'pop-sep' }),
         rules,
         h('div', { class: 'pop-sep' }),

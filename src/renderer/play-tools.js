@@ -64,6 +64,8 @@ const PlayTools = (() => {
     } catch {}
     if (prefs.mark.byJ) { prefs.mark.me = false; prefs.mark.byJ = false; } // (UI audit VF6: J's "Only me" does not come back with the next start)
     Object.assign(ui, prefs, { selMark: null });
+    const tellRuler = () => { try { if (window.ts && window.ts.players) window.ts.players('ruler', { rule: ui.point.rule }); } catch { /* */ } }; // (12 Dec 2026: the phones' Aim measures as the ruler does)
+    tellRuler();
     let pickedByHand = false; // (VF6) the picked mark was picked by a click on it, not just placed
     // 4.10: Options → Tokens
     const tokSet = () => { const st = S(); return (st && st.settings && st.settings.tokens) || { pic: Geom.PIC_DEFAULT, snap: true }; };
@@ -395,7 +397,7 @@ const PlayTools = (() => {
         } else if (ui.point.mode === 'measure') {
           opts.append(
             c().seg({ label: 'Diagonals', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
-              get: () => ui.point.rule, set: (v) => { ui.point.rule = v; save(); ctx.refreshPop(); } }),
+              get: () => ui.point.rule, set: (v) => { ui.point.rule = v; save(); tellRuler(); ctx.refreshPop(); } }),
             c().toggle({ label: 'Show a range ring around the start', get: () => ui.point.ring, set: (v) => { ui.point.ring = v; save(); } }),
             c().toggle({ label: 'Players see the ruler', get: () => ui.point.share, set: (v) => { ui.point.share = v; save(); } }));
         }

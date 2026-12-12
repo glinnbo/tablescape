@@ -127,34 +127,6 @@ const Characters = (() => {
         h('div', { class: 'ch-looks' }, look('token', 'Normal', c.token ? c.token.path.split(/[\\/]/).pop() : 'Choose the map token'), look('fight', 'Fight', c.fight ? `${c.fight.path.split(/[\\/]/).pop()}: from Start fight to its end` : 'A picture for the fight: from Start fight to its end')),
         h('div', { class: 'ch-pic-txt' }, h('b', {}, 'Map token'), h('small', {}, 'On the map it joins this character\'s turn')));
     }
-    // Prototype 8: extra moves (Cunning Action, Step of the Wind …): a name and the feet it adds
-    const MOVES = () => FXDATA.rulesOf(S().settings && S().settings.rules).move.extras || []; // (5 Dec 2026, the review: the ruleset's; none under Pathfinder or Cyberpunk RED)
-    function movesList(c) {
-      let list = (c.moves || []).map((x) => ({ name: x.name, ft: x.ft ?? null }));
-      // (bug hunt PA9, 30 Nov 2026: the card is not drawn anew under a field that is being typed in. Name changed, Tab,
-      // the feet typed: 150 ms later the card was rebuilt and the digits were gone. It waits until that field is left.)
-      const save = async (next) => {
-        const fewer = next.length !== list.length;
-        list = next;
-        await set(name, { moves: next });
-        setTimeout(() => {
-          const a = document.activeElement;
-          if (!fewer && a && a.tagName === 'INPUT' && a.closest && a.closest('.ch-mv')) { a.addEventListener('blur', () => setTimeout(draw, 150), { once: true }); return; }
-          draw();
-        }, 150);
-      };
-      const rows = list.map((x, i) => {
-        const nm = h('input', { type: 'text', value: x.name, maxLength: 30, spellcheck: 'false', 'aria-label': 'Name of the move' });
-        nm.addEventListener('change', () => { const v = nm.value.trim(); save(v ? list.map((y, j) => (j === i ? { ...y, name: v } : y)) : list.filter((_, j) => j !== i)); });
-        const ft = h('input', { type: 'number', min: 5, max: 120, step: 5, value: x.ft ?? '', placeholder: 'speed', 'aria-label': 'Feet' });
-        ft.addEventListener('change', () => save(list.map((y, j) => (j === i ? { ...y, ft: ft.value === '' ? null : Number(ft.value) } : y))));
-        return h('div', { class: 'ch-mv' }, nm, ft, h('small', {}, 'ft'), h('button', { class: 'icon-btn', 'aria-label': `Remove ${x.name}`, 'data-tip': 'Remove', onclick: () => save(list.filter((_, j) => j !== i)) }, iconEl('x')));
-      });
-      const add = list.length >= 6 ? null : h('button', { class: 'btn small', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); UI.openMenu(r.left, r.bottom + 4, [
-        ...MOVES().filter(([n]) => !list.some((y) => y.name === n)).map(([n, f]) => ({ icon: 'bolt', label: f ? `${n} (+${f} ${metres() ? 'm' : 'ft'})` : `${n} (the speed again)`, action: () => save([...list, { name: n, ft: f }]) })), ...(MOVES().length ? ['-'] : []),
-        { icon: 'pencil', label: 'Your own …', action: async () => { const n = await UI.askText('An extra move', '', { ok: 'Add', placeholder: 'Its name on the phone' }); if (n) save([...list, { name: n.slice(0, 30), ft: null }]); } }]); } }, iconEl('plus'), 'Add a move');
-      return [...rows, add].filter(Boolean);
-    }
     function draw() {
       const c = cur();
       const pick = h('select', { 'aria-label': 'Character' }, ...chars().map((x) => h('option', { value: x.name, selected: x.name === name }, x.name)));
@@ -180,11 +152,10 @@ const Characters = (() => {
           h('div', { class: 'ch-sec' }, h('h3', {}, 'Languages'), text('languages', c.languages, K().langs || 'Common, Elvish, Thieves\' cant', 200))),
         // Beta 3.68: their own light (the token sheet's light chip → Own light), from the player panel, which is gone
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Own light'), h('div', { class: 'ch-row' }, field('Bright', dist('bright', c.bright ?? 20, 0, 120, '20'), unitWord()), field('Dim to', dist('dim', c.dim ?? 40, 0, 240, '40'), unitWord()))),
-        // Prototype 8: for the players' phones: how far they walk in a turn, and moves that add to it once a turn
+        // Prototype 8: for the players' phones: how far they walk in a turn (12 Dec 2026: the yardstick of their count; no extra moves)
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Movement'), h('div', { class: 'ch-row ch-move' },
           K().stat ? field(K().stat, num('move', c.move, 1, 20, '4'), `squares of ${K().cell} ${K().unit} a turn, on the phone`) // (5 Dec 2026: the MOVE stat under Cyberpunk RED; Run is the same again)
-            : field('Speed', num('speed', c.speed, 5, 120, '30'), 'feet a turn, on the phone'), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
-          K().stat ? null : h('div', { class: 'ch-f ch-moves' }, h('span', {}, 'Extra moves'), ...movesList(c)))), // (H4: what they do is behind Character cards' "?")
+            : field('Speed', num('speed', c.speed, 5, 120, '30'), 'feet a turn, on the phone'))), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Notes'), notes)].filter(Boolean));
     }
     draw();

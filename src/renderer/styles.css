@@ -405,6 +405,21 @@ video.asset-ghost { background: transparent; }
 .cd-ecg { stroke-dasharray: 150; animation: cd-ecg 2.6s infinite linear; }
 @keyframes cd-ecg { 0% { stroke-dashoffset: 150; opacity: 1; } 65% { stroke-dashoffset: 0; opacity: 1; } 80% { opacity: 0; } 100% { stroke-dashoffset: 0; opacity: 0; } }
 .sv-token.cd-warm > .sv-token-pic { filter: sepia(0.35) saturate(1.5) brightness(1.08); }
+/* (Glinn, 11 Dec 2026) Rage, "Red fury": the picture red, a pulsing red glow, flame tongues flickering from their feet
+   inside the rim, sparks flying off. (12 Dec 2026: no shimmer, no rings of hot air; the fire lies under the token) */
+.sv-token.cd-rage > .sv-token-pic { filter: sepia(0.5) saturate(2) hue-rotate(-28deg) brightness(1.02) contrast(1.05); }
+.cd-ov .cd-furyglow { transform-box: view-box; transform-origin: 50px 50px; }
+/* (12 Dec 2026) under the token's picture, drawn to where the picture really reaches */
+.sv-conds-under { position: absolute; pointer-events: none; }
+.sv-conds-under > .cd-ov { scale: var(--cd-art, 1); }
+.cd-furyglow { animation: cd-rg-glow 1.4s ease-in-out infinite alternate; }
+@keyframes cd-rg-glow { from { scale: 0.97; opacity: 0.7; } to { scale: 1.05; opacity: 1; } }
+.cd-furyrim { animation: cd-rg-rim 1.1s ease-in-out infinite alternate; }
+@keyframes cd-rg-rim { from { opacity: 0.55; } to { opacity: 1; } }
+.cd-tongue { transform-box: fill-box; transform-origin: 50% 100%; animation: cd-rg-flick var(--t, 0.6s) var(--d, 0s) infinite ease-in-out alternate; }
+@keyframes cd-rg-flick { 0% { scale: 0.85 0.72; rotate: -5deg; } 35% { scale: 1.05 1.08; rotate: 3deg; } 65% { scale: 0.92 0.9; rotate: -2deg; } 100% { scale: 1 1.28; rotate: 5deg; } }
+.cd-spark { transform-box: fill-box; transform-origin: center; opacity: 0; animation: cd-rg-spark var(--t, 1.6s) var(--d, 0s) infinite ease-out; }
+@keyframes cd-rg-spark { 0% { translate: 0 0; opacity: 0; } 15% { opacity: 1; } 100% { translate: var(--x, 0px) -12px; opacity: 0; } }
 .sv-token.cd-dark > .sv-token-pic { filter: brightness(0.55) saturate(0.6); }
 .sv-token.cd-wobble > .sv-token-pic { animation: cd-wobble 2.4s infinite ease-in-out; }
 @keyframes cd-wobble { 0%, 100% { rotate: -4deg; } 50% { rotate: 4deg; } }
@@ -540,6 +555,40 @@ body.wall-grab.dragging #viewport { cursor: grabbing !important; }
 .sv-trail-dot { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; background: var(--pcc, #e3963e); border: 2px solid rgba(0, 0, 0, 0.65); box-shadow: 0 0 0.5em color-mix(in srgb, var(--pcc, #e3963e) 70%, transparent); opacity: 0.92; }
 .sv-trail-dot.start { background: transparent; border: 3px solid var(--pcc, #e3963e); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.6); }
 .sv-trail-total { position: absolute; transform: translate(0, -50%); padding: 0.12em 0.5em 0.16em; border-radius: 0.9em; background: rgba(13, 14, 17, 0.92); color: #fff; border: 2px solid var(--pcc, #e3963e); font: 700 1em/1.1 var(--ui, system-ui, sans-serif); white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); }
+/* (Glinn, 12 Dec 2026) the count against the speed: amber past it, red past twice that or where the ghost may not stop */
+.sv-trail-total.past { border-color: #ffb347; color: #ffe0b0; }
+.sv-trail-total.over, .sv-trail-total.stop { border-color: #ff6b5e; color: #ffd0cb; }
+/* the ghost of a phone's move in a fight: the token's picture, see-through, in a dashed ring of the player's colour that
+   breathes; a dotted line from the token through its squares */
+.sv-ghost { position: absolute; transform: translate(-50%, -50%); border-radius: 50%; pointer-events: none; --pcc: #e3963e; }
+.sv-ghost img { width: 100%; height: 100%; border-radius: 50%; object-fit: cover; display: block; opacity: 0.5; filter: saturate(0.5) brightness(1.25); }
+.sv-ghost.blank { background: color-mix(in srgb, var(--pcc) 30%, transparent); }
+.sv-ghost::after { content: ""; position: absolute; inset: -3px; border-radius: 50%; border: 2px dashed var(--pcc); box-shadow: 0 0 14px 3px color-mix(in srgb, var(--pcc) 70%, transparent), inset 0 0 14px color-mix(in srgb, var(--pcc) 60%, transparent); animation: sv-ghost 1.6s ease-in-out infinite alternate; }
+.sv-ghost.stop { --pcc: #ff6b5e; }
+@keyframes sv-ghost { from { opacity: 0.65; } to { opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .sv-ghost::after { animation: none; } }
+.sv-ghost-path.stop { --pcc: #ff6b5e !important; }
+.sv-ghost-path { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; --pcc: #e3963e; }
+.sv-ghost-path polyline { fill: none; stroke: var(--pcc); stroke-linecap: round; stroke-linejoin: round; filter: drop-shadow(0 0 3px var(--pcc)); }
+/* (Glinn, 12 Dec 2026) a phone's cursor: corner marks on the square under it and a dashed ring inside, in the player's
+   colour (red: no way there); the pins the player tapped; Aim: a thin line from the token and its length */
+.sv-cursors { pointer-events: none; }
+.sv-cur { position: absolute; transform: translate(-50%, -50%); pointer-events: none; --pcc: #6cc3ff; --c: var(--pcc);
+  background: linear-gradient(var(--c), var(--c)) 0 0 / 28% var(--bw) no-repeat, linear-gradient(var(--c), var(--c)) 0 0 / var(--bw) 28% no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 0 / 28% var(--bw) no-repeat, linear-gradient(var(--c), var(--c)) 100% 0 / var(--bw) 28% no-repeat,
+    linear-gradient(var(--c), var(--c)) 0 100% / 28% var(--bw) no-repeat, linear-gradient(var(--c), var(--c)) 0 100% / var(--bw) 28% no-repeat,
+    linear-gradient(var(--c), var(--c)) 100% 100% / 28% var(--bw) no-repeat, linear-gradient(var(--c), var(--c)) 100% 100% / var(--bw) 28% no-repeat;
+  filter: drop-shadow(0 0 4px color-mix(in srgb, var(--c) 80%, transparent)); }
+.sv-cur::after { content: ""; position: absolute; inset: 14%; border-radius: 50%; border: var(--bw) dashed var(--c); box-shadow: 0 0 10px color-mix(in srgb, var(--c) 60%, transparent); }
+.sv-cur.no { --c: #ff6b5e; }
+.sv-cur.aim::after { border-style: solid; inset: 30%; }
+.sv-pin { position: absolute; transform: translate(-50%, -100%); pointer-events: none; --pcc: #6cc3ff; filter: drop-shadow(0 2px 3px rgba(0, 0, 0, 0.6)); }
+.sv-pin svg { width: 100%; height: 100%; display: block; overflow: visible; }
+.sv-pin path { fill: var(--pcc); stroke: rgba(0, 0, 0, 0.55); stroke-width: 1.2; }
+.sv-pin circle { fill: #0d0e11; }
+.sv-cur-line { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; --pcc: #6cc3ff; }
+.sv-cur-line line { stroke: var(--pcc); stroke-linecap: round; filter: drop-shadow(0 0 3px var(--pcc)); }
+.sv-cur-tag { position: absolute; transform: translate(-50%, -100%); padding: 0.1em 0.5em 0.14em; border-radius: 0.9em; background: rgba(13, 14, 17, 0.92); color: #fff; border: 2px solid var(--pcc, #6cc3ff); font: 700 1em/1.1 var(--ui, system-ui, sans-serif); white-space: nowrap; box-shadow: 0 2px 8px rgba(0, 0, 0, 0.5); pointer-events: none; }
 .sv-token.sv-drag, .sv-asset.sv-drag { transition: left 0.09s linear, top 0.09s linear; }
 .sv-token.sv-slide { transition: left 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
 .sv-laser {
@@ -1623,17 +1672,13 @@ body[data-v-talk="arcane"] .tb-smoke > b { display: block; }
 .tv-talk.look-city .talk-npc.out img { animation: npc-out-city 0.85s ease-in both; }
 @keyframes npc-in-city { 0% { opacity: 0; translate: 0 30%; filter: brightness(0.55) drop-shadow(0 0 0 transparent); } 45% { opacity: 1; translate: 0 0; filter: brightness(0.75) drop-shadow(0 0 0.6vh rgba(0, 0, 0, 0.3)); } 100% { opacity: 1; translate: 0 0; filter: brightness(1) drop-shadow(0 0 1.2vh rgba(0, 0, 0, 0.55)); } }
 @keyframes npc-out-city { 0% { opacity: 1; translate: 0 0; filter: brightness(1) drop-shadow(0 0 1.2vh rgba(0, 0, 0, 0.55)); } 45% { opacity: 1; translate: 0 0; filter: brightness(0.75) drop-shadow(0 0 0.6vh rgba(0, 0, 0, 0.3)); } 100% { opacity: 0; translate: 0 34%; filter: brightness(0.55) drop-shadow(0 0 0 transparent); } }
-/* Prototype 10: Winter: a snow bank, low mist, snowflakes falling; Christmas: a string of warm lights along the snow */
+/* Prototype 10: Winter: a snow bank, low mist, snowflakes falling (Christmas: further down, 11 Dec 2026) */
 .tb-winter { position: absolute; inset: 0; overflow: visible; }
 .tb-bank { position: absolute; left: -1%; bottom: 0; width: 102%; height: 100%; filter: drop-shadow(0 -0.4vh 1.2vh rgba(180, 210, 240, 0.35)); }
 .tb-winter > i { position: absolute; bottom: 10%; border-radius: 50%; background: radial-gradient(circle, rgba(225, 235, 248, 0.5) 0%, rgba(225, 235, 248, 0.22) 45%, rgba(225, 235, 248, 0) 70%); filter: blur(1.4vh); transform: translateX(-50%); animation: tb-drift 14s ease-in-out infinite alternate; }
 .tb-winter > b { position: absolute; top: 0; width: var(--s); height: var(--s); border-radius: 50%; background: #fff; box-shadow: 0 0 0.4vh rgba(255, 255, 255, 0.8); opacity: 0; animation: tb-flake 9s linear infinite; }
 @keyframes tb-flake { 0% { translate: 0 -34vh; opacity: 0; } 12% { opacity: 0.95; } 85% { opacity: 0.9; } 100% { translate: var(--dx) 1vh; opacity: 0; } }
-.tb-lights { display: none; position: absolute; inset: 0; }
-.tb-lights u { position: absolute; width: 0.9vh; height: 1.2vh; margin-left: -0.45vh; border-radius: 50% 50% 45% 45%; background: var(--lc); box-shadow: 0 0 1.2vh 0.4vh var(--lc); animation: tb-twinkle 2.4s ease-in-out infinite; }
-.tb-lights u.c0 { --lc: #ffc86e; } .tb-lights u.c1 { --lc: #ff5a46; } .tb-lights u.c2 { --lc: #78dc8c; } .tb-lights u.c3 { --lc: #ffe6aa; }
 @keyframes tb-twinkle { 0%, 100% { opacity: 1; } 50% { opacity: 0.35; } }
-body[data-v-talk="christmas"] .tb-lights { display: block; }
 .tv-talk.look-winter .talk-ink.in { animation: none; }
 .tv-talk.look-winter .talk-ink.in .tb-bank { animation: tb-rise 0.8s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
 .tv-talk.look-winter .talk-ink.in .tb-winter { animation: tb-fade 0.8s ease-out both; }
@@ -1644,6 +1689,21 @@ body[data-v-talk="christmas"] .tb-lights { display: block; }
 @keyframes npc-out-winter { from { opacity: 1; filter: blur(0) brightness(1) saturate(1) drop-shadow(0 0 1.2vh rgba(0, 0, 0, 0.55)); } to { opacity: 0; translate: 0 4%; filter: blur(1.6vh) brightness(1.5) saturate(0.3) drop-shadow(0 0 0 transparent); } }
 body[data-v-talk="christmas"] .tv-talk.look-winter .talk-npc:not(.out) img { animation-name: npc-in-christmas; }
 @keyframes npc-in-christmas { 0% { opacity: 0; translate: 0 4%; filter: blur(1.6vh) brightness(1.5) saturate(0.3) drop-shadow(0 0 0 transparent); } 55% { opacity: 1; filter: blur(0.6vh) brightness(1.25) saturate(0.6) drop-shadow(0 0 1.6vh rgba(255, 200, 110, 0.8)); } 100% { opacity: 1; translate: 0 0; filter: blur(0) brightness(1) saturate(1) drop-shadow(0 0 1.3vh rgba(255, 190, 100, 0.45)); } }
+/* (Glinn, 11 Dec 2026) Christmas, Conversation: frost along the edge of the glass, ice flowers growing up from it (a strip
+   made in table-looks.js: --xmas-ferns), snowflakes; a segment of the decorated spruce in two corners (--xmas-tree) */
+.tb-xmas .xm-haze { position: absolute; left: -1%; right: -1%; bottom: 0; height: 100%; background: linear-gradient(0deg, rgba(238, 246, 253, 0.92) 0%, rgba(222, 236, 250, 0.74) 30%, rgba(208, 228, 247, 0.36) 62%, rgba(200, 222, 244, 0) 100%); }
+.tb-xmas .xm-haze, .tb-xmas .xm-ferns { -webkit-mask-image: linear-gradient(90deg, transparent 5%, #000 24%); mask-image: linear-gradient(90deg, transparent 5%, #000 24%); } /* (clear at the band's left end: a spruce stands in that corner) */
+.tb-xmas .xm-ferns { position: absolute; left: -2%; right: -2%; bottom: 0; height: 120%; background: var(--xmas-ferns) 0 100% / auto 100% repeat-x; }
+.tv-talk.look-winter .talk-ink.in .xm-ferns { animation: xm-grow 1.6s cubic-bezier(0.3, 0.6, 0.3, 1) both; }
+@keyframes xm-grow { from { clip-path: inset(100% 0 0 0); } to { clip-path: inset(-5% 0 0 0); } }
+.xm-tree { position: absolute; width: 25vw; aspect-ratio: 670 / 512; background: var(--xmas-tree) 0 0 / 100% 100% no-repeat; filter: drop-shadow(0 0.6vh 1.4vh rgba(0, 0, 0, 0.5)); }
+.xm-tree.tr { right: -4.5vw; top: -2.3vw; scale: -1 1; }
+.xm-tree.bl { left: -4.5vw; bottom: -2.3vw; scale: 1 -1; }
+.talk-span.in .xm-tree.tr { animation: xm-in-tr 1.3s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.talk-span.in .xm-tree.bl { animation: xm-in-bl 1.3s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+@keyframes xm-in-tr { from { translate: 9vw -7vw; } to { translate: 0 0; } }
+@keyframes xm-in-bl { from { translate: -9vw 7vw; } to { translate: 0 0; } }
+.xm-tree u { position: absolute; width: 3vw; height: 3vw; margin: -1.5vw 0 0 -1.5vw; border-radius: 50%; background: radial-gradient(closest-side, rgba(255, 214, 140, 0.85), rgba(255, 150, 60, 0)); mix-blend-mode: screen; animation: tb-twinkle 2.4s ease-in-out infinite; }
 /* Prototype 10: Sand: a dune, sand streaking across; the portraits come in through the haze. Ash: a grey heap, falling ash, a few embers */
 .tb-sand { position: absolute; inset: 0; overflow: visible; --d1: #e2c28a; --d2: #9a7444; }
 .tb-dune { position: absolute; left: -1%; bottom: 0; width: 102%; height: 100%; filter: drop-shadow(0 -0.3vh 1vh rgba(0, 0, 0, 0.4)); }
@@ -1793,13 +1853,33 @@ body[data-look-round="city"] .rb-band { background: url("looks/cloth.webp") 0 0 
 body[data-look-round="city"] .rb-band b { color: #ffd77a; }
 body[data-look-round="city"][data-v-round="slums"] .rb-band { background: url("looks/planks.webp") 0 30% / 9em; border-color: #1c1612; }
 body[data-look-round="city"][data-v-round="slums"] .rb-band b { color: #ffcf7a; }
-/* Prototype 10: Winter (frosted glass), Christmas (red with white fur and gold), Sand (sandstone), Ash (charcoal and embers) */
+/* Prototype 10: Winter (frosted glass), Christmas (frosted glass with a sprig: further down), Sand (sandstone), Ash (charcoal and embers) */
 body[data-look-init="winter"] .init-rib { background: linear-gradient(180deg, rgba(240, 248, 255, 0.95), rgba(196, 216, 236, 0.92)); border: 0; border-radius: 0.3em; color: #1d3550; box-shadow: inset 0 0.08em 0 #fff, 0 0 1em rgba(200, 230, 255, 0.35), 0 0.35em 1.2em rgba(0, 0, 0, 0.5); }
 body[data-look-init="winter"] .rib-name.cur { color: #0f5aa8; }
 body[data-look-init="winter"] .rib-round { border-right-color: rgba(29, 53, 80, 0.3); }
-body[data-look-init="winter"][data-v-init="christmas"] .init-rib { background: linear-gradient(180deg, #a3201f, #7a1313); color: #ffe9b8; border-top: 0.2em solid #f6f6f2; border-bottom: 0.08em solid #d9b25a; box-shadow: 0 -0.08em 0.3em rgba(255, 255, 255, 0.55), 0 0.35em 1.2em rgba(0, 0, 0, 0.55); }
-body[data-look-init="winter"][data-v-init="christmas"] .rib-name.cur { color: #ffd56a; }
-body[data-look-init="winter"][data-v-init="christmas"] .rib-round { border-right-color: rgba(255, 233, 184, 0.3); }
+/* (Glinn, 11 Dec 2026) Christmas: a frosted window. The turn order and the round on plates of frosted glass, a sprig of
+   spruce with a red bauble at the left end (the sprig: a piece of looks/canopy.webp; the bauble and two bulbs drawn on it) */
+body[data-look-init="winter"][data-v-init="christmas"] .init-rib, body[data-look-round="winter"][data-v-round="christmas"] .rb-band {
+  isolation: isolate; background: linear-gradient(180deg, rgba(244, 250, 255, 0.92), rgba(208, 226, 244, 0.88)); color: #1b2a44; border: 1px solid rgba(255, 255, 255, 0.9); border-radius: 0.25em;
+  box-shadow: inset 0 0 0.6em rgba(255, 255, 255, 0.85), 0 0 1em rgba(200, 230, 255, 0.3), 0 0.35em 1.2em rgba(0, 0, 0, 0.5);
+}
+body[data-look-init="winter"][data-v-init="christmas"] .init-rib::after, body[data-look-round="winter"][data-v-round="christmas"] .rb-band::after {
+  content: ''; position: absolute; inset: 0; z-index: -1; border-radius: inherit; background: url("moments/frost.webp") 50% 94% / 170% auto no-repeat; mix-blend-mode: screen; opacity: 0.6; pointer-events: none;
+}
+body[data-look-init="winter"][data-v-init="christmas"] .init-rib::before, body[data-look-round="winter"][data-v-round="christmas"] .rb-band::before {
+  content: ''; position: absolute; top: 50%; translate: 0 -50%; width: 2.2em; aspect-ratio: 1.2; pointer-events: none; filter: drop-shadow(0 0.08em 0.12em rgba(0, 0, 0, 0.45));
+  background: radial-gradient(circle 0.24em at 50% 56%, #ff8a8f 0, #c3232b 45%, #4e070b 100%, transparent 101%), radial-gradient(circle 0.3em at 30% 40%, rgba(255, 220, 150, 0.95) 0, rgba(255, 160, 70, 0) 100%),
+    radial-gradient(circle 0.26em at 70% 34%, rgba(255, 220, 150, 0.9) 0, rgba(255, 160, 70, 0) 100%), url("looks/canopy.webp") 43.84% 56.6% / 568.9% auto no-repeat;
+  -webkit-mask-image: radial-gradient(closest-side, #000 62%, transparent); mask-image: radial-gradient(closest-side, #000 62%, transparent);
+}
+body[data-look-init="winter"][data-v-init="christmas"] .init-rib { padding-left: 2.3em; }
+body[data-look-init="winter"][data-v-init="christmas"] .init-rib::before { left: 0.05em; }
+body[data-look-round="winter"][data-v-round="christmas"] .rb-band { position: relative; min-width: 44%; border-radius: 0.15em; }
+body[data-look-round="winter"][data-v-round="christmas"] .rb-band::before { left: -1.1em; width: 3.4em; }
+body[data-look-init="winter"][data-v-init="christmas"] .rib-name.cur, body[data-look-round="winter"][data-v-round="christmas"] .rb-band b { color: #9d1c22; }
+body[data-look-init="winter"][data-v-init="christmas"] .rib-name.cur::before { content: ''; display: inline-block; width: 0.42em; height: 0.42em; margin-right: 0.3em; vertical-align: 0.08em; border-radius: 50%; background: radial-gradient(circle at 35% 30%, #ff8a8f, #c3232b 45%, #4e070b); }
+body[data-look-init="winter"][data-v-init="christmas"] .rib-round { border-right-color: rgba(27, 42, 68, 0.3); }
+body[data-look-init="winter"][data-v-init="christmas"] .rib-name { opacity: 0.8; }
 body[data-look-init="sand"] .init-rib { background: radial-gradient(rgba(90, 60, 20, 0.2) 1px, transparent 1.6px) 0 0 / 0.5em 0.5em, linear-gradient(180deg, #e2c28a, #c49a5c); border: 0; border-radius: 0.15em; color: #3a240e; box-shadow: inset 0 -0.15em 0.3em rgba(90, 55, 20, 0.35), 0 0.35em 1.2em rgba(0, 0, 0, 0.55); }
 body[data-look-init="sand"] .rib-name { opacity: 0.75; }
 body[data-look-init="sand"] .rib-name.cur { color: #8a2a10; opacity: 1; }
@@ -1809,23 +1889,18 @@ body[data-look-init="sand"][data-v-init="ash"] .rib-name.cur { color: #ff9a4a; }
 body[data-look-init="sand"][data-v-init="ash"] .rib-round { border-right-color: rgba(228, 221, 214, 0.25); }
 body[data-look-round="winter"] .rb-band { background: linear-gradient(180deg, rgba(240, 248, 255, 0.95), rgba(196, 216, 236, 0.92)); border: 0; border-radius: 0.3em; color: #1d3550; min-width: 44%; box-shadow: inset 0 0.08em 0 #fff, 0 0 1.4em rgba(200, 230, 255, 0.4), 0 0.3em 1.4em rgba(0, 0, 0, 0.5); }
 body[data-look-round="winter"] .rb-band b { color: #0f5aa8; }
-body[data-look-round="winter"][data-v-round="christmas"] .rb-band { background: linear-gradient(180deg, #a3201f, #7a1313); color: #ffe9b8; border-top: 0.2em solid #f6f6f2; border-bottom: 0.08em solid #d9b25a; border-radius: 0.15em; }
-body[data-look-round="winter"][data-v-round="christmas"] .rb-band b { color: #ffd56a; }
 body[data-look-round="sand"] .rb-band { background: radial-gradient(rgba(90, 60, 20, 0.2) 1px, transparent 1.6px) 0 0 / 0.5em 0.5em, linear-gradient(180deg, #e2c28a, #c49a5c); border: 0; color: #3a240e; min-width: 44%; box-shadow: inset 0 -0.15em 0.3em rgba(90, 55, 20, 0.35), 0 0.3em 1.4em rgba(0, 0, 0, 0.55); }
 body[data-look-round="sand"] .rb-band b { color: #8a2a10; }
 body[data-look-round="sand"][data-v-round="ash"] .rb-band { background: radial-gradient(rgba(210, 205, 200, 0.12) 1px, transparent 1.6px) 0 0 / 0.45em 0.45em, linear-gradient(180deg, #3a3532, #221e1c); color: #e4ddd6; border-bottom: 0.08em solid #e0662a; }
 body[data-look-round="sand"][data-v-round="ash"] .rb-band b { color: #ff9a4a; }
-/* Prototype 10: Glinn's pictures for Winter, Christmas, Sand, Ash and Ice (these come after the drawn versions and replace them) */
-.tb-snowbank, .tb-garland, .tb-dunepic { position: absolute; left: -2%; right: -2%; bottom: 0; background-repeat: repeat-x; background-size: auto 100%; }
+/* Prototype 10: Glinn's pictures for Winter, Sand, Ash and Ice (these come after the drawn versions and replace them) */
+.tb-snowbank, .tb-dunepic { position: absolute; left: -2%; right: -2%; bottom: 0; background-repeat: repeat-x; background-size: auto 100%; }
 .tb-snowbank { height: 100%; background-image: url("looks/snowbank.webp"); background-position-y: 100%; filter: brightness(0.92) drop-shadow(0 -0.4vh 1.2vh rgba(170, 205, 240, 0.3)); }
-.tb-garland { display: none; height: 62%; bottom: 52%; background-image: url("looks/garland.webp"); filter: drop-shadow(0 0.4vh 0.8vh rgba(0, 0, 0, 0.6)); }
-body[data-v-talk="christmas"] .tb-garland { display: block; }
-body[data-v-talk="christmas"] .tb-snowbank { filter: brightness(0.62) saturate(0.9); }
 /* (9 Dec 2026, Glinn: the blue snow bank looked like waves of the sea) soft mounds of snow under a lumpy top edge (its
    shape: table-looks.js), lit from above, a cool shade low down; a soft glow round it (on the wrapper: the clip would cut it) */
 .tb-snowwrap { position: absolute; inset: 0; filter: drop-shadow(0 -0.2vh 0.7vh rgba(220, 235, 255, 0.35)); }
 .tb-snowbank { left: -1%; right: -1%; background: linear-gradient(180deg, rgba(255, 255, 255, 0.4) 18%, rgba(255, 255, 255, 0) 42%, rgba(30, 55, 95, 0.4) 100%), url("looks/snow.webp") 50% 30% / 40vh auto repeat; filter: brightness(1.05) saturate(0.7); }
-.tv-talk.look-winter .talk-ink.in .tb-snowbank, .tv-talk.look-winter .talk-ink.in .tb-garland { animation: tb-rise 0.8s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
+.tv-talk.look-winter .talk-ink.in .tb-snowbank { animation: tb-rise 0.8s cubic-bezier(0.2, 0.7, 0.3, 1) both; }
 .tb-winter > b.f { width: var(--s); height: var(--s); border-radius: 0; background: url("looks/flakes.webp") calc(var(--k) * -1 * var(--s)) 0 / auto 100% no-repeat; box-shadow: none; animation-name: tb-bigflake; }
 @keyframes tb-bigflake { 0% { translate: 0 -36vh; rotate: 0deg; opacity: 0; } 12% { opacity: 0.85; } 85% { opacity: 0.8; } 100% { translate: var(--dx) 1vh; rotate: var(--r); opacity: 0; } }
 .tb-dunepic { height: 100%; background-image: url("looks/dune.webp"); background-position-y: 100%; filter: brightness(0.85) drop-shadow(0 -0.3vh 1vh rgba(0, 0, 0, 0.4)); }
@@ -2425,6 +2500,8 @@ body.placing-party #viewport { cursor: copy; }
 .sv-tagbox { position: absolute; pointer-events: none; } /* Prototype 14: over the token's picture, in the tag layer */
 .sv-tagbox.sv-drag { transition: left 0.09s linear, top 0.09s linear; }
 .sv-tagbox.sv-slide { transition: left 0.3s cubic-bezier(0.2, 0.8, 0.2, 1), top 0.3s cubic-bezier(0.2, 0.8, 0.2, 1); }
+/* (12 Dec 2026) a ghost's path walked: an even pace, a square every --walk */
+.sv-token.sv-walk, .sv-tagbox.sv-walk { transition: left var(--walk, 170ms) linear, top var(--walk, 170ms) linear; }
 .sv-token-tag { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .sv-token-tag .tg-edge { fill: none; stroke: var(--tag-edge); stroke-linecap: round; }
 .sv-token-tag .tg-band { fill: none; stroke: rgba(12, 10, 8, 0.86); stroke-linecap: round; }
@@ -3141,10 +3218,6 @@ body.capturing #viewport { pointer-events: none !important; }
 .ch-f small { color: var(--muted); font-size: 11px; }
 /* Prototype 8: the card's movement */
 .ch-move > .ch-f:first-child { flex: 0 0 120px; }
-.ch-moves { flex: 3; justify-items: start; }
-.ch-mv { display: flex; align-items: center; gap: 6px; width: 100%; }
-.ch-mv input[type="text"] { flex: 1; min-width: 0; }
-.ch-mv input[type="number"] { width: 76px; }
 
 .ch-sec textarea { width: 100%; resize: vertical; background: var(--soot); border: 1px solid var(--line-2); border-radius: 8px; padding: 8px 10px; color: var(--text); font: inherit; }
 .ch-pics { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 10px; }
@@ -5468,6 +5541,11 @@ body.corners-sharp :is(
   .sv-light-ring,
   .sv-ping,
   .sv-trail-dot,
+  .sv-ghost,
+  .sv-ghost img,
+  .sv-ghost::after,
+  .sv-cur::after,
+  body[data-look-init="winter"][data-v-init="christmas"] .rib-name.cur,
   .sv-laser,
   .rect-preview.fx.round,
   .brush-cursor,
@@ -5490,7 +5568,7 @@ body.corners-sharp :is(
   .tb-dust i,
   .tb-winter > i,
   .tb-winter > b,
-  .tb-lights u,
+  .xm-tree u,
   .tb-sand i,
   .tb-live,
   .compass,

@@ -6,25 +6,36 @@
 // run()), and what it may do right now comes back in its state (forPhone()). The DM's panel (players-panel.js)
 // reads view() and sets things with action().
 //   a step    can't cross a wall or a closed door (vision.js knows them), can't land on another token that shows
-//             (a GM-hidden one would give itself away), can't leave the map picture
-//   pace      free, or paused by the DM; a rest of N seconds between steps if the DM wants one
-//   a fight   (a turn order is running, shown on the TV or not) only on your turn, the character's speed per turn, Dash
-//             once; every second diagonal step of a turn costs 10 ft (5-10-5); the squares walked this turn leave a trace
-//   movement  (Prototype 8, pace 'group') no fight, but everyone walks their speed once, with Dash and their extra moves;
-//             the DM hands out movement again (the panel's button, or Next round of the round counter)
-//   speed     the character card's (Movement), else the DM's default; the card's extra moves (Cunning Action …) add
-//             feet once a turn each
+//             (a GM-hidden one would give itself away), can't leave the map picture. (Glinn, 12 Dec 2026) In a fight a
+//             player passes through the other players' tokens; Settings → Tokens on the table → "Tokens pass through each
+//             other": every token through every token, in and out of fights
+//   pace      free, or paused by the DM
+//   a fight   (a turn order is running, shown on the TV or not) only on your turn. (Glinn, 12 Dec 2026) The stick steers a
+//             ghost; back onto its path's square before takes a step off, Undo one; Move walks the path (never ending on
+//             another token). No limits: a count of the turn's feet against the card's speed, every second diagonal 10 ft
+//             (5-10-5) or every square the same (Settings → Tokens on the table → Diagonals); the squares walked leave a trace
+//   speed     the character card's (Movement), 30 ft without one: only the counter's yardstick
 //   vision    the token gets an eye of its own: a party light carried by it with the character card's darkvision
+//   (Glinn, 12 Dec 2026, the phone in a fight, round 2)
+//   cursor    on your turn the stick's circle becomes a touchpad: the thumb slides a cursor over the table (op 'slide',
+//             relative, turned by the seat); the ghost goes there by the shortest way the app finds itself (route():
+//             the diagonal rule in force, round walls, closed doors and tokens that block, as a step; a token the GM hid
+//             is not there for it; with the map's fog on only through squares the table shows revealed). A tap pins the
+//             way (op 'pin'); Undo takes the last pin, then the ghost. The way is the same plan the stick makes.
+//   aim       the same pad: a thin line from the token to the cursor and its length by the ruler's rule; nothing moves
+//   end turn  op 'end' on your own turn: the turn order moves on as the GM's Next (the GM's switch selfEnd)
+//   conditions op 'cond': the player's own token's conditions on and off, as the GM sets them (the GM's switch selfCond)
 'use strict';
 
 const Vision = require('./renderer/vision');
 const Geom = require('./renderer/geom');
 const FXDATA = require('./renderer/fx-data'); // (5 Dec 2026: the ruleset's second move: Dash once, or Stride again, twice)
+const Fog = require('./fogpoint'); // (12 Dec 2026: is a square revealed to the players? the cursor's route goes only there)
 
 const DIRS = { n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0], nw: [-1, -1] };
-const DEFAULTS = { on: false, pace: 'free', rest: 0, pings: true, eyes: true, speed: 30, trace: true };
+const DEFAULTS = { on: false, pace: 'free', pings: true, eyes: true, speed: 30, trace: true, selfEnd: true, selfCond: true }; // (12 Dec 2026: the players end their own turn, set their own conditions) // (12 Dec 2026: no rest between steps any more)
 const CARRIES = Object.keys(FXDATA.CARRIES); // (5 Dec 2026: every ruleset's carried lights; the panel's menu offers the campaign's, carriesOf)
-const OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'dash', 'point', 'extra']; // ('point': the Ping button; "ping" is remote.js's own "are you there")
+const OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'point', 'look', 'turn', 'undo', 'go', 'cursor', 'slide', 'pin', 'end', 'cond']; // ('point': the Ping button; "ping" is remote.js's own "are you there"; 11 Dec 2026: 'look', 'turn')
 
 // do two segments cross (parallel ones never do: a path along a wall is not through it)
 function cross(ax, ay, bx, by, cx, cy, dx, dy) {
@@ -40,17 +51,23 @@ function cross(ax, ay, bx, by, cx, cy, dx, dy) {
 function create(o) {
   // o: { store, state, settings: () => settings, save, handle, charOf, charFile, charTokOwner, initInfo, faceUrl, faceFor, ping, calib, devices: () => [...], connected: (dev) => bool, log }
   const S = () => { const s = o.settings(); if (!s.players || typeof s.players !== 'object') s.players = {}; return s.players; };
-  const opt = () => ({ ...DEFAULTS, ...S() });
+  const opt = () => { const P = { ...DEFAULTS, ...S() }; P.pace = P.pace === 'paused' ? 'paused' : 'free'; return P; }; // (12 Dec 2026: Movement, the group pace, is gone)
   // 5 Dec 2026 (rulesets): the game's unit (5 ft or 2 m a square) and its movement rule (fx-data.js RULES.grid, .move)
   const R = () => (o.rules ? o.rules() : { grid: { cell: 5, unit: 'ft' }, move: { diag: 'dmg', second: 'Dash', secondDone: 'Dashed', times: 1, stat: null, statDefault: 0 } });
   const cell = () => R().grid.cell;
   const mem = new Map(); // device id → { lastStep, pingAt, aimAt, actAt, aiming, handed: { mapId, id } }
   const M = (dev) => { let m = mem.get(dev.id); if (!m) { m = { lastStep: 0, pingAt: 0, aimAt: 0, actAt: 0, aiming: false, handed: null }; mem.set(dev.id, m); } return m; };
   // Prototype 3: what a turn allows belongs to the character, not to the phone (a second phone is no second turn)
-  const turns = new Map(); // character → { turnKey, used, dashed, extra, restUntil, diag, trail }
-  let groupN = 1; // Prototype 8: which hand-out of movement this is (pace 'group')
-  // (diag: diagonal steps this turn; trail: the squares walked this turn, { mapId, id (token), pts: [{ x, y, ft }] })
-  const T = (name) => { let t = turns.get(name); if (!t) { t = { turnKey: null, used: 0, dashed: false, extra: [], restUntil: 0, diag: 0, trail: null }; turns.set(name, t); } return t; };
+  const turns = new Map(); // character → { turnKey, used, diag, trail, plan, walking }
+  // (used: the feet walked this turn; diag: its diagonal steps; trail: the squares walked, { mapId, id (token), pts: [{ x, y, ft }] };
+  // plan: the ghost, { mapId, id, x0, y0 (where the token stood), hx, hy (its square), pts: [{ x, y, d (diagonal) }] })
+  const T = (name) => { let t = turns.get(name); if (!t) { t = { turnKey: null, used: 0, diag: 0, trail: null, plan: null, walking: false }; turns.set(name, t); } return t; };
+  // (Glinn, 12 Dec 2026) Settings → Tokens on the table: the phones' diagonal rule (else the ruleset's) and passing through
+  const TK = () => o.settings().tokens || {};
+  const diagRule = () => (['dmg', 'one'].includes(TK().diag) ? TK().diag : R().move.diag);
+  const passAll = () => TK().pass === true;
+  const changed = () => { if (o.changed) o.changed(); };
+  const same = (a, b) => Math.abs(a.x - b.x) < 0.01 && Math.abs(a.y - b.y) < 0.01;
   // UI audit VE8: a character is taken while its phone is connected. A phone that left (a dead battery, a new phone)
   // keeps its character until another phone picks it: that pick goes through at once (it waited a minute before).
   const open = () => !!o.store.cur; // (UI audit VE1: no campaign open is no reason to forget who a phone is)
@@ -84,49 +101,58 @@ function create(o) {
     if (!unit) return null;
     const ents = I.entries.filter((e) => unit.ids.includes(e.id));
     const pcs = ents.filter((e) => e.pc).map((e) => e.name);
+    // (12 Dec 2026) who comes next, for "You're next": the next unit the GM's Next would give the turn to (those out of the
+    // fight skipped, as Next does), the hidden ones skipped as if they were not in the list: nothing of them shows
+    const byId = new Map(I.entries.map((e) => [e.id, e]));
+    let next = [];
+    for (let k = 1; k < I.units.length; k++) {
+      const u = I.units[(I.cur + k) % I.units.length];
+      const es = u.ids.map((id) => byId.get(id)).filter(Boolean);
+      if (u.out || !es.length || es.every((e) => e.hidden && !e.pc)) continue;
+      next = es.filter((e) => e.pc).map((e) => e.name);
+      break;
+    }
     // (who: a player by name; anyone else as the players' screen names it, "??" for one they have not met, never the DM's own name)
-    return { key: `${I.turn}:${(o.combatRound && o.combatRound()) ?? ''}`, who: pcs.length ? pcs.join(' and ') : (o.turnName ? o.turnName() : 'someone else'), pcs, mapId: I.mapId };
+    return { key: `${I.turn}:${(o.combatRound && o.combatRound()) ?? ''}`, who: pcs.length ? pcs.join(' and ') : (o.turnName ? o.turnName() : 'someone else'), pcs, next, mapId: I.mapId };
   }
-  // Prototype 8: what limits the steps right now: the fight, or (pace 'group') the movement the DM handed out to everyone
-  function round() {
-    const F = fight();
-    if (F) return F;
-    if (opt().pace !== 'group') return null;
-    const map = live();
-    return { key: `g${groupN}:${map ? map.id : ''}:${map && map.round ? map.round.n : ''}`, group: true, who: 'Everyone', pcs: party(), mapId: map ? map.id : null };
-  }
-  // the character card's speed and extra moves (Cunning Action …: feet once a turn; no feet given: the speed again)
+  // the character card's speed (the counter's yardstick; 12 Dec 2026: no extra moves any more)
   // (5 Dec 2026, Cyberpunk RED: the card holds a MOVE stat instead; a turn is MOVE times 2 m, a card without one walks 4 squares)
   const speedOf = (name) => {
     const ch = o.charOf(name) || {}; const mv = R().move;
     if (mv.stat) { const n = Number(ch.move); return (n >= 1 ? n : mv.statDefault) * cell(); }
     const v = Number(ch.speed); return v >= 5 ? v : 30; // (P3: a card without a speed walks 30 ft; the campaign speed of before F4 no longer counts)
   };
-  const movesOf = (name) => { const sp = speedOf(name); return R().move.stat ? [] : ((o.charOf(name) || {}).moves || []).map((x) => ({ name: x.name, ft: Number(x.ft) >= 5 ? Number(x.ft) : sp })); };
-  // 5 Dec 2026: the second move of the ruleset (fx-data.js RULES.move): 5e has Dash, once (the speed again); Pathfinder 2e
-  // has three actions, each a Stride: Stride again, twice (m.dashed counts them); Cyberpunk RED has Run, once
-  const again = () => R().move;
-  const againOf = (n) => { const A = again(); return { name: A.second, n, times: A.times || 1, done: A.secondDone }; };
-  function budget(dev, F) {
-    if (!F) return null;
-    const m = T(dev.char);
-    if (m.turnKey !== F.key) { m.turnKey = F.key; m.used = 0; m.dashed = 0; m.extra = []; m.diag = 0; m.trail = null; }
-    const speed = speedOf(dev.char);
-    const moves = movesOf(dev.char);
-    const A = again();
-    m.extra = m.extra.filter((i) => i < moves.length);
-    const n = Math.min(Number(m.dashed) || 0, A.times || 1);
-    const max = speed * (1 + n) + m.extra.reduce((a, i) => a + moves[i].ft, 0);
-    return { left: Math.max(0, max - m.used), max, speed, dashed: n >= (A.times || 1), again: againOf(n), extras: moves.map((x, i) => ({ i, name: x.name, ft: x.ft, used: m.extra.includes(i) })) };
+  // (Glinn, 12 Dec 2026: no limits, only a count) this character's turn: the feet walked, its diagonals, the squares
+  // walked, the ghost; all of it anew when a new turn begins (a ghost not walked is dropped with it)
+  function turnOf(name, F) {
+    const m = T(name);
+    if (m.turnKey !== F.key) { m.turnKey = F.key; m.used = 0; m.diag = 0; m.trail = null; m.plan = null; }
+    return m;
   }
+  // a step's feet: one square, or under 5-10-5 two for every second diagonal of the turn (n: the turn's diagonals before it)
+  const stepCost = (diagonal, n) => (diagonal && diagRule() === 'dmg' && n % 2 === 1 ? 2 : 1) * cell();
+  // the ghost of this turn, if the token still stands where it stood when the ghost set out (the GM may have dragged it)
+  function planOf(name, map, tok, F) {
+    const m = turnOf(name, F); const P = m.plan;
+    if (!P) return null;
+    if (!map || !tok || P.mapId !== map.id || P.id !== tok.id || !same({ x: P.x0, y: P.y0 }, tok)) { m.plan = null; return null; }
+    return P;
+  }
+  const planFt = (m, P) => { let n = m.diag; let ft = 0; for (const p of P.pts) { ft += stepCost(p.d, n); if (p.d) n += 1; } return ft; };
+  // the token the ghost would stop on (Move waits until it walks on), and how the phone names it (never a DM token's name)
+  function stopOf(map, tok, P) {
+    if (!P || !P.pts.length) return null;
+    const e = P.pts[P.pts.length - 1];
+    return tokenAt(map, map.grid, tok, Geom.toLocal(map.grid, e.x, e.y));
+  }
+  const stopText = (other) => { const who = o.charTokOwner(other, true); return `${who || 'Someone'} stands there: walk on`; };
 
   // ---------- what blocks a step ----------
   function footprint(g, u, v, cells, inset) {
     const half = (cells * g.size) / 2 - inset;
     return [[u - half, v - half], [u + half, v - half], [u + half, v + half], [u - half, v + half]];
   }
-  function wallBetween(map, g, a, b, cells) {
-    const segs = Vision.movers(map); // (Prototype 14: windows and invisible walls stop feet too)
+  function wallBetween(map, g, a, b, cells, segs = Vision.movers(map)) { // (Prototype 14: windows and invisible walls stop feet too)
     if (!segs.length) return false;
     const A = footprint(g, a.u, a.v, cells, 0.3 * g.size); const B = footprint(g, b.u, b.v, cells, 0.3 * g.size);
     const paths = [[Geom.fromLocal(g, a.u, a.v), Geom.fromLocal(g, b.u, b.v)]];
@@ -157,23 +183,147 @@ function create(o) {
     return x < x0 || y < y0 || x > x0 + w || y > y0 + hgt;
   }
 
-  // where a step would land, and whether it may: { to, ok, error }
-  function target(map, tok, dir) {
+  // a token another may pass through: in a fight the other players' tokens; with "Tokens pass through each other" any
+  const passes = (other, F) => passAll() || (!!F && party().includes((o.ownerOf ? o.ownerOf(other) : o.charTokOwner(other, true)) || ''));
+  // where a step would land, and whether it may: { to, ok, error } (from: the ghost's square in a fight, else the token's)
+  function target(map, tok, dir, from = null, F = null) {
     const d = Object.hasOwn(DIRS, dir) ? DIRS[dir] : null; // (bug hunt PH1, 30 Nov 2026: "constructor" was a way too, and led to no place at all)
     if (!d) return { ok: false, error: 'Which way?' };
     const g = map.grid; const s = g.size || 1;
     const cells = tok.size || 1;
-    const p0 = Geom.snap(g, tok.x, tok.y, cells);
+    const p0 = from ? { x: from.x, y: from.y } : Geom.snap(g, tok.x, tok.y, cells);
     const a0 = Geom.toLocal(g, p0.x, p0.y);
     const b0 = { u: a0.u + d[0] * s, v: a0.v + d[1] * s };
     const to = Geom.fromLocal(g, b0.u, b0.v);
     if (offMap(map, to.x, to.y)) return { ok: false, to, error: 'The map ends here' };
     if (wallBetween(map, g, a0, b0, cells)) return { ok: false, to, error: 'A wall is in the way' };
     const other = tokenAt(map, g, tok, b0);
-    if (other) { const who = o.charTokOwner(other, true); return { ok: false, to, error: who ? `${who} is standing there` : 'Someone is in the way' }; } // (no names of the DM's tokens)
+    if (other && !passes(other, F)) { const who = o.charTokOwner(other, true); return { ok: false, to, error: who ? `${who} is standing there` : 'Someone is in the way' }; } // (no names of the DM's tokens)
     return { ok: true, to, from: p0, diagonal: !!(d[0] && d[1]) };
   }
-  const aimMsg = (map, tok, dev, t) => ({ kind: 'aim', mapId: map.id, id: tok.id, x: tok.x, y: tok.y, to: t ? t.to || null : null, ok: !!(t && t.ok), cells: tok.size || 1, color: (o.charOf(dev.char) || {}).color || null });
+  // ---------- (Glinn, 12 Dec 2026) the cursor's route ----------
+  // The shortest way from a square through the pins to the cursor's square, step by step as the stick would go (eight
+  // ways; a step is refused for the same reasons target() refuses it). Costs under 5-10-5 depend on how many diagonals
+  // came before, so the search runs on (square, parity); with pins it runs on (leg, square, parity) and a pin's square
+  // leads on to the next leg, so the whole way is the shortest one, not leg by leg. A* with a lower bound per leg; it gives
+  // up after ROUTE_CAP squares taken from the queue (a way that long is no way). Squares the players have not seen are not
+  // there for it when the map's fog is on (fogpoint.js), and a token the GM hid is not there either (tokenAt skips it).
+  const ROUTE_CAP = 25000; const ROUTE_FAR = 80; // (squares taken from the queue; how far from the start a way may wander)
+  const fogMemo = new Map(); // map id → { sig, seen }
+  function seenOf(map) {
+    const f = map.fog || {};
+    if (!f.enabled) return null;
+    const ops = f.ops || []; const last = ops[ops.length - 1];
+    const sig = `${f.base}|${ops.length}|${last ? last.id : ''}|${last && last.pts ? last.pts.length : 0}`;
+    const m = fogMemo.get(map.id);
+    if (m && m.sig === sig) return m.seen;
+    const seen = Fog.make(map, o.maskOf || null);
+    fogMemo.set(map.id, { sig, seen });
+    return seen;
+  }
+  function wallIndex(map, g) {
+    const segs = Vision.movers(map); const B = (g.size || 1) * 2; const cells = new Map();
+    for (let i = 0; i < segs.length; i += 4) {
+      const x0 = Math.floor(Math.min(segs[i], segs[i + 2]) / B); const x1 = Math.floor(Math.max(segs[i], segs[i + 2]) / B);
+      const y0 = Math.floor(Math.min(segs[i + 1], segs[i + 3]) / B); const y1 = Math.floor(Math.max(segs[i + 1], segs[i + 3]) / B);
+      if ((x1 - x0 + 1) * (y1 - y0 + 1) > 4000) continue; // (a wall that long: never; kept out of the index rather than slowing every step)
+      for (let x = x0; x <= x1; x++) for (let y = y0; y <= y1; y++) { const k = `${x},${y}`; let a = cells.get(k); if (!a) cells.set(k, a = []); a.push(i); }
+    }
+    // the walls near a box of the map, as one flat list like Vision.movers
+    return (bx0, by0, bx1, by1) => {
+      const out = []; const had = new Set();
+      for (let x = Math.floor(bx0 / B); x <= Math.floor(bx1 / B); x++) for (let y = Math.floor(by0 / B); y <= Math.floor(by1 / B); y++) {
+        for (const i of cells.get(`${x},${y}`) || []) if (!had.has(i)) { had.add(i); out.push(segs[i], segs[i + 1], segs[i + 2], segs[i + 3]); }
+      }
+      return out;
+    };
+  }
+  const DIR_LIST = Object.values(DIRS);
+  // from: { x, y } the square it starts on (its centre, token-sized); par: diagonals before it, odd or even; goals: the
+  // squares to reach in order. → { ok, pts: [{ x, y, d }], why }
+  function route(map, tok, F, from, par0, goals) {
+    const g = map.grid; const s = g.size || 1; const cells = tok.size || 1;
+    const dmg = diagRule() === 'dmg';
+    const seen = seenOf(map);
+    const near = wallIndex(map, g);
+    const a0 = Geom.toLocal(g, from.x, from.y);
+    const loc = (i, j) => ({ u: a0.u + i * s, v: a0.v + j * s });
+    const ij = (p) => { const l = Geom.toLocal(g, p.x, p.y); return [Math.round((l.u - a0.u) / s), Math.round((l.v - a0.v) / s)]; };
+    const G = goals.map(ij);
+    const okSq = new Map(); // "i,j" → may stand there (seen, on the map, no token that blocks)
+    const stand = (i, j) => {
+      const k = `${i},${j}`;
+      if (okSq.has(k)) return okSq.get(k);
+      const L = loc(i, j); const p = Geom.fromLocal(g, L.u, L.v);
+      let ok = Math.abs(i) <= ROUTE_FAR && Math.abs(j) <= ROUTE_FAR && !offMap(map, p.x, p.y) && (!seen || seen(p.x, p.y));
+      if (ok) { const other = tokenAt(map, g, tok, L); if (other && !passes(other, F)) ok = false; }
+      okSq.set(k, ok);
+      return ok;
+    };
+    for (const [i, j] of G) {
+      if (stand(i, j) || (i === 0 && j === 0)) continue;
+      const L = loc(i, j); const p = Geom.fromLocal(g, L.u, L.v);
+      return { ok: false, pts: [], why: seen && !seen(p.x, p.y) ? 'covered' : 'blocked' };
+    }
+    const stepMemo = new Map();
+    const canStep = (i, j, n) => {
+      const k = `${i},${j},${n}`;
+      if (stepMemo.has(k)) return stepMemo.get(k);
+      const d = DIR_LIST[n]; const A = loc(i, j); const Bq = { u: A.u + d[0] * s, v: A.v + d[1] * s };
+      let ok = stand(i + d[0], j + d[1]);
+      if (ok) {
+        const pa = Geom.fromLocal(g, A.u, A.v); const pb = Geom.fromLocal(g, Bq.u, Bq.v); const r = cells * s;
+        const segs = near(Math.min(pa.x, pb.x) - r, Math.min(pa.y, pb.y) - r, Math.max(pa.x, pb.x) + r, Math.max(pa.y, pb.y) + r);
+        ok = !wallBetween(map, g, A, Bq, cells, segs);
+      }
+      stepMemo.set(k, ok);
+      return ok;
+    };
+    // cost in cells (5-10-5: a diagonal costs 1, or 2 when an odd number came before); a hair more for a diagonal, so a
+    // way of equal length keeps to straight lines
+    const lower = (a, b) => { const du = Math.abs(a[0] - b[0]); const dv = Math.abs(a[1] - b[1]); const dg = Math.min(du, dv); return Math.max(du, dv) + (dmg ? Math.floor(dg / 2) : 0); };
+    const rest = G.map((_, k) => G.slice(k + 1).reduce((t, q, m) => t + lower(G[k + m], q), 0)); // (from goal k to the last one)
+    const h = (leg, i, j) => lower([i, j], G[leg]) + rest[leg];
+    const heap = []; // [f, g, key, leg, i, j, par]
+    const push = (e) => { heap.push(e); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
+    const pop = () => { const top = heap[0]; const last = heap.pop(); if (heap.length) { heap[0] = last; let c = 0; for (;;) { const l = 2 * c + 1; const r = l + 1; let m = c; if (l < heap.length && heap[l][0] < heap[m][0]) m = l; if (r < heap.length && heap[r][0] < heap[m][0]) m = r; if (m === c) break; [heap[m], heap[c]] = [heap[c], heap[m]]; c = m; } } return top; };
+    const best = new Map(); const prev = new Map();
+    const P0 = dmg ? par0 % 2 : 0;
+    // a leg whose goal is where it stands is done at once
+    let leg0 = 0; while (leg0 < G.length && G[leg0][0] === 0 && G[leg0][1] === 0) leg0 += 1;
+    if (leg0 >= G.length) return { ok: true, pts: [] };
+    const k0 = `${leg0}|0|0|${P0}`;
+    best.set(k0, 0); push([h(leg0, 0, 0), 0, k0, leg0, 0, 0, P0]);
+    let taken = 0; let end = null;
+    while (heap.length) {
+      const [, gc, key, leg, i, j, par] = pop();
+      if (gc > (best.get(key) ?? Infinity) + 1e-9) continue;
+      if (++taken > ROUTE_CAP) return { ok: false, pts: [], why: 'far' };
+      if (leg === G.length - 1 && i === G[leg][0] && j === G[leg][1]) { end = key; break; }
+      for (let n = 0; n < 8; n++) {
+        if (!canStep(i, j, n)) continue;
+        const d = DIR_LIST[n]; const diag = !!(d[0] && d[1]);
+        const ni = i + d[0]; const nj = j + d[1];
+        const np = dmg && diag ? 1 - par : par;
+        const c = (diag ? (dmg && par === 1 ? 2 : 1) + 0.001 : 1);
+        let nl = leg; while (nl < G.length - 1 && ni === G[nl][0] && nj === G[nl][1]) nl += 1; // (a pin's square: on to the next leg)
+        const nk = `${nl}|${ni}|${nj}|${np}`;
+        const ng = gc + c;
+        if (ng < (best.get(nk) ?? Infinity) - 1e-9) { best.set(nk, ng); prev.set(nk, [key, diag]); push([ng + h(nl, ni, nj), ng, nk, nl, ni, nj, np]); }
+      }
+    }
+    if (!end) return { ok: false, pts: [], why: 'none' };
+    const out = [];
+    for (let k = end; prev.has(k);) {
+      const [pk, diag] = prev.get(k); const [, i, j] = k.split('|').map(Number);
+      const L = loc(i, j); const p = Geom.fromLocal(g, L.u, L.v);
+      out.push({ x: p.x, y: p.y, d: diag });
+      k = pk;
+    }
+    return { ok: true, pts: out.reverse() };
+  }
+
+  const aimMsg = (map, tok, dev, t, from = tok) => ({ kind: 'aim', mapId: map.id, id: tok.id, x: from.x, y: from.y, to: t ? t.to || null : null, ok: !!(t && t.ok), cells: tok.size || 1, color: (o.charOf(dev.char) || {}).color || null });
 
   // ---------- may this phone move right now? ----------
   function allowed(dev, map, tok) {
@@ -183,15 +333,12 @@ function create(o) {
     if (!tok) return { ok: false, why: 'noToken', error: 'Your token is not on this map' };
     if (P.pace === 'paused') return { ok: false, why: 'paused', error: 'Paused by the GM' };
     if (Geom.isHex(map.grid)) return { ok: false, why: 'hex', error: 'Hex grids come later' };
-    const F = round();
+    const F = fight();
     if (F) {
       if (!F.pcs.includes(dev.char)) return { ok: false, why: 'turn', error: `Not your turn: ${F.who}`, F };
-      const B = budget(dev, F);
-      if (B.left < cell()) return { ok: false, why: 'spent', error: !B.dashed ? `No movement left: ${B.again.n ? `${B.again.name} again` : B.again.name}?` : B.extras.some((x) => !x.used) ? `No movement left: ${B.extras.find((x) => !x.used).name}?` : F.group ? 'No movement left: the GM gives more' : 'No movement left this turn', F, B };
-      return { ok: true, F, B };
+
+      return { ok: true, F };
     }
-    const m = T(dev.char);
-    if (P.rest > 0 && Date.now() < m.restUntil) return { ok: false, why: 'rest', error: `Catch your breath: ${Math.ceil((m.restUntil - Date.now()) / 1000)} s`, restUntil: m.restUntil };
     return { ok: true };
   }
 
@@ -210,8 +357,154 @@ function create(o) {
     const m = M(dev);
     m.aimAt = Date.now(); m.aiming = true; m.aimN = n || 0;
     const can = allowed(dev, map, tok);
-    const t = can.ok ? target(map, tok, dir) : { ok: false, to: (target(map, tok, dir) || {}).to };
-    o.ping(aimMsg(map, tok, dev, t));
+    const P = can.ok && can.F ? planOf(dev.char, map, tok, can.F) : null;
+    const from = P && P.pts.length ? P.pts[P.pts.length - 1] : null;
+    const t = can.ok ? target(map, tok, dir, from, can.F) : { ok: false, to: (target(map, tok, dir) || {}).to };
+    o.ping(aimMsg(map, tok, dev, t, from || tok));
+  }
+
+  // ---------- (Glinn, 12 Dec 2026) the cursor and Aim ----------
+  // A phone's cursor (M(dev).cur): { mode 'cursor' | 'aim', key (the turn it belongs to), mapId, id (the token), x, y (map
+  // inches, where the thumb has slid it; the ring stands on the square under it), pins: [{ x, y }], base (the stick's
+  // ghost steps from before the cursor came on: the way goes on from their end), noway, seq (counts up with every change:
+  // the windows keep the newest of what comes by ping and by state) }. Its ring goes to the windows by ping at once; the
+  // route and the state at most every ROUTE_MS while the thumb moves, and once when it lifts.
+  const ROUTE_MS = 125;
+  let curSeq = 0;
+  const sqOf = (map, tok, p) => Geom.snap(map.grid, p.x, p.y, tok.size || 1);
+  function curOf(dev, map = live(), tok = tokenOf(dev, map)) {
+    const m = M(dev); const C = m.cur;
+    if (!C) return null;
+    if (!map || !tok || C.mapId !== map.id || C.id !== tok.id || !opt().on) { m.cur = null; return null; }
+    if (C.mode === 'cursor') { const can = allowed(dev, map, tok); if (!can.ok || !can.F || can.F.key !== C.key) { m.cur = null; return null; } }
+    return C;
+  }
+  // the ruler's diagonal rule (the GM screen tells it, play-tools.js; else the ruleset's) and a distance by it
+  const rulerRule = () => { const r = S().ruler; return ['phb', 'dmg', 'real'].includes(r) ? r : (R().diag || 'phb'); };
+  function aimText(map, tok, C) {
+    const g = map.grid; const s = g.size || 1;
+    const A = sqOf(map, tok, tok); const Bq = sqOf(map, tok, C);
+    const a = Geom.toLocal(g, A.x, A.y); const b = Geom.toLocal(g, Bq.x, Bq.y);
+    const du = Math.abs(b.u - a.u) / s; const dv = Math.abs(b.v - a.v) / s; const rule = rulerRule();
+    let n;
+    if (rule === 'real') n = Math.round(Math.hypot(du, dv) * cell());
+    else { const nu = Math.round(du); const nv = Math.round(dv); const dg = Math.min(nu, nv); n = (Math.max(nu, nv) + (rule === 'dmg' ? Math.floor(dg / 2) : 0)) * cell(); }
+    return `${n} ${R().grid.unit}`;
+  }
+  function curMsg(dev, map, tok, C) {
+    const sq = sqOf(map, tok, C);
+    const seen = seenOf(map);
+    const fresh = C.at && same(C.at, sq); // (the last route went to this square)
+    const ok = C.mode === 'aim' || (fresh ? !C.noway : !seen || seen(sq.x, sq.y));
+    return { kind: 'cursor', mapId: map.id, id: tok.id, seq: C.seq, mode: C.mode, x: sq.x, y: sq.y, cells: tok.size || 1, ok, color: (o.charOf(dev.char) || {}).color || null,
+      pins: C.mode === 'cursor' ? C.pins.map((p) => ({ x: p.x, y: p.y })) : [], from: C.mode === 'aim' ? sqOf(map, tok, tok) : null, text: C.mode === 'aim' ? aimText(map, tok, C) : null };
+  }
+  // the way to the cursor, anew: the stick's steps, then the shortest way through the pins to the cursor's square
+  function reroute(dev, map, tok, C) {
+    const can = allowed(dev, map, tok);
+    if (!can.ok || !can.F) return;
+    const tn = turnOf(dev.char, can.F);
+    if (tn.walking) return;
+    let P = planOf(dev.char, map, tok, can.F);
+    if (!P && C.base.length) C.base = []; // (the GM dragged the token: the stick's steps are gone)
+    const h0 = sqOf(map, tok, tok);
+    const start = C.base.length ? C.base[C.base.length - 1] : h0;
+    const goal = sqOf(map, tok, C);
+    const r = route(map, tok, can.F, start, tn.diag + C.base.filter((p) => p.d).length, [...C.pins, goal]);
+    C.noway = !r.ok; C.at = goal;
+    const pts = C.base.concat(r.ok ? r.pts : []);
+    if (!pts.length) tn.plan = null;
+    else { if (!P) P = tn.plan = { mapId: map.id, id: tok.id, x0: tok.x, y0: tok.y, hx: h0.x, hy: h0.y, pts: [] }; P.pts = pts.map((p) => ({ x: p.x, y: p.y, d: !!p.d })); }
+  }
+  function curWork(dev) {
+    const map = live(); const tok = tokenOf(dev, map); const C = curOf(dev, map, tok);
+    if (C && C.mode === 'cursor') reroute(dev, map, tok, C);
+    if (C) o.ping(curMsg(dev, map, tok, C));
+    changed();
+  }
+  // at most every ROUTE_MS while the thumb moves; now: at once (the thumb lifted, a pin)
+  function curSoon(dev, now) {
+    const m = M(dev); const t = Date.now();
+    if (now || t - (m.rAt || 0) >= ROUTE_MS) { clearTimeout(m.rT); m.rT = null; m.rAt = t; curWork(dev); return; }
+    if (!m.rT) m.rT = setTimeout(() => { m.rT = null; m.rAt = Date.now(); curWork(dev); }, ROUTE_MS - (t - m.rAt));
+  }
+  // where the cursor may go: the map's picture (or, without one, a good way round the token)
+  function curClamp(map, tok, p) {
+    const bg = map.bg; const w = bg && (bg.span || (bg.scale != null && bg.nw ? bg.nw * bg.scale : 0));
+    if (bg && w && bg.nw && bg.nh && !((bg.rotation || 0) % 360)) {
+      const hgt = bg.nh * (w / bg.nw); const x0 = bg.x || 0; const y0 = bg.y || 0;
+      return { x: Math.min(x0 + w, Math.max(x0, p.x)), y: Math.min(y0 + hgt, Math.max(y0, p.y)) };
+    }
+    const far = ROUTE_FAR * (map.grid.size || 1);
+    return { x: Math.min(tok.x + far, Math.max(tok.x - far, p.x)), y: Math.min(tok.y + far, Math.max(tok.y - far, p.y)) };
+  }
+  // the cursor's ops (cursor, slide, pin; Undo in cursor mode): → a result, or null when the op is not one of them
+  function curRun(op, a, dev, map, tok) {
+    const m = M(dev);
+    if (op === 'cursor') {
+      if (!map || !tok) return { ok: false, error: 'Your token is not on this map' };
+      const was = curOf(dev, map, tok);
+      const mode = ['cursor', 'aim'].includes(a.mode) ? a.mode : null;
+      if (!mode) {
+        if (was) { m.cur = null; o.ping({ kind: 'cursor', mapId: map.id, id: tok.id, off: true, seq: ++curSeq }); changed(); }
+        return { ok: true };
+      }
+      let key = null; let base = []; let at = sqOf(map, tok, tok);
+      if (mode === 'cursor') {
+        const can = allowed(dev, map, tok);
+        if (!can.ok) return { ok: false, error: can.error, why: can.why };
+        if (!can.F) return { ok: false, error: 'The cursor is for a fight' };
+        const tn = turnOf(dev.char, can.F);
+        if (tn.walking) return { ok: false, error: 'Still walking' };
+        key = can.F.key;
+        const P = planOf(dev.char, map, tok, can.F);
+        if (P && P.pts.length) { base = P.pts.map((p) => ({ x: p.x, y: p.y, d: !!p.d })); at = base[base.length - 1]; } // (the stick's ghost: the cursor goes on from its end)
+      }
+      m.cur = { mode, key, mapId: map.id, id: tok.id, x: at.x, y: at.y, pins: [], base, noway: false, at: { x: at.x, y: at.y }, seq: ++curSeq };
+      o.ping(curMsg(dev, map, tok, m.cur));
+      changed();
+      return { ok: true };
+    }
+    if (op === 'slide') {
+      const C = curOf(dev, map, tok);
+      if (!C) return { ok: false, error: 'Tap Cursor or Aim first' };
+      const num = (v) => Math.max(-8, Math.min(8, Number(v) || 0)); // (squares, turned to the table by the phone)
+      const g = map.grid; const s = g.size || 1;
+      const l = Geom.toLocal(g, C.x, C.y);
+      const p = curClamp(map, tok, Geom.fromLocal(g, l.u + num(a.dx) * s, l.v + num(a.dy) * s));
+      C.x = p.x; C.y = p.y; C.seq = ++curSeq;
+      o.ping(curMsg(dev, map, tok, C));
+      curSoon(dev, !!a.end);
+      return { ok: true };
+    }
+    if (op === 'pin') {
+      const C = curOf(dev, map, tok);
+      if (!C || C.mode !== 'cursor') return { ok: false, error: 'Tap Cursor first' };
+      const sq = sqOf(map, tok, C);
+      const last = C.pins[C.pins.length - 1];
+      if (!last || !same(last, sq)) {
+        if (C.pins.length >= 12) return { ok: false, error: 'Twelve pins at most' };
+        C.pins.push({ x: sq.x, y: sq.y });
+      }
+      C.seq = ++curSeq; C.at = null;
+      curSoon(dev, true);
+      return { ok: true, pins: C.pins.length };
+    }
+    if (op === 'undo') { // in cursor mode: the last pin; with none, the ghost (the cursor back on the token)
+      const C = curOf(dev, map, tok);
+      if (!C || C.mode !== 'cursor') return null;
+      const can = allowed(dev, map, tok);
+      if (!can.ok || !can.F) return { ok: false, error: can.error || 'Outside a fight every push moves you', why: can.why };
+      const tn = turnOf(dev.char, can.F);
+      if (tn.walking) return { ok: false, error: 'Still walking' };
+      if (C.pins.length) { C.pins.pop(); C.seq = ++curSeq; C.at = null; curSoon(dev, true); return { ok: true, pins: C.pins.length }; }
+      tn.plan = null; C.base = []; C.noway = false;
+      const h0 = sqOf(map, tok, tok); C.x = h0.x; C.y = h0.y; C.at = h0; C.seq = ++curSeq;
+      o.ping(curMsg(dev, map, tok, C));
+      changed();
+      return { ok: true, left: 0 };
+    }
+    return null;
   }
 
   // ---------- what a phone does ----------
@@ -249,8 +542,50 @@ function create(o) {
       if (!P.pings) return { ok: false, error: 'The GM switched pings off' };
       const m = M(dev); const now = Date.now();
       if (now - m.pingAt < 1200) return { ok: true };
-      m.pingAt = now; o.ping({ mapId: map.id, x: tok.x, y: tok.y, kind: 'ping', phone: true });
+      m.pingAt = now;
+      const C = curOf(dev, map, tok); const at = C ? sqOf(map, tok, C) : tok; // (12 Dec 2026: with the cursor or Aim on, at the cursor's square)
+      o.ping({ mapId: map.id, x: at.x, y: at.y, kind: 'ping', phone: true });
       return { ok: true };
+    }
+    // (Glinn, 12 Dec 2026) the cursor, Aim, a pin, and Undo while the cursor is on
+    if (['cursor', 'slide', 'pin', 'undo'].includes(op)) { const r = curRun(op, a, dev, map, tok); if (r) return r; }
+    // (Glinn, 12 Dec 2026) End turn: the player's own turn ends, the turn order moves on as with the GM's Next
+    if (op === 'end') {
+      if (P.selfEnd === false) return { ok: false, error: 'The GM ends the turns' };
+      const F = fight();
+      if (!F) return { ok: false, error: 'No fight is on' };
+      if (!F.pcs.includes(dev.char)) return { ok: false, error: `Not your turn: ${F.who}`, why: 'turn' };
+      if (turnOf(dev.char, F).walking) return { ok: false, error: 'Still walking' };
+      const r = o.handle('init.next', {});
+      return r && r.ok !== false ? { ok: true } : { ok: false, error: 'The turn order did not move' };
+    }
+    // (Glinn, 12 Dec 2026) the player's own conditions, on the token as when the GM sets them (the turn order, an undo step)
+    if (op === 'cond') {
+      if (P.selfCond === false) return { ok: false, error: 'The GM sets the conditions' };
+      if (!map || !tok) return { ok: false, error: 'Your token is not on this map' };
+      const name = String(a.name || '');
+      if (!(R().conds || []).includes(name)) return { ok: false, error: 'Which condition?' };
+      const had = tok.cond || []; const nameOf = (c) => FXDATA.condParts(c).name;
+      const on = a.on == null ? !had.some((c) => nameOf(c) === name) : !!a.on;
+      const rest = had.filter((c) => nameOf(c) !== name);
+      const list = on ? [...rest, (R().valued || []).includes(name) ? `${name} 1` : name] : rest;
+      if (on && list.length > 12) return { ok: false, error: 'Twelve conditions at most' };
+      const r = o.handle('layer.update', { mapId: map.id, id: tok.id, cond: list, stepLabel: 'Conditions' });
+      return r && r.ok !== false ? { ok: true, on } : { ok: false, error: 'That did not work' };
+    }
+    // (Glinn, 11 Dec 2026) the player's own token: its fight picture on and off, and a quarter turn. Any time, like Ping;
+    // no undo step for the GM (a phone's step makes none either)
+    if (op === 'look' || op === 'turn') {
+      if (!map || !tok) return { ok: false, error: 'Your token is not on this map' };
+      if (op === 'turn') {
+        let r = (Number(tok.rotation) || 0) + 90; if (r > 180) r -= 360; // (the GM's Turn runs from -180 to 180)
+        o.handle('layer.update', { mapId: map.id, id: tok.id, rotation: r, final: true, noHistory: true, byPhone: true });
+        return { ok: true, rotation: r };
+      }
+      const L = o.fightOf ? o.fightOf(dev.char, map, tok) : null;
+      if (!L) return { ok: false, error: 'Your character card has no fight picture' };
+      o.handle('layer.update', { mapId: map.id, id: tok.id, look: L.on ? 'normal' : 'fight', final: true, noHistory: true, byPhone: true });
+      return { ok: true, on: !L.on };
     }
     if (op === 'aim') { // the stick is pushed (or let go without a step): the TV shows where it would land
       if (!map || !tok) return { ok: true };
@@ -268,24 +603,26 @@ function create(o) {
       showAim(dev, a.dir, n);
       return { ok: true };
     }
-    if (op === 'dash' || op === 'extra') {
-      const F = round();
-      if (!F) return { ok: false, error: 'That is for fights: right now you walk freely' };
-      if (!F.pcs.includes(dev.char)) return { ok: false, error: `Not your turn: ${F.who}` };
-      const m = T(dev.char); const B = budget(dev, F);
-      if (op === 'dash') {
-        if (B.dashed) return { ok: false, error: B.again.times > 1 ? `${B.again.times + 1} ${B.again.name}s are all your actions this turn` : B.again.name === 'Dash' ? 'You already dashed this turn' : `${B.again.name}: already used this turn` };
-        m.dashed = (Number(m.dashed) || 0) + 1;
-        return { ok: true };
-      }
-      // an extra move of the character card: its feet on top, once a turn
-      const x = B.extras[Math.round(Number(a.i))];
-      if (!x) return { ok: false, error: 'Your character has no such move' };
-      if (x.used) return { ok: false, error: `${x.name}: already used this turn` };
-      m.extra.push(x.i);
-      return { ok: true };
+    // (Glinn, 12 Dec 2026) in a fight: Undo takes the ghost's last step back; Move walks its path
+    if (op === 'undo' || op === 'go') {
+      const can = allowed(dev, map, tok);
+      if (!can.ok) return { ok: false, error: can.error, why: can.why };
+      if (!can.F) return { ok: false, error: 'Outside a fight every push moves you' };
+      const tn = turnOf(dev.char, can.F);
+      if (tn.walking) return { ok: false, error: 'Still walking' };
+      { const m = M(dev); if (m.rT) { clearTimeout(m.rT); m.rT = null; m.rAt = Date.now(); curWork(dev); } } // (a route still waiting: it first)
+      const P = planOf(dev.char, map, tok, can.F);
+      if (!P || !P.pts.length) return { ok: false, error: curOf(dev, map, tok) ? 'No way there' : 'Push the stick: your ghost walks ahead', why: curOf(dev, map, tok) ? 'noway' : null };
+      if (op === 'undo') { P.pts.pop(); changed(); return { ok: true, left: P.pts.length }; }
+      const C = curOf(dev, map, tok);
+      if (C && C.mode === 'cursor' && C.noway) return { ok: false, error: 'No way there', why: 'noway' };
+      const stop = stopOf(map, tok, P);
+      if (stop) return { ok: false, error: stopText(stop), why: 'stop' };
+      if (C) { C.base = []; C.pins = []; C.seq = ++curSeq; }
+      walk(dev, map, tok, can.F, tn, P);
+      return { ok: true, steps: P.pts.length };
     }
-    // ----- a step -----
+    // ----- a step (in a fight: the ghost's) -----
     const m = M(dev); const now = Date.now();
     const sentN = Number(a.n) || 0;
     clearTimeout(m.aimT); m.aimT = null;
@@ -294,26 +631,56 @@ function create(o) {
     if (now - m.lastStep < 140) return { ok: true, skipped: true }; // (a finger that drums)
     const can = allowed(dev, map, tok);
     if (!can.ok) return { ok: false, error: can.error, why: can.why };
-    const t = target(map, tok, a.dir);
-    if (!t.ok) return { ok: false, error: t.error };
-    // in a fight: one cell a square (5 ft, or 2 m under Cyberpunk RED); under D&D and Pathfinder 2e every second diagonal of
-    // the turn costs two (5-10-5: the Dungeon Master's Guide's rule for 5e, the rule of the game in PF2); under Cyberpunk RED
-    // a diagonal is a square like any other (RULES.move.diag; the ruler on the GM screen follows RULES.diag)
-    const tn = T(dev.char);
-    const C = cell(); const u = R().grid.unit;
-    const cost = can.F ? (t.diagonal && R().move.diag === 'dmg' && tn.diag % 2 === 1 ? 2 * C : C) : 0;
-    if (can.F && cost > can.B.left) return { ok: false, error: `This diagonal step costs ${cost} ${u}: ${can.B.left} ${u} left`, why: 'spent' };
+    const tn = can.F ? turnOf(dev.char, can.F) : null;
+    if (tn && tn.walking) return { ok: false, error: 'Still walking' };
+    if (curOf(dev, map, tok)) return { ok: true, skipped: true }; // (12 Dec 2026: the pad is out, not the stick)
+    const P0 = can.F ? planOf(dev.char, map, tok, can.F) : null;
+    const from = P0 && P0.pts.length ? P0.pts[P0.pts.length - 1] : null;
+    const t = target(map, tok, a.dir, from, can.F);
+    if (!t.ok) {
+      // (Glinn, 11 Dec 2026) a wall, a door, another token or the map's edge: the token (in a fight its ghost) bumps into
+      // it on the TV and the GM screen, so the table sees "no further" (a way that is none has no place to bump toward)
+      if (t.to) o.ping({ kind: 'bump', mapId: map.id, id: tok.id, ghost: !!from, to: { x: t.to.x, y: t.to.y } });
+      return { ok: false, error: t.error };
+    }
     m.lastStep = now; m.noAimUntil = now + 300;
+    if (can.F) {
+      // (Glinn, 12 Dec 2026) the ghost steps; the token stays. Back onto the path's square before: that step comes off
+      const P = P0 || (tn.plan = { mapId: map.id, id: tok.id, x0: tok.x, y0: tok.y, hx: t.from.x, hy: t.from.y, pts: [] });
+      const back = P.pts.length >= 2 ? P.pts[P.pts.length - 2] : P.pts.length === 1 ? { x: P.hx, y: P.hy } : null;
+      if (back && same(back, t.to)) P.pts.pop(); else P.pts.push({ x: t.to.x, y: t.to.y, d: !!t.diagonal });
+      changed();
+      return { ok: true, ghost: true, x: t.to.x, y: t.to.y };
+    }
     o.ping({ kind: 'slide', mapId: map.id, id: tok.id }); // (the TV slides it there instead of jumping)
     o.handle('layer.update', { mapId: map.id, id: tok.id, x: t.to.x, y: t.to.y, final: true, noHistory: true, byPhone: true });
-    if (can.F) {
-      tn.used += cost;
-      if (t.diagonal) tn.diag += 1;
-      // the trace of this turn: where it started, then every square walked, with the feet used up to there
-      if (!tn.trail || tn.trail.mapId !== map.id || tn.trail.id !== tok.id) tn.trail = { mapId: map.id, id: tok.id, pts: [{ x: t.from.x, y: t.from.y, ft: tn.used - cost }] };
-      tn.trail.pts.push({ x: t.to.x, y: t.to.y, ft: tn.used });
-    } else if (P.rest > 0) tn.restUntil = now + P.rest * 1000;
     return { ok: true, x: t.to.x, y: t.to.y };
+  }
+
+  // Move: the token walks the ghost's path, a square every WALK ms (the TV glides it along; its sight opens the fog on the
+  // way). Every square counts: one cell, or two for every second diagonal of the turn under 5-10-5 (fx-data.js RULES.move.diag,
+  // or Settings → Tokens on the table → Diagonals; the ruler on the GM screen keeps RULES.diag). The squares walked are the
+  // turn's trace. The GM dragging the token meanwhile, another map or the next turn: the walk stops where it is.
+  const WALK = 170;
+  function walk(dev, map, tok, F, tn, P) {
+    tn.plan = null; tn.walking = true;
+    const pts = P.pts.slice(); let i = 0; let last = { x: tok.x, y: tok.y };
+    if (!tn.trail || tn.trail.mapId !== map.id || tn.trail.id !== tok.id) tn.trail = { mapId: map.id, id: tok.id, pts: [{ x: P.hx, y: P.hy, ft: tn.used }] };
+    const step = () => {
+      const cur = live(); const l = cur && cur.id === map.id ? cur.layers.find((q) => q.id === tok.id) : null;
+      const F2 = fight();
+      if (!l || !same(l, last) || !F2 || F2.key !== F.key) { tn.walking = false; changed(); return; }
+      const p = pts[i++];
+      tn.used += stepCost(p.d, tn.diag);
+      if (p.d) tn.diag += 1;
+      tn.trail.pts.push({ x: p.x, y: p.y, ft: tn.used });
+      if (i >= pts.length) { tn.walking = false; const C = M(dev).cur; if (C && C.mode === 'cursor') setTimeout(() => curSoon(dev, true), 0); } // (the cursor goes on from where the token stands now)
+      o.ping({ kind: 'slide', mapId: map.id, id: tok.id, walk: WALK });
+      o.handle('layer.update', { mapId: map.id, id: tok.id, x: p.x, y: p.y, final: true, noHistory: true, byPhone: true });
+      last = { x: p.x, y: p.y };
+      if (i < pts.length) setTimeout(step, WALK); else changed();
+    };
+    step();
   }
 
   // ---------- the phone's state ----------
@@ -330,18 +697,31 @@ function create(o) {
     if (!dev.char) return out;
     if (!party().includes(dev.char)) { delete dev.char; o.save(); return out; } // (left the party, or away tonight)
     const can = allowed(dev, map, tok);
-    const F = can.F || (can.why === 'turn' ? round() : null);
-    const B = can.B || (F && F.pcs.includes(dev.char) ? budget(dev, F) : null);
+    const F = can.F || (can.why === 'turn' ? fight() : null);
     out.me = {
       name: dev.char, color: col(dev.char), face: face(dev.char),
       token: tok ? { id: tok.id, hidden: !!tok.hidden } : null,
+      look: tok && o.fightOf ? o.fightOf(dev.char, map, tok) : null, // (11 Dec 2026: the Fight button: { on, pic }, only with a fight picture on the card)
+      // (12 Dec 2026) the token's conditions (the chips under the name); the ruleset's list to switch them, when the GM lets them
+      conds: tok ? (tok.cond || []).slice() : [], condList: tok && P.selfCond !== false ? (R().conds || []).slice() : null,
+      cursor: (() => { const C = curOf(dev, map, tok); return C ? { mode: C.mode, ok: C.mode === 'aim' || !C.noway, pins: C.pins.length, text: C.mode === 'aim' ? aimText(map, tok, C) : null } : null; })(),
       can: can.ok, why: can.ok ? null : can.why, error: can.ok ? null : can.error,
-      // (UI audit VE13: how long the rest still lasts, not when it ends: the phone's clock is not the PC's)
-      restLeft: P.rest > 0 ? Math.max(0, (T(dev.char).restUntil || 0) - Date.now()) : 0, rest: P.rest,
-      fight: F ? { mine: F.pcs.includes(dev.char), group: !!F.group, who: F.who, key: F.key, left: B ? B.left : 0, max: B ? B.max : 0, dashed: !!(B && B.dashed), again: B ? B.again : againOf(0), extras: B ? B.extras : [] } : null,
+      fight: F ? fightFor(dev.char, F, map, tok) : null,
       rules: { pings: P.pings, unit: R().grid.unit, step: cell() }, // (5 Dec 2026: the phone reads no settings: the unit and one square's worth travel here; the second move's name rides in fight.again)
     };
     return out;
+  }
+
+  // (Glinn, 12 Dec 2026) a fight on the phone: whose turn; on your own the count (walked and the ghost's path, against the
+  // card's speed) and the ghost: out or not, and whose square it would stop on
+  function fightFor(name, F, map, tok) {
+    const mine = F.pcs.includes(name);
+    const out = { mine, who: F.who, key: F.key, next: !mine && (F.next || []).includes(name) }; // (12 Dec 2026: "You're next")
+    if (!mine) return out;
+    out.canEnd = opt().selfEnd !== false; // (the End turn corner)
+    const tn = turnOf(name, F); const P = map && tok ? planOf(name, map, tok, F) : null;
+    const ghost = !!(P && P.pts.length); const plan = ghost ? planFt(tn, P) : 0; const stop = ghost ? stopOf(map, tok, P) : null;
+    return { ...out, used: tn.used, plan, total: tn.used + plan, speed: speedOf(name), ghost, stop: stop ? stopText(stop) : null, walking: !!tn.walking };
   }
 
   // ---------- the DM's panel ----------
@@ -352,15 +732,15 @@ function create(o) {
     const phones = o.devices().filter((d) => d.role === 'player').map((d) => {
       const tok = tokenOf(d, map);
       const can = d.char ? allowed(d, map, tok) : null;
-      const R = d.char ? round() : null; const B = R && R.pcs.includes(d.char) ? budget(d, R) : null;
-      return { left: B ? B.left : null, max: B ? B.max : null, speed: d.char ? speedOf(d.char) : null, id: d.id, name: labelOf(d), own: d.name, kind: d.kind, connected: o.connected(d), char: d.char || null, color: d.char ? col(d.char) : null, carry: d.char && o.sightOf ? o.sightOf(d.char).carry : 'none',
+      const F = d.char ? fight() : null; const moved = F && F.pcs.includes(d.char) ? turnOf(d.char, F).used : null;
+      return { moved, speed: d.char ? speedOf(d.char) : null, id: d.id, name: labelOf(d), own: d.name, kind: d.kind, connected: o.connected(d), char: d.char || null, color: d.char ? col(d.char) : null, carry: d.char && o.sightOf ? o.sightOf(d.char).carry : 'none',
         token: tok ? { id: tok.id, name: tokName(tok), handed: !!M(d).handed } : null, can: can ? can.ok : false, why: can && !can.ok ? can.why : null, lastStep: M(d).lastStep || 0 };
     });
     const tokens = map ? map.layers.filter((l) => l.role === 'token').map((l) => ({ id: l.id, name: tokName(l), hidden: !!l.hidden, owner: o.ownerOf ? o.ownerOf(l) : o.charTokOwner(l, true) })) : [];
-    // Prototype 17: the player menu: how far each character may still walk now (in a fight or Movement), their speed
-    const R = round();
-    const moves = Object.fromEntries(party().map((n) => { const B = R && R.pcs.includes(n) ? budget({ char: n }, R) : null; return [n, { speed: speedOf(n), left: B ? B.left : null, max: B ? B.max : null, dashed: !!(B && B.dashed) }]; }));
-    return { ...P, hex: !!(map && Geom.isHex(map.grid)), map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: o.rules ? o.rules().light.carry.map((c) => c.id) : CARRIES, moves }; // (R here is the round)
+    // Prototype 17: the player menu: how far each character walked this turn in a fight (12 Dec 2026: no limits), their speed
+    const F = fight();
+    const moves = Object.fromEntries(party().map((n) => [n, { speed: speedOf(n), moved: F && F.pcs.includes(n) ? turnOf(n, F).used : null }]));
+    return { ...P, hex: !!(map && Geom.isHex(map.grid)), map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: o.rules ? o.rules().light.carry.map((c) => c.id) : CARRIES, moves };
   }
   async function action(a, p = {}) {
     const dev = p.id ? o.devices().find((d) => d.id === p.id) : null;
@@ -368,10 +748,9 @@ function create(o) {
       case 'set': {
         const s = S();
         if ('on' in p) s.on = !!p.on;
-        if ('pace' in p) s.pace = ['paused', 'group'].includes(p.pace) ? p.pace : 'free';
-        if ('rest' in p) s.rest = Math.min(60, Math.max(0, Math.round(Number(p.rest) || 0)));
-        for (const k of ['pings', 'eyes', 'trace']) if (k in p) s[k] = !!p[k];
-        for (const k of ['fightTurns', 'doors', 'diagonals', 'turning']) delete s[k]; // (Prototype 6: gone)
+        if ('pace' in p) s.pace = p.pace === 'paused' ? 'paused' : 'free';
+        for (const k of ['pings', 'eyes', 'trace', 'selfEnd', 'selfCond']) if (k in p) s[k] = !!p[k];
+        for (const k of ['fightTurns', 'doors', 'diagonals', 'turning', 'rest']) delete s[k]; // (Prototype 6: gone; 12 Dec 2026: the rest)
         // (P3: no campaign speed any more: a player's speed is on their card, 30 ft without one)
         o.save();
         return { ok: true };
@@ -396,21 +775,27 @@ function create(o) {
         if (!dev || !dev.char) return { ok: false, error: 'No such phone' };
         return o.charSet(dev.char, { carry: CARRIES.includes(p.carry) ? p.carry : 'none' });
       }
-      case 'again': groupN += 1; return { ok: true }; // (Prototype 8) everyone's movement again
       // Prototype 14: from a player token's right-click menu: its eye on or off, the light it carries, a fresh turn
       case 'eye': { // (Prototype 17: per character, kept by main.js)
         const name = String(p.name || ''); if (!name) return { ok: false };
         return o.charSet(name, { eye: !!p.on });
       }
       case 'carryChar': return o.charSet(String(p.name || ''), { carry: CARRIES.includes(p.carry) ? p.carry : 'none' });
-      case 'resetChar': { // Prototype 17: the player menu: this character's movement again
-        const name = String(p.name || ''); if (!name) return { ok: false };
-        const m = T(name); m.used = 0; m.dashed = false; m.extra = []; m.restUntil = 0; m.diag = 0; m.trail = null;
+      case 'ruler': { // (12 Dec 2026) the GM screen's ruler rule, for the phones' Aim (play-tools.js tells it when it changes)
+        const r = ['phb', 'dmg', 'real'].includes(p.rule) ? p.rule : null;
+        const s = S(); if (s.ruler !== r) { s.ruler = r; o.save(); }
         return { ok: true };
       }
-      case 'reset': { // the turn's movement again (the DM gave a free Dash, say)
+      case 'resetChar': { // Prototype 17: the player menu: count this character's turn anew (12 Dec 2026: no limits, a count)
+        const name = String(p.name || ''); if (!name) return { ok: false };
+        const m = T(name); m.used = 0; m.diag = 0; m.trail = null; m.plan = null;
+        changed();
+        return { ok: true };
+      }
+      case 'reset': { // the same from the phone's row in the panel
         if (!dev) return { ok: false, error: 'No such phone' };
-        if (dev.char) { const m = T(dev.char); m.used = 0; m.dashed = false; m.extra = []; m.restUntil = 0; m.diag = 0; m.trail = null; }
+        if (dev.char) { const m = T(dev.char); m.used = 0; m.diag = 0; m.trail = null; m.plan = null; }
+        changed();
         return { ok: true };
       }
       default: return { ok: false };
@@ -418,22 +803,39 @@ function create(o) {
   }
   function follow() {} // (Prototype 17: main.js keeps every player token's eye)
 
-  // Prototype 6: the squares walked this turn, for the TV and the GM's map: [{ mapId, id (token), color, total, pts: [{ x, y, ft }] }]
-  // (gone when the turn is over: only the turn that is running has one; while the whole group moves, everyone has one)
+  // Prototype 6: the squares walked this turn, for the TV and the GM's map: [{ mapId, id (token), color, total, speed, unit,
+  // pts: [{ x, y, ft }], ghost: { pts: [{ x, y }], stop } | null }] (only the turn that is running has one). (Glinn, 12 Dec
+  // 2026) with the ghost's path and the count, walked and planned, against the speed; the dots only with the trace on
   function trails() {
-    if (!opt().on || !opt().trace) return [];
-    const F = round();
+    if (!opt().on) return [];
+    const F = fight();
     if (!F) return [];
+    const map = live();
     const out = [];
     for (const name of F.pcs) {
       const t = turns.get(name);
-      if (!t || t.turnKey !== F.key || !t.trail || t.trail.pts.length < 2) continue;
-      out.push({ mapId: t.trail.mapId, id: t.trail.id, color: (o.charOf(name) || {}).color || null, total: t.used, unit: R().grid.unit, pts: t.trail.pts });
+      if (!t || t.turnKey !== F.key) continue;
+      const tok = map && t.plan && t.plan.mapId === map.id ? map.layers.find((l) => l.id === t.plan.id) : null;
+      const P = tok ? planOf(name, map, tok, F) : null;
+      const ghost = P && P.pts.length ? { pts: P.pts.map((p) => ({ x: p.x, y: p.y })), stop: !!stopOf(map, tok, P) } : null;
+      const walked = t.trail && t.trail.pts.length >= 2 ? t.trail : null;
+      if (!ghost && !walked) continue;
+      const at = ghost ? P : walked;
+      out.push({ mapId: at.mapId, id: at.id, color: (o.charOf(name) || {}).color || null, total: t.used + (ghost ? planFt(t, P) : 0), speed: speedOf(name), unit: R().grid.unit, pts: walked && opt().trace ? walked.pts : [], ghost });
     }
     return out;
   }
 
-  return { run, forPhone, view, action, follow, trails, heldBy, OPS, DEFAULTS };
+  // (Glinn, 12 Dec 2026) the phones' cursors on the live map, for the TV and the GM's map: [{ id (the token), seq, mode,
+  // x, y, cells, ok, color, pins, from, text }] (the same as their pings; a window keeps the newer of the two)
+  function cursors() {
+    const map = live(); if (!map || !opt().on) return [];
+    const out = [];
+    for (const d of holders()) { const tok = tokenOf(d, map); const C = curOf(d, map, tok); if (C) out.push(curMsg(d, map, tok, C)); }
+    return out;
+  }
+
+  return { run, forPhone, view, action, follow, trails, cursors, heldBy, route: (...a) => route(...a), OPS, DEFAULTS, ROUTE_CAP };
 }
 
 module.exports = { create, OPS, DEFAULTS };

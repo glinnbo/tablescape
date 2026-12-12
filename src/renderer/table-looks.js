@@ -41,7 +41,7 @@ const Looks = (() => {
   // are made ahead. A look used to start without them: the first Meadow had no grass, the rock faces came in late.
   const NEEDS = {
     stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'],
-    winter: ['snow', 'snowbank', 'flakes', 'garland', 'moments/frost.webp'], sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'],
+    winter: ['snow', 'snowbank', 'flakes', 'canopy', 'moments/frost.webp'], // (11 Dec 2026: Christmas, a frosted window: the spruce of canopy) sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'],
     necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
     // (Cyberpunk, 5 Dec 2026)
     neon: ['walldark', 'neonedge', 'ledgewet', 'neonframe'], glitch: ['ledgeblack'], data: ['hudring'], lockdown: ['shutter', 'hazard', 'ledgedark', 'lensred', 'lensamber'],
@@ -49,7 +49,7 @@ const Looks = (() => {
   };
   const TONES = { // (the puffs of mist, sand and ash, as weather() and necro() ask for them)
     necro: { '': { key: 'necro', rgb: [40, 84, 50], vary: 28, a: 0.9 }, bloodcrypt: { key: 'blood', rgb: [104, 20, 18], vary: 26, a: 0.9 } },
-    winter: { '': { key: 'snow', rgb: [138, 150, 166], vary: 30, a: 0.85 }, christmas: { key: 'xmas', rgb: [58, 72, 104], vary: 26, a: 0.88 } },
+    winter: { '': { key: 'snow', rgb: [138, 150, 166], vary: 30, a: 0.85 } }, // (Christmas has no mist since 11 Dec 2026: xmasParts)
     sand: { '': { key: 'sand', rgb: [196, 160, 106], vary: 34, a: 0.88 }, ash: { key: 'ash', rgb: [86, 82, 80], vary: 30, a: 0.9 } },
   };
   const decoded = new WeakSet(); const decoding = new WeakMap();
@@ -69,7 +69,104 @@ const Looks = (() => {
   function make(kind) {
     if (kind === 'smoke') { const C = smokeTone(); puffSprites(C.puff); smokeTex(C.tex); }
     else if (kind === 'parchment') parchment(1024, 512);
+    else if (kind === 'winter' && document.body.dataset.vMap === 'christmas') xmasParts(innerWidth, innerHeight);
     else if (TONES[kind]) puffSprites(TONES[kind][document.body.dataset.vMap || ''] || TONES[kind]['']);
+  }
+  const sstep = (a, b, x) => { const u = clamp((x - a) / (b - a), 0, 1); return u * u * (3 - 2 * u); }; // (a > b: falls from 1 to 0)
+
+  // ice flowers: feathery fronds, a curving stem with short barbs on both sides (and smaller ones on those); ok(x, y): it
+  // may grow there. Gives frond(x, y, angle, length, barb, width, sub), drawing with fg's strokeStyle
+  function iceFronds(fg, R, sc, ok) {
+    fg.lineCap = 'round';
+    const glowing = (w) => { fg.globalAlpha = 0.3; fg.lineWidth = w * 2.6; fg.stroke(); fg.globalAlpha = 1; fg.lineWidth = w; fg.stroke(); }; // (a soft glow round each line: a wide faint stroke under it, cheaper than a shadow)
+    const frond = (x, y, a, len, barb, wid, sub) => {
+      const curl = (R() - 0.5) * 0.03; const st = 2.5 * sc; const pts = [[x, y, a]]; let run = 0;
+      while (run < len) { a += curl + (R() - 0.5) * 0.05; const nx = x + Math.cos(a) * st; const ny = y + Math.sin(a) * st;
+        if (!ok(nx, ny)) break; x = nx; y = ny; run += st; pts.push([x, y, a]); }
+      if (pts.length < 4) return;
+      fg.beginPath(); fg.moveTo(pts[0][0], pts[0][1]); for (const q of pts) fg.lineTo(q[0], q[1]); glowing(wid);
+      fg.beginPath();
+      for (let i = 2; i < pts.length; i++) {
+        const [px, py, pa] = pts[i]; const bl = barb * (0.25 + 0.75 * (1 - i / pts.length)) * (0.6 + R() * 0.4);
+        for (const sg2 of [1, -1]) {
+          const ba = pa + sg2 * (0.85 + R() * 0.15); fg.moveTo(px, py); fg.lineTo(px + Math.cos(ba) * bl, py + Math.sin(ba) * bl);
+          if (sub && bl > 9 * sc) for (let q = 0.35; q < 0.9; q += 0.3) { const sx = px + Math.cos(ba) * bl * q; const sy = py + Math.sin(ba) * bl * q; for (const s3 of [1, -1]) { const sa = ba + s3 * 0.8; fg.moveTo(sx, sy); fg.lineTo(sx + Math.cos(sa) * bl * 0.22, sy + Math.sin(sa) * bl * 0.22); } }
+        }
+      }
+      glowing(wid * 0.55);
+      if (sub && pts.length > 30) for (let j = 0; j < 3; j++) { const q = pts[Math.floor(pts.length * (0.3 + R() * 0.4))]; frond(q[0], q[1], q[2] + (R() < 0.5 ? 1 : -1) * (0.5 + R() * 0.3), len * 0.4, barb * 0.6, wid * 0.8, false); }
+    };
+    return frond;
+  }
+  // Christmas: a segment of a decorated spruce, w wide, for a corner: the picture's cut edge lies off the screen, its other
+  // edges fade; frost on the tips, a red bauble, the glass of four bulbs (their glow twinkles: drawn with each frame, or
+  // in CSS; bulbs: where, in the piece). Null until its picture is there
+  function xmasTree(w) {
+    const pine = pic('canopy');
+    if (!ready(pine)) return null;
+    const R = rnd(77); const bulbs = [];
+    const h = Math.round(w * 512 / 670);
+    const tree = canvas(w, h); const tg = tree.getContext('2d');
+    tg.drawImage(pine, 560, 0, 670, 512, 0, 0, w, h); // (the spruce of the picture)
+    tg.globalCompositeOperation = 'source-atop';
+    const fr = tg.createLinearGradient(0, 0, 0, h); fr.addColorStop(0, 'rgba(5, 15, 25, 0.35)'); fr.addColorStop(0.6, 'rgba(200, 225, 245, 0.06)'); fr.addColorStop(1, 'rgba(230, 243, 255, 0.42)');
+    tg.fillStyle = fr; tg.fillRect(0, 0, w, h);
+    const mk = canvas(w, h); const mg = mk.getContext('2d');
+    const lr = mg.createLinearGradient(0, 0, w, 0); lr.addColorStop(0, 'rgba(0, 0, 0, 0)'); lr.addColorStop(0.06, '#000'); lr.addColorStop(0.72, '#000'); lr.addColorStop(1, 'rgba(0, 0, 0, 0)'); mg.fillStyle = lr; mg.fillRect(0, 0, w, h);
+    mg.globalCompositeOperation = 'destination-in'; const tb = mg.createLinearGradient(0, 0, 0, h); tb.addColorStop(0, '#000'); tb.addColorStop(0.62, '#000'); tb.addColorStop(1, 'rgba(0, 0, 0, 0)'); mg.fillStyle = tb; mg.fillRect(0, 0, w, h);
+    tg.globalCompositeOperation = 'destination-in'; tg.drawImage(mk, 0, 0); tg.globalCompositeOperation = 'source-over';
+    const bx = w * 0.5; const by = h * 0.6; const br = w * 0.045;
+    tg.strokeStyle = 'rgba(210, 180, 110, 0.8)'; tg.lineWidth = Math.max(1, w * 0.003); tg.beginPath(); tg.moveTo(bx, by - br - w * 0.05); tg.lineTo(bx, by - br); tg.stroke();
+    tg.shadowColor = 'rgba(0, 0, 0, 0.5)'; tg.shadowBlur = w * 0.015; tg.shadowOffsetY = w * 0.005;
+    const bg = tg.createRadialGradient(bx - br * 0.35, by - br * 0.4, br * 0.1, bx, by, br); bg.addColorStop(0, '#ff8a8f'); bg.addColorStop(0.35, '#c3232b'); bg.addColorStop(1, '#4e070b');
+    tg.fillStyle = bg; tg.beginPath(); tg.arc(bx, by, br, 0, TAU); tg.fill(); tg.shadowColor = 'transparent';
+    tg.fillStyle = '#c9a75a'; tg.fillRect(bx - br * 0.28, by - br - w * 0.006, br * 0.56, w * 0.008);
+    tg.fillStyle = 'rgba(255, 255, 255, 0.8)'; tg.beginPath(); tg.ellipse(bx - br * 0.38, by - br * 0.42, br * 0.22, br * 0.13, -0.6, 0, TAU); tg.fill();
+    for (const [x, y] of [[0.38, 0.36], [0.62, 0.2], [0.2, 0.55], [0.66, 0.5]]) { // warm bulbs: the glass of each here, its glow with each frame
+      bulbs.push({ x: x * w, y: y * h, f: 1.1 + R() * 1.6, ph: R() * TAU });
+      tg.fillStyle = '#fff3d6'; tg.beginPath(); tg.arc(x * w, y * h, Math.max(1.2, w * 0.007), 0, TAU); tg.fill();
+    }
+    return { tree, bulbs };
+  }
+  // (Glinn, 11 Dec 2026) Christmas, a frosted window: what its map change draws with, made once per size (ahead, in
+  // make()): for each spot how far it is from the table's edge (the corners nearest) and from its middle, with a little
+  // noise for a ragged front; the frosted glass itself (cool, whiter towards the edges, a warm light behind it); fern-like
+  // ice flowers growing in from the edges; a segment of a decorated spruce for the corners
+  const xmasCache = new Map();
+  function xmasParts(W, H) {
+    const key = `${W}x${H}`;
+    const have = xmasCache.get(key);
+    if (have && (have.tree || !ready(pic('canopy')))) return have;
+    const R = rnd(2412);
+    const NG = 64; const grid = Float32Array.from({ length: NG * NG }, () => R());
+    const cell = (a, b) => grid[((a % NG) + NG) % NG + (((b % NG) + NG) % NG) * NG];
+    const vn = (x, y) => { const xi = Math.floor(x); const yi = Math.floor(y); const u = (x - xi) ** 2 * (3 - 2 * (x - xi)); const v = (y - yi) ** 2 * (3 - 2 * (y - yi));
+      return (cell(xi, yi) * (1 - u) + cell(xi + 1, yi) * u) * (1 - v) + (cell(xi, yi + 1) * (1 - u) + cell(xi + 1, yi + 1) * u) * v; };
+    const fbm = (x, y) => vn(x, y) * 0.55 + vn(x * 2.1, y * 2.1) * 0.3 + vn(x * 4.3, y * 4.3) * 0.15;
+    const mw = 240; const mh = Math.max(60, Math.round(mw * H / W)); const asp = W / H; const k = 0.07;
+    const edge = new Float32Array(mw * mh); const mid = new Float32Array(mw * mh); const nz = new Float32Array(mw * mh);
+    for (let y = 0; y < mh; y++) for (let x = 0; x < mw; x++) {
+      const nx = (x + 0.5) / mw; const ny = (y + 0.5) / mh; const i = y * mw + x;
+      nz[i] = fbm(nx * 9, ny * 9) - 0.5;
+      edge[i] = -k * Math.log(Math.exp(-nx * asp / k) + Math.exp(-(1 - nx) * asp / k) + Math.exp(-ny / k) + Math.exp(-(1 - ny) / k)); // (a soft minimum: the corners frost first)
+      const dx = (nx - 0.5) * asp; const dy = ny - 0.5; mid[i] = Math.sqrt(dx * dx * 0.55 + dy * dy);
+    }
+    const idx = (X, Y) => clamp(Math.floor(Y / H * mh), 0, mh - 1) * mw + clamp(Math.floor(X / W * mw), 0, mw - 1);
+    // ice flowers: feathery fronds, a curving stem with short barbs on both sides, in the outer part of the glass
+    const ferns = canvas(W, H); const fg = ferns.getContext('2d'); const sc = H / 720;
+    const grow = (X, Y) => { const i = idx(X, Y); return sstep(0.34, 0.24, edge[i] + nz[i] * 0.22); };
+    const frond = iceFronds(fg, R, sc, (X, Y) => X >= -5 && Y >= -5 && X <= W + 5 && Y <= H + 5 && grow(X, Y) >= 0.45);
+    for (let n = 0; n < 44; n++) {
+      const side = Math.floor(R() * 4); const u = R();
+      const [x, y, a] = side === 0 ? [u * W, -2, Math.PI / 2] : side === 1 ? [u * W, H + 2, -Math.PI / 2] : side === 2 ? [-2, u * H, 0] : [W + 2, u * H, Math.PI];
+      fg.strokeStyle = `rgba(255, 255, 255, ${(0.32 * (0.55 + R() * 0.45)).toFixed(3)})`;
+      frond(x, y, a + (R() - 0.5) * 1.3, (120 + R() * 230) * sc, (12 + R() * 16) * sc, 1.2 * sc, true);
+    }
+    const { tree, bulbs } = xmasTree(Math.round(W * 0.27)) || { tree: null, bulbs: [] };
+    ferns.getContext('2d').getImageData(0, 0, 1, 1); if (tree) tree.getContext('2d').getImageData(0, 0, 1, 1); // (drawn now, while it is quiet, not in the change's first frame)
+    const out = { mw, mh, edge, mid, nz, ferns, tree, bulbs };
+    xmasCache.clear(); xmasCache.set(key, out); // (one size at a time: the TV's)
+    return out;
   }
   // everything `kind` needs is there (resolves at once when it is), or `ms` have passed
   function prepare(kind, ms = 1500) {
@@ -948,8 +1045,85 @@ const Looks = (() => {
       return { draw, coverMs: 1300, revealMs: 1500 };
     }
 
+    // ---- (Glinn, 11 Dec 2026) Christmas: a frosted window. Frost with ice flowers grows in from the edges, the corners
+    //      first, over the TV's own picture (blurred, cool, a warm light behind the glass); segments of a decorated spruce
+    //      hang in at two corners across from each other (the table is seen from both long sides); a few big snowflakes.
+    //      Covered, it is all frosted glass; then it melts from the middle out ----
+    function xmasRun() {
+      const W = innerWidth; const H = innerHeight; // (full size: its ice flowers are fine lines)
+      const c = canvas(W, H); c.className = 'ml-canvas';
+      ensure().replaceChildren(c);
+      const g = c.getContext('2d');
+      const P = xmasParts(W, H); const R = rnd(1 + Math.floor(Math.random() * 1e6)); const sc = H / 720;
+      const im = snapImg; snapImg = null;
+      stats.snap = im ? `${im.naturalWidth}x${im.naturalHeight}` : null;
+      const glass = canvas(W, H); const gg = glass.getContext('2d');
+      gg.fillStyle = '#6d7f94'; gg.fillRect(0, 0, W, H);
+      if (im) { const b = Math.max(4, Math.round(H * 0.017)); gg.filter = `blur(${b}px) saturate(0.35) brightness(1.2)`; gg.drawImage(im, -b * 2, -b * 2, W + b * 4, H + b * 4); gg.filter = 'none'; }
+      gg.fillStyle = 'rgba(200, 222, 244, 0.42)'; gg.fillRect(0, 0, W, H);
+      const warmAt = (k) => { const wl = g.createRadialGradient(W / 2, H * 0.52, H * 0.02, W / 2, H * 0.52, W * 0.5); wl.addColorStop(0, `rgba(255, 176, 90, ${k.toFixed(3)})`); wl.addColorStop(1, 'rgba(255, 176, 90, 0)'); return wl; };
+      gg.globalCompositeOperation = 'screen'; gg.fillStyle = warmAt(0.3); gg.fillRect(0, 0, W, H); gg.globalCompositeOperation = 'source-over';
+      const eg = gg.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, W * 0.62); eg.addColorStop(0, 'rgba(235, 245, 255, 0)'); eg.addColorStop(1, 'rgba(235, 245, 255, 0.55)');
+      gg.fillStyle = eg; gg.fillRect(0, 0, W, H);
+      const frost = pic('moments/frost.webp');
+      if (ready(frost)) { gg.globalAlpha = 0.5; gg.drawImage(frost, -W * 0.047, -H * 0.07, W * 1.094, H * 1.14); gg.globalAlpha = 1; } // (the Frost effect's white frame)
+      const mc = canvas(P.mw, P.mh); const mg = mc.getContext('2d'); const md = mg.createImageData(P.mw, P.mh); const px = md.data;
+      const flakeImg = pic('flakes');
+      const big = Array.from({ length: 9 }, () => ({ x: R() * W, y: R() * H, s: H * (0.016 + R() * 0.022), k: Math.floor(R() * 10), rot: R() * TAU, spin: (R() - 0.5) * 0.5, vy: H * (0.03 + R() * 0.04), ph: R() * TAU }));
+      const tree = P.tree;
+      const corner = (where, slide, a, t) => { // a spruce segment hanging in from a corner; slide 1: off the screen
+        if (!tree || a <= 0.01) return;
+        const w = tree.width; const h = tree.height; const ox = w * 0.18 + w * 0.5 * slide; const oy = h * 0.12 + h * 0.5 * slide;
+        g.save(); g.globalAlpha = a;
+        if (where === 'tl') g.translate(-ox, -oy); else { g.translate(W + ox, H + oy); g.rotate(Math.PI); }
+        g.shadowColor = 'rgba(0, 0, 0, 0.5)'; g.shadowBlur = 16 * sc; g.shadowOffsetY = 5 * sc * (where === 'tl' ? 1 : -1);
+        g.drawImage(tree, 0, 0); g.shadowColor = 'transparent';
+        g.globalCompositeOperation = 'lighter';
+        for (const b of P.bulbs) { // (they twinkle)
+          const k = a * (0.45 + 0.4 * (0.5 + 0.5 * Math.sin(t * b.f + b.ph))); const r = w * 0.06;
+          const gl = g.createRadialGradient(b.x, b.y, 0, b.x, b.y, r); gl.addColorStop(0, `rgba(255, 214, 140, ${k.toFixed(3)})`); gl.addColorStop(1, 'rgba(255, 150, 60, 0)');
+          g.fillStyle = gl; g.fillRect(b.x - r, b.y - r, r * 2, r * 2);
+        }
+        g.restore();
+      };
+      let t = 0;
+      const draw = (p, out, dt) => {
+        const step = Math.min(0.05, Math.max(0, dt || 0.016)); t += step;
+        g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over';
+        g.clearRect(0, 0, W, H);
+        g.drawImage(glass, 0, 0);
+        const glow = out ? 1 - p : ease(p); // (the warm light behind the glass grows as it closes, breathing a little)
+        g.globalCompositeOperation = 'screen'; g.fillStyle = warmAt(glow * (0.2 + 0.05 * Math.sin(t * 0.9))); g.fillRect(0, 0, W, H);
+        g.globalCompositeOperation = 'source-over';
+        g.drawImage(P.ferns, 0, 0);
+        if (out || p < 1) { // how frosted each spot is: the front grows in from the edges, or the clear middle grows
+          const reach = -0.05 + (p * 0.65 + ease(p) * 0.35) * 0.75; const rad = -0.06 + (1 - (1 - p) ** 2) * 1.1; const gone = out ? 1 - sstep(0.85, 1, p) : 1; // (the front grows through the whole change, faster at first)
+          for (let i = 0; i < P.edge.length; i++) {
+            const a = out ? sstep(rad - 0.08, rad, P.mid[i] + P.nz[i] * 0.25) * gone : sstep(reach, reach - 0.06, P.edge[i] + P.nz[i] * 0.22);
+            px[i * 4 + 3] = a * 255;
+          }
+          mg.putImageData(md, 0, 0);
+          g.globalCompositeOperation = 'destination-in'; g.drawImage(mc, 0, 0, W, H); g.globalCompositeOperation = 'source-over';
+        }
+        // the spruce comes in with the frost and goes last, when the melting reaches the corners
+        const u = out ? 1 - easeIn(clamp((p - 0.25) / 0.65, 0, 1)) : ease(clamp((p - 0.15) / 0.85, 0, 1));
+        corner('tl', 1 - u, u, t); corner('br', 1 - u, u, t);
+        if (ready(flakeImg)) { // a few big snowflakes, turning slowly as they fall
+          const all = out ? 1 - clamp(p / 0.6, 0, 1) : clamp(p / 0.4, 0, 1);
+          for (const f of big) {
+            f.y += f.vy * step; f.rot += f.spin * step; if (f.y > H + f.s * 2) { f.y = -f.s * 2; f.x = R() * W; }
+            if (all <= 0.01) continue;
+            g.globalAlpha = all * 0.75; g.setTransform(1, 0, 0, 1, f.x + Math.sin(t * 0.7 + f.ph) * W * 0.015, f.y); g.rotate(f.rot);
+            g.drawImage(flakeImg, f.k * 96, 0, 96, 96, -f.s, -f.s, f.s * 2, f.s * 2);
+          }
+          g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1;
+        }
+      };
+      return { draw, coverMs: 1500, revealMs: 1900, hold: 350 };
+    }
+
     // ---- Prototype 10: winter and sand (canvas, half resolution): puffs of mist or sand, and what the wind carries ----
-    //   winter     mist rolls in from both long sides, snow falls; Christmas: a night-blue table, warm lights twinkle in the snow
+    //   winter     mist rolls in from both long sides, snow falls (Christmas: xmasRun)
     //   sand       a sandstorm sweeps in from one end, grains streak past, it blows on and away; Ash: grey ash falls, embers rise
     function weather(kind) {
       const W = Math.round(innerWidth / 2); const H = Math.round(innerHeight / 2);
@@ -958,23 +1132,23 @@ const Looks = (() => {
       const g = c.getContext('2d');
       const R = rnd(1 + Math.floor(Math.random() * 1e6));
       const v = document.body.dataset.vMap || '';
-      const snow = kind === 'winter'; const xmas = snow && v === 'christmas'; const ash = !snow && v === 'ash';
-      const tone = snow ? (xmas ? { key: 'xmas', rgb: [58, 72, 104], vary: 26, a: 0.88 } : { key: 'snow', rgb: [138, 150, 166], vary: 30, a: 0.85 }) // (a dark room: soft grey-blue mist, Christmas a night-blue one)
+      const snow = kind === 'winter'; const ash = !snow && v === 'ash';
+      const tone = snow ? { key: 'snow', rgb: [138, 150, 166], vary: 30, a: 0.85 } // (a dark room: soft grey-blue mist)
         : ash ? { key: 'ash', rgb: [86, 82, 80], vary: 30, a: 0.9 } : { key: 'sand', rgb: [196, 160, 106], vary: 34, a: 0.88 };
-      const fillCol = xmas ? '#1f2a40' : snow ? '#6c7886' : ash ? '#2a2624' : '#9a7a48';
+      const fillCol = snow ? '#6c7886' : ash ? '#2a2624' : '#9a7a48';
       const sp = puffSprites(tone);
-      // Prototype 10: the supplied pictures: the ground under it all (snow, sand, ash), toned for a dark room; the snow bank (and the
-      // Christmas garland on it) grows in from both long sides; big snowflakes drift among the small ones
+      // Prototype 10: the supplied pictures: the ground under it all (snow, sand, ash), toned for a dark room; the snow bank
+      // grows in from both long sides; big snowflakes drift among the small ones
       const texImg = pic(snow ? 'snow' : ash ? 'ashground' : 'sand');
       let ground = null;
       if (ready(texImg)) {
         const TS = Math.round(Math.max(384, W / 2.2)); /* (29 Nov 2026: the ground's picture lies about twice across the TV, whatever its size: at 384 px it repeated five times on a 4K TV) */ const tc = canvas(TS, TS); const tg = tc.getContext('2d');
         tg.drawImage(texImg, 0, 0, TS, TS);
-        tg.fillStyle = xmas ? 'rgba(8, 14, 34, 0.72)' : snow ? 'rgba(16, 26, 42, 0.5)' : ash ? 'rgba(0, 0, 0, 0.15)' : 'rgba(40, 24, 8, 0.28)';
+        tg.fillStyle = snow ? 'rgba(16, 26, 42, 0.5)' : ash ? 'rgba(0, 0, 0, 0.15)' : 'rgba(40, 24, 8, 0.28)';
         tg.fillRect(0, 0, TS, TS);
         ground = g.createPattern(tc, 'repeat');
       }
-      const bank = snow ? pic('snowbank') : null; const garland = xmas ? pic('garland') : null; const flakeImg = snow ? pic('flakes') : null;
+      const bank = snow ? pic('snowbank') : null; const flakeImg = snow ? pic('flakes') : null;
       // 29 Nov 2026 (Glinn picked "Sand and Winter"; both were a flat sheet with dots while they covered the table):
       //   winter  frost creeps in from the edges (the Frost effect's frame), the snow falls in depth (far flakes small and
       //           slow, near ones big, soft and fast), and the snow bank is toned down: it was far bluer than the mist
@@ -982,7 +1156,7 @@ const Looks = (() => {
       //           drift, bands of light running across, and longer, brighter streaks of blown sand
       const frost = snow ? pic('moments/frost.webp') : null;
       let bankT = null;
-      if (snow && ready(bank)) { bankT = canvas(bank.naturalWidth >> 1, bank.naturalHeight >> 1); const bg = bankT.getContext('2d'); bg.filter = xmas ? 'saturate(0.7)' : 'saturate(0.45) brightness(1.08)'; bg.drawImage(bank, 0, 0, bankT.width, bankT.height); bankT.naturalWidth = bankT.width; bankT.naturalHeight = bankT.height; }
+      if (snow && ready(bank)) { bankT = canvas(bank.naturalWidth >> 1, bank.naturalHeight >> 1); const bg = bankT.getContext('2d'); bg.filter = 'saturate(0.45) brightness(1.08)'; bg.drawImage(bank, 0, 0, bankT.width, bankT.height); bankT.naturalWidth = bankT.width; bankT.naturalHeight = bankT.height; }
       let ripples = null;
       if (!snow && !ash) {
         ripples = canvas(W, H); const rg = ripples.getContext('2d'); rg.lineCap = 'round';
@@ -1015,11 +1189,10 @@ const Looks = (() => {
           puffsL.push({ x0: -W * (0.25 + R() * 0.5), y0: y, x1: R() * W * 1.08, y1: y + (R() - 0.5) * H * 0.2, d: R() * 0.3, r0: H * 0.1, r1: H * (0.24 + R() * 0.2), s: sp[i % sp.length], rot: R() * TAU, spin: (R() - 0.5) * 0.8 });
         }
       }
-      // what the wind carries: snowflakes, grains of sand, flakes of ash; Christmas lights; embers over the ash
+      // what the wind carries: snowflakes, grains of sand, flakes of ash; embers over the ash
       const bits = Array.from({ length: snow ? 400 : ash ? 200 : 340 }, () => ({ x: R() * W, y: R() * H, r: snow ? 0.6 + R() * 1.8 : ash ? 0.6 + R() * 1.4 : 0.4 + R() * 0.8, vx: snow ? (R() - 0.3) * W * 0.04 : ash ? W * (0.02 + R() * 0.05) : W * (0.7 + R() * 0.9), vy: snow ? H * (0.06 + R() * 0.14) : ash ? H * (0.04 + R() * 0.08) : (R() - 0.5) * H * 0.05, len: snow || ash ? 0 : 6 + R() * 22, ph: R() * TAU, a: 0.35 + R() * 0.6 }));
       if (snow) for (const b of bits) { const z = R() ** 2; b.r = 0.5 + z * 3.4; b.vy = H * (0.05 + z * 0.3); b.vx *= 0.5 + z; b.a = z > 0.6 ? 0.28 + R() * 0.2 : 0.35 + R() * 0.55; } // (depth)
       else if (!ash) for (const b of bits) { b.len = 14 + R() * 40; b.r = 0.5 + R() * 1.1; b.a = 0.45 + R() * 0.55; }
-      const lights = xmas ? Array.from({ length: 46 }, () => ({ x: R() * W, y: R() * H, r: 2.5 + R() * 6, col: ['255, 200, 110', '255, 90, 70', '120, 220, 140', '255, 230, 170'][Math.floor(R() * 4)], f: 0.8 + R() * 2.2, ph: R() * TAU })) : [];
       const sparks = ash ? Array.from({ length: 50 }, () => ({ x: R() * W, y: H * (0.3 + R() * 0.7), r: 0.8 + R() * 1.6, vy: -H * (0.05 + R() * 0.12), ph: R() * TAU })) : [];
       let t = 0;
       const draw = (p, out, dt) => {
@@ -1029,16 +1202,15 @@ const Looks = (() => {
         const fill = out ? 1 - clamp(p / 0.35, 0, 1) : ripples ? clamp((p - 0.5) / 0.4, 0, 1) : clamp((p - 0.72) / 0.28, 0, 1); // (the dunes are laid earlier: they are worth seeing)
         groundFill(fill);
         if (ripples && fill > 0) { const off = (t * W * 0.025) % W; g.globalAlpha = fill; g.drawImage(ripples, -off, 0); g.drawImage(ripples, W - off, 0); g.globalAlpha = 1; } // the dunes' ripples, drifting with the wind
-        // the snow bank from both long sides, the snow behind it (Christmas: the garland along its edge)
+        // the snow bank from both long sides, the snow behind it
         if (snow) {
           const u = out ? 1 - easeIn(clamp(p * 1.1, 0, 1)) : ease(p);
           const reach = (H / 2 + H * 0.04) * u; const bh = H * 0.3;
           if (reach > 0) {
             g.globalAlpha = 1; g.fillStyle = ground || fillCol;
             g.fillRect(0, H - Math.max(0, reach - bh * 0.5), W, H); g.fillRect(0, 0, W, Math.max(0, reach - bh * 0.5));
-            strip(bankT || bank, H - reach + bh * 0.5, bh, false, xmas ? 0.75 : 0.95);
-            strip(bankT || bank, reach - bh * 0.5, bh, true, xmas ? 0.75 : 0.95);
-            if (garland) { strip(garland, H - reach + bh * 0.62, bh * 0.42, false, 1); strip(garland, reach - bh * 0.62, bh * 0.42, true, 1); }
+            strip(bankT || bank, H - reach + bh * 0.5, bh, false, 0.95);
+            strip(bankT || bank, reach - bh * 0.5, bh, true, 0.95);
           }
         }
         for (const q of puffsL) {
@@ -1067,16 +1239,6 @@ const Looks = (() => {
             const gr = g.createLinearGradient(bx - bw, 0, bx + bw, H * 0.3);
             gr.addColorStop(0, 'rgba(255, 226, 160, 0)'); gr.addColorStop(0.5, `rgba(255, 226, 160, ${(0.13 * fill).toFixed(3)})`); gr.addColorStop(1, 'rgba(255, 226, 160, 0)');
             g.fillStyle = gr; g.fillRect(bx - bw * 1.2, 0, bw * 2.4, H);
-          }
-          g.globalCompositeOperation = 'source-over';
-        }
-        if (xmas) { // warm lights, twinkling, under the snow
-          g.globalCompositeOperation = 'lighter';
-          for (const L of lights) {
-            const a = all * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * L.f + L.ph)));
-            const gr = g.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.r * 2.2);
-            gr.addColorStop(0, `rgba(${L.col}, ${a})`); gr.addColorStop(0.35, `rgba(${L.col}, ${a * 0.45})`); gr.addColorStop(1, `rgba(${L.col}, 0)`);
-            g.fillStyle = gr; g.fillRect(L.x - L.r * 2.2, L.y - L.r * 2.2, L.r * 4.4, L.r * 4.4);
           }
           g.globalCompositeOperation = 'source-over';
         }
@@ -1109,7 +1271,7 @@ const Looks = (() => {
         g.globalAlpha = 1;
         if (frost && ready(frost)) { // frost creeps in from the edges as the mist closes, and draws back as it opens
           const u = out ? 1 - easeIn(clamp(p * 1.3, 0, 1)) : ease(clamp(p * 1.15, 0, 1));
-          if (u > 0.01) { const k = 1.24 + (1 - u) * 0.4; g.globalAlpha = u * (xmas ? 0.6 : 0.9); /* (the picture has a margin: at 1.24 its frost lies along the TV's edges) */ g.drawImage(frost, (W - W * k) / 2, (H - H * k) / 2, W * k, H * k); g.globalAlpha = 1; }
+          if (u > 0.01) { const k = 1.24 + (1 - u) * 0.4; g.globalAlpha = u * 0.9; /* (the picture has a margin: at 1.24 its frost lies along the TV's edges) */ g.drawImage(frost, (W - W * k) / 2, (H - H * k) / 2, W * k, H * k); g.globalAlpha = 1; }
         }
         if (!out && p >= 1) { g.globalCompositeOperation = 'destination-over'; g.fillStyle = ground || fillCol; g.fillRect(0, 0, W, H); g.globalCompositeOperation = 'source-over'; } // covered: nothing of the old map shows
       };
@@ -1156,11 +1318,12 @@ const Looks = (() => {
       phase = 'covering';
       // (Glinn, 29 Nov 2026) its pictures first (they are there already unless this is the first moment of the style),
       // then its first frame
-      const ready0 = kind === 'glitch' ? Promise.all([prepare(kind), snapTable()]).then(([ok, im]) => { snapImg = im; return ok; }) : prepare(kind); // (Glitch: the TV's own picture, before anything covers it)
+      const xmas = kind === 'winter' && document.body.dataset.vMap === 'christmas'; // (11 Dec 2026: its frosted glass blurs the TV's own picture)
+      const ready0 = kind === 'glitch' || xmas ? Promise.all([prepare(kind), snapTable()]).then(([ok, im]) => { snapImg = im; return ok; }) : prepare(kind); // (Glitch: the TV's own picture, before anything covers it)
       run.coverP = ready0.then((ok) => new Promise((resolve) => {
         if (run !== mine) { resolve(); return; }
         stats.prepared = ok;
-        const r = kind === 'smoke' ? smoke() : kind === 'embers' ? embers() : kind === 'stone' ? stoneRun() : kind === 'city' ? cityRun() : kind === 'meadow' ? meadow() : kind === 'winter' || kind === 'sand' ? weather(kind)
+        const r = kind === 'smoke' ? smoke() : kind === 'embers' ? embers() : kind === 'stone' ? stoneRun() : kind === 'city' ? cityRun() : kind === 'meadow' ? meadow() : xmas ? xmasRun() : kind === 'winter' || kind === 'sand' ? weather(kind)
           : kind === 'dungeon' ? dungeonRun() : kind === 'necro' ? necro() : kind === 'forest' ? woods()
           : kind === 'neon' ? neonRun() : kind === 'glitch' ? glitchRun() : kind === 'data' ? dataRun() : kind === 'lockdown' ? lockRun() : kind === 'crime' ? crimeRun() : kind === 'corp' ? corpRun() : parchmentRun(name); // (Prototype 27: dungeon, necro, forest)
         mine.r = r;
@@ -1218,18 +1381,25 @@ const Looks = (() => {
       return `<div class="tb-meadow"><div class="tb-grass back"></div><div class="tb-grass front"></div>${drift}</div>`;
     }
     // Prototype 9: a banner of cloth with gold trim and the crest at both ends, on a brass rod (it unrolls like the parchment)
-    // Prototype 10: a snow bank, low mist, snowflakes (Christmas: a string of warm lights along the snow)
+    // (Glinn, 11 Dec 2026) Christmas: frost along the edge of the glass, ice flowers growing up from it, snowflakes (the
+    // spruce in two corners: talkSpan)
+    if (look === 'winter' && document.body.dataset.vTalk === 'christmas') {
+      xmasVars();
+      const flakes = Array.from({ length: 30 }, () => `<b style="left:${(R() * 100).toFixed(1)}%;--s:${(0.25 + R() * 0.45).toFixed(2)}vh;--dx:${((R() - 0.5) * 6).toFixed(1)}vh;animation-delay:${(-R() * 9).toFixed(2)}s;animation-duration:${(7 + R() * 6).toFixed(1)}s"></b>`).join('');
+      const big = Array.from({ length: 6 }, () => `<b class="f" style="left:${(R() * 100).toFixed(1)}%;--k:${Math.floor(R() * 10)};--s:${(1.8 + R() * 1.8).toFixed(1)}vh;--dx:${((R() - 0.5) * 8).toFixed(1)}vh;--r:${Math.round((R() - 0.5) * 360)}deg;animation-delay:${(-R() * 11).toFixed(2)}s;animation-duration:${(10 + R() * 6).toFixed(1)}s"></b>`).join('');
+      return `<div class="tb-winter tb-xmas"><div class="xm-haze"></div><div class="xm-ferns" style="background-position-x:${Math.round(R() * 100)}%"></div>${flakes}${big}</div>`;
+    }
+    // Prototype 10: a snow bank, low mist, snowflakes
     if (look === 'winter') {
       const mist = Array.from({ length: 10 }, (_, i) => `<i style="left:${((i / 9) * 110 - 5).toFixed(1)}%;width:${(20 + R() * 22).toFixed(1)}vh;height:${(14 + R() * 12).toFixed(1)}vh;animation-delay:${(-R() * 14).toFixed(1)}s"></i>`).join('');
       const flakes = Array.from({ length: 46 }, () => `<b style="left:${(R() * 100).toFixed(1)}%;--s:${(0.25 + R() * 0.5).toFixed(2)}vh;--dx:${((R() - 0.5) * 6).toFixed(1)}vh;animation-delay:${(-R() * 9).toFixed(2)}s;animation-duration:${(6 + R() * 6).toFixed(1)}s"></b>`).join('');
       const big = Array.from({ length: 9 }, () => `<b class="f" style="left:${(R() * 100).toFixed(1)}%;--k:${Math.floor(R() * 10)};--s:${(2 + R() * 2.2).toFixed(1)}vh;--dx:${((R() - 0.5) * 8).toFixed(1)}vh;--r:${Math.round((R() - 0.5) * 360)}deg;animation-delay:${(-R() * 11).toFixed(2)}s;animation-duration:${(9 + R() * 6).toFixed(1)}s"></b>`).join('');
-      const pos = `background-position-x:${Math.round(R() * 100)}%`;
-      // (Prototype 10: the supplied snow bank and garland instead of the drawn ones)
+      // (Prototype 10: the supplied snow bank instead of the drawn one)
       // (9 Dec 2026, Glinn: the blue snow bank looked like waves of the sea) soft mounds of snow (the snow picture) under a
       // rounded, lumpy top edge
       const ph = [R() * TAU, R() * TAU, R() * TAU];
       const top = Array.from({ length: 61 }, (_, i) => { const x = i / 60 * 100; const y = 24 + 9 * Math.sin(x * 0.09 + ph[0]) + 6 * Math.sin(x * 0.23 + ph[1]) + 2.5 * Math.sin(x * 0.61 + ph[2]); return `${x.toFixed(1)}% ${y.toFixed(1)}%`; }).join(',');
-      return `<div class="tb-winter">${mist}<div class="tb-snowwrap"><div class="tb-snowbank" style="background-position-x:${Math.round(R() * 100)}%;clip-path:polygon(${top},100% 100%,0 100%)"></div></div><div class="tb-garland" style="${pos}"></div>${flakes}${big}</div>`;
+      return `<div class="tb-winter">${mist}<div class="tb-snowwrap"><div class="tb-snowbank" style="background-position-x:${Math.round(R() * 100)}%;clip-path:polygon(${top},100% 100%,0 100%)"></div></div>${flakes}${big}</div>`;
     }
     // Prototype 10: a dune, sand blowing across (Ash: a grey heap, ash falling, a few embers)
     if (look === 'sand') {
@@ -1368,7 +1538,32 @@ const Looks = (() => {
   // Where they lie is his drawing; each talk moves them a little. A chain is a picture of its own (an SVG as long as
   // the chain, turned into place), so its slow swing is a turn of that picture and costs nothing to draw.
   // =====================================================================
+  // Christmas, Conversation: a strip of ice flowers (--xmas-ferns, it repeats along the band) and the spruce segment
+  // (--xmas-tree), made once and set on the page; the spruce as soon as its picture is there
+  function xmasVars() {
+    const b = document.body;
+    if (!b.dataset.xmasFerns) {
+      const w = 1200; const h = 220; const c = canvas(w, h); const fg = c.getContext('2d');
+      const r0 = rnd(9001);
+      for (let n = 0; n < 30; n++) { // (each one drawn again a strip's width to the side, the same: the strip joins itself)
+        const x = ((n + 0.2 + r0() * 0.6) / 30) * w; const seed = (r0() * 4294967296) >>> 0; const a = -Math.PI / 2 + (r0() - 0.5) * 1.4; const len = 70 + r0() * 120; const barb = (12 + r0() * 14) * 0.62;
+        fg.strokeStyle = `rgba(255, 255, 255, ${(0.5 * (0.55 + r0() * 0.45)).toFixed(3)})`;
+        for (const dx of [-w, 0, w]) iceFronds(fg, rnd(seed), 0.62, (X, Y) => Y > h * 0.04 && Y < h + 8)(x + dx, h + 2, a, len, barb, 1.4, true);
+      }
+      b.style.setProperty('--xmas-ferns', `url(${c.toDataURL('image/png')})`); b.dataset.xmasFerns = '1';
+    }
+    if (!b.dataset.xmasTree) {
+      const T = xmasTree(480);
+      if (T) { b.style.setProperty('--xmas-tree', `url(${T.tree.toDataURL('image/png')})`); b.dataset.xmasTree = '1'; }
+      else pic('canopy').addEventListener('load', () => { if (!b.dataset.xmasTree) xmasVars(); }, { once: true });
+    }
+  }
   function talkSpan(look, W, H, seed) {
+    if (look === 'winter' && document.body.dataset.vTalk === 'christmas') { // (Christmas: the spruce in the two other corners than the map change's)
+      xmasVars();
+      const bulbs = '<u style="left:38%;top:36%"></u><u style="left:62%;top:20%;animation-delay:-0.9s"></u><u style="left:20%;top:55%;animation-delay:-1.7s"></u><u style="left:66%;top:50%;animation-delay:-0.4s"></u>';
+      return `<i class="xm-tree tr">${bulbs}</i><i class="xm-tree bl">${bulbs}</i>`;
+    }
     if (look === 'neon') return cyRain(); // (Cyberpunk: the rain of Neon rain)
     if (look === 'data' && W > 0 && H > 0) { // (Cyberpunk: Data stream, columns of hex digits falling slowly behind the portraits)
       const R = rnd((seed ^ 0x3d4e5f61) >>> 0); const HEX = '0123456789ABCDEF';

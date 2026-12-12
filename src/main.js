@@ -111,6 +111,9 @@ function tokenLook(t = settings.tokens || {}) {
     tagSize: Math.round(num(t.tagSize, 0.5, 2.5, 1) * 100) / 100,
     numbers: t.numbers !== false, turnGlow: t.turnGlow !== false, shadow: !!t.shadow, snap: t.snap !== false,
     conds: t.conds !== false, // D3: a token's conditions show as small animations on it (TV and GM screen)
+    // (Glinn, 12 Dec 2026) the players' phones: every token passes through every token (off: in a fight players through
+    // players), and the diagonal rule of their moves (null: the ruleset's; the ruler keeps its own)
+    pass: !!t.pass, diag: ['dmg', 'one'].includes(t.diag) ? t.diag : null,
     sheet: sheetLines(t.sheet), // Beta 3.68: the lines of a picked token's sheet, for players and for NPCs (name and More always)
   };
 }
@@ -860,6 +863,13 @@ function tokLooks(map) { // tokenId → the fight picture's url, for the tokens 
   }
   return out;
 }
+// (Glinn, 11 Dec 2026) the phone's Fight button: null unless this is the character's own token and the card has a fight
+// picture; the picture goes out as a face address (no file name reaches a phone)
+function fightOf(name, map, tok) {
+  const f = name && charFile((charOf(name) || {}).fight);
+  if (!f || !map || !tok || tok.role !== 'token' || tok.player === false || charTokOwner(tok, true) !== name) return null;
+  return { on: tokLooks(map).has(tok.id), pic: Remote ? Remote.faceUrl(f) : null };
+}
 function dressToks(map, layers) {
   const looks = tokLooks(map);
   return looks.size ? layers.map((l) => (looks.has(l.id) ? { ...l, url: looks.get(l.id), fightLook: true } : l)) : layers;
@@ -1143,7 +1153,6 @@ async function remoteRun(op, a, dev) {
   if (dev && dev.role === 'player') { // (Prototype 1)
     if (!Players) return { ok: false };
     const r = await Players.run(op, a, dev);
-    if (r && r.ok && (op === 'dash' || op === 'extra')) broadcast(); // (Prototype 8: the DM's panel shows the feet)
     return r;
   }
   switch (op) {
@@ -1254,7 +1263,7 @@ function remoteCatalog(pc = false) {
   const lean = ({ kind, label, icon, ref }) => ({ kind, label, icon: icon || null, ref: ref ?? null });
   if (c && !pc) add('hotbar', 'On the hotbar', hotbarInfo(c).filter((x) => x && !x.missing && !REMOTE_PC(x)).map(lean));
   if (c && !pc) add('actions', 'Actions', [['send', 'Send to table', 'cast'], ['blackout', 'Blackout', 'screen-share-off'], ['quiet', 'Mute', 'volume-off'], ['next', 'Next turn', 'player-track-next'], ['fight', 'Fight music', 'swords'],
-    ['strike', 'Lightning', 'bolt'], ['storm', 'Storm in the trees', 'tornado'], ['stop-moments', 'Stop effects', 'player-stop'], ['grid', 'Grid on/off', 'grid-4x4'], ['again', 'Movement again', 'refresh'], ['join', 'Join code', 'qrcode'],
+    ['strike', 'Lightning', 'bolt'], ['storm', 'Storm in the trees', 'tornado'], ['stop-moments', 'Stop effects', 'player-stop'], ['grid', 'Grid on/off', 'grid-4x4'], ['join', 'Join code', 'qrcode'],
     ['fight-start', 'Start the fight', 'swords'], ['fight-end', 'End the fight', 'player-stop'], ['prev', 'Previous turn', 'player-skip-back'], ['roll-enemies', 'Roll enemies', 'dice'], ['init-sort', 'Sort initiative', 'sort-descending'],
     ['sp-toggle', 'Spotify play/pause', 'player-play'], ['sp-next', 'Spotify next song', 'player-track-next']].map(([ref, label, icon]) => ({ kind: 'do', ref, label, icon }))); // Prototype 24
   add('moments', 'Screen effects', Moments.LIST.map((d) => ({ kind: 'moment', ref: d.id, label: d.label, icon: d.icon })));
@@ -1778,6 +1787,7 @@ function gmState() {
     update: { ...state.update, current: PKG.version, currentLabel: LABEL }, // Prototype 20
     players: Players ? { ...Players.view(), join: !!state.join, joinUntil: state.join ? state.join.until : null } : null, // Prototype 1 (joinUntil, Beta 3.15: for the row under the preview)
     trails: Players ? Players.trails() : [], // Prototype 6: the squares walked this turn
+    cursors: Players ? Players.cursors() : [], // (12 Dec 2026: the phones' cursors and Aim)
     partyLoose: partyLoose().length, // 4.7: the party's pictures outside the Party folder
     settings: {
       sfxOn: settings.sfxOn, sfxVolume: settings.sfxVolume, burstSeconds: settings.burstSeconds, sfxMap: sfxNames(),
@@ -2058,6 +2068,7 @@ function tableState() {
     join: state.join, // Prototype 1
     calib: state.calib, // Prototype 2
     trails: Players ? Players.trails() : [], // Prototype 6
+    cursors: Players ? Players.cursors() : [], // (12 Dec 2026)
     brk: state.brk,
     netrun: netrunInfo(), // (6 Dec 2026)
     init: initInfo(false),
@@ -5101,6 +5112,21 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
   }
 });
 
+// (12 Dec 2026) a folded fog step's picture (mapstate fog.bake: a PNG), as alpha bytes for fogpoint.js: is a square
+// covered? Read once per step (by its id), the last 24 kept
+const fogMasks = new Map();
+function fogMask(op) {
+  if (fogMasks.has(op.id)) return fogMasks.get(op.id);
+  let M = null;
+  try {
+    const { nativeImage } = require('electron');
+    const im = nativeImage.createFromDataURL(op.png); const { width: w, height: h } = im.getSize(); const bmp = im.toBitmap();
+    if (w && h && bmp.length >= w * h * 4) { const a = new Uint8Array(w * h); for (let i = 0; i < w * h; i++) a[i] = bmp[i * 4 + 3]; M = { w, h, a }; }
+  } catch { M = null; }
+  fogMasks.set(op.id, M);
+  if (fogMasks.size > 24) fogMasks.delete(fogMasks.keys().next().value);
+  return M;
+}
 function pingAll(pos) {
   if (gm && !gm.isDestroyed()) gm.webContents.send('ping', pos);
   if (player && !player.isDestroyed() && pos.mapId === state.liveMapId) player.webContents.send('ping', pos);
@@ -6162,7 +6188,9 @@ function startApp() {
     store, state, settings: () => settings, save: saveSettings, handle, charOf, rules: () => FXDATA.rulesOf(settings.rules) /* (5 Dec 2026: the ruleset's unit and movement rule) */, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, combatRound: () => (combatInfo() || {}).n,
     turnName: () => { const b = remoteBase(); if (!b.player) b.player = remotePlayers(); const f = b.player.fight; const c = f && f.cards.find((x) => x.cur); return c ? c.name : 'someone else'; }, // (Prototype 3: as the players' screen names it)
     say: (text) => sendEvent({ kind: 'toast', text, ms: 8000 }), // (a word on the GM screen: a character changed phones)
-    faceUrl: (f) => Remote.faceUrl(f), faceFor, ping: pingAll, calib: setCalib, devices: () => settings.remote.devices || [], connected: (d) => Remote.connected(d), log: (m) => applog.log.warn(m),
+    changed: () => broadcast(), // (12 Dec 2026: a ghost's step, Undo, the end of a walk: the TV, the GM screen and the phones)
+    faceUrl: (f) => Remote.faceUrl(f), faceFor, fightOf, ping: pingAll, calib: setCalib, devices: () => settings.remote.devices || [], connected: (d) => Remote.connected(d), log: (m) => applog.log.warn(m),
+    maskOf: fogMask, // (12 Dec 2026: a folded fog's picture, read for the phones' cursor route: fogpoint.js)
   });
 
   // Beta 3.2: Ambience lamps take the colours on the TV: a small picture of the table window, a few times a second.

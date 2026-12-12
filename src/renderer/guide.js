@@ -25,6 +25,24 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.75', [
+      'Player phones, a new fight screen: four corners round the stick (End turn, Aim, Cursor, Ping), your conditions under your name, and three tabs at the edge: Character, Party bag and Settings',
+      'In a fight the stick steers a see-through ghost of your token along a dotted path on the table; Undo takes a step back, Move walks the token along it. Players pass through players, but can\'t stop on one',
+      'Cursor: the stick becomes a touchpad and the ghost finds its own way to the cursor round walls, closed doors and monsters, only through what the table has seen. A tap pins the way',
+      'Aim: a line from your token to the cursor on the TV, with its length as the ruler measures',
+      'End turn on the phone: tap twice and the turn order moves on. "You\'re next" while the one before you is on turn',
+      'No movement limits any more: the phone and the TV count the turn\'s feet against the character\'s speed ("25 / 30 ft"), amber past the speed, red past twice that. No Dash or extra-move buttons, no Movement pace, no rest between steps',
+      'The Character tab on the phone: Fight picture switches the token to the character\'s fight picture and back, Turn token gives it a quarter turn, and players set their own conditions. Ending the turn and setting conditions can each be switched off in the Player phones panel',
+      'Left-handed phones: the corners and tabs swap sides',
+      'Moving by phone: a step into a wall, a door, another token or the map\'s edge makes the token bump into it on the TV and spring back',
+      'Settings → Tokens on the table: "Tokens pass through each other" (every token, always) and Diagonals (5-10-5 or every square 5 ft)',
+      'A new condition, Rage (D&D and Pathfinder): a pulsing red glow and a band of flickering fire that licks out from under the token\'s rim, sparks; the token turns red',
+      'Christmas, reworked as a frosted window: frost with ice flowers grows in from the corners over the table, a warm light behind the glass, then it melts from the middle; a decorated spruce in two corners; Conversation with frost and ice flowers along both sides; the turn order and the round on frosted plates with a sprig and a red bauble',
+    ], [
+      'Phones in a fight: plan the move with a ghost, then walk it',
+      'A touchpad cursor finds the way; Aim, End turn, own conditions',
+      'Christmas as a frosted window, and a new Rage condition',
+    ]],
     ['Beta 3.74', [
       'Campaign settings → Rules: a campaign plays by D&D 5e (2014, as before), D&D 5e (2024), Pathfinder 2e / Starfinder 2e or Cyberpunk RED. Switching keeps the maps, tokens and placed areas',
       'D&D 5e (2024): the Spells tool lists the SRD 5.2.1 spells, the aura on a token is an Emanation, inspiration is Heroic Inspiration',

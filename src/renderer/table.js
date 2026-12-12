@@ -335,7 +335,7 @@ const Table = (() => {
     FX.setQuality(s.quality);
     Moments.setQuality(s.quality);
     if (typeof SpellGL === 'object') SpellGL.setOff(s.spellGpu === false); // Second Builder (second-spell-warmup)
-    for (const [id, v] of views) { v.view.setQuality(s.quality); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); }
+    for (const [id, v] of views) { v.view.setQuality(s.quality); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); v.view.setCursors(s.cursors || []); }
     if (typeof AnimCache === 'object' && s.view) AnimCache.setMemory(s.view.memGB);
     const lvw = views.get(liveId);
     if (lvw) lvw.view.setTurn(s.init ? s.init.glow : [], !!s.init);

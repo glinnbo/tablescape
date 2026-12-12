@@ -461,7 +461,12 @@ const App = (() => {
         toggleCtl(bind, { label: 'Players see the numbers (Goblin 1, 2, 3)', get: () => tk().numbers !== false, set: (v) => T({ numbers: v }) }), // (UI audit VJ9, Glinn: it read like "Number copies" in Tablescape settings)
         toggleCtl(bind, { label: 'Glow around whose turn it is', get: () => tk().turnGlow !== false, set: (v) => T({ turnGlow: v }) }),
         toggleCtl(bind, { label: 'Shadow under tokens', get: () => !!tk().shadow, set: (v) => T({ shadow: v }) }),
-        toggleCtl(bind, { label: 'Conditions show on tokens', get: () => tk().conds !== false, set: (v) => T({ conds: v }) })); // D3
+        toggleCtl(bind, { label: 'Conditions show on tokens', get: () => tk().conds !== false, set: (v) => T({ conds: v }) }), // D3
+        // (Glinn, 12 Dec 2026) the players' phones: passing through (off: in a fight players through players), and how their
+        // moves count a diagonal (the ruler on this screen keeps its own)
+        toggleCtl(bind, { label: 'Tokens pass through each other', get: () => !!tk().pass, set: (v) => T({ pass: v }) }),
+        (() => { const G = FXDATA.current(); const c = G.grid.cell; const u = G.grid.unit;
+          return segCtl(bind, { label: 'Diagonals', get: () => tk().diag || G.move.diag, set: (v) => T({ diag: v }), options: [{ value: 'dmg', label: `${c}-${2 * c}-${c}` }, { value: 'one', label: `All ${c} ${u}` }] }); })());
     }
     if (id === 'campaign') return Home.campaignSection({ bind, refill: fillOptions, refresh: refreshOptions }); // (gm-home.js)
     if (id === 'check') return Home.checkSection({ bind, refill: fillOptions, refresh: refreshOptions });
@@ -486,7 +491,7 @@ const App = (() => {
         { id: 'slums', label: 'Slums', pic: 'planks', tip: 'City, but rough planks and grime' },
         // Prototype 10
         { id: 'winter', label: 'Winter', pic: 'snowbank', bg: '#0e1622', tip: 'Snow and mist roll in, snowflakes fall' },
-        { id: 'christmas', label: 'Christmas', pic: 'garland', bg: '#1f2a40', tip: 'Winter at night, with a garland and warm lights in the snow' },
+        { id: 'christmas', label: 'Christmas', pic: 'canopy', pos: '40% 50% / auto 190%', bg: '#c4d6e8', tip: 'A frosted window: frost and ice flowers grow in, a decorated spruce in the corners' }, // (11 Dec 2026)
         { id: 'sand', label: 'Sand', pic: 'dune', bg: '#2a1c0c', tip: 'Deserts: a sandstorm sweeps across the table' },
         { id: 'ash', label: 'Ash', pic: 'ashheap', bg: '#0c0a09', tip: 'Sand, but grey ash falling and embers: volcanoes, burnt land' },
         // Prototype 27

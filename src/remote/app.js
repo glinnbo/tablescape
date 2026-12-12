@@ -8,7 +8,7 @@
 'use strict';
 
 (() => {
-  const KEYS = { token: 'ts.remote.token', id: 'ts.remote.id', page: 'ts.remote.deckpage', awake: 'ts.remote.awake', seat: 'ts.remote.seat', role: 'ts.remote.role', rules: 'ts.remote.rules' };
+  const KEYS = { token: 'ts.remote.token', id: 'ts.remote.id', page: 'ts.remote.deckpage', awake: 'ts.remote.awake', seat: 'ts.remote.seat', role: 'ts.remote.role', rules: 'ts.remote.rules', lefty: 'ts.remote.lefty' };
   const ls = {
     get: (k) => { try { return localStorage.getItem(k); } catch { return null; } },
     set: (k, v) => { try { if (v == null) localStorage.removeItem(k); else localStorage.setItem(k, String(v)); } catch {} },
@@ -42,7 +42,7 @@
   }
   const put = (el, ...kids) => el.replaceChildren(...kids.flat().filter((k) => k != null && k !== false));
   const ic = (n) => { const t = document.createElement('template'); t.innerHTML = icon(n); return t.content.firstElementChild; };
-  const vib = () => { try { if (navigator.vibrate) navigator.vibrate(8); } catch {} };
+  const vib = () => { try { if (navigator.vibrate && (!navigator.userActivation || navigator.userActivation.hasBeenActive)) navigator.vibrate(8); } catch {} }; // (not before a real tap: the browser refuses it and says so)
 
   const app = document.getElementById('app');
   const toastEl = h('div', { class: 'toast', hidden: true, role: 'status' });
@@ -642,7 +642,8 @@
       list = Array.isArray(list) ? list : [];
       const keys = list.map(hoKey);
       // a new one since the last state: a word about it (not for what was there when the phone joined)
-      if (hoKnown) { if (list.some((x) => !hoKnown.has(hoKey(x)))) toast('New in the party bag'); }
+      const fresh = !!hoKnown && list.some((x) => !hoKnown.has(hoKey(x)));
+      if (fresh) toast('New in the party bag');
       hoKnown = new Set(keys);
       hos = list;
       hoBtn.hidden = !list.length;
@@ -652,11 +653,12 @@
       for (const v of document.querySelectorAll('.ho-view')) if (!still.has(v.dataset.url)) shut(v);
       for (const tl of document.querySelectorAll('.ho-list .ho-tile')) if (!still.has(tl.dataset.url)) tl.remove();
       if (!list.length) for (const el of document.querySelectorAll('.ho-list')) shut(el);
+      Ctl.bag(fresh); // (12 Dec 2026: the Party bag's tab on the controller: its list, and a dot for something new)
     }
     put(app, head, row, ctlEl, more, hoBtn);
     let showT = 0;
     document.addEventListener('pointerdown', () => { more.classList.add('show'); clearTimeout(showT); showT = setTimeout(() => more.classList.remove('show'), 3000); });
-    const Ctl = Controller(ctlEl);
+    const Ctl = Controller(ctlEl, { list: () => hos, show: (x) => showHandout(x) });
     let ctlSig = '';
     function drawCtl(st) {
       const C = st.ctl;
@@ -740,7 +742,7 @@
 
   // ---------------------------------------------------------------- Prototype 2: the controller
   const DIR8 = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']; // clockwise from the top of the TV
-  const WHY = { off: 'The GM has not switched on moving by phone yet', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the GM', hex: 'Hex grids come later', spent: 'No movement left this turn' };
+  const WHY = { off: 'The GM has not switched on moving by phone yet', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the GM', hex: 'Hex grids come later' };
   const norm = (a) => ((a % 360) + 360) % 360;
   // the stick: push from the middle, the direction snaps to one of eight; let go to act
   //   o.onAim(deg | null) while it moves (deg: 0 = up on the phone, clockwise), o.onRelease(deg | null)
@@ -799,7 +801,7 @@
     const api = { el, abort: () => abort(), get busy() { return pid != null; } };
     return api;
   }
-  function Controller(root) {
+  function Controller(root, bagApi = null) { // (bagApi: the Party bag's list and show(x), for its tab)
     let C = null; let me = null;
     let errAt = 0; let restT = 0; let turnKey = null;
     let seat = ls.get(KEYS.seat) == null ? null : Number(ls.get(KEYS.seat)); // where the TV's top edge is from this seat (deg on the phone)
@@ -848,10 +850,29 @@
         seat == null ? h('button', { class: 'pbtn', onclick: () => done(0) }, h('span', {}, 'Skip (it is away from me)')) : h('button', { class: 'pbtn', onclick: cancel }, h('span', {}, 'Cancel')));
     }
 
-    // ----- the drive
-    let stick = null; let centre = null; let status = null; let acts = null; let who = null;
+    // ----- the drive (Glinn, 12 Dec 2026, the phone in a fight round 2: notes/phone-fight-2.md)
+    //   the avatar and name, the token's conditions as chips, the status line; the round stick with four corners round it
+    //   (End turn, Aim, Cursor, Ping; left-handed: the columns swapped); Undo and Move under it while a ghost is out;
+    //   three tabs at the edge pull a panel out: Character, Party bag, "…". Cursor and Aim turn the stick into a touchpad.
+    let stick = null; let centre = null; let status = null; let who = null; let chips = null; let sq = null; let cell = null; let wedges = null;
+    let pad = null; let plan = null; let tabs = null; const corner = {};
+    let lefty = ls.get(KEYS.lefty) === '1';
+    let askT = 0; let asking = false; // End turn: the first tap asks, a second within 3 s ends the turn
+    let bagNew = false; let panelOpen = null; // the tab whose panel is out ('char', 'bag', 'more')
+    const CORNERS = [['end', 'flag', 'End turn'], ['aim', 'ruler-2', 'Aim'], ['cur', 'pointer', 'Cursor'], ['ping', 'target', 'Ping']];
+    const placeOf = (k) => ({ end: lefty ? 'tr' : 'tl', aim: lefty ? 'tl' : 'tr', cur: lefty ? 'br' : 'bl', ping: lefty ? 'bl' : 'br' }[k]);
+    const mineF = () => (me && me.fight && me.fight.mine ? me.fight : null);
+    const curMode = () => (me && me.cursor ? me.cursor.mode : null);
+    // (O2/O3: one run per tap, and a word when Tablescape doesn't answer)
+    const once = async (btn, on) => {
+      if (btn.dataset.busy) return null;
+      btn.dataset.busy = '1';
+      try { const r = await Promise.resolve().then(on).catch(() => null); if (!r) toast("Tablescape didn't answer"); else if (r.ok === false) fail(r); return r; } finally { setTimeout(() => { delete btn.dataset.busy; }, 350); }
+    };
+    const ab = (icn, label, on, cls = '') => h('button', { class: `abtn ${cls}`, onclick: (e) => once(e.currentTarget, on) }, ic(icn), h('span', {}, label));
     function build() {
       who = h('div', { class: 'ctl-who' });
+      chips = h('div', { class: 'chips' });
       status = h('div', { class: 'ctl-status' });
       centre = h('div', { class: 'stick-centre' });
       stick = Stick({
@@ -864,24 +885,175 @@
         },
       });
       stick.el.append(centre);
-      acts = h('div', { class: 'ctl-acts' });
+      pad = Pad();
+      wedges = svgOf('<svg class="dr-wedges" aria-hidden="true"></svg>');
+      sq = h('div', { class: 'dr-sq' }, wedges, stick.el, pad.el);
+      for (const [k, icn, label] of CORNERS) {
+        const b = h('button', { class: 'dr-c', dataset: { k }, 'aria-label': label }, ic(icn), h('span', {}, label));
+        b.addEventListener('click', () => cornerTap(k, b));
+        corner[k] = b; sq.append(b);
+      }
+      cell = h('div', { class: 'dr-cell' }, sq);
+      plan = h('div', { class: 'ctl-plan' });
+      tabs = h('div', { class: 'dr-tabs' },
+        h('button', { class: 'dr-tab', dataset: { k: 'char' }, 'aria-label': 'Character', onclick: () => togglePanel('char') }, ic('user')),
+        h('button', { class: 'dr-tab', dataset: { k: 'bag' }, 'aria-label': 'Party bag', onclick: () => togglePanel('bag') }, ic('backpack'), h('i', { class: 'dr-new', hidden: true })),
+        h('button', { class: 'dr-tab', dataset: { k: 'more' }, 'aria-label': 'More', onclick: () => togglePanel('more') }, ic('dots')));
     }
-    function drawCentre() {
-      if (!me) return;
-      const now = Date.now();
-      clearTimeout(restT); restT = 0;
-      if (me.fight && me.fight.mine) {
-        const R = me.rules || {}; // (5 Dec 2026: the unit, 'ft' or 'm', and one square's worth travel with the state)
-        put(centre, h('b', {}, String(me.fight.left)), h('small', {}, `of ${me.fight.max} ${R.unit || 'ft'}`));
-        centre.className = `stick-centre fight ${me.fight.left < (R.step || 5) ? 'spent' : ''}`;
+
+    // ----- the corners: each the square's corner left over by the circle (a gap between); one svg draws all four
+    let sqSize = 0;
+    function wedgePath(S) {
+      const Cc = S / 2; const RG = S * (148 / 340); const A = S * (124 / 340);
+      const yA = Cc - Math.sqrt(RG * RG - (Cc - A) ** 2);
+      const tA = Math.atan2(yA - Cc, A - Cc); const tB = Math.atan2(A - Cc, yA - Cc);
+      const pts = [[0, 0, S * 0.053], [A, 0, S * 0.02], [A, yA, S * 0.02]];
+      for (let i = 1; i < 24; i++) { const t = tA + ((tB - tA) * i) / 24; pts.push([Cc + RG * Math.cos(t), Cc + RG * Math.sin(t), 0]); }
+      pts.push([yA, A, S * 0.02], [0, A, S * 0.02]);
+      let d = '';
+      for (let i = 0; i < pts.length; i++) {
+        const [x, y, r] = pts[i]; const [px, py] = pts[(i - 1 + pts.length) % pts.length]; const [nx, ny] = pts[(i + 1) % pts.length];
+        if (!r) { d += `${d ? 'L' : 'M'}${x.toFixed(1)},${y.toFixed(1)} `; continue; }
+        const l1 = Math.hypot(px - x, py - y); const l2 = Math.hypot(nx - x, ny - y);
+        const a = [x + ((px - x) / l1) * Math.min(r, l1 / 2), y + ((py - y) / l1) * Math.min(r, l1 / 2)];
+        const b = [x + ((nx - x) / l2) * Math.min(r, l2 / 2), y + ((ny - y) / l2) * Math.min(r, l2 / 2)];
+        d += `${d ? 'L' : 'M'}${a[0].toFixed(1)},${a[1].toFixed(1)} Q${x.toFixed(1)},${y.toFixed(1)} ${b[0].toFixed(1)},${b[1].toFixed(1)} `;
+      }
+      return `${d}Z`;
+    }
+    function drawWedges() {
+      const S = sqSize; if (!S) return;
+      const tf = { tl: '', tr: `translate(${S},0) scale(-1,1)`, bl: `translate(0,${S}) scale(1,-1)`, br: `translate(${S},${S}) scale(-1,-1)` };
+      const d = wedgePath(S);
+      wedges.setAttribute('viewBox', `0 0 ${S} ${S}`);
+      wedges.innerHTML = CORNERS.map(([k]) => `<g class="dr-w" data-k="${k}" transform="${tf[placeOf(k)]}"><path d="${d}"/></g>`).join('');
+      const A = S * (124 / 340);
+      for (const [k] of CORNERS) {
+        const p = placeOf(k); const b = corner[k];
+        // (the icon and its word on the wedge's thick part, toward the square's corner: the content box 0.72 of the corner)
+        const q = Math.round(A * 0.28); const pad = `${p[0] === 't' ? 0 : q}px ${p[1] === 'l' ? q : 0}px ${p[0] === 't' ? q : 0}px ${p[1] === 'l' ? 0 : q}px`;
+        Object.assign(b.style, { width: `${A}px`, height: `${A}px`, left: p[1] === 'l' ? '0px' : `${S - A}px`, top: p[0] === 't' ? '0px' : `${S - A}px`, padding: pad, boxSizing: 'border-box' });
+        b.dataset.at = p;
+      }
+      paintCorners();
+    }
+    function paintCorners() {
+      if (!wedges) return;
+      const F = mineF(); const R = (me && me.rules) || {};
+      const show = { end: !!(F && F.canEnd), aim: !!(me && me.token), cur: !!(F && me.token), ping: !!(R.pings && me && me.token) };
+      if (!show.end && asking) { asking = false; clearTimeout(askT); }
+      const lit = { aim: curMode() === 'aim', cur: curMode() === 'cursor', end: asking };
+      for (const [k] of CORNERS) {
+        const b = corner[k]; const g = wedges.querySelector(`.dr-w[data-k="${k}"]`);
+        b.hidden = !show[k]; if (g) g.style.display = show[k] ? '' : 'none';
+        b.classList.toggle('lit', !!lit[k] && k !== 'end'); if (g) g.classList.toggle('lit', !!lit[k] && k !== 'end');
+        b.setAttribute('aria-pressed', String(!!lit[k]));
+      }
+      const e = corner.end; const g = wedges.querySelector('.dr-w[data-k="end"]');
+      e.classList.toggle('ask', asking); if (g) g.classList.toggle('ask', asking);
+      e.lastChild.textContent = asking ? 'End turn?' : 'End turn';
+    }
+    async function cornerTap(k, b) {
+      if (b.hidden) return;
+      vib();
+      if (k === 'end') {
+        if (!asking) { asking = true; paintCorners(); clearTimeout(askT); askT = setTimeout(() => { asking = false; paintCorners(); }, 3000); return; }
+        asking = false; clearTimeout(askT); paintCorners();
+        await once(b, () => act('end'));
         return;
       }
-      if (restEnd > now) { // (UI audit VE13: counted on this phone from the time left the PC named: the two clocks need not agree)
-        const left = Math.ceil((restEnd - now) / 1000);
-        put(centre, h('b', {}, String(left)), h('small', {}, 'rest'));
-        centre.className = 'stick-centre rest';
-        centre.style.setProperty('--p', `${Math.max(0, Math.min(1, (restEnd - now) / (me.rest * 1000)))}`);
-        restT = setTimeout(drawCentre, 200);
+      if (k === 'ping') { await once(b, () => act('point')); return; }
+      const want = k === 'aim' ? 'aim' : 'cursor';
+      const to = curMode() === want ? null : want;
+      if (me) me.cursor = to ? { mode: to, ok: true, pins: 0, text: null } : null; // (lit at once; the state follows)
+      paintCorners(); showPad();
+      const r = await once(b, () => act('cursor', { mode: to }));
+      if ((!r || r.ok === false) && me) { me.cursor = null; paintCorners(); showPad(); }
+    }
+
+    // ----- the touchpad: Cursor and Aim. A slide moves the cursor on the table by as much (turned by the seat, as the
+    // stick is), sent about 20 times a second; lift and slide again to go on. A tap (no slide) pins the way (Cursor).
+    function Pad() {
+      const dot = h('div', { class: 'pad-dot', hidden: true });
+      const NS = 'http://www.w3.org/2000/svg';
+      const trail = document.createElementNS(NS, 'svg'); trail.setAttribute('class', 'pad-trail');
+      const line = document.createElementNS(NS, 'polyline'); trail.append(line);
+      const pill = h('div', { class: 'pad-pill' });
+      const el = h('div', { class: 'stick pad', hidden: true }, trail, dot, pill);
+      let pid = null; let last = null; let t0 = 0; let moved = 0; let acc = [0, 0]; let sendT = 0; let lastSend = 0; let pts = [];
+      const send = (end) => {
+        clearTimeout(sendT); sendT = 0;
+        const [dx, dy] = acc; acc = [0, 0];
+        if (!end && !dx && !dy) return;
+        lastSend = Date.now();
+        act('slide', { dx: Math.round(dx * 1000) / 1000, dy: Math.round(dy * 1000) / 1000, end: !!end, n: stamp() }).catch(() => null);
+      };
+      const drawTrail = () => {
+        const b = el.getBoundingClientRect();
+        line.setAttribute('points', pts.map((p) => `${(p.x - b.left).toFixed(1)},${(p.y - b.top).toFixed(1)}`).join(' '));
+      };
+      el.addEventListener('pointerdown', (e) => {
+        if (pid != null) return;
+        e.preventDefault(); pid = e.pointerId;
+        try { el.setPointerCapture(pid); } catch {}
+        last = { x: e.clientX, y: e.clientY, t: performance.now() }; t0 = last.t; moved = 0; pts = [{ x: e.clientX, y: e.clientY }];
+        const b = el.getBoundingClientRect();
+        dot.hidden = false; dot.style.left = `${e.clientX - b.left}px`; dot.style.top = `${e.clientY - b.top}px`;
+        el.classList.add('live'); drawTrail();
+      });
+      el.addEventListener('pointermove', (e) => {
+        if (e.pointerId !== pid || !last) return;
+        const now = performance.now();
+        const px = e.clientX - last.x; const py = e.clientY - last.y; const len = Math.hypot(px, py);
+        if (!len) return;
+        const v = len / Math.max(1, now - last.t);
+        const k = (1 / 26) * (v > 0.7 ? 1 + Math.min(1.6, (v - 0.7) * 1.4) : 1); // (squares a pixel; a quick slide goes further)
+        const a = (-(seat || 0) * Math.PI) / 180; // (turned by the seat: the phone's up is away from the player on the table)
+        acc[0] += (px * Math.cos(a) - py * Math.sin(a)) * k; acc[1] += (px * Math.sin(a) + py * Math.cos(a)) * k;
+        moved += len; last = { x: e.clientX, y: e.clientY, t: now };
+        const b = el.getBoundingClientRect();
+        dot.style.left = `${Math.min(b.width, Math.max(0, e.clientX - b.left))}px`; dot.style.top = `${Math.min(b.height, Math.max(0, e.clientY - b.top))}px`;
+        pts.push({ x: e.clientX, y: e.clientY }); if (pts.length > 10) pts.shift();
+        drawTrail();
+        if (!sendT) sendT = setTimeout(() => send(false), Math.max(0, 50 - (Date.now() - lastSend)));
+      });
+      const up = (e, cancel) => {
+        if (e.pointerId !== pid) return;
+        pid = null; el.classList.remove('live'); dot.hidden = true; pts = []; drawTrail();
+        const tap = !cancel && moved < 9 && performance.now() - t0 < 400;
+        if (tap) { acc = [0, 0]; clearTimeout(sendT); sendT = 0; if (curMode() === 'cursor') act('pin', {}).then((r) => { if (!r || r.ok === false) fail(r); }).catch(() => null); return; }
+        send(true);
+      };
+      el.addEventListener('pointerup', (e) => up(e, false));
+      el.addEventListener('pointercancel', (e) => up(e, true));
+      el.addEventListener('contextmenu', (e) => e.preventDefault());
+      return { el, pill };
+    }
+    function showPad() {
+      if (!pad) return;
+      const mode = curMode();
+      if (mode && stick.busy) stick.abort();
+      pad.el.hidden = !mode; stick.el.hidden = !!mode;
+      const F = mineF(); const unit = (me && me.rules && me.rules.unit) || 'ft';
+      if (mode === 'aim') {
+        const t = (me.cursor.text || `0 ${unit}`).split(' ');
+        pad.pill.className = 'pad-pill'; put(pad.pill, h('b', {}, t[0]), h('small', {}, t.slice(1).join(' ')));
+      } else if (mode && F) {
+        pad.pill.className = `pad-pill ${!me.cursor.ok ? 'no' : F.total > 2 * F.speed ? 'over' : F.total > F.speed ? 'past' : ''}`;
+        put(pad.pill, h('b', {}, String(F.total || 0)), h('small', {}, `/ ${F.speed} ${unit}`));
+      } else put(pad.pill);
+      pad.el.classList.toggle('aim', mode === 'aim');
+    }
+
+    function drawCentre() {
+      if (!me) return;
+      clearTimeout(restT); restT = 0;
+      if (me.fight && me.fight.mine) {
+        // (Glinn, 12 Dec 2026) no limits, a count: this turn's feet, walked and the ghost's path, against the card's speed;
+        // amber past the speed, red past twice that (5 Dec 2026: the unit, 'ft' or 'm', travels with the state)
+        const R = me.rules || {}; const F = me.fight;
+        put(centre, h('b', {}, String(F.total || 0)), h('small', {}, `/ ${F.speed} ${R.unit || 'ft'}`));
+        centre.className = `stick-centre fight count ${F.total > 2 * F.speed ? 'over' : F.total > F.speed ? 'past' : ''}`;
         return;
       }
       centre.className = `stick-centre ${me.can ? 'go' : 'no'}`;
@@ -889,32 +1061,146 @@
     }
     function statusText() {
       if (!me.token) return WHY.noToken;
-      if (me.why === 'turn' && me.fight) return `${me.fight.who}'s turn · wait`;
-      if (me.why === 'rest') return 'Catch your breath …';
-      if (me.why === 'spent' && me.error) return me.error; // (Dash? an extra move? or nothing left)
+      if (me.why === 'turn' && me.fight) return me.fight.next ? 'You\'re next' : `${me.fight.who}'s turn · wait`; // (12 Dec 2026: "You're next", the hidden ones of the turn order left out)
       if (me.why && WHY[me.why]) return WHY[me.why];
-      if (me.fight && me.fight.mine) { const R = me.rules || {}; const t = me.fight.group ? 'Everyone moves' : 'Your turn'; return me.fight.left >= (R.step || 5) ? `${t} · ${me.fight.left} ${R.unit || 'ft'} left` : `${t} · no movement left`; }
+      if (me.fight && me.fight.mine) return me.fight.stop || (me.cursor && me.cursor.mode === 'cursor' && !me.cursor.ok ? 'No way there' : 'Your turn'); // (12 Dec 2026: "Torvin stands there: walk on")
+      if (me.cursor && me.cursor.mode === 'aim') return 'Aim';
       return me.can ? 'Push the stick, let go: one square' : me.error || '…';
     }
-    // (O2/O3: one run per tap, and a word when Tablescape doesn't answer: Dash and Ping said nothing before)
-    const ab = (icn, label, on, cls = '') => h('button', { class: `abtn ${cls}`, onclick: async (e) => {
-      const btn = e.currentTarget; if (btn.dataset.busy) return; btn.dataset.busy = '1';
-      try { const r = await Promise.resolve().then(on).catch(() => null); if (!r) toast("Tablescape didn't answer"); else if (r.ok === false) fail(r); } finally { setTimeout(() => { delete btn.dataset.busy; }, 350); }
-    } }, ic(icn), h('span', {}, label));
-    // UI audit VE9: the stick never grows past its row (a second row of buttons on a short screen: it lay over them)
-    function fit() {
-      if (!stick || stick.el.parentNode !== root || stick.busy) return;
-      stick.el.style.removeProperty('--pad');
-      const cs = getComputedStyle(root); const gap = parseFloat(cs.rowGap) || 0;
-      const room = root.clientHeight - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom) - who.offsetHeight - status.offsetHeight - acts.offsetHeight - 3 * gap;
-      if (room > 120 && stick.el.offsetHeight > room) stick.el.style.setProperty('--pad', `${Math.floor(room)}px`);
+
+    // ----- the conditions on the token, as chips in one row ("+N" for those that do not fit)
+    const COND_LOOK = { Blinded: ['eye-off', '#9bb0c4'], Charmed: ['heart', '#ff8fc8'], Concentrating: ['brain', '#b69cff'], Deafened: ['volume-off', '#9bb0c4'], Exhausted: ['hourglass', '#c9a27a'],
+      Frightened: ['ghost', '#c7a6ff'], Grappled: ['hand-grab', '#d9b27a'], Grabbed: ['hand-grab', '#d9b27a'], Incapacitated: ['circle-off', '#a8a39a'], Invisible: ['eye-off', '#a8d8ff'], Hidden: ['eye-off', '#9bb0c4'],
+      Paralyzed: ['bolt', '#ffd36a'], Petrified: ['mountain', '#b5aea0'], Poisoned: ['biohazard', '#8fd16a'], Sickened: ['biohazard', '#8fd16a'], Prone: ['arrow-bar-to-down', '#d9b27a'], Rage: ['flame', '#ff7a4d'],
+      Restrained: ['link', '#d9b27a'], Immobilized: ['lock', '#d9b27a'], Stunned: ['stars', '#ffd36a'], Unconscious: ['moon', '#8fa6c9'], Dying: ['heart-broken', '#ff6b5e'], Wounded: ['heart-broken', '#ff8a7a'],
+      Doomed: ['skull', '#c7a6ff'], Drained: ['droplet', '#ff8a7a'], Clumsy: ['hand-stop', '#d9b27a'], Enfeebled: ['trending-down', '#c9a27a'], Stupefied: ['brain', '#b69cff'], Confused: ['spiral', '#c7a6ff'],
+      Controlled: ['user-check', '#c7a6ff'], Dazzled: ['sun', '#ffd36a'], Concealed: ['cloud-fog', '#9bb0c4'], Fascinated: ['sparkles', '#ffd36a'], Fatigued: ['hourglass', '#c9a27a'], Fleeing: ['run', '#ffb347'],
+      'Off-Guard': ['shield', '#ff8a7a'], 'Persistent Damage': ['flame', '#ff7a4d'], Quickened: ['bolt', '#7fe3a0'], Slowed: ['clock', '#9bb0c4'] };
+    const condLook = (c) => COND_LOOK[String(c).replace(/ \d+$/, '')] || ['circle', '#a8a39a'];
+    const chip = (c) => { const [icn, col] = condLook(c); return h('span', { class: 'chip', style: `--cc:${col}` }, ic(icn), c); };
+    let chipSig = '';
+    function drawChips() {
+      const list = (me && me.conds) || [];
+      const sig = JSON.stringify([list, chips.clientWidth]);
+      if (sig === chipSig) return;
+      chipSig = sig;
+      chips.hidden = !list.length;
+      for (let n = list.length; n >= 0; n--) {
+        put(chips, list.slice(0, n).map(chip), n < list.length ? h('span', { class: 'chip more' }, `+${list.length - n}`) : null);
+        if (chips.scrollWidth <= chips.clientWidth + 1) break;
+      }
     }
-    let whoSig = ''; let actsSig = ''; let restEnd = 0;
+
+    // ----- the tabs and their panel: out from the edge over the screen; a tap outside (or Back) closes it
+    let panelEl = null; let veilEl = null; let closePanelFn = null; let panelSig = '';
+    const calm = () => matchMedia('(prefers-reduced-motion: reduce)').matches;
+    function togglePanel(k) {
+      vib();
+      if (panelOpen === k) { closePanel(); return; }
+      if (k === 'bag') bagNew = false;
+      if (panelOpen) { panelOpen = k; panelSig = ''; fillPanel(); paintTabs(); return; }
+      panelOpen = k;
+      veilEl = h('div', { class: 'dr-veil' });
+      panelEl = h('div', { class: 'dr-panel', role: 'dialog' });
+      veilEl.addEventListener('click', () => closePanel());
+      document.body.append(veilEl, panelEl);
+      closePanelFn = layer(() => {
+        const p = panelEl; const v = veilEl; panelEl = null; veilEl = null; panelOpen = null; panelSig = ''; closePanelFn = null;
+        document.body.classList.remove('dr-open'); paintTabs();
+        const gone = () => { p.remove(); v.remove(); };
+        if (calm()) gone(); else setTimeout(gone, 240);
+      });
+      panelSig = ''; fillPanel();
+      void panelEl.offsetWidth;
+      document.body.classList.add('dr-open');
+      paintTabs();
+    }
+    function closePanel() { if (closePanelFn) closePanelFn(); }
+    function paintTabs() {
+      if (!tabs) return;
+      for (const b of tabs.children) { b.classList.toggle('on', b.dataset.k === panelOpen); b.setAttribute('aria-expanded', String(b.dataset.k === panelOpen)); }
+      const dot = tabs.querySelector('.dr-new'); if (dot) dot.hidden = !bagNew;
+    }
+    const prow = (icn, label, on, extra = null, cls = '') => h('button', { class: `prow ${cls}`, onclick: (e) => { vib(); return on(e); } }, typeof icn === 'string' ? ic(icn) : icn, h('span', {}, label), extra);
+    const swEl = (on) => h('i', { class: `sw ${on ? 'on' : ''}`, role: 'switch', 'aria-checked': String(!!on) });
+    function fillPanel() {
+      if (!panelEl || !me) return;
+      const list = bagApi ? bagApi.list() : [];
+      const sig = JSON.stringify([panelOpen, me.name, me.look, me.token && me.token.id, me.conds, me.condList, panelOpen === 'bag' ? list.map((x) => [x.url || x.id, x.mine, x.text && x.text.title]) : 0, lefty, wantAwake()]);
+      if (sig === panelSig) return;
+      panelSig = sig;
+      panelEl.dataset.k = panelOpen;
+      if (panelOpen === 'char') {
+        const L = me.look;
+        const lookIc = L && L.pic ? h('img', { class: 'look-pic', src: faceSrc(L.pic), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(ic('swords')) }) : 'swords';
+        const on = new Set((me.conds || []).map((c) => String(c).replace(/ \d+$/, '')));
+        put(panelEl, h('h2', {}, me.name),
+          L ? prow(lookIc, 'Fight picture', (e) => once(e.currentTarget, () => act('look')), swEl(L.on), 'look') : null,
+          me.token ? prow('rotate-clockwise', 'Turn token', (e) => once(e.currentTarget, () => act('turn')), null, 'turn') : null,
+          me.condList && me.condList.length && me.token ? h('div', { class: 'lbl' }, 'Conditions') : null,
+          me.condList && me.condList.length && me.token ? h('div', { class: 'ctoggles' }, ...me.condList.map((c) => {
+            const [icn, col] = condLook(c);
+            return h('button', { class: `ctog ${on.has(c) ? 'on' : ''}`, style: `--cc:${col}`, 'aria-pressed': String(on.has(c)), dataset: { c }, onclick: (e) => { vib(); e.currentTarget.classList.toggle('on'); return once(e.currentTarget, () => act('cond', { name: c, on: !on.has(c) })); } }, ic(icn), c);
+          })) : null,
+          prow('users', 'Change character', async () => { closePanel(); said(await act('unpick').catch(() => null)); }, null, 'quiet'));
+      } else if (panelOpen === 'bag') {
+        put(panelEl, h('h2', {}, 'Party bag'),
+          list.length ? h('div', { class: 'bag' }, ...list.map((x, i) => h('button', { class: `ho-tile${x.text ? ' ho-tile-text' : ''}`, 'aria-label': `Handout ${i + 1}`, dataset: { url: x.url || x.id }, onclick: () => { closePanel(); bagApi.show(x); } },
+            x.text ? h('span', { class: `ho-tt look-${x.look || 'holo'}` }, ic('file-text'), h('b', {}, x.text.title || 'Text')) : h('img', { src: faceSrc(x.url), alt: '', draggable: false }), x.mine ? h('span', { class: 'ho-mine' }, 'Yours') : null)))
+            : h('p', { class: 'muted' }, 'Empty'));
+      } else {
+        let armed = false;
+        const leave = prow('logout', 'Leave', async (e) => {
+          if (!armed) { armed = true; e.currentTarget.querySelector('span').textContent = 'Tap again to leave'; return; }
+          closePanel(); await act('leave').catch(() => null); unpaired();
+        }, null, 'leave');
+        put(panelEl, h('h2', {}, 'Settings'),
+          prow('compass', 'Seat', () => { closePanel(); calibrate(); }, null, 'seat'),
+          prow('hand-move', 'Left-handed', () => { lefty = !lefty; ls.set(KEYS.lefty, lefty ? '1' : null); layout(true); panelSig = ''; fillPanel(); }, swEl(lefty), 'lefty'),
+          prow('sun', 'Keep the screen on', () => { const on = !wantAwake(); ls.set(KEYS.awake, on ? '1' : '0'); awake(on); panelSig = ''; fillPanel(); }, swEl(wantAwake()), 'awake'),
+          document.fullscreenEnabled ? prow('maximize', 'Full screen', () => { closePanel(); document.documentElement.requestFullscreen().catch(() => {}); }) : null,
+          leave);
+      }
+    }
+
+    // ----- the layout: the square as big as it may be (beside the rest when the phone is held sideways); the tabs never on it
+    let laySig = '';
+    function layout(force) {
+      if (!sq || !sq.isConnected) return;
+      const W = root.clientWidth; const H = root.clientHeight;
+      const land = W > H * 1.15;
+      root.classList.toggle('land', land); root.classList.toggle('lefty', lefty);
+      document.body.classList.toggle('dr-lefty', lefty);
+      const cs = getComputedStyle(root);
+      let S;
+      if (land) S = Math.min(H - parseFloat(cs.paddingTop) - parseFloat(cs.paddingBottom), W * 0.6);
+      else {
+        cell.classList.remove('top');
+        const r = cell.getBoundingClientRect(); const t = tabs.getBoundingClientRect();
+        S = Math.min(r.width, r.height);
+        const bottom = r.top + (r.height + S) / 2;
+        if (t.height && bottom > t.top - 4 && t.top - 4 - r.top >= 200) { S = Math.min(S, t.top - 4 - r.top); cell.classList.add('top'); }
+      }
+      S = Math.max(160, Math.floor(S));
+      root.style.setProperty('--sq', `${S}px`);
+      const sig = `${S}|${lefty}`;
+      if (sig !== laySig || force) {
+        laySig = sig; sqSize = S;
+        const st = S * (280 / 340); const off = S * (30 / 340);
+        for (const el of [stick.el, pad.el]) { el.style.setProperty('--pad', `${st}px`); Object.assign(el.style, { left: `${off}px`, top: `${off}px` }); }
+        drawWedges();
+      }
+      drawChips();
+    }
+    function fit() { if (stick && !stick.busy) layout(); }
+
+    let whoSig = ''; let planSig = '';
     function draw(ctl, force) {
       C = ctl;
       // O1 (open point): the seat set-up ends when it can't go on (moving by phone switched off, the character let go):
       // the flag stayed on and every later state was ignored, so the phone kept a stale screen until reloaded
       if (calibrating && (!C.me || !C.on)) { calibrating = false; act('calib', { on: false }).catch(() => null); }
+      if (!C.me || !C.on || C.closed) closePanel();
       // UI audit VE1: no campaign open on the PC: wait, and stay who you are
       if (C.closed) {
         me = null;
@@ -935,45 +1221,40 @@
       if (calibrating && !force) return;
       if (seat == null) { calibrate(); return; }
       if (!stick) build();
-      if (who.parentNode !== root) { root.className = 'ctl drive'; put(root, who, status, stick.el, acts); turnKey = null; }
+      if (who.parentNode !== root) { root.className = 'ctl drive'; put(root, who, status, cell, plan, tabs); turnKey = null; laySig = ''; }
       me = C.me;
-      restEnd = me.restLeft > 0 ? Date.now() + me.restLeft : 0;
       root.classList.toggle('can', !!me.can);
-      // (UI audit VE12: the picture and the buttons are built anew only when they change. Every state did it: the picture
-      // blinked with every step, and a tap that began on a button just replaced was lost.)
+      // (UI audit VE12: the picture and the buttons are built anew only when they change)
       const ws = JSON.stringify([me.name, me.color, me.face]);
-      if (ws !== whoSig) { whoSig = ws; put(who, h('div', { class: 'ctl-face', style: me.color ? `--pcc:${me.color}` : '' }, face(me, 'pic')), h('div', { class: 'ctl-names' }, h('b', {}, me.name))); }
+      if (ws !== whoSig) { whoSig = ws; chipSig = ''; put(who, h('div', { class: 'ctl-face', style: me.color ? `--pcc:${me.color}` : '' }, face(me, 'pic')), h('div', { class: 'ctl-names' }, h('b', {}, me.name), chips)); }
       status.textContent = statusText();
-      status.className = `ctl-status ${me.can ? 'ok' : me.why || ''}`;
+      status.className = `ctl-status ${me.fight && me.fight.mine && (me.fight.stop || (me.cursor && !me.cursor.ok)) ? 'block' : me.fight && me.fight.next ? 'next' : me.can ? 'ok' : me.why || ''}`;
       stick.el.classList.toggle('off', !me.token);
       drawCentre();
-      const R = me.rules;
-      const ag = (me.fight && me.fight.again) || { name: 'Dash', n: me.fight && me.fight.dashed ? 1 : 0, times: 1 }; // (5 Dec 2026: Pathfinder 2e: Stride again, twice; Cyberpunk RED: Run, once; 5e: Dash, once)
-      const agLabel = ag.times > 1 ? (me.fight && me.fight.dashed ? `${ag.times + 1} ${ag.name}s` : ag.n ? `Third ${ag.name}` : `${ag.name} again`) : (me.fight && me.fight.dashed ? (ag.done || 'Dashed') : ag.name);
-      const as = JSON.stringify([me.fight && me.fight.mine ? [me.fight.dashed, ag.n, agLabel, me.fight.extras] : null, !!(R.pings && me.token)]);
-      if (as !== actsSig) {
-        actsSig = as;
-        put(acts,
-          me.fight && me.fight.mine ? ab('run', agLabel, () => act('dash'), me.fight.dashed ? 'done' : 'dash') : null,
-          // (Prototype 8) the character card's extra moves: Cunning Action and the like, once a turn each
-          ...(me.fight && me.fight.mine ? (me.fight.extras || []).map((x) => ab('bolt', x.used ? x.name : `${x.name} +${x.ft}`, () => act('extra', { i: x.i }), x.used ? 'done' : 'dash')) : []),
-          R.pings && me.token ? ab('target', 'Ping', () => act('point')) : null,
-          ab('compass', 'Seat', () => { calibrate(); return { ok: true }; }, 'seat'));
+      // (Glinn, 12 Dec 2026) in a fight, while a ghost is out (or pins): Undo and a big Move (grey where it may not stop, or no way)
+      const F = mineF();
+      const cur = me.cursor; const noWay = !!(cur && cur.mode === 'cursor' && !cur.ok);
+      const ps = JSON.stringify(F ? [F.ghost, !!F.stop, noWay, cur ? cur.pins : 0] : null);
+      if (ps !== planSig) {
+        planSig = ps;
+        put(plan, F && (F.ghost || (cur && cur.pins)) ? [ab('arrow-back-up', 'Undo', () => act('undo'), 'undo'), ab('walk', 'Move', () => act('go'), `move ${F.stop || noWay ? 'off' : ''}`)] : null);
       }
-      fit();
+      paintCorners(); showPad(); paintTabs(); fillPanel();
+      layout();
       // Prototype 6: your turn: the edge of the screen pulses in your colour for as long as it lasts; when it starts,
       // the phone says so in large letters for a moment (Prototype 8: no buzz; no pulse while the whole group moves)
       const mine = !!(me.fight && me.fight.mine);
-      root.classList.toggle('my-turn', mine && !me.fight.group);
+      root.classList.toggle('my-turn', mine);
       root.style.setProperty('--pcc', me.color || 'var(--torch)');
+      document.body.style.setProperty('--pcc', me.color || 'var(--torch)');
       const key = mine ? me.fight.key : null;
       if (key && key !== turnKey) {
-        const b = h('div', { class: 'turn-banner' }, h('b', {}, me.fight.group ? 'Move' : 'Your turn'), h('span', {}, `${me.fight.left} ${(me.rules || {}).unit || 'ft'}`));
+        const b = h('div', { class: 'turn-banner' }, h('b', {}, 'Your turn'), h('span', {}, `${me.fight.speed} ${(me.rules || {}).unit || 'ft'}`));
         root.append(b); setTimeout(() => b.remove(), 2300);
       }
       turnKey = key;
     }
-    return { draw, fit };
+    return { draw, fit, bag: (fresh) => { if (fresh && panelOpen !== 'bag') bagNew = true; paintTabs(); fillPanel(); } };
   }
 
   boot();

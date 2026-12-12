@@ -507,7 +507,7 @@ const Play = (() => {
     if (m) maybeBakeFog(m);
     // screen moments: those over the whole table show here while this map is the one on the table
     view.setMoments(s.moments || [], !!(m && s.table.liveMapId === m.id));
-    view.setTrails(s.trails || []); // (Prototype 6: the squares a player walked this turn)
+    view.setTrails(s.trails || []); view.setCursors(s.cursors || []); // (Prototype 6: the squares a player walked this turn)
     view.setNet(s.netrun || null); // (6 Dec 2026: the NET on the live map, as the TV shows it)
     // a campaign just opened: point out library files that are no longer where they were
     const opening = s.campaign ? `${s.campaign.id}:${s.campaign.opened}` : null;
@@ -4183,7 +4183,7 @@ const Play = (() => {
     const on = sheetLinesOf(pc ? 'pc' : 'npc'); const off = (k) => !on.includes(k);
     const hp = hpOf(l); const ac = acOf(l); const e = entryOf(l); const lit = tokenLight(l.id);
     const sh = showItems(l);
-    const mv = pc && ((S.players || {}).moves || {})[pc]; const counting = !!(pc && S.players && S.players.on && mv && mv.left != null);
+    const mv = pc && ((S.players || {}).moves || {})[pc]; const counting = !!(pc && S.players && S.players.on && mv && mv.moved != null); // (12 Dec 2026: a count, no limit)
     const carry = pc ? carryKey(c.carry) : null;
     const rows = [
       off('hp') ? { icon: 'heart', label: hp ? `Hit points: ${hp.cur ?? '–'} / ${hp.max ?? '–'} …` : 'Hit points …', action: () => editHp(l) } : null,
@@ -4193,7 +4193,7 @@ const Play = (() => {
       off('sight') && pc ? { icon: c.eye ? 'eye' : 'eye-off', label: c.eye ? 'Sight: on (reveals the fog)' : 'Sight: off', checked: c.eye, action: () => charSet(pc, { eye: !c.eye }) } : null,
       off('sight') && pc ? { icon: carryDef(carry).icon, label: `Light: ${carry === 'none' ? 'none' : carryDef(carry).label} …`, action: () => lightMenu({ currentTarget: anchor }, pc, c) } : null,
       off('sight') && !pc ? { icon: 'bulb', label: lit ? 'Put out its light' : 'Carry a light', action: () => toggleTokenLight(l) } : null,
-      off('move') && counting ? { icon: 'walk', label: `Movement again (${mv.left} / ${mv.max} ${unit()} left)`, action: () => ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: movement again`, { ms: 1600 })) } : null,
+      off('move') && counting ? { icon: 'walk', label: `Count the turn anew (${mv.moved} / ${mv.speed} ${unit()})`, action: () => ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: counted anew`, { ms: 1600 })) } : null,
       '-',
       off('quick') ? { icon: 'arrows-maximize', label: `Size: ${sizeName(l.size)} …`, action: () => sizeMenu(anchor, l) } : null,
       off('quick') ? { icon: 'target', label: 'Ping', action: () => ts.ping({ mapId: S.editMapId, x: l.x, y: l.y }) } : null,
@@ -4361,8 +4361,8 @@ const Play = (() => {
     }
     if (pc && on.includes('move')) {
       const mv = ((S.players || {}).moves || {})[pc]; const phones = !!(S.players && S.players.on);
-      const txt = mv ? (phones && mv.left != null ? `${mv.left} / ${mv.max} ${unit()}` : `${mv.speed} ${unit()}`) : `${c.speed || 30} ${unit()}`;
-      out.push(bar('ts-move', tchip('walk', txt, phones && mv && mv.left != null ? `${unit() === 'm' ? 'Metres' : 'Feet'} left this turn. Click: movement again` : 'Speed', () => (phones && mv && mv.left != null ? ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: movement again`, { ms: 1600 })) : Characters.openEditor({ state: () => S, name: pc })))));
+      const txt = mv ? (phones && mv.moved != null ? `${mv.moved} / ${mv.speed} ${unit()}` : `${mv.speed} ${unit()}`) : `${c.speed || 30} ${unit()}`;
+      out.push(bar('ts-move', tchip('walk', txt, phones && mv && mv.moved != null ? `${unit() === 'm' ? 'Metres' : 'Feet'} walked this turn. Click: count anew` : 'Speed', () => (phones && mv && mv.moved != null ? ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: counted anew`, { ms: 1600 })) : Characters.openEditor({ state: () => S, name: pc })))));
     }
     if (on.includes('quick')) {
       const sh = showItems(l)[0];
@@ -5133,7 +5133,6 @@ const Play = (() => {
     send: { label: 'Send to table', icon: 'cast' }, blackout: { label: 'Blackout', icon: 'screen-share-off' }, quiet: { label: 'Mute', icon: 'volume-off' },
     next: { label: 'Next turn', icon: 'player-track-next' }, fight: { label: 'Fight music', icon: 'swords' }, strike: { label: 'Lightning', icon: 'bolt' },
     'stop-moments': { label: 'Stop effects', icon: 'player-stop' }, grid: { label: 'Grid on/off', icon: 'grid-4x4' }, fit: { label: 'Fit the view', icon: 'zoom-scan' },
-    again: { label: 'Movement again', icon: 'refresh' },
     'close-panels': { label: 'Close all panels', icon: 'arrows-minimize' }, // (UI audit VH1: every Toolbox panel at once; in the search and for the Hotbar)
     join: { label: 'Join code', icon: 'qrcode' }, // (F1: the players' code on the TV, again: off)
     storm: { label: 'Storm in the trees', icon: 'tornado' }, // (Beta 3.20: the living trees; again: the storm passes)
@@ -5147,7 +5146,7 @@ const Play = (() => {
     // the hotbar itself
     'page-next': { label: 'Next hotbar page', icon: 'chevron-down' }, 'page-prev': { label: 'Previous hotbar page', icon: 'chevron-up' },
   };
-  const DO_GROUPS = [['Table', ['send', 'blackout', 'quiet', 'join', 'strike', 'storm', 'stop-moments', 'grid', 'fit', 'close-panels']], ['Fight', ['fight-start', 'next', 'prev', 'roll-enemies', 'init-sort', 'fight-end', 'fight', 'again']],
+  const DO_GROUPS = [['Table', ['send', 'blackout', 'quiet', 'join', 'strike', 'storm', 'stop-moments', 'grid', 'fit', 'close-panels']], ['Fight', ['fight-start', 'next', 'prev', 'roll-enemies', 'init-sort', 'fight-end', 'fight']],
     ['Selection', ['sel-hide', 'sel-lock', 'sel-dup']], ['Spotify', ['sp-toggle', 'sp-next']], ['Hotbar', ['page-next', 'page-prev']]];
   // H: hide or show what is selected (a token, a marker, assets, a spell area, an effect)
   // VB10: T says what it sent, and takes it back while another map was on the table before
@@ -5292,7 +5291,7 @@ const Play = (() => {
       case 'page-next': Hot.setPage(Hot.page() + 1); break;
       case 'page-prev': Hot.setPage(Hot.page() - 1); break;
       case 'join': { const x = await window.ts.players('join', {}); if (x && x.error) toast(x.error, { kind: 'error', ms: 4000 }); break; } // (F1: shows the code, again takes it off)
-      case 'again': { const x = await window.ts.players('again'); if (x && x.error) toast(x.error, { kind: 'error' }); else if (x && x.ok) toast('Movement again for everyone', { ms: 1600 }); break; }
+
       default: break;
     }
   }

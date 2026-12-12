@@ -6,7 +6,7 @@ const STYLES = { ink: 'ink', blood: 'ink', smoke: 'smoke', arcane: 'smoke', parc
   meadow: 'meadow', autumn: 'meadow', city: 'city', slums: 'city', winter: 'winter', christmas: 'winter', sand: 'sand', ash: 'sand', dungeon: 'dungeon', necro: 'necro', bloodcrypt: 'necro', forest: 'forest', jungle: 'forest',
   neon: 'neon', glitch: 'glitch', data: 'data', lockdown: 'lockdown', crime: 'crime', corp: 'corp' };
 // the pictures each look draws with (table-looks.js NEEDS)
-const NEEDS = { stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'], winter: ['snow', 'snowbank', 'flakes', 'garland', 'moments/frost.webp'],
+const NEEDS = { stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'], winter: ['snow', 'snowbank', 'flakes', 'canopy', 'moments/frost.webp'],
   sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'], necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
   neon: ['walldark', 'neonedge', 'ledgewet', 'neonframe'], glitch: ['ledgeblack'], data: ['hudring'], lockdown: ['shutter', 'hazard', 'ledgedark', 'lensred', 'lensamber'], crime: ['barrier', 'tape', 'lensred', 'lensblue', 'tiles/weathered_slabs.webp'] };
 // the quick level runs the newest ones and the plain one; the deep level all the others
@@ -55,6 +55,8 @@ module.exports = (area) => {
       t.eq(await t.t(`document.querySelector('#table-maplook').childElementCount`), 0, 'what is left of it on the TV');
       // (Cyberpunk, 5 Dec 2026) Glitch tears the TV's own picture, taken as the change began
       if (base === 'glitch') t.ok(/^\d+x\d+$/.test(look.snap || '') && parseInt(look.snap, 10) >= 160, 'Glitch tore the picture of the TV', look.snap);
+      // (Glinn, 11 Dec 2026) Christmas, a frosted window: the frost lies over the TV's own picture, blurred
+      if (id === 'christmas') t.ok(/^\d+x\d+$/.test(look.snap || '') && parseInt(look.snap, 10) >= 160, 'Christmas frosted the picture of the TV', look.snap);
     }
     t.eq((await t.tvDebug()).liveId, next, 'the map on the TV');
     // (29 Nov 2026) the new map was loaded under the closed cover, and the cover opened on a map that was ready
@@ -96,6 +98,11 @@ module.exports = (area) => {
       else t.ok(lights.length >= 6 && lights.every((x) => x > 0.008 && x < 0.025), 'a row of tiny alarm lights', lights);
     }
     t.ok(band > 20, 'the band is drawn', band);
+    // (Glinn, 11 Dec 2026) Christmas: frost and ice flowers along both long sides, a decorated spruce in two corners
+    if (id === 'christmas') {
+      const x = await t.until(async () => { const r = await t.t(`(() => { const cs = getComputedStyle(document.body); return { frost: document.querySelectorAll('.tv-talk .talk-ink:not(.talk-ink-front) .tb-xmas .xm-ferns').length, spruce: [...document.querySelectorAll('.tv-talk .talk-span .xm-tree')].map((e) => e.className), ferns: cs.getPropertyValue('--xmas-ferns').length > 1000, tree: cs.getPropertyValue('--xmas-tree').length > 1000 }; })()`); return r.frost === 2 && r.ferns && r.tree && r; }, 4000, 'the frost along both sides');
+      t.eq([x.spruce, x.ferns, x.tree], [['xm-tree tr', 'xm-tree bl'], true, true], 'the spruce in two corners, and their pictures');
+    }
     await t.until(() => t.t(`(() => { const i = document.querySelector('.tv-talk .talk-npc img'); return !!i && i.complete && i.naturalWidth > 0; })()`), 5000, 'the portrait');
     await t.cmd('talk.off', {});
     await t.until(async () => !(await t.t(`!!document.querySelector('.tv-talk.on:not(.leaving)')`)), 5000, 'the portraits to leave');

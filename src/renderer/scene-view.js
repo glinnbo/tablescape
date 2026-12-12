@@ -392,6 +392,7 @@ class SceneView {
     this.renderOsDoors();
     this.renderAreas();
     this.renderTrails();
+    this.renderCursors();
     // Speed 5 (WE3, stage 1 of the plan of 26 Nov): a state that arrived drew a picture of every moving layer at once,
     // on top of the ones the view draws anyway: 190 states in a three second drag meant 190 extra pictures (3 to 10 ms
     // each on a big map: all painted areas, and all lights for a slider). The picture now comes with the next one the
@@ -1642,8 +1643,18 @@ class SceneView {
     const fs = `${Math.round(pic * 0.2 * 10) / 10}px`;
     if (n.conds.style.fontSize !== fs) n.conds.style.fontSize = fs;
     const sig = list.map((x) => x.c).join('|');
+    // (12 Dec 2026) a condition may draw UNDER the token's picture (Rage's fire): a box of its own in the token, as big as
+    // the picture's box, its drawing shrunk to where the picture really reaches
+    const under = list.map((x) => COND_FX[x.name].under || '').join('');
+    if (under && !n.under && n.box) { n.under = div('sv-conds sv-conds-under'); n.el.prepend(n.under); }
+    if (n.under) {
+      if (n.under.style.inset !== n.box.style.inset) n.under.style.inset = n.box.style.inset;
+      const art = String(round3(Math.min(1, Math.max(0.5, n.art ?? 1))));
+      if (n.under.style.getPropertyValue('--cd-art') !== art) n.under.style.setProperty('--cd-art', art);
+    }
     if (n.conds.dataset.sig === sig) return;
     n.conds.dataset.sig = sig;
+    if (n.under) n.under.innerHTML = under;
     for (const k of COND_CLASSES) n.el.classList.remove(k);
     for (const x of list) for (const k of COND_FX[x.name].on || []) n.el.classList.add(k);
     n.conds.innerHTML = list.map((x) => (COND_FX[x.name].html || '') + (x.value ? COND_BADGE(x.value, COND_FX[x.name].badge || '#5a5a62') : '')).join('');
@@ -3999,7 +4010,10 @@ class SceneView {
     this.aims.set(msg.id, { el, t: setTimeout(() => { el.remove(); this.aims.delete(msg.id); }, 4500) });
   }
   // Prototype 6: the squares a player's token walked this turn (players.js trails()): a dot on each in their colour,
-  // and how far that is, next to the token. Gone when the turn is over.
+  // and how far that is, next to the token. Gone when the turn is over. (Glinn, 12 Dec 2026) In a fight the stick steers a
+  // ghost: the token's picture, see-through, in a dashed ring of their colour (red where it may not stop), and a dotted
+  // line from the token through its squares. The count, walked and planned against the speed, sits by the ghost: amber
+  // past the speed, red past twice that. Never a limit.
   setTrails(list) { this.trails = Array.isArray(list) ? list : []; this.renderTrails(); }
   renderTrails() {
     const mine = this.map ? (this.trails || []).filter((t) => t.mapId === this.map.id) : [];
@@ -4012,9 +4026,12 @@ class SceneView {
     for (const t of mine) {
       const cell = g * this.ppi * this.v.zoom;
       const d = Math.max(7, cell * 0.36);
-      const lastPt = t.pts[t.pts.length - 1];
-      const drawn = new Set([`${Math.round(lastPt.x * 100)},${Math.round(lastPt.y * 100)}`]); // (the token stands on the last one; a square walked twice gets one dot)
-      t.pts.forEach((p, i) => {
+      const l = this.map.layers.find((x) => x.id === t.id);
+      const n = this.nodes.get(t.id);
+      const pts = t.pts || [];
+      const lastPt = pts[pts.length - 1];
+      const drawn = new Set(lastPt ? [`${Math.round(lastPt.x * 100)},${Math.round(lastPt.y * 100)}`] : []); // (the token stands on the last one; a square walked twice gets one dot)
+      pts.forEach((p, i) => {
         const k = `${Math.round(p.x * 100)},${Math.round(p.y * 100)}`;
         if (drawn.has(k)) return;
         drawn.add(k);
@@ -4024,15 +4041,102 @@ class SceneView {
         Object.assign(dot.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
         this.trailBox.append(dot);
       });
-      const l = this.map.layers.find((x) => x.id === t.id);
-      const last = t.pts[t.pts.length - 1];
-      const at = this.mapToPx(l ? l.x : last.x, l ? l.y : last.y);
+      const tokAt = l ? { x: l.x, y: l.y } : lastPt;
+      if (!tokAt) continue;
       const half = Math.max(0.5, (l && l.size) || 1) * cell / 2;
-      const tag = div('sv-trail-total');
+      let tagAt = this.mapToPx(tokAt.x, tokAt.y);
+      if (t.ghost && t.ghost.pts && t.ghost.pts.length) {
+        const way = [tokAt, ...t.ghost.pts].map((p) => this.mapToPx(p.x, p.y));
+        const NS = 'http://www.w3.org/2000/svg';
+        const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('class', `sv-ghost-path ${t.ghost.stop ? 'stop' : ''}`);
+        const line = document.createElementNS(NS, 'polyline');
+        line.setAttribute('points', way.map((p) => `${p.x.toFixed(1)},${p.y.toFixed(1)}`).join(' '));
+        line.setAttribute('stroke-width', Math.max(2, cell * 0.08).toFixed(1));
+        line.setAttribute('stroke-dasharray', `${(cell * 0.02).toFixed(1)} ${(cell * 0.18).toFixed(1)}`);
+        svg.append(line);
+        if (t.color) svg.style.setProperty('--pcc', t.color);
+        this.trailBox.append(svg);
+        const end = t.ghost.pts[t.ghost.pts.length - 1]; const e = way[way.length - 1];
+        const size = half * 1.84; // (the token's squares, a little inside them, like its ring)
+        const gh = div(`sv-ghost ${t.ghost.stop ? 'stop' : ''}`);
+        Object.assign(gh.dataset, { id: t.id, x: String(end.x), y: String(end.y) });
+        if (t.color) gh.style.setProperty('--pcc', t.color);
+        const pic = n && (n.el.querySelector('.sv-token-pic img') || n.el.querySelector('img'));
+        if (pic && pic.src) { const im = document.createElement('img'); im.src = pic.src; im.alt = ''; im.draggable = false; gh.append(im); } else gh.classList.add('blank');
+        Object.assign(gh.style, { left: `${e.x}px`, top: `${e.y}px`, width: `${size}px`, height: `${size}px` });
+        this.trailBox.append(gh);
+        tagAt = e;
+      }
+      const state = t.ghost && t.ghost.stop ? 'stop' : t.speed && t.total > 2 * t.speed ? 'over' : t.speed && t.total > t.speed ? 'past' : '';
+      const tag = div(`sv-trail-total ${state}`);
       if (t.color) tag.style.setProperty('--pcc', t.color);
-      tag.textContent = `${t.total} ${t.unit || 'ft'}`;
-      Object.assign(tag.style, { left: `${at.x + half * 0.8}px`, top: `${at.y - half * 0.95}px`, fontSize: `${Math.max(11, cell * 0.3)}px` });
+      tag.textContent = t.speed ? `${t.total} / ${t.speed} ${t.unit || 'ft'}` : `${t.total} ${t.unit || 'ft'}`;
+      Object.assign(tag.style, { left: `${tagAt.x + half * 0.8}px`, top: `${tagAt.y - half * 0.95}px`, fontSize: `${Math.max(11, cell * 0.3)}px` });
       this.trailBox.append(tag);
+    }
+  }
+  // (Glinn, 12 Dec 2026) a phone's cursor: a ring on the square under it in the player's colour (red: no way there) and the
+  // pins the player tapped; with Aim a thin straight line from the token to it, its length beside it. They come by ping
+  // as the thumb slides (cursorIn) and with every state (setCursors); each carries a number that counts up, and the newer
+  // one wins. A cursor the state no longer has is gone (unless a ping newer than that state is still showing it).
+  setCursors(list) {
+    if (!this.curs) this.curs = new Map();
+    const ids = new Set();
+    for (const c of Array.isArray(list) ? list : []) { ids.add(c.id); this.cursorIn(c, true); }
+    for (const [id, c] of this.curs) if (!ids.has(id) && Date.now() - (c.at || 0) > 600) this.curs.delete(id);
+    this.renderCursors();
+  }
+  cursorIn(msg, quiet = false) {
+    if (!this.curs) this.curs = new Map();
+    if (!this.curOff) this.curOff = new Map();
+    if ((this.curOff.get(msg.id) || 0) >= (msg.seq || 0) && !msg.off) return;
+    const was = this.curs.get(msg.id);
+    if (was && (was.seq || 0) > (msg.seq || 0)) return;
+    if (msg.off) { this.curOff.set(msg.id, msg.seq || 0); this.curs.delete(msg.id); } else this.curs.set(msg.id, { ...msg, at: quiet ? (was ? was.at : 0) : Date.now() });
+    if (!quiet) this.renderCursors();
+  }
+  renderCursors() {
+    const mine = this.map && this.curs ? [...this.curs.values()].filter((c) => c.mapId === this.map.id) : [];
+    const sig = mine.length ? JSON.stringify([mine.map(({ at, ...c }) => c), this.v, this.ppi]) : '';
+    if (sig === this.curSig) return;
+    this.curSig = sig;
+    if (!this.curBox) { this.curBox = div('sv-cursors'); this.marks.appendChild(this.curBox); }
+    this.curBox.innerHTML = '';
+    const g = (this.map && this.map.grid && this.map.grid.size) || 1;
+    const cell = g * this.ppi * this.v.zoom;
+    const NS = 'http://www.w3.org/2000/svg';
+    for (const c of mine) {
+      const at = this.mapToPx(c.x, c.y); const side = Math.max(0.5, c.cells || 1) * cell;
+      if (c.mode === 'aim' && c.from) {
+        const a = this.mapToPx(c.from.x, c.from.y);
+        const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('class', 'sv-cur-line');
+        const ln = document.createElementNS(NS, 'line');
+        for (const [k, v] of [['x1', a.x], ['y1', a.y], ['x2', at.x], ['y2', at.y]]) ln.setAttribute(k, v.toFixed(1));
+        ln.setAttribute('stroke-width', Math.max(2, cell * 0.05).toFixed(1));
+        svg.append(ln);
+        if (c.color) svg.style.setProperty('--pcc', c.color);
+        this.curBox.append(svg);
+        if (c.text) {
+          const tag = div('sv-cur-tag'); tag.textContent = c.text;
+          if (c.color) tag.style.setProperty('--pcc', c.color);
+          Object.assign(tag.style, { left: `${at.x}px`, top: `${at.y - side * 0.62}px`, fontSize: `${Math.max(11, cell * 0.3)}px` });
+          this.curBox.append(tag);
+        }
+      }
+      for (const p of c.pins || []) {
+        const q = this.mapToPx(p.x, p.y);
+        const pin = div('sv-pin');
+        pin.innerHTML = '<svg viewBox="0 0 24 32" aria-hidden="true"><path d="M12 31 C12 31 2 18.5 2 11 A10 10 0 0 1 22 11 C22 18.5 12 31 12 31 Z"/><circle cx="12" cy="11" r="4"/></svg>';
+        if (c.color) pin.style.setProperty('--pcc', c.color);
+        const w = Math.max(14, cell * 0.42);
+        Object.assign(pin.style, { left: `${q.x}px`, top: `${q.y}px`, width: `${w}px`, height: `${w * 4 / 3}px` });
+        this.curBox.append(pin);
+      }
+      const ring = div(`sv-cur ${c.ok ? '' : 'no'} ${c.mode === 'aim' ? 'aim' : ''}`);
+      if (c.color) ring.style.setProperty('--pcc', c.color);
+      Object.assign(ring.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${side}px`, height: `${side}px` });
+      ring.style.setProperty('--bw', `${Math.max(2, cell * 0.06).toFixed(1)}px`);
+      this.curBox.append(ring);
     }
   }
   // Prototype 2: the next position change of this token slides (a step from a phone)
@@ -4055,17 +4159,63 @@ class SceneView {
     this.canopiesSoon();
   }
   hold(id, pos) { if (!this.holds) this.holds = new Map(); if (pos) this.holds.set(id, pos); else this.holds.delete(id); }
+  // (12 Dec 2026: walk: a square of a ghost's path, walked at an even pace, msg.walk ms a square)
   slideIn(msg) {
     const n = this.nodes.get(msg.id);
     if (!n) return;
     const els = [n.el, n.tagBox].filter(Boolean);
-    for (const el of els) el.classList.add('sv-slide');
+    const cls = msg.walk ? 'sv-walk' : 'sv-slide';
+    for (const el of els) { el.classList.remove('sv-slide', 'sv-walk'); el.classList.add(cls); if (msg.walk) el.style.setProperty('--walk', `${msg.walk}ms`); }
     clearTimeout(n.slideT);
-    n.slideT = setTimeout(() => { for (const el of els) el.classList.remove('sv-slide'); }, 700);
+    n.slideT = setTimeout(() => { for (const el of els) el.classList.remove('sv-slide', 'sv-walk'); }, msg.walk ? msg.walk + 400 : 700);
+  }
+  // (Glinn, 11 Dec 2026) a phone's step that a wall, a door, another token or the map's edge stops: the token runs a
+  // fifth of a square at it, squashes a little against it and springs back (with its name tag); a new bump starts over
+  bumpIn(msg) {
+    if (msg.ghost) { this.bumpGhost(msg); return; } // (12 Dec 2026: in a fight it is the ghost that runs into it)
+    const n = this.nodes.get(msg.id);
+    const l = this.map && this.map.layers.find((q) => q.id === msg.id);
+    if (!n || !l || !msg.to) return;
+    const dx = msg.to.x - l.x; const dy = msg.to.y - l.y; const len = Math.hypot(dx, dy);
+    if (!(len > 0)) return;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const d = (calm ? 0.1 : 0.2) * ((this.map.grid && this.map.grid.size) || 1) * this.ppi;
+    const at = (k) => `${((dx / len) * d * k).toFixed(1)}px ${((dy / len) * d * k).toFixed(1)}px`;
+    // squashed along the way it ran: across a side when straight, a little both ways on a diagonal
+    const sx = Math.abs(dx / len); const sy = Math.abs(dy / len);
+    const squash = calm ? '1 1' : `${(1 - 0.12 * sx + 0.05 * sy).toFixed(3)} ${(1 - 0.12 * sy + 0.05 * sx).toFixed(3)}`;
+    for (const el of [n.el, n.tagBox].filter(Boolean)) {
+      if (el.svBump) el.svBump.cancel();
+      const pic = el === n.el;
+      el.svBump = el.animate([
+        { translate: '0px 0px', ...(pic ? { scale: '1 1' } : {}), easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' },
+        { translate: at(1), ...(pic ? { scale: squash } : {}), offset: 0.3, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
+        { translate: at(-0.12), ...(pic ? { scale: '1 1' } : {}), offset: 0.68, easing: 'ease-in-out' },
+        { translate: '0px 0px', ...(pic ? { scale: '1 1' } : {}) },
+      ], { duration: 360, id: 'sv-bump' });
+    }
+  }
+  bumpGhost(msg) {
+    const gh = this.trailBox && this.trailBox.querySelector(`.sv-ghost[data-id="${msg.id}"]`);
+    if (!gh || !msg.to || !this.map) return;
+    const dx = msg.to.x - Number(gh.dataset.x); const dy = msg.to.y - Number(gh.dataset.y); const len = Math.hypot(dx, dy);
+    if (!(len > 0)) return;
+    const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+    const d = (calm ? 0.1 : 0.2) * ((this.map.grid && this.map.grid.size) || 1) * this.ppi * this.v.zoom;
+    const at = (k) => `${((dx / len) * d * k).toFixed(1)}px ${((dy / len) * d * k).toFixed(1)}px`;
+    if (gh.svBump) gh.svBump.cancel();
+    gh.svBump = gh.animate([
+      { translate: '0px 0px', easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' },
+      { translate: at(1), offset: 0.3, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
+      { translate: at(-0.12), offset: 0.68, easing: 'ease-in-out' },
+      { translate: '0px 0px' },
+    ], { duration: 360, id: 'sv-bump' });
   }
   ping(msg) {
     if (msg.kind === 'aim') { this.aimIn(msg); return; }
     if (msg.kind === 'slide') { this.slideIn(msg); return; }
+    if (msg.kind === 'bump') { this.bumpIn(msg); return; }
+    if (msg.kind === 'cursor') { this.cursorIn(msg); return; } // (12 Dec 2026: a phone's cursor or Aim)
     if (msg.kind === 'chalk') { this.chalkIn(msg); return; }
     if (msg.kind === 'spot') { this.spotIn(msg); return; }
     if (msg.kind === 'measure') { this.measureIn(msg); return; }
@@ -4496,7 +4646,7 @@ function fillRings(ctx, rings) {
 const SVGNS = 'http://www.w3.org/2000/svg';
 // Prototype 15: measuring a name for its band along the rim
 // D3: what each condition adds to a token (styles.css .cd-*): elements over it (html) and classes on it (on)
-const COND_DEFS = '<svg id="cd-defs" width="0" height="0" style="position:absolute"><defs><filter id="cd-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="0.9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="cd-blur"><feGaussianBlur stdDeviation="0.8"/></filter><filter id="cd-stone"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="3"/><feColorMatrix type="matrix" values="0 0 0 0 0.56  0 0 0 0 0.53  0 0 0 0 0.48  0 0 0 1 0"/><feComposite in2="SourceGraphic" operator="in"/></filter></defs></svg>';
+const COND_DEFS = '<svg id="cd-defs" width="0" height="0" style="position:absolute"><defs><filter id="cd-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="0.9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="cd-blur"><feGaussianBlur stdDeviation="0.8"/></filter><filter id="cd-stone"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="3"/><feColorMatrix type="matrix" values="0 0 0 0 0.56  0 0 0 0 0.53  0 0 0 0 0.48  0 0 0 1 0"/><feComposite in2="SourceGraphic" operator="in"/></filter><filter id="cd-flame" x="-30%" y="-30%" width="160%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.16 0.3" numOctaves="2" seed="2" result="n"><animate attributeName="seed" dur="0.9s" values="1;2;3;4;5;6" calcMode="discrete" repeatCount="indefinite"/></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="1.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="d"/></feMerge></filter><linearGradient id="cd-fire" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff0a8"/><stop offset="0.3" stop-color="#ffb02e"/><stop offset="0.68" stop-color="#ff4a14"/><stop offset="1" stop-color="#c0140c" stop-opacity="0"/></linearGradient><linearGradient id="cd-fcore" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fffbe6"/><stop offset="0.5" stop-color="#ffe07a"/><stop offset="1" stop-color="#ffb030" stop-opacity="0"/></linearGradient><radialGradient id="cd-fury" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="0.66" stop-color="#ff3a10" stop-opacity="0"/><stop offset="0.74" stop-color="#ff3a10" stop-opacity="0.55"/><stop offset="0.86" stop-color="#ff6a1a" stop-opacity="0.22"/><stop offset="1" stop-color="#ff6a1a" stop-opacity="0"/></radialGradient></defs></svg>';
 const COND_SVG = (inner) => `<svg class="cd-ov" viewBox="0 0 100 100">${inner}</svg>`;
 const COND_FX = { // (5 Dec 2026, Glinn: "most of the ones used are pretty basic"; the mock-up in notes/mockups/conditions) each a drawing in a
   // 100 x 100 box over the token (the token a circle of r 36 at 50 50), on: classes on the token that change its picture
@@ -4537,12 +4687,30 @@ const COND_FX = { // (5 Dec 2026, Glinn: "most of the ones used are pretty basic
   'Persistent Damage': { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,110,30,0.16)"/><g transform="translate(34 88) scale(0.9)"><path class="cd-rise" style="--d:0s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(50 92) scale(1.15)"><path class="cd-rise" style="--d:0.8s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ffb03a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(66 88) scale(0.85)"><path class="cd-rise" style="--d:1.6s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g>') },
   Quickened: { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#ffd75e" stroke-width="1.2" opacity="0.6"/><path d="M76 38 l8 12 -8 12 M85 38 l8 12 -8 12" fill="none" stroke="#ffd75e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/>') },
 };
+// (Glinn, 11 Dec 2026) Rage, "Red fury" (the mock-up in notes/mockups/rage): a pulsing red glow round the token, a band of
+// flickering fire on its rim, a few sparks flying off; the picture turns red (cd-rage). Drawn once here, with a fixed seed.
+// (Glinn, 12 Dec 2026) no wavering rings of hot air and no shimmer any more, and the fire lies UNDER the token, drawn to
+// where its picture really reaches (--cd-art), so half of it is hidden and no gap shows between the two
+COND_FX.Rage = { on: ['cd-rage'], under: COND_SVG((() => {
+  let sd = 7; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647; const f = (v) => v.toFixed(2);
+  let fire = '';
+  for (let i = 0; i < 40; i++) { // flame tongues, each from its foot inside the rim (35.7 from the middle), outwards past it
+    const a = (i / 40) * 360 + (R() - 0.5) * 4.5; const h = 6 * (0.45 + R() * 0.95); const w = 3.6 * (0.8 + R() * 0.45); const y = 16.5; const tip = (R() - 0.5) * w * 0.7;
+    const outer = `M${f(50 - w / 2)} ${f(y)} Q${f(50 - w * 0.55)} ${f(y - h * 0.5)} ${f(50 + tip)} ${f(y - h)} Q${f(50 + w * 0.55)} ${f(y - h * 0.45)} ${f(50 + w / 2)} ${f(y)} Z`;
+    const inner = `M${f(50 - w * 0.26)} ${f(y)} Q${f(50 - w * 0.3)} ${f(y - h * 0.32)} ${f(50 + tip * 0.5)} ${f(y - h * 0.58)} Q${f(50 + w * 0.3)} ${f(y - h * 0.3)} ${f(50 + w * 0.26)} ${f(y)} Z`;
+    fire += `<g transform="rotate(${f(a)} 50 50)"><g class="cd-tongue" style="--t:${f(0.35 + R() * 0.45)}s;--d:${f(-R() * 2)}s"><path d="${outer}" fill="url(#cd-fire)"/><path d="${inner}" fill="url(#cd-fcore)"/></g></g>`;
+  }
+  let sparks = '';
+  for (let i = 0; i < 6; i++) sparks += `<g transform="rotate(${f(R() * 360)} 50 50)"><circle class="cd-spark" cx="50" cy="${f(13 - R() * 3)}" r="${f(0.5 + R() * 0.6)}" fill="#ffc35a" style="--t:${f(1.1 + R() * 1)}s;--d:${f(-R() * 2.2)}s;--x:${f((R() - 0.5) * 8)}px"/></g>`;
+  return `<circle class="cd-furyglow" cx="50" cy="50" r="45" fill="url(#cd-fury)"/><circle class="cd-furyrim" cx="50" cy="50" r="34.6" fill="none" stroke="#ff3a14" stroke-width="2.4" filter="url(#cd-glow)"/>`
+    + `<g filter="url(#cd-flame)" style="mix-blend-mode:screen">${fire}</g><g filter="url(#cd-glow)">${sparks}</g>`;
+})()) };
 COND_FX.Grabbed = COND_FX.Grappled; COND_FX.Fatigued = COND_FX.Exhausted; // (the same drawings under their Pathfinder names)
 COND_FX.Sickened = { on: ['cd-sick'], badge: '#3f8a24', html: COND_SVG(`<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.2)"/>${COND_FX.Poisoned.html.match(/<g class="cd-bub[\s\S]*(?=<\/svg>)/)[0]}`) }; // (Poisoned's green and bubbles, without the drips)
 const COND_BADGE = (v, fill) => COND_SVG(`<g class="cd-val"><circle cx="80" cy="80" r="9.5" fill="${fill}" stroke="#000" stroke-width="0.9"/><text x="80" y="84" font-size="12" font-weight="700" text-anchor="middle" fill="#fff">${v}</text></g>`);
 // (5 Dec 2026) the Cyberpunk RED ruleset's own markers (rules-cpred.js condFx), drawn the same way
 if (typeof RULES_CPRED !== 'undefined' && RULES_CPRED.condFx) for (const [k, v] of Object.entries(RULES_CPRED.condFx)) COND_FX[k] = { on: v.on, html: COND_SVG(v.inner) };
-const COND_CLASSES = ['cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone', 'cd-dim', 'cd-rose', 'cd-tired', 'cd-frost', 'cd-sick', 'cd-out', 'cd-tilt', 'cd-pale', 'cd-squash', 'cd-silhouette', 'cd-bright', 'cd-run', 'cd-warm', 'cd-dark', 'cd-wobble'];
+const COND_CLASSES = ['cd-rage', 'cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone', 'cd-dim', 'cd-rose', 'cd-tired', 'cd-frost', 'cd-sick', 'cd-out', 'cd-tilt', 'cd-pale', 'cd-squash', 'cd-silhouette', 'cd-bright', 'cd-run', 'cd-warm', 'cd-dark', 'cd-wobble'];
 const TAG_M = document.createElement('canvas').getContext('2d');
 let TAG_UID = 0; let TAG_FONT = null;
 function tagFont(el) { if (!TAG_FONT) TAG_FONT = (getComputedStyle(el).getPropertyValue('--display') || '').trim() || 'serif'; return TAG_FONT; }

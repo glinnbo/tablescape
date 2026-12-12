@@ -132,10 +132,10 @@ const FXDATA = (() => {
   // 5 Dec 2026: the conditions a token can carry, by ruleset (RULES.conds); scene-view.js COND_FX draws them. Pathfinder's
   // valued ones (Clumsy 1 … 4) are stored as the name and its value in one string, "Clumsy 2" (condParts takes it apart)
   const CONDS_DND = ['Blinded', 'Charmed', 'Concentrating', 'Deafened', 'Exhausted', 'Frightened', 'Grappled', 'Incapacitated', 'Invisible',
-    'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Restrained', 'Stunned', 'Unconscious'];
+    'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Rage', 'Restrained', 'Stunned', 'Unconscious']; // (Rage: Glinn, 11 Dec 2026)
   const CONDS_PF2 = ['Blinded', 'Clumsy', 'Concealed', 'Confused', 'Controlled', 'Dazzled', 'Deafened', 'Doomed', 'Drained', 'Dying', 'Enfeebled',
     'Fascinated', 'Fatigued', 'Fleeing', 'Frightened', 'Grabbed', 'Hidden', 'Immobilized', 'Invisible', 'Off-Guard', 'Paralyzed', 'Persistent Damage',
-    'Petrified', 'Prone', 'Quickened', 'Restrained', 'Sickened', 'Slowed', 'Stunned', 'Stupefied', 'Unconscious', 'Wounded'];
+    'Petrified', 'Prone', 'Quickened', 'Rage', 'Restrained', 'Sickened', 'Slowed', 'Stunned', 'Stupefied', 'Unconscious', 'Wounded'];
   const COND_VALUED = ['Clumsy', 'Doomed', 'Drained', 'Dying', 'Enfeebled', 'Frightened', 'Sickened', 'Slowed', 'Stunned', 'Stupefied', 'Wounded'];
   const COND_MAX = 4;
   const condParts = (c) => { const m = /^(.+?) (\d{1,2})$/.exec(String(c)); return m ? { name: m[1], value: Number(m[2]) } : { name: String(c), value: 0 }; };

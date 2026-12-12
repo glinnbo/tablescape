@@ -20,7 +20,7 @@ const TYPES = {
 };
 const FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css', '/manifest.json': 'manifest.json', '/keepawake.mp4': 'keepawake.mp4' };
 const MAX_DEVICES = 16;
-const PLAYER_OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'dash', 'point', 'extra']; // Prototype 1 (players.js OPS; 'ping' below is the phone asking "are you there", so the Ping button is 'point')
+const PLAYER_OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'point', 'look', 'turn', 'undo', 'go', 'cursor', 'slide', 'pin', 'end', 'cond']; // (12 Dec 2026: the cursor and Aim, a pin, End turn, the own conditions) // (11 Dec 2026: 'look', 'turn': the own token's fight picture, a quarter turn) Prototype 1 (players.js OPS; 'ping' below is the phone asking "are you there", so the Ping button is 'point') (12 Dec 2026: 'undo', 'go': the ghost's step back and Move; no Dash, no extra moves)
 const DEFAULT_PORT = 47630;
 
 function privateAddr(a) {

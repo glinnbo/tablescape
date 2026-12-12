@@ -346,9 +346,12 @@ body[data-conn="lost"] :is(.stick, .ctl-acts, .grid, .strip, .info, .pick-grid, 
 .stick-centre.no { color: var(--faint); }
 .stick-centre b { font: 500 clamp(24px, 5.5vh, 40px)/1 var(--display); color: var(--torch-text); }
 .stick-centre small { font: 600 10px/1 var(--ui); text-transform: uppercase; letter-spacing: 0.12em; color: var(--muted); margin-top: 3px; }
-.stick-centre.fight.spent b { color: var(--faint); }
-.stick-centre.rest { background: conic-gradient(var(--torch) calc(var(--p, 0) * 360deg), transparent 0); }
-.stick-centre.rest::before { content: ""; position: absolute; inset: 6px; border-radius: 50%; background: var(--knob-b); z-index: -1; }
+/* (12 Dec 2026) the count: this turn's feet against the speed; amber past it, red past twice that */
+.stick-centre.count b { color: var(--head); font-size: clamp(34px, 7vh, 52px); }
+.stick-centre.count small { font-size: 12px; letter-spacing: 0.08em; }
+.stick-centre.count.past b, .stick-centre.count.past small { color: #ffb347; }
+.stick-centre.count.over b, .stick-centre.count.over small { color: #ff6b5e; }
+
 .ctl-acts { display: flex; flex-wrap: wrap; justify-content: center; gap: 8px; padding-bottom: 4px; }
 /* Prototype 8: on the controller a message sits under the status, not over the buttons; the buttons leave room for the ⋯ */
 body:has(.ctl.drive) .toast { bottom: auto; top: calc(150px + env(safe-area-inset-top)); }
@@ -358,6 +361,14 @@ body:has(.ctl.drive) .toast { bottom: auto; top: calc(150px + env(safe-area-inse
 .abtn:active { transform: scale(0.97); background: var(--raise-2); }
 .abtn.dash { border-color: var(--torch); color: var(--torch-text); }
 .abtn.done { opacity: 0.5; }
+/* (Glinn, 12 Dec 2026) in a fight, while a ghost is out: Undo, and a big Move in the player's colour (grey where it may not stop) */
+.ctl-plan { display: flex; justify-content: center; gap: 10px; flex-basis: 100%; margin-bottom: 4px; }
+.abtn.undo { height: 54px; padding: 0 18px; font-size: 14px; }
+.abtn.move { height: 54px; padding: 0 28px; min-width: 140px; justify-content: center; font-size: 17px; background: var(--pcc, var(--torch)); border-color: var(--pcc, var(--torch)); color: #08121d; box-shadow: 0 0 18px color-mix(in srgb, var(--pcc, var(--torch)) 45%, transparent); }
+.abtn.move .i { color: #08121d; width: 24px; height: 24px; }
+.abtn.move.off { background: var(--raise); border-color: var(--line-2); color: var(--faint); box-shadow: none; }
+.abtn.move.off .i { color: var(--faint); }
+.ctl-status.block { color: #ffb7b1; }
 /* Prototype 6: your turn */
 .ctl.my-turn { box-shadow: inset 0 0 0 4px var(--pcc), inset 0 0 46px color-mix(in srgb, var(--pcc) 55%, transparent); animation: my-turn 1.6s ease-in-out infinite; }
 @keyframes my-turn { 0%, 100% { box-shadow: inset 0 0 0 3px var(--pcc), inset 0 0 22px color-mix(in srgb, var(--pcc) 35%, transparent); } 50% { box-shadow: inset 0 0 0 6px var(--pcc), inset 0 0 70px color-mix(in srgb, var(--pcc) 65%, transparent); } }
@@ -368,14 +379,108 @@ body:has(.ctl.drive) .toast { bottom: auto; top: calc(150px + env(safe-area-inse
 @keyframes turn-banner { 0% { opacity: 0; transform: scale(0.9); } 12% { opacity: 1; transform: scale(1); } 80% { opacity: 1; } 100% { opacity: 0; } }
 @media (prefers-reduced-motion: reduce) { .ctl.my-turn { animation: none; } }
 .abtn.seat { opacity: 0.7; }
-@media (orientation: landscape) and (max-height: 520px) {
-  /* O4 (open point): name, status and the buttons each a row of their own beside the stick (with two rows the buttons
-     fell into a third, below the screen) */
-  .ctl.drive { grid-template-columns: 1fr auto; grid-template-rows: auto auto minmax(0, 1fr); column-gap: 24px; }
-  .ctl-who { grid-column: 1; grid-row: 1; } .ctl-status { grid-column: 1; grid-row: 2; }
-  .ctl.drive .stick { grid-column: 2; grid-row: 1 / 4; --pad: min(88vh, 60vw); }
-  .ctl-acts, .ctl.drive .ctl-acts { grid-column: 1; grid-row: 3; align-content: start; padding: 0 0 4px; overflow-y: auto; }
-}
+/* (11 Dec 2026) Fight: the fight picture on the button, lit while the token shows it; Turn: a quarter turn */
+.abtn .look-pic { width: 28px; height: 28px; margin-left: -6px; border-radius: 50%; object-fit: cover; border: 1px solid var(--line-2); filter: grayscale(0.6) brightness(0.85); }
+.abtn.look.on { border-color: var(--torch); color: var(--torch-text); box-shadow: 0 0 10px rgba(var(--torch-rgb, 230, 160, 70), 0.35); }
+.abtn.look.on .look-pic { filter: none; border-color: var(--torch); }
+
+/* ------------------------------------------------ (Glinn, 12 Dec 2026) the phone in a fight, round 2 (app.js Controller):
+   name and chips, the status, the round stick in a square with four corners (End turn, Aim, Cursor, Ping), Undo and Move
+   under it, three tabs at the edge that pull a panel out. Held sideways: the square beside the rest. Left-handed: the
+   corner columns swapped, the tabs on the right. */
+:root { --pw: min(300px, 82vw); }
+.ctl.drive { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto auto minmax(0, 1fr) 58px; gap: clamp(4px, 1.2vh, 10px); padding: clamp(8px, 1.8vh, 16px) 12px calc(10px + env(safe-area-inset-bottom)); position: relative; }
+.ctl.drive .ctl-who { grid-row: 1; }
+.ctl.drive .ctl-status { grid-row: 2; }
+.ctl-names { flex: 1; }
+.ctl-names .chips { display: flex; gap: 4px; flex-wrap: nowrap; overflow: hidden; min-width: 0; }
+.chip { display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 7px 0 5px; border-radius: 999px; font: 600 11px/1 var(--ui); white-space: nowrap; flex: none;
+  background: color-mix(in srgb, var(--cc) 17%, transparent); color: color-mix(in srgb, var(--cc) 55%, #fff); border: 1px solid color-mix(in srgb, var(--cc) 45%, transparent); }
+.chip .i { width: 13px; height: 13px; color: var(--cc); }
+.chip.more { padding: 0 7px; background: var(--raise); border-color: var(--line-2); color: var(--muted); --cc: #9b968b; }
+.ctl-status.next { color: var(--torch-text); }
+.dr-cell { grid-row: 3; min-width: 0; min-height: 0; display: grid; place-items: center; }
+.dr-cell.top { align-items: start; }
+.dr-sq { position: relative; width: var(--sq, 300px); height: var(--sq, 300px); }
+.dr-wedges { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.dr-w path { fill: var(--raise); stroke: var(--line-2); stroke-width: 1; }
+.dr-w.lit path { fill: var(--pcc, var(--torch)); stroke: var(--pcc, var(--torch)); filter: drop-shadow(0 0 9px color-mix(in srgb, var(--pcc, var(--torch)) 60%, transparent)); }
+.dr-w.ask path { fill: color-mix(in srgb, var(--live) 38%, var(--raise)); stroke: var(--live); filter: drop-shadow(0 0 9px color-mix(in srgb, var(--live) 55%, transparent)); }
+.dr-sq .stick { position: absolute; margin: 0; z-index: 2; }
+.dr-c { position: absolute; z-index: 1; border: none; background: none; padding: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 4px; color: var(--text); font: 600 11.5px/1 var(--ui); white-space: nowrap; }
+.dr-c .i { width: 27px; height: 27px; color: var(--torch); }
+.dr-c.lit { color: #08121d; } .dr-c.lit .i { color: #08121d; }
+.dr-c.ask { color: #e6ffe9; font-size: 12.5px; font-weight: 700; } .dr-c.ask .i { color: #e6ffe9; }
+/* the touchpad (Cursor, Aim): the stick's circle with a dotted ground; the thumb's dot and its short trail; the count on top */
+.stick.pad { background: radial-gradient(circle at 50% 45%, var(--stick-a), var(--stick-b) 72%); border-color: var(--pcc, var(--torch)); overflow: hidden; }
+.stick.pad::before { content: ""; position: absolute; inset: 0; border-radius: 50%; pointer-events: none;
+  background: radial-gradient(circle, rgba(255, 255, 255, 0.13) 1.2px, transparent 1.6px) 0 0 / 18px 18px;
+  -webkit-mask-image: radial-gradient(circle, #000 40%, transparent 72%); mask-image: radial-gradient(circle, #000 40%, transparent 72%); }
+.pad-trail { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.pad-trail polyline { fill: none; stroke: var(--pcc, var(--torch)); stroke-width: 9; stroke-linecap: round; stroke-linejoin: round; opacity: 0.45; }
+.pad-dot { position: absolute; width: 22px; height: 22px; margin: -11px 0 0 -11px; border-radius: 50%; pointer-events: none; background: var(--pcc, var(--torch));
+  box-shadow: 0 0 0 5px color-mix(in srgb, var(--pcc, var(--torch)) 25%, transparent), 0 0 22px 4px color-mix(in srgb, var(--pcc, var(--torch)) 60%, transparent); }
+.pad-pill { position: absolute; left: 50%; top: 9%; transform: translateX(-50%); padding: 4px 11px 5px; border-radius: 999px; background: rgba(var(--soot-rgb), 0.85); border: 1.5px solid var(--line-2); font: 500 22px/1 var(--display); color: var(--head); white-space: nowrap; pointer-events: none; }
+.pad-pill:empty { display: none; }
+.pad-pill small { font: 600 11px var(--ui); letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); margin-left: 3px; }
+.pad-pill.past { border-color: #ffb347; color: #ffb347; } .pad-pill.past small { color: #ffb347; }
+.pad-pill.over, .pad-pill.no { border-color: #ff6b5e; color: #ff8a7a; } .pad-pill.over small, .pad-pill.no small { color: #ff8a7a; }
+/* Undo and Move: under the square, beside the tabs */
+.ctl.drive .ctl-plan { grid-row: 4; margin: 0; align-items: center; padding-left: 56px; }
+.ctl.drive .ctl-plan .abtn.move { flex: 1; min-width: 0; max-width: 260px; }
+.ctl.drive.lefty .ctl-plan { padding-left: 0; padding-right: 56px; }
+/* held sideways: the square at the side, the rest beside it */
+.ctl.drive.land { grid-template-columns: minmax(0, 1fr) var(--sq, 300px); grid-template-rows: auto auto minmax(0, 1fr) 58px; column-gap: 18px; }
+.ctl.drive.land :is(.ctl-who, .ctl-status, .ctl-plan) { grid-column: 1; }
+.ctl.drive.land .dr-cell { grid-column: 2; grid-row: 1 / 5; }
+.ctl.drive.land.lefty { grid-template-columns: var(--sq, 300px) minmax(0, 1fr); }
+.ctl.drive.land.lefty :is(.ctl-who, .ctl-status, .ctl-plan) { grid-column: 2; }
+.ctl.drive.land.lefty .dr-cell { grid-column: 1; }
+/* the tabs at the edge, and the panel they pull out (it slides; the tabs ride on its edge) */
+.dr-tabs { position: fixed; left: 0; bottom: calc(14px + env(safe-area-inset-bottom)); display: grid; gap: 6px; z-index: 45; transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+.dr-tab { position: relative; width: 48px; height: 48px; display: grid; place-items: center; padding: 0; border-radius: 0 13px 13px 0; border: 1px solid var(--line-2); border-left: none; background: var(--raise); color: var(--muted); }
+.dr-tab .i { width: 24px; height: 24px; }
+.dr-tab.on { background: var(--panel); color: var(--torch); border-color: var(--torch); box-shadow: 0 0 14px rgba(var(--torch-rgb), 0.35); }
+.dr-new { position: absolute; top: 8px; right: 8px; width: 9px; height: 9px; border-radius: 50%; background: var(--torch); box-shadow: 0 0 0 2px var(--raise), 0 0 8px var(--torch); }
+body.dr-open .dr-tabs { transform: translateX(var(--pw)); }
+body.dr-lefty .dr-tabs { left: auto; right: 0; }
+body.dr-lefty .dr-tab { border-radius: 13px 0 0 13px; border-left: 1px solid var(--line-2); border-right: none; }
+body.dr-lefty .dr-tab.on { border-color: var(--torch); }
+body.dr-lefty .dr-new { right: auto; left: 8px; }
+body.dr-lefty.dr-open .dr-tabs { transform: translateX(calc(-1 * var(--pw))); }
+.dr-veil { position: fixed; inset: 0; z-index: 43; background: rgba(0, 0, 0, 0.6); opacity: 0; transition: opacity 0.22s ease; }
+body.dr-open .dr-veil { opacity: 1; }
+.dr-panel { position: fixed; left: 0; top: 0; bottom: 0; width: var(--pw); z-index: 44; background: var(--panel); border-right: 1px solid var(--torch); box-shadow: 12px 0 40px rgba(0, 0, 0, 0.6);
+  padding: calc(16px + env(safe-area-inset-top)) 14px calc(14px + env(safe-area-inset-bottom)); display: flex; flex-direction: column; gap: 10px; overflow-y: auto; overscroll-behavior: contain;
+  transform: translateX(-100%); transition: transform 0.22s cubic-bezier(0.2, 0.8, 0.2, 1); }
+body.dr-open .dr-panel { transform: none; }
+body.dr-lefty .dr-panel { left: auto; right: 0; border-right: none; border-left: 1px solid var(--torch); box-shadow: -12px 0 40px rgba(0, 0, 0, 0.6); transform: translateX(100%); }
+body.dr-lefty.dr-open .dr-panel { transform: none; }
+@media (prefers-reduced-motion: reduce) { .dr-tabs, .dr-panel, .dr-veil { transition: none; } }
+.dr-panel h2 { margin: 0 0 4px; font: 500 24px/1.1 var(--display); color: var(--head); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: none; }
+.prow { display: flex; align-items: center; gap: 12px; min-height: 54px; padding: 0 14px; border-radius: 14px; background: var(--raise); border: 1px solid var(--line-2); font: 600 15px var(--ui); color: var(--text); text-align: left; flex: none; }
+.prow > .i { width: 24px; height: 24px; color: var(--torch); }
+.prow > span { flex: 1; min-width: 0; }
+.prow .look-pic { width: 30px; height: 30px; border-radius: 50%; object-fit: cover; border: 1.5px solid var(--torch); }
+.prow .sw { pointer-events: none; }
+.prow.quiet, .prow.leave { margin-top: auto; }
+.prow.leave { color: #ffb7b1; border-color: rgba(228, 103, 94, 0.55); background: none; }
+.prow.leave > .i { color: #ffb7b1; }
+.dr-panel .lbl { font: 650 11px var(--ui); letter-spacing: 0.12em; text-transform: uppercase; color: var(--muted); margin: 6px 2px -2px; }
+.ctoggles { display: flex; flex-wrap: wrap; gap: 7px; }
+.ctog { display: inline-flex; align-items: center; gap: 5px; height: 38px; padding: 0 12px 0 9px; border-radius: 999px; font: 600 13.5px var(--ui); border: 1px solid var(--line-2); background: var(--soot); color: var(--muted); }
+.ctog .i { width: 17px; height: 17px; color: var(--faint); }
+.ctog.on { background: color-mix(in srgb, var(--cc) 22%, var(--raise)); border-color: var(--cc); color: #fff; }
+.ctog.on .i { color: var(--cc); }
+.dr-panel .bag { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+.dr-panel .bag .ho-tile { aspect-ratio: 3 / 4; }
+.dr-panel .muted { margin: 0 2px; }
+.ctl.drive [hidden], .dr-tabs [hidden] { display: none !important; } /* (the hidden attribute loses to a display rule) */
+/* the old floating buttons belong to the other screens (the tabs have what they had) */
+body:has(.ctl.drive) :is(.pl-more, .pl-ho) { display: none !important; }
+body[data-conn="lost"] :is(.dr-sq, .dr-tabs) { opacity: 0.4; pointer-events: none; transition: opacity 0.2s; }
+body[data-rules="cpred"] :is(.prow, .dr-tab) { background-color: rgba(var(--torch-rgb), 0.06); border-color: rgba(var(--torch-rgb), var(--holo-edge)); }
+body[data-rules="cpred"] .dr-w:not(.lit):not(.ask) path { fill: rgba(var(--torch-rgb), 0.06); stroke: rgba(var(--torch-rgb), var(--holo-edge)); }
 
 /* 5 Dec 2026: Hero Points (Pathfinder 2e): the star with its count */
 .in-star.in-hero { display: inline-flex; align-items: center; gap: 2px; width: auto; min-width: 44px; padding: 0 4px; }

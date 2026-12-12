@@ -21,7 +21,7 @@ module.exports = (area) => {
     K.handle('layer.add', { mapId, path: K.pic('tokens', /Goblin/i), role: 'token', x: cx + 3 * s, y: cy, size: 1 });
     K.handle('wall.add', { mapId, segs: [[cx - 2 * s, cy - 1.5 * s, cx + 2 * s, cy - 1.5 * s]] });
     ph = await K.phonesOn();
-    await K.g(`window.ts.players('set', { on: true, pace: 'free', rest: 0, pings: true, eyes: true, trace: true })`);
+    await K.g(`window.ts.players('set', { on: true, pace: 'free', pings: true, eyes: true, trace: true })`);
     A = await ph.pair(K.settings.remote.playerKey, 'st-a', 'Phone A');
     B = await ph.pair(K.settings.remote.playerKey, 'st-b', 'Phone B');
     D = await ph.pair(K.settings.remote.key, 'st-dm', 'DM phone');
@@ -77,6 +77,10 @@ module.exports = (area) => {
     t.eq(at(t), [p0[0] + 1, p0[1] - 1], 'where the token stands after a step north');
     const n2 = await step('n');
     t.ok(!n2.ok, 'the wall stops the second step north', n2);
+    // (Glinn, 11 Dec 2026) and the token bumps into it on the TV: toward the wall (north), and back
+    const bump = await t.until(async () => t.t(`(() => { const e = document.querySelector('.sv-token[data-id="${tMira}"]'); const a = e && e.getAnimations().find((q) => q.id === 'sv-bump'); return a ? a.effect.getKeyframes()[1].translate : null; })()`), 2000, 'the bump on the TV');
+    const [bx, by] = String(bump).split(' ').map(parseFloat);
+    t.ok(Math.abs(bx) < 0.5 && by < -2, 'the token bumps north, toward the wall', bump);
     t.eq(at(t), [p0[0] + 1, p0[1] - 1], 'where the token stands in front of the wall');
     // (bug hunt PH1, 30 Nov 2026) a hand-made step in a way that is none took the token off the map for good
     for (const dir of ['constructor', 'toString', '__proto__']) {
@@ -90,6 +94,49 @@ module.exports = (area) => {
     const mx = mira(t).x;
     t.handle('layer.update', { mapId, id: tMira, x: NaN, y: undefined, noHistory: true });
     t.eq(mira(t).x, mx, 'a place that is no number is not taken, whoever sends it');
+  });
+
+  // (Glinn, 11 Dec 2026) the phone's Fight and Turn buttons for the player's own token
+  area.quick('a player\'s phone flips its own token to the fight picture and back, and turns it a quarter; nothing for a card without one', async (t) => {
+    const me = () => (sa.last && sa.last.ctl && sa.last.ctl.me) || {};
+    if (me().name !== 'Mira') { const pk = await ph.run(A.token, 'pick', { name: 'Mira' }); t.ok(pk.ok, 'Mira picked', pk); }
+    await t.until(() => me().name === 'Mira' && me().token, 4000, 'the phone to be Mira with her token');
+    t.eq(me().look, null, 'no Fight button while the card has no fight picture');
+    const no = await ph.run(A.token, 'look');
+    t.ok(!no.ok, 'and the phone cannot switch one on', no);
+    const tvPic = () => t.t(`(() => { const e = document.querySelector('.sv-token[data-id="${tMira}"] img'); return e ? decodeURIComponent(e.src.split('/').pop()) : null; })()`);
+    t.handle('char.set', { name: 'Mira', patch: { fight: t.pic('portraits', /captain/i) } });
+    try {
+      const L = await t.until(() => me().look, 4000, 'the Fight button on the phone');
+      t.eq(L.on, false, 'off at first');
+      t.ok(/^\/api\/face\/[\w-]+$/.test(L.pic || ''), 'its picture is a face address', L.pic);
+      t.ok(!/captain|portraits|\.(png|jpe?g|webp)/i.test(JSON.stringify(sa.last)), 'no file name of the picture reaches the phone', L);
+      const got = await ph.get(`${L.pic}?t=${encodeURIComponent(A.token)}`);
+      t.ok(got.status === 200 && /^image\//.test(got.type), 'the phone may fetch the picture', [got.status, got.type]);
+      const on = await ph.run(A.token, 'look');
+      t.ok(on.ok && on.on === true, 'a tap: the fight picture', on);
+      await t.until(() => me().look && me().look.on === true, 4000, 'the button lit');
+      await t.until(async () => /captain/i.test((await tvPic()) || ''), 4000, 'the fight picture on the TV');
+      t.eq((t.store.map(mapId).layers.find((l) => l.id === tMira) || {}).look, 'fight', 'the token keeps the look');
+      const off = await ph.run(A.token, 'look');
+      t.ok(off.ok && off.on === false, 'a second tap: the normal picture', off);
+      await t.until(async () => /Hero/i.test((await tvPic()) || ''), 4000, 'the normal picture on the TV');
+      // a quarter turn per tap, four of them all the way round
+      const rot = () => Number((t.store.map(mapId).layers.find((l) => l.id === tMira) || {}).rotation) || 0;
+      const r0 = rot(); const seen = [];
+      for (let i = 0; i < 4; i++) { const r = await ph.run(A.token, 'turn'); t.ok(r.ok, `turn ${i + 1}`, r); seen.push(rot()); }
+      t.eq(seen.map((r) => (((r - r0) % 360) + 360) % 360), [90, 180, 270, 0], 'a quarter turn each time, round to where it began');
+      t.ok(seen.every((r) => r >= -180 && r <= 180), 'within the GM\'s Turn slider', seen);
+      // Thorin's card has no fight picture: no button on his phone
+      const pb = await ph.run(B.token, 'pick', { name: 'Thorin' });
+      t.ok(pb.ok, 'Thorin picked', pb);
+      await t.until(() => sb.last && sb.last.ctl && sb.last.ctl.me && sb.last.ctl.me.name === 'Thorin', 4000, 'the phone to be Thorin');
+      t.eq(sb.last.ctl.me.look, null, 'no Fight button for Thorin');
+      await ph.run(B.token, 'unpick');
+    } finally {
+      t.handle('layer.update', { mapId, id: tMira, look: null, rotation: 0, noHistory: true });
+      t.handle('char.set', { name: 'Mira', patch: { fight: null } });
+    }
   });
 
   // (Glinn, 29 Nov 2026: what the phones show is the Party bag; "marked for everyone" is "the party has it")
@@ -380,8 +427,8 @@ module.exports = (area) => {
       if (await js(`!!document.querySelector('.ctl.calib')`)) await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`); // (Skip)
       await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 5000, 'the controller');
       // O4: sideways, every button on the screen
-      await t.until(() => js(`document.querySelectorAll('.ctl-acts .abtn').length >= 2`), 4000, 'its buttons');
-      const off = await js(`[...document.querySelectorAll('.ctl-acts .abtn')].map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent.trim(), bottom: Math.round(r.bottom), right: Math.round(r.right) }; }).filter((x) => x.bottom > innerHeight + 1 || x.right > innerWidth + 1)`);
+      await t.until(() => js(`document.querySelectorAll('.dr-c:not([hidden]), .dr-tab').length >= 4`), 4000, 'its buttons');
+      const off = await js(`[...document.querySelectorAll('.dr-c:not([hidden]), .dr-tab')].map((b) => { const r = b.getBoundingClientRect(); return { t: b.textContent.trim(), bottom: Math.round(r.bottom), right: Math.round(r.right) }; }).filter((x) => x.bottom > innerHeight + 1 || x.right > innerWidth + 1)`);
       t.eq(off, [], 'buttons off the screen of a small phone held sideways (667 × 320)');
       // O5: the map changes; the page still gets its state
       const other = await t.newMap('Phones other (test)', { tv: true });
@@ -505,22 +552,402 @@ module.exports = (area) => {
     await t.until(() => at(t)[1] === p0[1], 3000, 'the token back');
   });
 
-  area.quick('VE11, VE13: an old code is answered without a panel that does not exist; a rest is told as the time left', async (t) => {
+  area.quick('VE11: an old code is answered without a panel that does not exist', async (t) => {
     const bad = await ph.pair('000001', 'st-y', 'Stranger');
     t.ok(/join code/.test(bad.error || '') && /Gamemaster remote/.test(bad.error || '') && !/→ Remote\b/.test(bad.error || ''), 'what an old code is told', bad.error);
+  });
+
+  // (Glinn, 12 Dec 2026) a fight: the stick steers a ghost, Undo takes a step back, Move walks the path; no limits, a count
+  // of the turn's feet (5-10-5, or every square the same); players pass through players but never stop on one; others block
+  area.quick('a fight: the stick steers a ghost and Move walks its path; the count is 5-10-5 and limits nothing; a player passes a player but cannot stop there; a monster blocks', async (t) => {
     await only(t, A, 'Mira');
-    const p0 = at(t);
-    await t.g(`window.ts.players('set', { rest: 5 })`);
+    const p0 = at(t); const home = { x: mira(t).x, y: mira(t).y };
+    const sq = (dx, dy) => ({ x: home.x + dx * s, y: home.y + dy * s });
+    // Thorin (a player) one square south, a monster three squares south
+    const thorin = t.handle('layer.add', { mapId, path: t.pic('tokens', /Goblin/i), role: 'token', ...sq(0, 1), size: 1 }).selected;
+    const ogre = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', ...sq(0, 3), size: 1 }).selected;
+    const me = () => (sa.last && sa.last.ctl && sa.last.ctl.me) || {};
+    const F = () => me().fight || {};
+    const step = async (dir) => { await t.sleep(220); return ph.run(A.token, 'move', { dir }); };
+    const tv = (code) => t.t(`(() => { ${code} })()`);
+    t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
     try {
-      await t.sleep(250);
-      t.ok((await ph.run(A.token, 'move', { dir: 's' })).ok, 'a step');
-      const me = await t.until(() => sa.last.ctl && sa.last.ctl.me && sa.last.ctl.me.restLeft > 0 && sa.last.ctl.me, 4000, 'the rest on the phone');
-      t.ok(me.restLeft > 2500 && me.restLeft <= 5000 && !('restUntil' in me) && me.rest === 5, 'the time left in milliseconds, no clock time of the PC', [me.restLeft, me.rest]);
+      await t.until(() => F().mine, 4000, 'Mira\'s turn on her phone');
+      t.eq([F().total, F().speed, F().ghost], [0, 30, false], 'the count at the start of her turn: 0 of 30 ft, no ghost');
+      t.ok((await step('s')).ok, 'a step south onto Thorin: he is a player, she passes', null);
+      t.eq(at(t), p0, 'the token stays where it stands: the ghost walks');
+      await t.until(() => F().ghost && F().stop, 3000, 'the ghost on Thorin\'s square');
+      t.ok(/Thorin stands there/.test(F().stop), 'the phone says whose square it is', F().stop);
+      const no = await ph.run(A.token, 'go', {});
+      t.ok(!no.ok && /Thorin stands there/.test(no.error || ''), 'Move is refused on his square', no);
+      t.ok((await step('s')).ok, 'on south, past Thorin');
+      const wall = await step('s');
+      t.ok(!wall.ok && /in the way/.test(wall.error || ''), 'the monster stops the ghost', wall);
+      t.ok((await step('se')).ok && (await step('se')).ok, 'two diagonals, south-east');
+      await t.until(() => F().total === 25, 3000, 'the count: 5 + 5 + 5 + 10 (the second diagonal) = 25 ft');
+      // the TV: the ghost, the dotted line, the count against the speed
+      const seen = await t.until(() => tv(`const g = document.querySelector('.sv-ghost'); const tag = document.querySelector('.sv-trail-total'); return g && tag ? { line: !!document.querySelector('.sv-ghost-path polyline'), tag: tag.textContent } : null;`), 3000, 'the ghost on the TV');
+      t.eq(seen, { line: true, tag: '25 / 30 ft' }, 'the ghost, its line and the count on the TV');
+      t.ok((await step('nw')).ok, 'back north-west onto the path\'s square before');
+      await t.until(() => F().total === 15, 3000, 'that step comes off: 15 ft');
+      t.ok((await ph.run(A.token, 'undo', {})).ok, 'Undo');
+      await t.until(() => F().total === 10, 3000, 'one more step off: 10 ft');
+      t.eq(at(t), p0, 'and the token has not moved yet');
+      // past the speed: a count, never a limit
+      for (const dir of ['e', 'e', 'e', 'e', 'e']) t.ok((await step(dir)).ok, `a step ${dir}`);
+      await t.until(() => F().total === 35, 3000, '35 ft planned');
+      t.ok(await t.until(() => tv(`const tag = document.querySelector('.sv-trail-total'); return tag && tag.classList.contains('past') ? tag.textContent : null;`), 3000, 'amber past the speed'), 'the TV\'s count turns amber past 30 ft');
+      const go = await ph.run(A.token, 'go', {});
+      t.ok(go.ok && go.steps === 7, 'Move walks the 7 squares', go);
+      await t.until(() => JSON.stringify(at(t)) === JSON.stringify([p0[0] + 5, p0[1] + 2]) && !F().walking, 5000, 'the token at the ghost\'s square');
+      t.eq([F().used, F().total, F().ghost], [35, 35, false], 'walked 35 ft this turn, no ghost any more');
+      const dots = await tv(`return document.querySelectorAll('.sv-trail-dot').length;`);
+      t.ok(dots >= 6, 'the squares walked leave their dots on the TV', dots);
+      // every square the same: Settings → Tokens on the table → Diagonals
+      await t.g(`window.ts.settings({ "tokens": { "diag": "one" } })`);
+      t.ok((await step('sw')).ok && (await step('sw')).ok, 'two diagonals more');
+      await t.until(() => F().total === 45, 3000, 'every square 5 ft: 35 + 5 + 5');
+      t.ok((await ph.run(A.token, 'undo', {})).ok && (await ph.run(A.token, 'undo', {})).ok, 'both taken back');
+      await t.g(`window.ts.settings({ "tokens": { "diag": null } })`);
+      // the next turn: the count starts again, a ghost not walked is dropped
+      t.ok((await step('w')).ok, 'a new ghost');
+      await t.until(() => F().ghost, 3000, 'the ghost');
+      t.handle('init.next', {});
+      await t.until(() => F().mine === false, 3000, 'the Ogre\'s turn');
+      t.handle('init.next', {});
+      await t.until(() => F().mine && F().total === 0 && !F().ghost, 3000, 'Mira again: 0 ft, the ghost dropped');
+      t.eq(at(t), [p0[0] + 5, p0[1] + 2], 'the token stayed where it was walked to');
     } finally {
-      await t.g(`window.ts.players('set', { rest: 0 })`);
-      await t.sleep(250);
-      await ph.run(A.token, 'move', { dir: 'n' });
+      t.handle('init.end', {});
+      await t.g(`window.ts.settings({ "tokens": { "diag": null, "pass": false } })`);
+      for (const id of [thorin, ogre]) t.handle('layer.remove', { mapId, id });
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
+    }
+  });
+
+  area.quick('"Tokens pass through each other": a player passes a monster too, outside a fight as well, but a ghost never stops on one', async (t) => {
+    await only(t, A, 'Mira');
+    const p0 = at(t); const home = { x: mira(t).x, y: mira(t).y };
+    const ogre = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: home.x, y: home.y + s, size: 1 }).selected;
+    const step = async (dir) => { await t.sleep(250); return ph.run(A.token, 'move', { dir }); };
+    try {
+      const no = await step('s');
+      t.ok(!no.ok && /in the way/.test(no.error || ''), 'off: the monster blocks', no);
+      await t.g(`window.ts.settings({ "tokens": { "pass": true } })`);
+      t.ok((await step('s')).ok, 'on: a step onto the monster outside a fight');
+      await t.until(() => at(t)[1] === p0[1] + 1, 3000, 'the token on its square');
+      t.ok((await step('n')).ok, 'and back');
       await t.until(() => at(t)[1] === p0[1], 3000, 'the token back');
+      t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+      await t.until(() => sa.last.ctl.me.fight && sa.last.ctl.me.fight.mine, 4000, 'Mira\'s turn');
+      t.ok((await step('s')).ok, 'in a fight: the ghost onto the monster');
+      const go = await ph.run(A.token, 'go', {});
+      t.ok(!go.ok && /Someone stands there/.test(go.error || ''), 'Move is refused there, without the monster\'s name', go);
+    } finally {
+      t.handle('init.end', {});
+      await t.g(`window.ts.settings({ "tokens": { "pass": false } })`);
+      t.handle('layer.remove', { mapId, id: ogre });
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
+    }
+  });
+
+  // ---------- (Glinn, 12 Dec 2026) the phone in a fight, round 2: the cursor, Aim, End turn, own conditions (notes/phone-fight-2.md)
+  const meA = () => (sa.last && sa.last.ctl && sa.last.ctl.me) || {};
+  const FA = () => meA().fight || {};
+  // the ghost's squares on the GM's map, from where Mira stands (the GM's state, as the TV draws them)
+  const ghostSq = async (t, home) => {
+    const tr = await t.g(`JSON.stringify((Play.state().trails || []).find((x) => x.id === ${JSON.stringify(tMira)}) || null)`);
+    const v = tr && JSON.parse(tr); const g = v && v.ghost;
+    return g ? g.pts.map((p) => [Math.round((p.x - home.x) / s), Math.round((p.y - home.y) / s)]) : [];
+  };
+  // 5-10-5 from the squares: a diagonal costs 5, every second one 10
+  const ft55 = (from, pts) => { let n = 0; let d = 0; let [x, y] = from; for (const [i, j] of pts) { if (i !== x && j !== y) { d += 1; n += d % 2 ? 5 : 10; } else n += 5; x = i; y = j; } return n; };
+  const homeSq = (t) => { t.handle('layer.update', { mapId, id: tMira, x: cx, y: cy, final: true, noHistory: true }); return { x: cx, y: cy }; }; // (Mira on the fixture's square: Thorin 3 east, the wall between rows -1 and -2)
+  const slideTo = async (t, dx, dy) => { const r = await ph.run(A.token, 'slide', { dx, dy, end: true }); t.ok(r.ok, `the cursor slides ${dx}, ${dy}`, r); return r; };
+
+  area.quick('Cursor: the ghost finds its way round a wall and round a monster; 5-10-5 along it; a pin bends it, Undo takes the pin; Move walks it; no way: Move refused; a hidden token is not there', async (t) => {
+    await only(t, A, 'Mira');
+    const home = homeSq(t); const p0 = at(t);
+    const ogre = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: home.x + 2 * s, y: home.y + 2 * s, size: 1 }).selected;
+    t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      await t.until(() => FA().mine, 4000, 'Mira\'s turn');
+      const outside = await ph.run(A.token, 'slide', { dx: 1, dy: 0 });
+      t.ok(!outside.ok, 'no slide before Cursor is on', outside);
+      t.ok((await ph.run(A.token, 'cursor', { mode: 'cursor' })).ok, 'Cursor on');
+      await t.until(() => meA().cursor && meA().cursor.mode === 'cursor', 3000, 'the phone told the cursor is on');
+      // the wall: from 2 squares west to 2 east, between the row above her and the one above that
+      await slideTo(t, 0, -3);
+      const w = await t.until(async () => { const q = await ghostSq(t, home); return q.length && q[q.length - 1][1] === -3 && q; }, 3000, 'a way to the square beyond the wall');
+      let prev = [0, 0]; const cross = [];
+      for (const q of w) { if ((prev[1] > -1.5) !== (q[1] > -1.5)) cross.push((prev[0] + q[0]) / 2); prev = q; }
+      t.ok(cross.length && cross.every((x) => Math.abs(x) >= 2.5), 'it goes round the wall\'s end, never through it', { w, cross });
+      t.eq(w[w.length - 1], [0, -3], 'it ends at the cursor');
+      await t.until(() => FA().total === ft55([0, 0], w), 3000, 'the count');
+      t.eq(FA().total, ft55([0, 0], w), 'the count along it: 5-10-5');
+      const tv = await t.until(() => t.t(`(() => { const c = document.querySelector('.sv-cur'); return c ? { ring: true, no: c.classList.contains('no'), path: !!document.querySelector('.sv-ghost-path polyline') } : null; })()`), 3000, 'the cursor on the TV');
+      t.eq(tv, { ring: true, no: false, path: true }, 'the TV: the ring and the dotted way');
+      // the monster on the way east: round it
+      await slideTo(t, 4, 5); // (to 4, 2)
+      const e = await t.until(async () => { const q = await ghostSq(t, home); return q.length && q[q.length - 1][0] === 4 && q[q.length - 1][1] === 2 && q; }, 3000, 'a way to 4, 2');
+      t.ok(!e.some((q) => q[0] === 2 && q[1] === 2), 'not over the monster\'s square', e);
+      t.eq(FA().total === ft55([0, 0], e) || (await t.until(() => FA().total === ft55([0, 0], e), 2000, 'the count')), true, 'the count along it');
+      // onto the monster: no way; Move refused; red on the TV
+      await slideTo(t, -2, 0); // (to 2, 2)
+      await t.until(() => meA().cursor && meA().cursor.ok === false, 3000, 'no way onto the monster');
+      t.eq(await ghostSq(t, home), [], 'no ghost');
+      const no = await ph.run(A.token, 'go', {});
+      t.ok(!no.ok, 'Move is refused', no);
+      t.ok(await t.until(() => t.t(`!!document.querySelector('.sv-cur.no')`), 3000, 'the red ring'), 'the TV\'s ring turns red');
+      t.ok(!JSON.stringify(sa.last).includes('Ogre'), 'the monster\'s name is nowhere on the phone');
+      // the monster hidden by the GM: not there for the way (a way round it would give it away)
+      t.handle('layer.update', { mapId, id: ogre, hidden: true });
+      await slideTo(t, 0, 0);
+      const hid = await t.until(async () => { const q = await ghostSq(t, home); return meA().cursor && meA().cursor.ok && q.length && q; }, 3000, 'a way onto the hidden one\'s square');
+      t.eq(hid[hid.length - 1], [2, 2], 'a hidden token is not there for the way');
+      t.handle('layer.update', { mapId, id: ogre, hidden: false });
+      // a pin: the way through it; Undo takes the pin back
+      await slideTo(t, -2, -2); // (to 0, 0) …
+      await slideTo(t, 0, 2); // (… 0, 2: a pin there)
+      t.ok((await ph.run(A.token, 'pin', {})).ok, 'a pin');
+      await slideTo(t, 4, -2); // (to 4, 0)
+      const pinned = await t.until(async () => { const q = await ghostSq(t, home); return q.length && q[q.length - 1][0] === 4 && q[q.length - 1][1] === 0 && q; }, 3000, 'the way to 4, 0');
+      t.ok(pinned.some((q) => q[0] === 0 && q[1] === 2), 'it goes through the pin', pinned);
+      await t.until(() => meA().cursor && meA().cursor.pins === 1, 3000, 'one pin on the phone');
+      t.ok(await t.until(() => t.t(`document.querySelectorAll('.sv-pin').length === 1`), 3000, 'the pin on the TV'), 'the pin shows on the TV');
+      t.ok((await ph.run(A.token, 'undo', {})).ok, 'Undo');
+      const free = await t.until(async () => { const q = await ghostSq(t, home); return q.length && !q.some((x) => x[0] === 0 && x[1] === 2) && q; }, 3000, 'the way without the pin');
+      t.eq(free.map((q) => q[1]), free.map(() => 0), 'straight east again (past Thorin, a player)');
+      await t.until(() => meA().cursor && meA().cursor.pins === 0, 3000, 'no pin on the phone');
+      // Move walks the way
+      const go = await ph.run(A.token, 'go', {});
+      t.ok(go.ok && go.steps === free.length, `Move walks the ${free.length} squares`, go);
+      await t.until(() => JSON.stringify(at(t)) === JSON.stringify([p0[0] + 4, p0[1]]) && !FA().walking, 5000, 'the token at the cursor\'s square');
+      // Cursor off: the cursor goes, the token stays
+      t.ok((await ph.run(A.token, 'cursor', { mode: null })).ok, 'Cursor off');
+      await t.until(async () => !meA().cursor && !(await t.t(`!!document.querySelector('.sv-cur')`)), 3000, 'no cursor on the phone or the TV');
+    } finally {
+      await ph.run(A.token, 'cursor', { mode: null }).catch(() => {});
+      t.handle('init.end', {});
+      t.handle('layer.remove', { mapId, id: ogre });
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
+    }
+  });
+
+  area.quick('Cursor under fog: a covered square is no way, and no way crosses one', async (t) => {
+    await only(t, A, 'Mira');
+    const home = homeSq(t);
+    t.handle('fog.enabled', { mapId, enabled: true });
+    t.handle('fog.base', { mapId, base: 'cover' });
+    t.handle('fog.op', { mapId, mode: 'reveal', shape: 'rect', x: home.x - 4.5 * s, y: home.y - 4.5 * s, w: 9 * s, h: 9 * s });
+    t.handle('fog.op', { mapId, mode: 'cover', shape: 'rect', x: home.x + 1.5 * s, y: home.y - 1.5 * s, w: s, h: 3 * s }); // (column 2, rows -1 to 1)
+    t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      await t.until(() => FA().mine, 4000, 'Mira\'s turn');
+      t.ok((await ph.run(A.token, 'cursor', { mode: 'cursor' })).ok, 'Cursor on');
+      await slideTo(t, 4, 0);
+      const q = await t.until(async () => { const x = await ghostSq(t, home); return x.length && x[x.length - 1][0] === 4 && x; }, 3000, 'a way to 4, 0');
+      t.ok(!q.some(([i, j]) => i === 2 && j >= -1 && j <= 1), 'round the covered squares, never over them', q);
+      t.ok(q.every(([i, j]) => Math.abs(i) <= 4 && Math.abs(j) <= 4), 'only through what is revealed', q);
+      await slideTo(t, -2, 0); // (onto a covered square)
+      await t.until(() => meA().cursor && meA().cursor.ok === false, 3000, 'no way onto a covered square');
+      t.eq(await ghostSq(t, home), [], 'and no ghost');
+      t.ok(!(await ph.run(A.token, 'go', {})).ok, 'Move refused');
+      await slideTo(t, 4, 0); // (6, 0: outside the revealed rect)
+      await t.until(() => meA().cursor && meA().cursor.ok === false, 3000, 'no way beyond what is revealed');
+    } finally {
+      await ph.run(A.token, 'cursor', { mode: null }).catch(() => {});
+      t.handle('init.end', {});
+      t.handle('fog.base', { mapId, base: 'clear' });
+      t.handle('fog.enabled', { mapId, enabled: false });
+    }
+  });
+
+  area.quick('Aim: a line to the cursor and its length by the ruler\'s rule, outside a fight too; Ping at the cursor', async (t) => {
+    await only(t, A, 'Mira');
+    const home = homeSq(t);
+    try {
+      t.ok((await ph.run(A.token, 'cursor', { mode: 'aim' })).ok, 'Aim on, outside a fight');
+      await slideTo(t, 3, 4);
+      await t.g(`window.ts.players('ruler', { rule: 'phb' })`);
+      await slideTo(t, 0, 0);
+      await t.until(() => meA().cursor && meA().cursor.text === '20 ft', 3000, '20 ft (every square 5 ft)');
+      await t.g(`window.ts.players('ruler', { rule: 'dmg' })`);
+      await slideTo(t, 0, 0);
+      await t.until(() => meA().cursor && meA().cursor.text === '25 ft', 3000, '25 ft (5-10-5)');
+      const tv = await t.until(() => t.t(`(() => { const tag = document.querySelector('.sv-cur-tag'); return tag && document.querySelector('.sv-cur-line') ? tag.textContent : null; })()`), 3000, 'the line and its length on the TV');
+      t.eq(tv, '25 ft', 'the TV\'s line says how far');
+      t.eq(await ghostSq(t, home), [], 'no ghost');
+      const pin = await ph.run(A.token, 'pin', {});
+      t.ok(!pin.ok, 'no pins while aiming', pin);
+      t.ok((await ph.run(A.token, 'point', {})).ok, 'Ping at the cursor');
+      t.ok((await ph.run(A.token, 'cursor', { mode: null })).ok, 'Aim off');
+      await t.until(() => !meA().cursor, 3000, 'no cursor');
+      const c = await ph.run(A.token, 'cursor', { mode: 'cursor' });
+      t.ok(!c.ok, 'Cursor outside a fight is refused', c);
+    } finally {
+      await ph.run(A.token, 'cursor', { mode: null }).catch(() => {});
+      await t.g(`window.ts.players('ruler', { rule: 'phb' })`);
+    }
+  });
+
+  area.quick('End turn: the turn order moves on; refused when it is not her turn and when the GM switched it off; "You\'re next" and nothing of the hidden ones', async (t) => {
+    await only(t, A, 'Mira');
+    t.handle('init.start', { mapId, list: [{ name: 'Thorin', init: 20, pc: true }, { name: 'Assassin', init: 19, hidden: true }, { name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      t.handle('init.update', { show: true });
+      await t.until(() => sa.last.ctl.me.fight && sa.last.ctl.me.fight.who === 'Thorin', 4000, 'Thorin\'s turn');
+      await t.until(() => FA().next === true, 3000, 'Mira is next (the hidden one left out)');
+      t.ok(!JSON.stringify(sa.last).includes('Assassin'), 'the hidden one is nowhere on the phone');
+      const not = await ph.run(A.token, 'end', {});
+      t.ok(!not.ok, 'End turn refused on Thorin\'s turn', not);
+      t.handle('init.next', {}); // (the hidden Assassin: Mira still next, and no name)
+      await t.until(() => sa.last.ctl.me.fight && sa.last.ctl.me.fight.who !== 'Thorin', 3000, 'the hidden one\'s turn');
+      t.ok(FA().next && !FA().mine && !JSON.stringify(sa.last).includes('Assassin'), 'still next, still no name', FA());
+      t.handle('init.next', {});
+      await t.until(() => FA().mine && FA().canEnd, 3000, 'Mira\'s turn, End turn offered');
+      t.ok((await ph.run(A.token, 'move', { dir: 'e' })).ok, 'a ghost');
+      t.ok((await ph.run(A.token, 'end', {})).ok, 'End turn');
+      await t.until(() => FA().mine === false, 3000, 'the Ogre\'s turn');
+      t.eq(await ghostSq(t, { x: mira(t).x, y: mira(t).y }), [], 'the ghost not walked is dropped');
+      await t.g(`window.ts.players('set', { selfEnd: false })`);
+      t.handle('init.next', {}); t.handle('init.next', {}); t.handle('init.next', {});
+      await t.until(() => FA().mine && FA().canEnd === false, 3000, 'Mira again, End turn not offered');
+      const off = await ph.run(A.token, 'end', {});
+      t.ok(!off.ok && FA().mine, 'End turn refused while the GM\'s switch is off', off);
+    } finally {
+      await t.g(`window.ts.players('set', { selfEnd: true })`);
+      t.handle('init.end', {});
+    }
+  });
+
+  area.quick('Own conditions: on and off from the phone, on the token as the GM sets them, chips in the phone\'s state; refused when the GM switched it off', async (t) => {
+    await only(t, A, 'Mira');
+    try {
+      await t.until(() => Array.isArray(meA().condList) && meA().condList.includes('Prone'), 3000, 'the ruleset\'s conditions on the phone');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Prone' })).ok, 'Prone on');
+      t.eq(mira(t).cond, ['Prone'], 'on the token');
+      await t.until(() => (meA().conds || []).includes('Prone'), 3000, 'the chip on the phone');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Poisoned' })).ok, 'Poisoned on');
+      await t.until(() => (meA().conds || []).length === 2, 3000, 'two chips');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Prone' })).ok, 'Prone off');
+      t.eq(mira(t).cond, ['Poisoned'], 'off the token');
+      const bad = await ph.run(A.token, 'cond', { name: 'Flying high' });
+      t.ok(!bad.ok, 'a condition the rules do not have is refused', bad);
+      await t.g(`window.ts.players('set', { selfCond: false })`);
+      await t.until(() => meA().condList === null, 3000, 'no conditions to set on the phone');
+      t.ok((meA().conds || []).includes('Poisoned'), 'the chips still show');
+      const off = await ph.run(A.token, 'cond', { name: 'Poisoned' });
+      t.ok(!off.ok, 'refused while the GM\'s switch is off', off);
+      t.eq(mira(t).cond, ['Poisoned'], 'the token as it was');
+    } finally {
+      await t.g(`window.ts.players('set', { selfCond: true })`);
+      t.handle('layer.update', { mapId, id: tMira, cond: [], noHistory: true });
+    }
+  });
+
+  area.deep('the real phone page in a fight: four corners round the stick, End turn tapped twice, the pad, the tabs and their panel, left-handed, 320 px and sideways', async (t) => {
+    const { BrowserWindow } = require('electron');
+    await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {});
+    const Z = await ph.pair(t.settings.remote.playerKey, 'st-p', 'Phone P'); // (Phone P again: no more than 8 new devices from one address in 10 minutes)
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-z' } });
+    const errs = [];
+    w.webContents.on('console-message', (e, lvl, msg) => { const level = typeof e.level === 'string' ? e.level : lvl; if (level === 'error' || level === 3) errs.push(e.message || msg); });
+    const js = (code) => w.webContents.executeJavaScript(code);
+    const sz = ph.stream(Z.token);
+    const FZ = () => (sz.last && sz.last.ctl && sz.last.ctl.me && sz.last.ctl.me.fight) || {};
+    const curZ = () => (sz.last && sz.last.ctl && sz.last.ctl.me && sz.last.ctl.me.cursor) || null;
+    const corners = () => js(`[...document.querySelectorAll('.dr-c')].filter((b) => !b.hidden).map((b) => { const r = b.getBoundingClientRect(); return { k: b.dataset.k, at: b.dataset.at, w: Math.round(r.width), x: Math.round(r.left), y: Math.round(r.top), r: Math.round(r.right), b: Math.round(r.bottom) }; })`);
+    const fits = async (what) => {
+      const bad = await js(`(() => { const W = innerWidth; const H = innerHeight; const out = []; const els = [...document.querySelectorAll('.dr-c:not([hidden]), .dr-tab, .ctl-plan .abtn, .ctl-status, .ctl-who, .stick:not([hidden])')];
+        for (const e of els) { const r = e.getBoundingClientRect(); if (r.left < -1 || r.top < -1 || r.right > W + 1 || r.bottom > H + 1) out.push([e.className, Math.round(r.left), Math.round(r.top), Math.round(r.right), Math.round(r.bottom)]); }
+        const sq = document.querySelector('.dr-sq').getBoundingClientRect();
+        for (const e of document.querySelectorAll('.dr-tab, .ctl-plan .abtn, .ctl-status, .ctl-who')) { const r = e.getBoundingClientRect(); if (r.width && r.right > sq.left + 1 && r.left < sq.right - 1 && r.bottom > sq.top + 1 && r.top < sq.bottom - 1) out.push(['over the square', e.className]); }
+        return out; })()`);
+      t.eq(bad, [], `nothing cut off or over the square: ${what}`);
+    };
+    const home = homeSq(t);
+    try {
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${Z.token}`);
+      await t.until(() => js(`[...document.querySelectorAll('.pick-card')].some((b) => b.textContent.includes('Mira'))`), 8000, 'Who are you? with Mira');
+      await js(`[...document.querySelectorAll('.pick-card')].find((b) => b.textContent.includes('Mira')).click()`);
+      await t.until(() => js(`!!document.querySelector('.ctl.calib')`), 5000, 'the seat set-up');
+      await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`); // (Skip: the TV away from her)
+      await t.until(() => js(`!!document.querySelector('.ctl.drive .dr-sq')`), 5000, 'the controller');
+      // outside a fight: Aim and Ping, no End turn, no Cursor
+      t.eq((await corners()).map((c) => c.k).sort(), ['aim', 'ping'], 'outside a fight: Aim and Ping');
+      t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+      await t.until(async () => (await corners()).length === 4, 4000, 'four corners on her turn');
+      const c4 = await corners(); const by = Object.fromEntries(c4.map((c) => [c.k, c]));
+      t.eq([by.end.at, by.aim.at, by.cur.at, by.ping.at], ['tl', 'tr', 'bl', 'br'], 'End turn top left, Aim top right, Cursor bottom left, Ping bottom right');
+      t.ok(c4.every((c) => c.w >= 52), 'every corner at least 52 px', c4);
+      await fits('390 × 780');
+      // End turn: the first tap asks, by itself it goes back; two taps end the turn
+      await js(`document.querySelector('.dr-c[data-k="end"]').click(); 0`);
+      t.eq(await js(`[document.querySelector('.dr-c[data-k="end"]').classList.contains('ask'), document.querySelector('.dr-c[data-k="end"]').textContent]`), [true, 'End turn?'], 'the first tap: End turn?');
+      await t.until(() => js(`!document.querySelector('.dr-c[data-k="end"]').classList.contains('ask')`), 4500, 'back by itself after 3 s');
+      t.ok(FZ().mine, 'still her turn', FZ());
+      // the pad: Cursor lit, the stick a touchpad, a slide moves the cursor
+      await js(`document.querySelector('.dr-c[data-k="cur"]').click(); 0`);
+      await t.until(() => js(`!document.querySelector('.stick.pad').hidden && document.querySelector('.dr-c[data-k="cur"]').classList.contains('lit')`), 3000, 'the pad');
+      const pad = (type, x, y) => js(`(() => { const el = document.querySelector('.stick.pad'); const b = el.getBoundingClientRect(); el.dispatchEvent(new PointerEvent(${JSON.stringify(type)}, { pointerId: 9, clientX: b.left + b.width / 2 + ${x}, clientY: b.top + b.height / 2 + ${y}, bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true })); return 0; })()`);
+      await pad('pointerdown', 0, 0);
+      for (let i = 1; i <= 8; i++) { await pad('pointermove', i * 10, 0); await t.sleep(30); }
+      await pad('pointerup', 80, 0);
+      const gq = await t.until(async () => { const q = await ghostSq(t, home); return q.length && q; }, 3000, 'a ghost from the pad');
+      t.ok(gq[gq.length - 1][0] >= 2 && gq[gq.length - 1][1] === 0, 'a slide right: the cursor east (seat: the TV away)', gq);
+      t.ok(await t.until(() => js(`/\\d+/.test(document.querySelector('.pad-pill').textContent)`), 2000, 'the count'), 'the count on the pad');
+      await t.until(() => js(`document.querySelectorAll('.ctl-plan .abtn').length === 2`), 3000, 'Undo and Move');
+      // a tap pins
+      await pad('pointerdown', 0, 0); await pad('pointerup', 0, 0);
+      await t.until(() => curZ() && curZ().pins === 1, 3000, 'a tap: a pin');
+      await js(`document.querySelector('.dr-c[data-k="cur"]').click(); 0`);
+      await t.until(() => js(`document.querySelector('.stick.pad').hidden && !document.querySelector('.stick:not(.pad)').hidden`), 3000, 'Cursor off: the stick again');
+      // End turn, two taps
+      await js(`document.querySelector('.dr-c[data-k="end"]').click(); 0`); await t.sleep(300);
+      await js(`document.querySelector('.dr-c[data-k="end"]').click(); 0`);
+      await t.until(() => FZ().mine === false, 3000, 'two taps: the turn order moves on');
+      t.eq(await js(`document.querySelector('.dr-c[data-k="end"]').hidden`), true, 'no End turn off her turn');
+      // the tabs: each one opens its panel; a tap outside closes it; Back closes it
+      for (const [k, title] of [['char', 'Mira'], ['bag', 'Party bag'], ['more', 'Settings']]) {
+        await js(`document.querySelector('.dr-tab[data-k="${k}"]').click(); 0`);
+        const p = await t.until(() => js(`(() => { const p = document.querySelector('.dr-panel'); return p && document.body.classList.contains('dr-open') && { k: p.dataset.k, h: p.querySelector('h2').textContent, on: document.querySelector('.dr-tab.on').dataset.k }; })()`), 2000, `the ${k} panel`);
+        t.eq(p, { k, h: title, on: k }, `the ${k} tab: its panel, the tab lit`);
+        await js(`document.querySelector('.dr-veil').click(); 0`);
+        await t.until(() => js(`!document.querySelector('.dr-panel')`), 2000, 'a tap outside closes it');
+      }
+      await js(`document.querySelector('.dr-tab[data-k="char"]').click(); 0`);
+      await t.until(() => js(`!!document.querySelector('.dr-panel .ctog')`), 2000, 'the condition chips in the Character panel');
+      await js(`[...document.querySelectorAll('.dr-panel .ctog')].find((b) => b.dataset.c === 'Prone').click(); 0`);
+      await t.until(() => (mira(t).cond || []).includes('Prone'), 3000, 'Prone set from the panel');
+      await t.until(() => js(`[...document.querySelectorAll('.ctl-names .chip')].some((c) => c.textContent === 'Prone')`), 3000, 'the chip under her name');
+      await js(`history.back(); 0`);
+      await t.until(() => js(`!document.querySelector('.dr-panel')`), 2000, 'Back closes the panel');
+      t.ok(await js(`!!document.querySelector('.ctl.drive')`), 'the controller is still there');
+      // left-handed: the corner columns swap, the tabs go right
+      await js(`document.querySelector('.dr-tab[data-k="more"]').click(); 0`);
+      await t.until(() => js(`!!document.querySelector('.dr-panel .prow.lefty')`), 2000, 'Left-handed');
+      await js(`document.querySelector('.dr-panel .prow.lefty').click(); 0`);
+      await js(`document.querySelector('.dr-veil').click(); 0`);
+      await t.until(() => js(`!document.querySelector('.dr-panel')`), 2000, 'closed');
+      t.handle('init.next', {});
+      await t.until(async () => (await corners()).length === 4, 4000, 'her turn again');
+      const L = Object.fromEntries((await corners()).map((c) => [c.k, c.at]));
+      t.eq([L.end, L.aim, L.cur, L.ping], ['tr', 'tl', 'br', 'bl'], 'left-handed: the columns swapped');
+      t.ok(await js(`document.querySelector('.dr-tab').getBoundingClientRect().right >= innerWidth - 1`), 'the tabs on the right edge');
+      await fits('left-handed');
+      // 320 wide, and sideways
+      w.setContentSize(320, 568); await t.sleep(500); await js(`dispatchEvent(new Event('resize')); 0`); await t.sleep(300);
+      await fits('320 × 568');
+      t.ok((await corners()).every((c) => c.w >= 52), 'corners still at least 52 px at 320 wide');
+      w.setContentSize(667, 320); await t.sleep(500); await js(`dispatchEvent(new Event('resize')); 0`); await t.sleep(300);
+      await fits('sideways 667 × 320');
+      t.eq(errs.filter((x) => !/navigator\.vibrate/.test(x)), [], 'errors in the phone app'); // (a click made by the test is no tap for the buzz)
+    } finally {
+      await js(`localStorage.removeItem('ts.remote.lefty'); 0`).catch(() => {});
+      t.handle('init.end', {});
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, cond: [], final: true, noHistory: true });
+      sz.close(); w.destroy(); await ph.run(Z.token, 'unpick', {});
     }
   });
 
@@ -551,7 +978,9 @@ module.exports = (area) => {
       await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 5000, 'the controller');
       t.eq(await js(`localStorage.getItem('ts.remote.seat')`), '90', 'the seat');
       // VE8: Seat again, then Cancel: the seat stays
-      await js(`document.querySelector('.abtn.seat').click()`);
+      await js(`document.querySelector('.dr-tab[data-k="more"]').click()`); // (12 Dec 2026: Seat in the "…" tab)
+      await t.until(() => js(`!!document.querySelector('.dr-panel .prow.seat')`), 3000, 'Seat in the panel');
+      await js(`document.querySelector('.dr-panel .prow.seat').click()`);
       await t.until(() => js(`!!document.querySelector('.ctl.calib')`), 4000, 'the seat set-up again');
       t.eq(await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().textContent`), 'Cancel', 'with a seat: Cancel');
       await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`);
@@ -568,33 +997,27 @@ module.exports = (area) => {
       await t.sleep(500);
       t.eq(at(t), p0, 'where the token stands after a touch that was taken away');
       t.eq(await js(`document.querySelector('.stick .knob').style.transform`), 'translate(0px, 0px)', 'the knob is back in the middle');
-      // a finger lifted is a step; VE12: the picture and the buttons stay the same ones; VE13: the rest counts on the phone
-      await t.g(`window.ts.players('resetChar', { name: 'Mira' })`); // (a rest left over from the check before)
-      await t.g(`window.ts.players('set', { rest: 4 })`);
-      await js(`window.__face = document.querySelector('.ctl-face'); window.__seat = document.querySelector('.abtn.seat'); 0`);
+      // a finger lifted is a step; VE12: the picture and the buttons stay the same ones (12 Dec 2026: no rest any more)
+      await js(`window.__face = document.querySelector('.ctl-face'); window.__seat = document.querySelector('.dr-c[data-k="aim"]'); 0`);
       await stick('pointerdown', -1, 0); await t.sleep(150); await stick('pointerup', -1, 0);
       await t.until(() => at(t)[1] === p0[1] + 1, 3000, 'a step south');
-      await t.until(() => js(`!!document.querySelector('.stick-centre.rest')`), 4000, 'the rest in the middle of the stick');
-      const left = Number(await js(`document.querySelector('.stick-centre.rest b').textContent`));
-      t.ok(left >= 2 && left <= 4, 'seconds of rest left', left);
       await t.sleep(1200);
-      t.eq(await js(`[window.__face === document.querySelector('.ctl-face'), window.__seat === document.querySelector('.abtn.seat')]`), [true, true], 'the picture and the buttons are the same ones after a step and a second of rest');
-      await t.g(`window.ts.players('set', { rest: 0 })`);
+      t.eq(await js(`[window.__face === document.querySelector('.ctl-face'), window.__seat === document.querySelector('.dr-c[data-k="aim"]')]`), [true, true], 'the picture and the buttons are the same ones after a step and a second');
       await t.sleep(400);
       await stick('pointerdown', 1, 0); await t.sleep(150); await stick('pointerup', 1, 0);
       await t.until(() => at(t)[1] === p0[1], 3000, 'the step back');
-      // VE13: Back closes the menu and the page stays; closed by its own button, Back is not used up
-      const sheet = () => js(`!!document.querySelector('.sheet-back')`);
-      await js(`document.querySelector('.pl-more').click()`);
-      t.eq(await sheet(), true, 'the menu');
+      // VE13: Back closes the panel (12 Dec 2026: the tabs' panel took the menu's place) and the page stays; closed by a
+      // tap outside, Back is not used up
+      const sheet = () => js(`!!document.querySelector('.dr-panel')`);
+      await js(`document.querySelector('.dr-tab[data-k="more"]').click()`);
+      t.eq(await sheet(), true, 'the panel');
       await js(`history.back(); 0`);
-      await t.until(async () => !(await sheet()), 3000, 'Back closes the menu');
+      await t.until(async () => !(await sheet()), 3000, 'Back closes the panel');
       t.ok(await js(`location.hash.startsWith('#t=') && !!document.querySelector('.ctl.drive')`), 'and the controller is still there');
-      await js(`document.querySelector('.pl-more').click()`);
-      await js(`document.querySelector('.sheet-head .ib').click()`);
-      await t.sleep(300);
-      t.eq(await sheet(), false, 'closed by its own button');
-      await js(`document.querySelector('.pl-more').click()`);
+      await js(`document.querySelector('.dr-tab[data-k="more"]').click()`);
+      await js(`document.querySelector('.dr-veil').click()`);
+      await t.until(async () => !(await sheet()), 2000, 'closed by a tap outside');
+      await js(`document.querySelector('.dr-tab[data-k="char"]').click()`);
       await js(`history.back(); 0`);
       await t.until(async () => !(await sheet()), 3000, 'Back closes the next one too');
       t.ok(await js(`!!document.querySelector('.ctl.drive')`), 'the controller is still there');
@@ -603,7 +1026,7 @@ module.exports = (area) => {
       await t.until(() => js(`!!document.querySelector('.ctl.wait') && document.querySelector('.ctl.wait').textContent`), 6000, 'the phone waits');
       t.ok(/Mira/.test(await js(`document.querySelector('.ctl.wait').textContent`)) && /Waiting for the GM/.test(await js(`document.querySelector('.ctl.wait').textContent`)), 'it says who it is and that it waits', await js(`document.querySelector('.ctl.wait').textContent`));
       await t.openDemo(); t.handle('edit.open', { id: mapId }); t.handle('table.send', { id: mapId });
-      await t.until(() => js(`!!document.querySelector('.ctl.drive') && document.querySelector('.ctl-names').textContent === 'Mira'`), 8000, 'Mira again, without picking');
+      await t.until(() => js(`!!document.querySelector('.ctl.drive') && document.querySelector('.ctl-names b').textContent === 'Mira'`), 8000, 'Mira again, without picking');
       // VE3: the line is lost: the page says so and takes no taps; back when Tablescape is heard again
       const port = ph.port;
       await t.g(`window.ts.remote('set', { on: false })`);
@@ -618,7 +1041,6 @@ module.exports = (area) => {
       t.eq(errs.filter((x) => !/Failed to load resource|ERR_CONNECTION|ERR_EMPTY|net::/.test(x)), [], 'errors in the phone app');
     } finally {
       w.destroy();
-      await t.g(`window.ts.players('set', { rest: 0 })`).catch(() => {});
       if (!(await t.g(`Play.state().remote && Play.state().remote.running`).catch(() => false))) await t.g(`window.ts.remote('set', { on: true })`);
       await t.sleep(500);
       sa.close(); sb.close(); sa = ph.stream(A.token); sb = ph.stream(B.token);

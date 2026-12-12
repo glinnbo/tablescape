@@ -145,7 +145,7 @@ module.exports = (area) => {
       await t.until(() => t.rect('#token-sheet.on .ts-conds .ts-add'), 3000, 'the conditions line');
       await t.clickSel('#token-sheet .ts-conds .ts-add');
       await t.until(() => t.rect('#cond-pick'), 3000, 'the conditions');
-      t.eq(await t.count('#cond-pick .cond-chip'), 16, 'all sixteen');
+      t.eq(await t.count('#cond-pick .cond-chip'), 17, 'all seventeen'); // (11 Dec 2026: with Rage)
       await t.clickText('#cond-pick .cond-chip', 'Poisoned');
       await t.clickText('#cond-pick .cond-chip', 'Prone');
       await t.until(() => has(['Poisoned', 'Prone']), 3000, 'two conditions on the token');

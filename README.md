@@ -47,7 +47,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 **Around the table**
 
 - Phone or tablet as a remote.
-- Players move their tokens from their phones.
+- Players move their tokens from their phones: in a fight they plan the move with a ghost, aim, and end their own turn.
 - IKEA and Govee room lights follow the map.
 - Grid calibrated to real inches, once.
 - 29 table styles.
