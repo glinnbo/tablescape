@@ -25,6 +25,16 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.76', [
+      'Tokens → Party → All here: the next click puts the whole party on the map in a tight cluster of free squares, one Undo takes it back. The map\'s right-click → Place → The party does the same where you clicked',
+      'A hero goes on the map once: the Party tray marks who is already there, and picking them again moves their token to your click instead of adding a second one. All here places only the ones missing',
+      'Send to table says "no party tokens here" when the phones move and none of the party is on that map, with a Place the party button',
+      'Conversation: a party token clicked again takes their cut-out off the TV',
+    ], [
+      'All here: the whole party onto the map with one click',
+      'A hero goes on the map once; the Party tray shows who is there',
+      'Send to table offers "Place the party" when none is on the map',
+    ]],
     ['Beta 3.75', [
       'Player phones, a new fight screen: four corners round the stick (End turn, Aim, Cursor, Ping), your conditions under your name, and three tabs at the edge: Character, Party bag and Settings',
       'In a fight the stick steers a see-through ghost of your token along a dotted path on the table; Undo takes a step back, Move walks the token along it. Players pass through players, but can\'t stop on one',

@@ -321,6 +321,137 @@ module.exports = (area) => {
     for (const id of [a, b]) t.handle('layer.remove', { mapId: t.L().id, id });
   });
 
+  // YU2, YD4, YV11 (UX audit, 12 Dec 2026): the party onto a new map in one step (All here, the map's wheel), each hero
+  // once (the tray marks who is there; a hero picked again moves), and Send to table says when no party token is there
+  const partyOf = (t) => {
+    const party0 = (t.store.cur.meta.party || []).slice(); const away0 = (t.store.cur.meta.away || []).slice();
+    const pics = [t.pic('tokens', /Hero/i), t.pic('tokens', /Goblin/i), ...t.lib('tokens').map((x) => x.path)].filter((x, i, a) => x && a.indexOf(x) === i).slice(0, 3);
+    const names = ['Mira', 'Thorin', 'Aria'].slice(0, pics.length);
+    t.handle('party.set', { names });
+    names.forEach((n, i) => t.handle('char.set', { name: n, patch: { token: pics[i] } }));
+    return { names, pics, back: () => { t.handle('party.set', { names: party0 }); t.store.cur.meta.away = away0; } };
+  };
+  const toks = (t) => t.E().layers.filter((l) => l.role === 'token');
+  const snapAt = (t, x, y) => t.g(`Geom.snap(Play.state().map.grid, ${x}, ${y}, 1)`); // (a new map's grid has an origin of its own)
+  const tokOpen = async (t) => {
+    await t.g(`Play.setTool('token'); Play.ui.tok.group = 'party'; Play.openPop('token')`);
+    await t.until(() => t.count('#pop .tok-row .tok-pick').then((n) => n > 0), 4000, 'the Party tray');
+  };
+  area.quick('YU2: Tokens → Party → All here, a click: the party in a cluster of free squares, one Undo; a second adds nothing; the wheel\'s Place → The party', async (t) => {
+    const P = partyOf(t);
+    try {
+      const id = await t.newMap('Party (test)');
+      const s = t.E().grid.size;
+      await tokOpen(t);
+      await t.until(() => t.rect('#pop .tg-all'), 3000, 'All here in the Party tray');
+      await t.shot(t.gm(), 'party-all-here-before');
+      await t.clickSel('#pop .tg-all');
+      await t.until(async () => (await t.text('#pop .tok-ban .cap b')) === 'All here', 3000, 'the banner: All here');
+      t.ok(new RegExp(`a click places ${P.names.length}`).test(await t.text('#pop .tok-ban .cap')), 'a click places them', await t.text('#pop .tok-ban .cap'));
+      const p = await t.scr(10.5 * s, 6.5 * s);
+      await t.click(p.x, p.y);
+      await t.until(() => toks(t).length === P.names.length, 4000, 'the whole party on the map');
+      await t.sleep(400);
+      await t.shot(t.gm(), 'party-all-here-after');
+      const c0 = await snapAt(t, 10.5 * s, 6.5 * s);
+      const at = toks(t).map((l) => [(l.x - c0.x) / s, (l.y - c0.y) / s]);
+      t.eq(new Set(at.map((a) => a.map((v) => v.toFixed(2)).join())).size, P.names.length, 'each on a square of its own');
+      t.ok(at.every(([x, y]) => Math.abs(x) <= 1.01 && Math.abs(y) <= 1.01), 'all around the click', at);
+      t.ok(at.every(([x, y]) => Math.abs(x - Math.round(x)) < 0.01 && Math.abs(y - Math.round(y)) < 0.01), 'in the middle of their squares', at);
+      t.eq(toks(t).map((l) => l.path).sort(), P.pics.slice().sort(), 'their own tokens, one each');
+      t.ok(await t.g(`document.querySelector('#pop .tg-all').disabled`), 'All here greyed: all of them are here');
+      await t.cmd('history.undo', { mapId: id });
+      await t.until(() => toks(t).length === 0, 3000, 'one Undo takes all of them');
+      // a hero already there: only the others come; a second All here adds nothing
+      const s0 = t.handle('layer.add', { mapId: id, path: P.pics[0], role: 'token', x: 3.5 * s, y: 3.5 * s, size: 1 }).selected;
+      await t.until(async () => !(await t.g(`document.querySelector('#pop .tg-all').disabled`)), 3000, 'All here again');
+      await t.clickSel('#pop .tg-all');
+      const p2 = await t.scr(12.5 * s, 4.5 * s);
+      await t.click(p2.x, p2.y);
+      await t.until(() => toks(t).length === P.names.length, 4000, 'the missing ones');
+      t.eq(toks(t).filter((l) => l.path === P.pics[0]).map((l) => l.id), [s0], 'the one already there is not placed twice');
+      await t.g(`[...document.querySelectorAll('#toasts .toast')].forEach((x) => x.remove())`);
+      await t.clickSel('#pop .tg-all'); await t.sleep(300);
+      t.eq(toks(t).length, P.names.length, 'a second All here adds nothing');
+      t.ok(/all on this map/.test(await t.g(`document.getElementById('toasts').textContent`)) || (await t.g(`document.querySelector('#pop .tg-all').disabled`)), 'it says so, or is greyed');
+      // the map's wheel: Place → The party, at the right-click
+      for (const l of toks(t).slice(1)) t.handle('layer.remove', { mapId: id, id: l.id });
+      t.gm().webContents.focus(); await t.key('V');
+      const p3 = await t.scr(6.5 * s, 8.5 * s);
+      await t.click(p3.x, p3.y, 'right');
+      await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the wheel');
+      await t.clickText('.radial-item', 'Place');
+      await t.until(() => t.findText('.radial-item', 'The party'), 3000, 'Place → The party');
+      await t.clickText('.radial-item', 'The party');
+      await t.until(() => toks(t).length === P.names.length, 4000, 'the wheel places the missing ones');
+      const c3 = await snapAt(t, 6.5 * s, 8.5 * s);
+      t.ok(toks(t).filter((l) => l.id !== s0).every((l) => Math.hypot((l.x - c3.x) / s, (l.y - c3.y) / s) < 1.5), 'around the right-click', toks(t).map((l) => [(l.x - c3.x) / s, (l.y - c3.y) / s]));
+    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); }
+  });
+
+  area.quick('YD4: the Party tray marks a hero on the map; picked again and clicked on the map: still one token, at the new spot', async (t) => {
+    const P = partyOf(t);
+    try {
+      const id = await t.newMap('Party once (test)');
+      const s = t.E().grid.size;
+      const a = t.handle('layer.add', { mapId: id, path: P.pics[0], role: 'token', x: 4.5 * s, y: 4.5 * s, size: 1 }).selected;
+      await tokOpen(t);
+      await t.until(() => t.count('#pop .tok-pick.is-on-map .tok-onmap').then((n) => n === 1), 3000, 'one tile marked: on the map');
+      t.eq(await t.g(`document.querySelector('#pop .tok-pick.is-on-map').getAttribute('aria-label')`), P.names[0], 'the hero who is there');
+      await t.shot(t.gm(), 'party-tray-marked');
+      await t.clickSel(`#pop .tok-pick.is-on-map`);
+      await t.until(async () => /a click moves them/.test(await t.text('#pop .tok-ban .cap')), 3000, 'the banner: a click moves them');
+      const p = await t.scr(9.5 * s, 5.5 * s);
+      await t.click(p.x, p.y);
+      const c = await snapAt(t, 9.5 * s, 5.5 * s);
+      await t.until(() => { const l = toks(t).find((x) => x.id === a); return l && Math.abs(l.x - c.x) < 0.01 && Math.abs(l.y - c.y) < 0.01; }, 3000, 'the token moved to the click');
+      t.eq(toks(t).filter((l) => l.path === P.pics[0]).length, 1, 'still one token of the hero');
+      // a hero not on the map: placed as before, then marked
+      await t.clickSel(`#pop .tok-pick[aria-label="${P.names[1]}"]`);
+      const p2 = await t.scr(2.5 * s, 7.5 * s);
+      await t.click(p2.x, p2.y);
+      await t.until(() => toks(t).length === 2, 3000, 'the second hero placed');
+      await t.until(() => t.count('#pop .tok-pick.is-on-map').then((n) => n === 2), 3000, 'and marked');
+    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); }
+  });
+
+  area.quick('YV11: a map sent while the phones move, without party tokens: the toast says so, Place the party; with them: the plain toast', async (t) => {
+    const P = partyOf(t);
+    const on0 = !!(t.settings.players && t.settings.players.on);
+    const live0 = t.state.liveMapId;
+    try {
+      await t.g(`window.ts.players('set', { on: true })`);
+      const id = await t.newMap('Party sent (test)');
+      const s = t.E().grid.size;
+      await t.g(`[...document.querySelectorAll('#toasts .toast')].forEach((x) => x.remove())`);
+      const r = await t.cmd('table.send', { id });
+      t.ok(r.noParty && /no party tokens here/.test(r.label), 'the label says so', r);
+      t.gm().webContents.focus();
+      t.handle('table.send', { id: live0 });
+      await t.until(() => t.g(`Play.state().table.liveMapId === ${JSON.stringify(live0)}`), 3000, 'the old map back');
+      await t.key('T');
+      await t.until(() => t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /no party tokens here/.test(x.textContent) && /Place the party/.test(x.textContent))`), 3000, 'T: the toast says so, with Place the party');
+      await t.shot(t.gm(), 'party-sent-no-tokens');
+      await t.g(`[...document.querySelectorAll('#toasts .toast .toast-undo')].find((b) => /Place the party/.test(b.textContent)).click()`);
+      await t.until(async () => (await t.text('#pop .tok-ban .cap b')) === 'All here', 3000, 'Place the party: All here, the next click places them');
+      const p = await t.scr(8.5 * s, 5.5 * s);
+      await t.click(p.x, p.y);
+      await t.until(() => toks(t).length === P.names.length, 4000, 'the party placed');
+      t.handle('table.send', { id: live0 });
+      const r2 = await t.cmd('table.send', { id });
+      t.ok(!r2.noParty && !/no party/.test(r2.label), 'with their tokens: the plain toast', r2);
+      await t.g(`window.ts.players('set', { on: false })`);
+      t.handle('table.send', { id: live0 });
+      for (const l of toks(t)) t.handle('layer.remove', { mapId: id, id: l.id });
+      const r3 = await t.cmd('table.send', { id });
+      t.ok(!r3.noParty, 'moving by phone off: no word', r3);
+    } finally {
+      await t.g(`window.ts.players('set', { on: ${on0} })`);
+      if (live0) t.handle('table.send', { id: live0 });
+      P.back(); await t.g(`Play.closePop(); Play.setTool('select')`);
+    }
+  });
+
   // ---------- deep: exact results on a map of its own ----------
   let own = null;
   const ownMap = async (t) => {

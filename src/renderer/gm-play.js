@@ -3405,7 +3405,7 @@ const Play = (() => {
       'data-tip': m.name, 'data-key': i < 9 ? `Alt ${i + 1}` : null, 'data-tip-side': 'top', // (VB12: Alt + the number opens it; the bare number is the Hotbar)
       dataset: { id: m.id, index: String(i) },
       onclick: () => cmd('edit.open', { id: m.id }),
-      ondblclick: () => cmd('table.send', { id: m.id }),
+      ondblclick: () => cmd('table.send', { id: m.id }).then(sentNote),
       oncontextmenu: (e) => { e.preventDefault(); mapMenu(m, e.clientX, e.clientY); },
       ondragstart: (e) => { e.dataTransfer.setData('application/x-ts-map', m.id); e.dataTransfer.effectAllowed = 'move'; },
     }, thumb, h('span', { class: 'tile-name' }, m.name));
@@ -3435,7 +3435,7 @@ const Play = (() => {
     const ch = chapterOfMap(m.id);
     const others = chapters().filter((c) => c.id !== (ch && ch.id));
     openMenu(x, y, [
-      { icon: 'cast', label: 'Send to table', key: 'T', action: () => cmd('table.send', { id: m.id }) },
+      { icon: 'cast', label: 'Send to table', key: 'T', action: () => cmd('table.send', { id: m.id }).then(sentNote) },
       { icon: 'pencil', label: 'Rename', action: async () => { const n = await askText('Rename map', m.name); if (n) cmd('map.rename', { id: m.id, name: n }); } },
       { icon: 'copy', label: 'Duplicate', action: () => structural('map.duplicate', { id: m.id }) },
       // A10 (open point): a new picture for this map, from its thumbnail (grid, fog, tokens and effects stay), as in the Map panel
@@ -3531,7 +3531,7 @@ const Play = (() => {
     t.append(h('div', { class: 'bar bar-prep' },
       iconEl('eye-off'),
       h('span', {}, h('b', {}, S.map.name), liveName ? ` is not on the table. Players see ${liveName}.` : ' is not on the table yet.'),
-      Hotbar.offer(btn('Send to table', 'cast', () => cmd('table.send'), { kind: 'primary', key: 'T', tip: 'Crossfade the table to this map' }), doHot('send')),
+      Hotbar.offer(btn('Send to table', 'cast', () => cmd('table.send').then(sentNote), { kind: 'primary', key: 'T', tip: 'Crossfade the table to this map' }), doHot('send')),
       liveName ? btn('Back to the live map', 'arrow-back-up', () => cmd('table.live'), { kind: 'ghost', tip: `Edit ${liveName} again` }) : null));
     t.classList.add('on');
   }
@@ -4818,8 +4818,10 @@ const Play = (() => {
       thumb: (t.kind === 'image' || t.kind === 'video') && t.cat !== 'sounds' ? { path: t.path, kind: t.kind } : null,
       run: () => Drawer.useAt(t, pt),
     }));
-    if (!cp && !ready.length) { Radial.close(); lib.run(); return; }
+    const party = Tools.partyMissing().length ? [{ icon: 'users', label: 'The party', hint: 'The ones not on this map, around here', run: () => Tools.placeParty(pt) }] : []; // (YU2)
+    if (!cp && !ready.length && !party.length) { Radial.close(); lib.run(); return; }
     Radial.open(x, y, [
+      ...party,
       ...(cp ? [{ icon: 'device-cctv', label: 'Security', keep: true, stay: true, run: () => secWheel(pt, x, y) }] : []),
       ...ready, lib,
       ...(cp ? [{ icon: 'plug-connected', label: 'Netrun here…', run: () => Net.addAt(pt) }] : []),
@@ -5157,8 +5159,19 @@ const Play = (() => {
     const name = S.map.name || 'This map';
     cmd('table.send').then((r) => {
       if (r && r.ok === false) { if (r.error) toast(r.error, { kind: 'error' }); return; }
+      if (r && r.noParty) { sentNote(r, before ? { undo: () => cmd('table.send', { id: before }) } : {}); return; }
       toast(`On the table: ${name}`, before ? { undo: () => cmd('table.send', { id: before }) } : { ms: 2200 });
     });
+  }
+  // YV11 (UX audit, 12 Dec 2026): a map sent while the phones move and none of the party's tokens are on it: the GM
+  // reads so, with Place the party (the same as Tokens → Party → All here: the next click places them)
+  function sentNote(r, o = {}) {
+    if (!r || !r.noParty) return r;
+    toast(r.label, { ms: 9000, ...o, action: { label: 'Place the party', run: async () => {
+      if (S.editMapId !== r.id) { await cmd('edit.open', { id: r.id }); for (let i = 0; i < 60 && S.editMapId !== r.id; i++) await new Promise((k) => setTimeout(k, 25)); }
+      Tools.armParty();
+    } } });
+    return r;
   }
   // VD5: "Put on the map" / "Pick on the map" of a trigger ends (Esc, Cancel, another tool, another map, its panel closed)
   function endTrigAim() {
@@ -5255,7 +5268,7 @@ const Play = (() => {
     const val = doValue(r);
     if (val) { await doValueRun(val); return; }
     switch (r) {
-      case 'send': { if (isLive()) break; const x = await cmd('table.send'); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); break; }
+      case 'send': { if (isLive()) break; const x = await cmd('table.send'); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); else sentNote(x); break; }
       case 'blackout': if (S.table.open) cmd('table.blackout'); else toast('The table is closed', { ms: 1600 }); break;
       case 'quiet': cmd('sound.quiet'); break;
       case 'next': Tools.nextRound(); break;
@@ -5354,7 +5367,7 @@ const Play = (() => {
         if (hotLive(it)) cmd('weather.preset', { name: 'None', layers: [] }); else applyWeather({ label: it.label, layers: Array.isArray(r) ? r : [] });
         break;
       case 'light': setMood(r); break;
-      case 'map': { const x = await cmd('table.send', { id: r }); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); break; }
+      case 'map': { const x = await cmd('table.send', { id: r }); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); else sentNote(x); break; }
       case 'panel': TB.togglePanel(r); break;
       case 'lights': { // Room lights: a mode, or a scene (pressed again while it shows: back to the table)
         if (r === 'dim' || r === 'bright') { // 4.5: −20 % / +20 % (+ while Off: on again at 20 %)

@@ -136,9 +136,9 @@ const Toolbox = (() => {
       // (Second Builder (second-conversation-rework): the tips for the drawn small TV, five portraits, no right-click)
       tips: ['Click a portrait below, or drag it onto the small TV: it comes in and speaks. The first one starts the conversation (the small TV turns green); End sits in its corner. The eye on a thumbnail brings it in Hidden.',
         'The groups at the side: Ready (ticked for this chapter), Spoke today (who was in a conversation this session), and All with your Portraits folders, a search and From this PC. The wheel scrolls a row.',
-        'The party\'s tokens sit on the small TV\'s edge: a click brings in their cut-out (set it on the character card). A greyed one has none yet.',
+        'The party\'s tokens sit on the small TV\'s edge: a click brings in their cut-out (set it on the character card), a second click takes it out. A greyed one has none yet.',
         'On the small TV: click a portrait and it speaks. Drag the one speaking sideways to move them all; drag one up or down to raise it; pull a top corner or Ctrl + wheel to size it. The TV follows when you let go.',
-        '✕ on the small TV, the big ✕ on its thumbnail, Take out or Delete: it leaves. A click never takes anyone out. Five stand there at most.',
+        '✕ on the small TV, the big ✕ on its thumbnail, Take out, Delete or a party token clicked again: it leaves. A click on a portrait never takes anyone out. Five stand there at most.',
         'Under the small TV, for the picked portrait: Take out, Mirror, Hidden, and four sliders: Height, Size, Blood and Shade (at the top the head is black). The TV follows when you let go.',
         'The small TV shows the map behind blurred, the bands and the portraits: no effects, no weather.',
         '⚙: how big they stand, the blur behind them, and the speaker\'s name on the band. The band\'s look: Campaign settings → Looks.',
@@ -147,7 +147,7 @@ const Toolbox = (() => {
       headExtra: () => h('button', { class: `icon-btn cs-gear ${gearOpen ? 'on' : ''}`, 'aria-label': 'Look settings', 'data-tip': 'How big, the blur behind, names',
         onclick: (e) => { gearOpen = !gearOpen; e.currentTarget.classList.toggle('on', gearOpen); if (gearEl) gearEl.hidden = !gearOpen; } }, iconEl('settings')),
     });
-    // Beta 3.56 (Glinn): the party's tokens on the small TV's bottom edge (a click: their cut-out comes in; greyed: none
+    // Beta 3.56 (Glinn): the party's tokens on the small TV's bottom edge (a click: their cut-out comes in, XA12: again: out; greyed: none
     // yet); the portraits in one row that scrolls sideways.
     // Glinn, 30 Nov 2026: the groups stand at the window's side, as in Handouts and Tokens: Ready (this chapter), Spoke
     // today (who was in a conversation this session) and All (the Portraits folders, a search, From this PC). Before:
@@ -160,6 +160,7 @@ const Toolbox = (() => {
     const GROUP_KEY = 'talkGroup';
     let talkGroup = null; try { talkGroup = localStorage.getItem(GROUP_KEY); } catch {}
     const portraitLib = () => lib.filter((x) => x.cat === 'portraits' && x.kind === 'image');
+    const takeOut = (path) => { if (TalkStage.picked() === path) TalkStage.pick(null); return cmd('talk.toggle', { path, out: true }); };
     function partyRow() {
       const row = h('div', { class: 'cs-party' });
       c().bind(() => {
@@ -171,10 +172,12 @@ const Toolbox = (() => {
           const pic = (ch.token && ch.token.url) || ch.face || null;
           const i = ch.sprite ? onStage(ch.sprite.path) : -1;
           const speak = i >= 0 && t && i === t.cast.length - 1;
-          const tip = !ch.sprite ? `${ch.name}: no cut-out yet (set one on the character card)` : speak ? `${ch.name}: speaking` : i >= 0 ? `${ch.name}: on the TV. Click: they speak` : `${ch.name}: click to bring in`;
+          const tip = !ch.sprite ? `${ch.name}: no cut-out yet (set one on the character card)` : i >= 0 ? `${ch.name}: ${speak ? 'speaking' : 'on the TV'}. Click: take out` : `${ch.name}: click to bring in`;
           return h('button', { class: `cs-pc ${!ch.sprite ? 'off' : ''} ${i >= 0 ? 'on' : ''} ${speak ? 'speak' : ''}`, 'aria-label': ch.name, 'data-tip': tip, dataset: { name: ch.name },
             style: ch.color ? `--pc:${ch.color}` : '',
-            onclick: () => (ch.sprite ? bringIn({ path: ch.sprite.path, name: ch.name, kind: 'image', url: ch.sprite.url }) : toast(`${ch.name} has no cut-out yet: set one on the character card (home screen → Players)`, { ms: 4000 })) },
+            // (XA12, Glinn 13 Dec 2026: "Clicking a player icon again takes them off the conversation": the same as Take out)
+            onclick: () => (ch.sprite && i >= 0 ? takeOut(ch.sprite.path)
+              : ch.sprite ? bringIn({ path: ch.sprite.path, name: ch.name, kind: 'image', url: ch.sprite.url }) : toast(`${ch.name} has no cut-out yet: set one on the character card (home screen → Players)`, { ms: 4000 })) },
           pic ? h('img', { src: pic, alt: '', draggable: false }) : h('span', { class: 'cs-pc-i' }, String(ch.name || '?').trim().charAt(0).toUpperCase()));
         }));
         row.hidden = !list.length;

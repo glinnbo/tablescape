@@ -352,6 +352,44 @@ module.exports = (area) => {
     }
   });
 
+  // XA12 (Glinn, 13 Dec 2026: "Clicking a player icon again takes them off the conversation"): a party token clicked
+  // while its cut-out is on the TV takes it out, as Take out does; one that stands behind the speaker too
+  area.quick('XA12: a party token clicked twice is out of the cast (behind the speaker too); the last one out as Take out', async (t) => {
+    const [p, q] = faces(t);
+    const party0 = [...((t.store.cur && t.store.cur.meta.party) || [])];
+    if (t.state.talk) await t.cmd('talk.off', {});
+    t.handle('party.set', { names: ['Mira', 'Thorin'] });
+    t.handle('char.set', { name: 'Mira', patch: { token: t.pic('tokens', /Hero/i), sprite: p.path } });
+    t.handle('char.set', { name: 'Thorin', patch: { token: t.pic('tokens', /Goblin/i), sprite: q.path } });
+    const W = '.fp[data-id="talk"]';
+    const has = (path) => !!(t.state.talk && t.state.talk.cast.some((c) => c.path === path));
+    try {
+      if (!(await t.g(`!!document.querySelector('${W}')`))) { t.gm().webContents.focus(); await t.key('O'); }
+      await t.until(() => t.count(`${W} .cs-pc`).then((n) => n === 2), 4000, 'the party\'s two tokens');
+      await t.clickSel(`${W} .cs-pc[data-name="Mira"]`);
+      await t.until(() => has(p.path), 3000, 'Mira comes in');
+      await t.clickSel(`${W} .cs-pc[data-name="Thorin"]`);
+      await t.until(() => has(q.path), 3000, 'Thorin comes in and speaks');
+      await t.until(() => t.g(`(document.querySelector('${W} .cs-pc[data-name="Mira"]') || {}).dataset?.tip || ''`).then((x) => /take out/.test(x)), 3000, 'her token says a click takes her out');
+      await t.shot(t.gm(), 'xa12-two-in');
+      await t.clickSel(`${W} .cs-pc[data-name="Mira"]`);
+      await t.until(() => !has(p.path), 3000, 'Mira, behind the speaker, clicked again: out');
+      t.ok(has(q.path), 'Thorin stays');
+      await t.clickSel(`${W} .cs-pc[data-name="Thorin"]`);
+      await t.until(() => !has(q.path), 3000, 'Thorin, the last one, clicked again: out');
+      const after = t.state.talk ? { on: true, cast: t.state.talk.cast.length } : { on: false };
+      // the same end as Take out: bring him in again and take him out with the command Take out sends
+      await t.clickSel(`${W} .cs-pc[data-name="Thorin"]`);
+      await t.until(() => has(q.path), 3000, 'Thorin in again');
+      await t.cmd('talk.toggle', { path: q.path, out: true });
+      const viaTakeOut = t.state.talk ? { on: true, cast: t.state.talk.cast.length } : { on: false };
+      t.eq(after, viaTakeOut, 'the last one out ends as Take out ends', [after, viaTakeOut]);
+    } finally {
+      if (t.state.talk) await t.cmd('talk.off', {});
+      t.handle('party.set', { names: party0 });
+    }
+  });
+
   // Second Builder (second-conversation-sliders): four smooth upright sliders (Height, Size, Blood, Shade), no words
   // beside them; while one moves only the small TV follows (the bar is not drawn anew under your hand), let go: the TV
   area.quick('the bar: Height, Size, Blood and Shade as smooth upright sliders without words; the TV gets each when let go; Ctrl + wheel sizes too', async (t) => {

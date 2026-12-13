@@ -3346,7 +3346,14 @@ function handleCmd(type, p = {}) {
       tip('sent');
       if (!player) openPlayer();
       broadcast();
-      return { ok: true, label: `${store.map(id).name} is on the table` };
+      // YV11 (UX audit, 12 Dec 2026): with moving by phone on and none of the party's tokens on this map, every phone
+      // says "Your token is not on this map": the GM hears it here first (gm-play.js offers Place the party)
+      const sent = store.map(id);
+      const ph = { ...(Players ? Players.DEFAULTS : {}), ...(settings.players || {}) };
+      const away = new Set(store.cur.meta.away || []);
+      const placeable = (store.cur.meta.party || []).some((n) => !away.has(n) && charFile((charOf(n) || {}).token));
+      const noParty = !!(ph.on && placeable && !sent.layers.some((l) => l.role === 'token' && playerOf(id, l)));
+      return { ok: true, id, noParty, label: `${sent.name} is on the table${noParty ? ' · no party tokens here' : ''}` };
     }
     case 'table.live':
       if (state.liveMapId) setEdit(state.liveMapId);

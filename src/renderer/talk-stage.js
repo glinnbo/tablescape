@@ -7,7 +7,7 @@
 //   drag the speaker sideways   where they all stand (settings.talk.pos; partly off the TV is fine)
 //   drag one up or down         its own nudge (talk.offset; below its band too); a portrait behind: sideways too
 //   pull a top corner           its own size (talk.size, 30 to 500 %; past the top of the TV is fine)
-//   ✕ on it, or Delete          it leaves (a click never takes anyone out)
+//   ✕ on it, or Delete          it leaves (a click on a portrait never takes anyone out; a party token clicked again does)
 // While dragging only this small TV changes, at once; on letting go one change goes to the TV, which glides there.
 // The window's own bottom right corner sizes it: the small TV fills its width, the list of portraits below gets the
 // rest of its height (the thumbnails keep their size).
