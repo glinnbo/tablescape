@@ -172,4 +172,109 @@ module.exports = (area) => {
     await t.g(`document.querySelector('#pop .pop-fly .os-fly-head .icon-btn').click()`);
     await t.until(async () => !(await t.count('#pop .pop-fly')), 3000, 'the card shuts with its ✕');
   });
+  // (review 14 Dec 2026, point 17) Special effects → Motion: Bob, a gentle rock and drift, the same on both screens from
+  // the shared clock (checked at the real time of day), each asset out of step, kept by a copy, taken back by Undo
+  area.deep('point 17: Special effects, Motion Bob: the card, the TV and the GM screen bob alike, out of step, copied, undone', async (t) => {
+    const { id } = await one(t, { shadow: true });
+    // in a window: the asset's transform, the time it was set for and the pose the shared clock gives for that time
+    const pose = (id2, tv) => `(() => { const v = ${tv ? 'Table.liveView()' : 'Play.view()'}; const n = v && v.nodes.get(${JSON.stringify(id2)}); if (!n) return null;
+      const tf = n.el.style.transform; const m = /rotate\\(([-\\d.]+)deg\\)/.exec(tf); const k = n.bob ? n.bob.k : null;
+      return { tf, rot: m ? Number(m[1]) : null, t: v.bobT, ph: n.bobPh, k, now: Date.now() / 1000 - 1.7e9, want: n.bob && v.bobT != null ? SceneView.bobPose(v.bobT, n.bobPh, k).rot : null, filter: n.el.style.filter, wc: n.el.style.willChange }; })()`;
+    const gmP = (x = id) => t.g(pose(x, false)); const tvP = (x = id) => t.t(pose(x, true));
+    // the row and its card
+    const row = await t.until(() => t.g(`(() => { const r = document.querySelector('#pop .fold-row[data-v="asFx"]'); return r && !r.hidden && r.textContent.trim(); })()`), 3000, 'the Special effects row');
+    t.eq(row, 'Special effects', 'the asset\'s card has one row Special effects');
+    await t.g(`document.querySelector('#pop .fold-row[data-v="asFx"]').click()`);
+    const card = await t.until(() => t.g(`(() => { const c = document.querySelector('#pop .fold-fly:not(.out)'); return c && c.querySelector('.as-motion') && { head: c.querySelector('.os-fly-head b').textContent, opts: [...c.querySelectorAll('.as-motion .seg-btn')].map((b) => b.textContent), on: c.querySelector('.as-motion .seg-btn.on').textContent, sliders: [...c.querySelectorAll('.ctl-slider')].filter((s) => !s.hidden).map((s) => s.querySelector('.ctl-label').textContent) }; })()`), 3000, 'the card beside the panel');
+    t.eq(card, { head: 'Special effects', opts: ['None', 'Bob'], on: 'None', sliders: [] }, 'Motion None or Bob; None at first, no Strength');
+    // nothing moves with Motion None
+    const n0 = await tvP(); await t.sleep(400); const n1 = await tvP();
+    t.ok(n0 && n0.tf === '' && n1.tf === '', 'with Motion None the asset stands still on the TV', [n0, n1]);
+    t.eq((await gmP()).tf, '', 'and on the GM screen');
+    // Bob
+    await t.g(`[...document.querySelectorAll('#pop .as-motion .seg-btn')].find((b) => b.textContent === 'Bob').click()`);
+    await t.until(() => A(t, id).motion === 'bob', 3000, 'Bob kept with the asset');
+    t.eq(A(t, id).motionK, undefined, 'its Strength at the middle is not stored (50 %)');
+    await t.until(() => t.g(`(() => { const s = [...document.querySelectorAll('#pop .fold-fly .ctl-slider')].find((x) => x.querySelector('.ctl-label').textContent === 'Strength'); return s && !s.hidden; })()`), 3000, 'the Strength slider under Bob');
+    for (const [name, P] of [['TV', tvP], ['GM screen', gmP]]) {
+      const a = await t.until(async () => { const x = await P(); return x && x.tf && x; }, 4000, `the bob on the ${name}`);
+      await t.sleep(700);
+      const b = await P();
+      t.ok(a.tf !== b.tf, `it moves on the ${name}`, [a.tf, b.tf]);
+      t.ok(b.t > 9e7 && Math.abs(b.t - b.now) < 1, `on the ${name} at the real time of day, from the shared clock`, [b.t, b.now]);
+      t.near(b.rot, b.want, 0.002, `the ${name}'s turn is the shared clock's pose for that moment`);
+      t.ok(Math.abs(b.rot) <= 1.5 + 1e-6, 'a degree or two at most (Strength 50 %)', b.rot);
+      t.ok(/drop-shadow/.test(b.filter) && b.wc === 'transform', `on the ${name} the whole element moves, its shadow with it`, [b.filter, b.wc]);
+    }
+    const [g, v] = [await gmP(), await tvP()];
+    t.eq(g.ph, v.ph, 'both screens put it at the same point of its swing (its phase from its id)');
+    const both = [await t.g(`SceneView.bobPose(${v.t}, ${g.ph}, ${g.k}).rot`), await t.t(`SceneView.bobPose(${v.t}, ${v.ph}, ${v.k}).rot`)];
+    t.near(both[0], both[1], 1e-9, 'and so agree at any moment');
+    // Strength
+    const said = await t.g(`(() => { const l = [...document.querySelectorAll('#pop .fold-fly .ctl-slider')].find((x) => x.querySelector('.ctl-label').textContent === 'Strength'); const i = l.querySelector('input'); i.value = 1; i.dispatchEvent(new Event('input', { bubbles: true })); return l.querySelector('output').textContent; })()`);
+    t.eq(said, '100%', 'what the Strength slider says');
+    await t.until(() => A(t, id).motionK === 1, 3000, 'the Strength kept with the asset');
+    await t.until(async () => (await tvP()).k === 1, 3000, 'the TV bobs with the new Strength');
+    // a copy keeps it, and bobs out of step with the first
+    const c = t.handle('layer.duplicate', { mapId: own, id, dx: 6 * M(t).grid.size, dy: 0 }).selected;
+    t.eq([A(t, c).motion, A(t, c).motionK], ['bob', 1], 'a copy bobs with the same Strength');
+    const cp = await t.until(async () => { const x = await tvP(c); return x && x.tf && x; }, 4000, 'the copy bobbing on the TV');
+    const first = await tvP();
+    t.ok(cp.ph !== first.ph, 'the copy has its own phase', [cp.ph, first.ph]);
+    const at = first.t; const r1 = await t.t(`[SceneView.bobPose(${at}, ${first.ph}, 1).rot, SceneView.bobPose(${at}, ${cp.ph}, 1).rot]`);
+    t.ok(Math.abs(r1[0] - r1[1]) > 0.05 || Math.abs(cp.rot - first.rot) > 0.05, 'the two are out of step', r1);
+    t.handle('layer.remove', { mapId: own, id: c });
+    // Undo takes Bob back; a token takes no motion
+    t.handle('layer.update', { mapId: own, id, motion: null });
+    await t.until(async () => (await tvP()).tf === '', 3000, 'Motion None: it stands still on the TV again');
+    t.eq((await gmP()).tf, '', 'and on the GM screen');
+    t.handle('history.undo', { mapId: own });
+    t.eq(A(t, id).motion, 'bob', 'Undo brings Bob back');
+    await t.until(async () => (await tvP()).tf !== '', 3000, 'the TV bobs again');
+    t.handle('history.undo', { mapId: own }); // (the copy's removal)
+    t.handle('history.undo', { mapId: own }); // (the copy)
+    t.handle('history.undo', { mapId: own }); // (the Strength)
+    t.eq(A(t, id).motionK, undefined, 'Undo takes the Strength back');
+    t.handle('history.undo', { mapId: own }); // (Bob)
+    t.eq(A(t, id).motion, undefined, 'and Bob itself');
+    await t.until(async () => (await tvP()).tf === '', 3000, 'the TV at rest after Undo');
+    const tok = t.handle('layer.add', { mapId: own, path: t.pic('tokens'), role: 'token', x: 5, y: 5 }).selected;
+    t.handle('layer.update', { mapId: own, id: tok, motion: 'bob' });
+    t.eq(A(t, tok).motion, undefined, 'a token takes no motion');
+    t.handle('layer.remove', { mapId: own, id: tok });
+    // Windows animations off: no bob
+    t.handle('layer.update', { mapId: own, id, motion: 'bob' });
+    await t.until(async () => (await tvP()).tf !== '', 3000, 'bobbing');
+    await t.t(`(() => { const v = Table.liveView(); v.__mq = v.calmMq; v.calmMq = { matches: true }; v.updateBob(); })()`);
+    await t.sleep(300);
+    t.eq((await tvP()).tf, '', 'with Windows animations off it stands still');
+    await t.t(`(() => { const v = Table.liveView(); v.calmMq = v.__mq; v.updateBob(); })()`);
+    t.handle('layer.update', { mapId: own, id, motion: null });
+    await t.g(`(() => { const b = document.querySelector('#pop .fold-fly .os-fly-head .icon-btn'); if (b) b.click(); })()`);
+  });
+  // YC11 (UX audit, 12 Dec 2026): a row's open detail in Layers sends an asset to the front or the back
+  area.quick('YC11: Layers, an asset\'s row: To back lays it under the other asset, To front over it', async (t) => {
+    const k = M(t).grid.size;
+    for (const l of M(t).layers.filter((x) => x.role === 'asset')) t.handle('layer.remove', { mapId: own, id: l.id });
+    const pic = t.lib('assets').find((x) => x.kind === 'image');
+    const table = t.handle('layer.add', { mapId: own, path: pic.path, role: 'asset', x: 10 * k, y: 10 * k, w: 4 * k }).selected;
+    const rug = t.handle('layer.add', { mapId: own, path: pic.path, role: 'asset', x: 11 * k, y: 10 * k, w: 4 * k }).selected;
+    await t.settle();
+    const idx = (id) => M(t).layers.findIndex((l) => l.id === id);
+    t.ok(idx(rug) > idx(table), 'the rug lies over the table at first');
+    await t.g(`Play.ui.lyFold = {}; Play.ui.expanded = ${JSON.stringify(rug)}; Play.setTool('select'); Play.closePop(); Play.openPop('layers')`);
+    await t.until(() => t.count('#pop .layer-detail .ly-back'), 3000, 'To back in the rug\'s row');
+    await t.g(`document.querySelector('#pop .layer-detail .ly-back').click()`);
+    await t.until(() => idx(rug) < idx(table), 3000, 'the rug under the table');
+    await t.until(() => t.count('#pop .layer-detail .ly-front'), 3000, 'To front in the rug\'s row');
+    await t.g(`document.querySelector('#pop .layer-detail .ly-front').click()`);
+    await t.until(() => idx(rug) > idx(table), 3000, 'the rug over the table again');
+    // YC35: the shared slider: a typed Size, one Turn range
+    await t.g(`(() => { const o = document.querySelector('#pop .layer-detail .ctl-slider output.typed'); o.click(); const f = document.querySelector('#pop .layer-detail .ctl-type'); f.value = '3'; f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
+    await t.until(() => Math.abs(M(t).layers.find((l) => l.id === rug).w - 3) < 1e-6, 3000, 'Size typed 3: 3 inch');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .layer-detail input[aria-label="Turn"]')].map((i) => [i.min, i.max])`), [['-180', '180']], 'Turn runs from −180° to 180°');
+    await t.g(`Play.ui.expanded = null; Play.closePop()`);
+    for (const id of [table, rug]) t.handle('layer.remove', { mapId: own, id });
+    await t.settle();
+  });
 };

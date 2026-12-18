@@ -57,6 +57,24 @@ module.exports = (area) => {
       await t.clickSel(sel);
       await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-bars')`), 3000, 'its sheet');
       t.ok((await t.text('#token-sheet')).includes('Turret'), 'the sheet names it');
+      t.eq(await t.g(`(document.querySelector('#token-sheet .ts-read') || {}).textContent`), '×1', 'its size between Smaller and Bigger (YJ29)');
+      t.ok(await t.g(`!!document.querySelector('${sel}.on')`), 'picked: the dashed outline on the map (audit YJ15)');
+      await t.clickSel('#token-sheet .ts-fire'); // (audit YJ16: Fire on a hidden turret shows it)
+      await t.until(() => t.L().marks.find((m) => m.id === id).hidden === false, 2000, 'Fire revealed the hidden turret');
+      await t.cmd('mark.update', { mapId: own, id, hp: 0 }); // (audit YJ17)
+      t.eq(t.L().marks.find((m) => m.id === id).st, 'broken', 'shot to 0 HP: Broken by itself');
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet .ts-fire[aria-disabled="true"]')`), 2000, 'Broken: Fire greyed');
+      await t.cmd('mark.update', { mapId: own, id, hp: 20 });
+      await t.until(() => t.g(`(document.querySelector('#token-sheet') || {}).textContent.includes('20')`), 2000, 'the sheet again'); await t.settle();
+      // (YD5) its hit points are typed in the bar, as a token's: no centred box
+      await t.clickSel('#token-sheet .ts-hp .ts-hpbtn');
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet .ts-hp input.ts-in')`), 2000, 'a field in the HP bar');
+      t.ok(!(await t.g(`!!document.querySelector('.modal-back')`)), 'no box over the map');
+      await t.g(`(() => { const i = document.querySelector('#token-sheet .ts-hp input.ts-in'); i.value = '-7'; })()`);
+      await t.key('Enter');
+      await t.until(() => t.L().marks.find((m) => m.id === id).hp === 13, 2000, '-7, Enter: 13 HP');
+      await t.cmd('mark.update', { mapId: own, id, hp: 20 });
+      await t.until(() => t.g(`(document.querySelector('#token-sheet .ts-hp') || {}).textContent.includes('20')`), 2000, 'the sheet again'); await t.settle();
       await t.clickText('#token-sheet .ts-chip', 'Hacked');
       await t.until(() => t.L().marks.find((m) => m.id === id).st === 'hacked', 2000, 'hacked');
       const r = await t.rect(sel);
@@ -66,10 +84,30 @@ module.exports = (area) => {
       t.ok(m.x > 8 * k + 0.3 * k, 'dragged to the right', { x: m.x, k });
       t.gm().webContents.focus(); await t.key('Delete'); await t.settle();
       t.ok(!t.L().marks.some((x) => x.id === id), 'Delete took it away');
+      t.eq(t.store.history(own).ul.slice(-1)[0], 'Turret removed', 'Delete names the piece (YJ29)');
     } finally { await clear(t); await red(t, false); }
   });
 
   // (8 Dec 2026, Glinn: everything for a map in one place with the areas, below Tokens)
+  // (audit YJ6) a piece goes on the hotbar like an area: its key puts it in hand, a click on the map places it
+  area.quick('A Tactical piece on the hotbar: its tile offers it with its icon; its key puts it in hand and a click on the map places a turret', async (t) => {
+    await red(t, true);
+    const hot0 = JSON.parse(JSON.stringify(t.store.cur.meta.hotbar || []));
+    try {
+      await clear(t);
+      t.gm().webContents.focus();
+      await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.tac = null; Play.ui.tacPiece = null`);
+      await t.cmd('hotbar.set', { slots: [{ kind: 'tac', ref: 'sec:turret', label: 'Turret', icon: 'crosshair' }] }); await t.sleep(200);
+      t.eq((t.store.cur.meta.hotbar || [])[0] && t.store.cur.meta.hotbar[0].kind, 'tac', 'the slot keeps the piece');
+      await t.key('1'); await t.sleep(250);
+      t.eq(await t.g(`[Play.ui.tool, Play.ui.tac, Play.ui.tacPiece]`), ['spell', 'devices', 'sec:turret'], 'the key puts the turret in hand');
+      t.ok(await t.g(`document.querySelector('.hb-slot').classList.contains('live')`), 'its slot is lit while it is in hand');
+      const k = t.L().grid.size; const at = await t.scr(16 * k, 8 * k);
+      await t.click(at.x, at.y); await t.sleep(300);
+      t.ok(t.L().marks.some((m) => m.kind === 'sec' && m.sec === 'turret'), 'a click on the map: a turret');
+    } finally { await t.cmd('hotbar.set', { slots: hot0 }); await clear(t); await t.g(`Play.setTool('select')`); await red(t, false); }
+  });
+
   area.quick('Tactical (Cyberpunk RED): below Tokens; chips Areas, Devices, Traps, Cover, Vehicles, Drones, NET; a tile and a click on the map places it; the search finds across them', async (t) => {
     await red(t, true);
     try {
@@ -101,6 +139,23 @@ module.exports = (area) => {
       const secs = t.L().marks.filter((m) => m.kind === 'sec');
       t.eq([secs.length - n0, secs.slice(-2).map((m) => m.sec)], [2, ['turret', 'turret']], 'two clicks on the map: two turrets');
       t.ok(!t.L().spells.length, 'and no area');
+      // (audit YJ24) on a square's middle; (YJ29) the undo arrow names the step
+      const onSq = await t.g(`(() => { const g = Play.state().map.grid; return ${JSON.stringify(secs.slice(-2).map((m) => [m.x, m.y]))}.map(([x, y]) => { const q = Geom.snap(g, x, y, 1); return Math.hypot(q.x - x, q.y - y) < 0.01; }); })()`);
+      t.eq(onSq, [true, true], 'both turrets sit on squares (YJ24)');
+      t.eq(t.store.history(own).ul.slice(-1)[0], 'Turret added', 'the undo arrow says Turret added (YJ29)');
+      // (audit YJ25) a right-click on a piece with Tactical in hand: its sheet
+      const tr = await t.rect(`.sv-mark.kind-sec[data-id="${secs[secs.length - 1].id}"]`);
+      await t.click(tr.cx, tr.cy, 'right');
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-bars') && document.querySelector('#token-sheet').textContent.includes('Turret')`), 3000, 'its sheet under Tactical (YJ25)');
+      t.eq(await t.g(`Play.ui.tool`), 'spell', 'Tactical stays in hand');
+      await t.key('Escape'); await t.key('Escape'); await t.sleep(150);
+      // (audit YJ28) Devices, Clear: the turrets go in one step, one Undo brings them back
+      await t.g(`Play.ui.tac = 'devices'; if (Play.ui.tool !== 'spell') Play.setTool('spell'); Play.openPop('spell')`); await t.sleep(250);
+      const nAll = t.L().marks.filter((m) => m.kind === 'sec').length;
+      await t.clickSel('#pop .tac-pop .sp-clear'); await t.settle();
+      t.eq(t.L().marks.filter((m) => m.kind === 'sec').length, nAll - 2, 'Clear took the two turrets (YJ28)');
+      await t.cmd('history.undo', { mapId: own }); await t.settle();
+      t.eq(t.L().marks.filter((m) => m.kind === 'sec').length, nAll, 'one Undo brings both back');
       // search across the chips: a van is a vehicle
       await t.g(`(() => { const i = document.querySelector('#pop .spell-search'); i.value = 'van'; i.dispatchEvent(new Event('input')); })()`); await t.sleep(150);
       t.ok((await t.g(`[...document.querySelectorAll('#pop .tac-tiles .tile')].map((b) => b.getAttribute('aria-label'))`)).includes('Delivery van'), 'Find: van gives the Delivery van');
@@ -116,7 +171,7 @@ module.exports = (area) => {
 
   // (8 Dec 2026, Glinn's second test: "Sometime i cannot place tactical assets without reoppening the menu", "I cant
   // turn the preview with ctrl scroll", "Sizes need to be automaticly scaled to grid", "they get a blinking light")
-  area.quick('Tactical places one after another (drones too, and on a placed piece); Ctrl + wheel turns the piece in hand, its preview and a placed one; One square sizes the pieces; small ones blink', async (t) => {
+  area.quick('Tactical places one after another (drones too, and on a placed piece); Ctrl + wheel turns the piece in hand, its preview and a placed one; the game\'s square sizes the pieces, a map\'s old One square is not read; small ones blink', async (t) => {
     await red(t, true);
     const wheel = async (x, y, deltaY, modifiers = []) => { t.gm().webContents.sendInputEvent({ type: 'mouseWheel', x: Math.round(x), y: Math.round(y), deltaX: 0, deltaY, modifiers, canScroll: true }); await t.sleep(200); };
     const ghost = () => t.g(`(() => { const c = document.querySelector('.tac-ghost'); if (!c || c.hidden) return 0; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 3; i < d.length; i += 16) if (d[i] > 20) n++; return n; })()`);
@@ -124,18 +179,18 @@ module.exports = (area) => {
     const toks0 = t.L().layers.filter((l) => l.role === 'token').map((l) => l.id);
     try {
       await clear(t);
-      await t.cmd('grid.update', { mapId: own, real: null });
-      // One square: the game's 2 m; a hatchback 4 m long, drawn 1.3 times (8 Dec 2026, Glinn: cars from 2 squares to 3),
-      // is 2.6 squares, more on a map painted for 1.5 m; a mine never below a third
+      // the game's square, 2 m; a hatchback 4 m long, drawn 1.3 times (8 Dec 2026, Glinn: cars from 2 squares to 3),
+      // is 2.6 squares; a mine never below a third
       t.eq([await long('hatch'), await long('patrol'), await long('van'), await long('mine')], [2.6, 3.185, 3.77, 0.333], 'at 2 m a square: a hatchback 2.6 squares, a patrol car about 3, a van 3.8, a mine a third');
       t.gm().webContents.focus();
       await t.g(`Play.closePop(); Play.ui.gridShape = 'fit'; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(300);
-      t.eq(await t.g(`[...document.querySelectorAll('#pop [aria-label="One square"] .seg-btn')].map((b) => b.textContent.trim())`), ['2 m', '1.5 m', '3 m'], 'Grid: One square, the game\'s first');
-      await t.clickText('#pop [aria-label="One square"] .seg-btn', '1.5 m'); await t.settle();
-      t.eq(t.L().grid.real, 1.5, 'set for this map');
-      t.eq([await long('hatch'), await long('mine')], [3.467, 0.333], 'at 1.5 m: the hatchback bigger, the mine still a third');
-      await t.clickText('#pop [aria-label="One square"] .seg-btn', '2 m'); await t.settle();
-      t.ok(!('real' in t.L().grid), 'back to the game\'s', t.L().grid);
+      // (review 14 Dec 2026, point 12, Glinn: "we don't need to have this setting. I think it's just confusing") no One
+      // square in the Grid panel; a map that set one (grid.real, 1.5 m) counts the game's 2 m, the pieces as on any map
+      t.ok(await t.g(`!!document.querySelector('#pop .grid-pop') && !document.querySelector('#pop [aria-label="One square"]')`), 'Grid: no One square row');
+      t.eq(await t.g(`[Geom.metresPerCell({ real: 1.5 }), Geom.metresPerCell(null)]`), [2, 2], 'a map that set 1.5 m counts the game\'s 2 m');
+      await t.cmd('grid.update', { mapId: own, real: 1.5 }); await t.settle();
+      t.ok(!('real' in t.L().grid), 'the grid takes no One square any more', t.L().grid);
+      t.eq([await long('hatch'), await long('mine')], [2.6, 0.333], 'the pieces as on a map that never set it');
       // drones: a token each, Tactical stays in hand
       await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.tac = null; Play.ui.tacPiece = null; Play.ui.tacTurn = 0`);
       await t.key('A'); await t.sleep(250);
@@ -200,7 +255,6 @@ module.exports = (area) => {
       t.ok(bl.f > 0.08 && bl.f < 0.2 && bl.w > 0 && bl.w <= 1.6 && !bl.same, 'a lamp is on an eighth of the time; each piece at its own moment', bl);
     } finally {
       for (const l of t.L().layers.filter((x) => x.role === 'token' && !toks0.includes(x.id))) await t.cmd('layer.remove', { mapId: own, id: l.id }).catch(() => {});
-      await t.cmd('grid.update', { mapId: own, real: null });
       await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.tac = null; Play.ui.tacTurn = 0`);
       await clear(t); await red(t, false);
     }

@@ -92,8 +92,8 @@ const Grenades = (() => {
       const wa = hash(s, 1, 12) * TAU;
       for (let i = 0; i < 18; i++) {
         const a = hash(s, i, 13) * TAU; const d0 = hash(s, i, 14) * 1.6 * k * q; const life = sm(0.05, 0.6, u) * (1 - sm(2.4, 4.6, u));
-        const x = ox + Math.cos(a) * d0 * (0.6 + 0.5 * u) + Math.cos(wa) * u * 1.2 * k; const y = oy + Math.sin(a) * d0 * (0.6 + 0.5 * u) + Math.sin(wa) * u * 1.2 * k;
-        put(ctx, puff(0.13, i + s), x, y, (0.9 + 0.5 * u) * k * q, 0.72 * life * A);
+        up(ox + Math.cos(a) * d0 * (0.6 + 0.5 * u), oy + Math.sin(a) * d0 * (0.6 + 0.5 * u), u * 2.6 * k, Math.cos(wa) * u * 1.2 * k, Math.sin(wa) * u * 1.2 * k); // (point 14: rising toward the table's eye, tall)
+        put(ctx, puff(0.13, i + s), UP[0], UP[1], (0.9 + 0.5 * u) * k * q * UP[2], 0.72 * life * A);
       }
     }
     // the light: a warm wash over the ground, a white core, an orange halo
@@ -129,7 +129,7 @@ const Grenades = (() => {
   // ---------- Flashbang ----------
   const FLASH_MAX = 0.7; // (Glinn: soft, about 70 %)
   const whiteAt = (u) => (u < 0.045 ? u / 0.045 : u < 0.22 ? 1 : 1 - sm(0.22, 2.0, u));
-  function flashbang(ctx, O, R, k, u, s, A) {
+  function flashbang(ctx, O, R, k, u, s, A, gm) {
     const ox = O.x; const oy = O.y;
     const m = ctx.getTransform();
     // the whole table white, clearing from the edges in (they clear 0.45 s before the middle)
@@ -138,10 +138,11 @@ const Grenades = (() => {
       ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
       const W = ctx.canvas.width; const H = ctx.canvas.height;
       const cx = m.a * ox + m.c * oy + m.e; const cy = m.b * ox + m.d * oy + m.f;
-      const far = Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
+      // (audit YJ18) on the GM screen only a glow round the spot: his map stays readable while the TV goes white
+      const far = gm ? Math.max(1, Math.hypot(m.a, m.b) * R * 1.6) : Math.hypot(Math.max(cx, W - cx), Math.max(cy, H - cy));
       const g = ctx.createRadialGradient(cx, cy, 0, cx, cy, far);
-      g.addColorStop(0, `rgba(247,251,255,${mid})`); g.addColorStop(0.35, `rgba(247,251,255,${(mid * 0.6 + edge * 0.4).toFixed(3)})`); g.addColorStop(1, `rgba(247,251,255,${edge})`);
-      ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+      if (gm) { g.addColorStop(0, `rgba(247,251,255,${(mid * 0.5).toFixed(3)})`); g.addColorStop(1, 'rgba(247,251,255,0)'); } else { g.addColorStop(0, `rgba(247,251,255,${mid})`); g.addColorStop(0.35, `rgba(247,251,255,${(mid * 0.6 + edge * 0.4).toFixed(3)})`); g.addColorStop(1, `rgba(247,251,255,${edge})`); }
+      ctx.fillStyle = g; if (gm) { ctx.beginPath(); ctx.arc(cx, cy, far, 0, TAU); ctx.fill(); } else ctx.fillRect(0, 0, W, H);
       ctx.restore();
     }
     // the burst at the spot
@@ -397,6 +398,19 @@ const Grenades = (() => {
     at(ctx, x1, y1, dx / len, dy / len); ctx.globalAlpha = clamp(a, 0, 1); ctx.drawImage(streakS(c), 0, -w, len, 2 * w); home(ctx);
   }
   const puffAt = (ctx, x, y, r, c, a, i) => put(ctx, puffS(c, i), x, y, r * 1.41, a);
+  // (review 14 Dec 2026, point 14: smoke and fumes drifted one way, forward and to the area's left, or one random way per
+  // throw) what rises rises toward the eye over the TV's middle (FX.rise, in the map's frame): a puff z high over (x, y)
+  // in the frame being drawn in (FR: the area's own while one is drawn) is drawn at UP[0], UP[1], UP[2] times bigger.
+  // Without that eye (a tile): (x + ox, y + oy), the old drift
+  const UP = [0, 0, 1]; const FR = { x: 0, y: 0, c: 1, s: 0 };
+  function up(x, y, z, ox, oy) {
+    if (typeof FX !== 'object' || !FX.riseTo) { UP[0] = x + ox; UP[1] = y + oy; UP[2] = 1; return UP; }
+    const { c, s } = FR;
+    FX.riseTo(FR.x + c * x - s * y, FR.y + s * x + c * y, z, c * ox - s * oy, s * ox + c * oy, UP);
+    const dx = UP[0] - FR.x; const dy = UP[1] - FR.y; UP[0] = c * dx + s * dy; UP[1] = -s * dx + c * dy;
+    return UP;
+  }
+  const puffUp = (ctx, x, y, z, ox, oy, r, c, a, i) => { up(x, y, z, ox, oy); puffAt(ctx, UP[0], UP[1], r * UP[2], c, a, i); };
   const pockAt = (ctx, x, y, r, a) => { if (a <= 0.003) return; ctx.globalAlpha = clamp(a, 0, 1); ctx.drawImage(pockS(), x - 2 * r, y - 2 * r, 4 * r, 4 * r); };
   function casing(ctx, x, y, ang, M, shell, a) {
     const im = caseS(shell); at(ctx, x, y, Math.cos(ang), Math.sin(ang)); ctx.globalAlpha = clamp(a, 0, 1);
@@ -558,7 +572,7 @@ const Grenades = (() => {
     for (const r of R) { const dt = u - r.t; if (dt < 0) continue; const f = Math.min(1, dt / 0.28); casing(ctx, 0.3 * M + r.bx * f, 0.3 * M + r.by * f - Math.sin(f * Math.PI) * 0.5 * M, r.ba + (1 - f) * 9, M, false, A); } // (the brass stays)
     for (const r of R) { const ih = u - r.t - r.d / V; if (ih < 0 || ih > 1.8) continue; puffAt(ctx, r.ex - ih * 0.3 * M * r.cx, r.ey - ih * 0.3 * M * r.cy, (0.35 + ih * 0.7) * M, '150,140,124', 0.5 * (1 - ih / 1.8) * A, r.s); }
     const sa = sm(0, 0.3, u) * (1 - sm(last + 0.3, last + 3.5, u)); // gun smoke while it fires, gone after
-    if (sa > 0.003) { let n = 0; for (const r of R) if (u >= r.t) n++; for (let i = 0; i < Math.min(n, 8); i++) puffAt(ctx, (0.3 + i * 0.25 + u * 0.4) * M, -(0.2 + u * 0.25) * M + (hash(s, i, 51) - 0.5) * M, (0.4 + u * 0.25) * M, '170,170,176', sa * 0.3 * A, i); }
+    if (sa > 0.003) { let n = 0; for (const r of R) if (u >= r.t) n++; for (let i = 0; i < Math.min(n, 8); i++) puffUp(ctx, (0.3 + i * 0.25 + u * 0.4) * M, (hash(s, i, 51) - 0.5) * M, (0.5 + u * 0.6) * M, 0, -(0.2 + u * 0.25) * M, (0.4 + u * 0.25) * M, '170,170,176', sa * 0.3 * A, i); } // (point 14: the gun smoke rises toward the table's eye)
     const la = sm(0, 0.08, u) * (1 - sm(last, last + 0.4, u)); // a warm wash down the lane while it fires
     if (la > 0.003) { ctx.save(); shapePath(ctx, g); ctx.clip(); ctx.globalCompositeOperation = 'lighter'; put(ctx, glowS('255,110,40'), 0, 0, g.reach * 1.1, 0.22 * la * A); ctx.restore(); }
     let flash = 0;
@@ -577,7 +591,7 @@ const Grenades = (() => {
     ctx.save(); shapePath(ctx, g); ctx.clip(); ctx.globalAlpha = 0.07 * on * A; ctx.fillStyle = '#ff781e'; const [bx, by, bw, bh] = box(g); ctx.fillRect(bx, by, bw, bh); ctx.restore();
     for (const p of P.pocks) if (u >= p.t) pockAt(ctx, p.x, p.y, p.r, 0.85 * A); // (the holes come one by one in the first burst, then stay)
     const F = P.frame; ctx.globalAlpha = on * A; ctx.drawImage(F.c, F.x0, F.y0, F.w, F.h);
-    for (const e of P.ev) { if (u < e.t) continue; const dt = (u - e.t) % T; if (dt < 1.3) puffAt(ctx, e.x - dt * 0.25 * M, e.y, (0.3 + dt * 0.7) * M, '150,138,120', 0.5 * (1 - dt / 1.3) * A, e.s); }
+    for (const e of P.ev) { if (u < e.t) continue; const dt = (u - e.t) % T; if (dt < 1.3) puffUp(ctx, e.x - dt * 0.25 * M, e.y, dt * 0.9 * M, 0, 0, (0.3 + dt * 0.7) * M, '150,138,120', 0.5 * (1 - dt / 1.3) * A, e.s); } // (point 14: the dust of the hits rises a little toward the table's eye)
     const V = g.reach / 0.3;
     for (const l of P.lanes) { if (u < l.t) continue; const hd = ((u - l.t) % T) * V; if (hd > l.d) continue; const td = Math.max(0, hd - 2.8 * M); tracer(ctx, l.sx + l.cx * td, l.sy + l.cy * td, l.sx + l.cx * hd, l.sy + l.cy * hd, 1.4 * q, A, '255,246,214', '255,96,36'); }
     for (const e of P.ev) { if (u < e.t) continue; const dt = (u - e.t) % T; if (dt < 0.13) sparks(ctx, e.x, e.y, 8, 0.7 * M, e.s + 1, (1 - dt / 0.13) * A, e.back, 2.8, q); }
@@ -590,7 +604,7 @@ const Grenades = (() => {
     for (const p of P.pel) { const ih = u - p.d / V; if (ih < 0) continue; pockAt(ctx, p.x, p.y, 0.075 * M, A); if (ih < 1.4) puffAt(ctx, p.x, p.y, (0.2 + ih * 0.45) * M, '150,140,124', 0.4 * (1 - ih / 1.4) * A, p.s); }
     if (u > 0.15) { const f = Math.min(1, (u - 0.15) / 0.3); casing(ctx, -0.2 * M + f * 0.3 * M, (0.4 + f * 1.3) * M - Math.sin(f * Math.PI) * 0.4 * M, 2.2 + (1 - f) * 6, M, true, A); }
     const sa = sm(0.02, 0.12, u) * (1 - sm(1.2, 6, u)); const uu = Math.min(u, 2);
-    if (sa > 0.003) for (let i = 0; i < 6; i++) puffAt(ctx, (0.5 + i * 0.25 + uu * 0.35) * M, (hash(s, i, 61) - 0.5) * 0.8 * M, (0.35 + uu * 0.35) * M, '190,190,196', sa * 0.38 * A, i);
+    if (sa > 0.003) for (let i = 0; i < 6; i++) puffUp(ctx, (0.5 + i * 0.25 + uu * 0.35) * M, (hash(s, i, 61) - 0.5) * 0.8 * M, (0.3 + uu * 0.6) * M, 0, 0, (0.35 + uu * 0.35) * M, '190,190,196', sa * 0.38 * A, i); // (point 14: rising toward the table's eye)
     const d = u * V;
     for (const p of P.pel) {
       if (d < p.d) { ctx.globalCompositeOperation = 'lighter'; streak(ctx, 0, 0, p.cx * d, p.cy * d, 0.8 * q, '255,220,160', 0.22 * A); const d0 = Math.max(0.2 * M, d - M); tracer(ctx, p.cx * d0, p.cy * d0, p.cx * d, p.cy * d, 0.8 * q, 0.95 * A, '255,255,235', '255,214,140'); }
@@ -614,7 +628,7 @@ const Grenades = (() => {
     }
     ctx.globalCompositeOperation = 'source-over';
     const ga = sm(1.0, 1.6, u) * (1 - sm(3, 9, u)); // grey smoke drifting off once the fire is out
-    if (ga > 0.003) for (let i = 0; i < 7; i++) { const a = L * (0.45 + 0.55 * hash(s, i, 71)); puffAt(ctx, a + u * 0.3 * M, (hash(s, i, 72) - 0.5) * a * 0.7 * g.tan * 2 - u * 0.25 * M, (0.6 + 0.5 * hash(s, i, 73) + u * 0.2) * M, '70,66,64', ga * 0.45 * A, i); }
+    if (ga > 0.003) for (let i = 0; i < 7; i++) { const a = L * (0.45 + 0.55 * hash(s, i, 71)); puffUp(ctx, a, (hash(s, i, 72) - 0.5) * a * 0.7 * g.tan * 2, u * 0.75 * M, u * 0.3 * M, -u * 0.25 * M, (0.6 + 0.5 * hash(s, i, 73) + u * 0.2) * M, '70,66,64', ga * 0.45 * A, i); } // (point 14: toward the table's eye)
     const pl = 1 - sm(2.4, 3.4, u); // the pilot light, until it is put away
     if (pl > 0) { ctx.globalCompositeOperation = 'lighter'; put(ctx, glowS('90,150,255'), -0.1 * M, 0, 0.45 * M, 0.8 * pl * A); put(ctx, glowS('220,235,255'), -0.1 * M, 0, 0.15 * M, 0.9 * pl * A); }
   }
@@ -631,7 +645,7 @@ const Grenades = (() => {
     ctx.globalCompositeOperation = 'lighter';
     for (const e of P.emb) { const x = e.x + Math.sin(u * e.sp + e.ph) * 0.35 * M; const y = e.y + Math.cos(u * e.sp * 1.3 + e.ph) * 0.35 * M; if (edge(g, x, y) < 0) continue; put(ctx, glowS('255,140,40'), x, y, 0.16 * M, 0.7 * on * A); put(ctx, discS('255,220,150'), x, y, 0.8 * g.q, 0.95 * on * A); }
     ctx.globalCompositeOperation = 'source-over';
-    for (let i = 0; i < P.smoke.length; i++) { const p = P.smoke[i]; const life = (u * 0.11 + p.ph) % 1; puffAt(ctx, p.x + life * 1.8 * M, p.y - life * 0.6 * M, (p.r + life * 0.5) * M, '90,86,84', 0.18 * Math.sin(Math.PI * life) * on * A, i); }
+    for (let i = 0; i < P.smoke.length; i++) { const p = P.smoke[i]; const life = (u * 0.11 + p.ph) % 1; puffUp(ctx, p.x, p.y, life * 4.5 * M, life * 1.8 * M, -life * 0.6 * M, (p.r + life * 0.5) * M, '90,86,84', 0.18 * Math.sin(Math.PI * life) * on * A, i); } // (point 14: toward the table's eye, tall)
   }
 
   function incendiary(ctx, g, u, s, A, P, gl) {
@@ -647,7 +661,7 @@ const Grenades = (() => {
     ctx.globalCompositeOperation = 'lighter';
     for (const d of P.drops) { const x = cx + d.c * d.d * out; const y = d.sn * d.d * out; put(ctx, glowS('255,120,30'), x, y, d.r * 2.5, (0.4 + 0.25 * Math.sin(u * 7 + d.i)) * on * A); put(ctx, glowS('255,235,190'), x, y, d.r * 0.8, 0.8 * on * A); }
     ctx.globalCompositeOperation = 'source-over';
-    for (let i = 0; i < 6; i++) { const f = (i / 6 + u * 0.07) % 1; const a = 0.3 * (1 - f * 0.6) * sm(0, 0.12, f) * sm(1, 0.75, f) * sm(0.2, 1, u); puffAt(ctx, cx + (0.6 + f * 2.6) * M, -(0.4 + f * 1.6) * M, (0.5 + f) * M, '230,230,226', a * A, i); }
+    for (let i = 0; i < 6; i++) { const f = (i / 6 + u * 0.07) % 1; const a = 0.3 * (1 - f * 0.6) * sm(0, 0.12, f) * sm(1, 0.75, f) * sm(0.2, 1, u); puffUp(ctx, cx + 0.6 * M, 0, (0.4 + f * 6) * M, f * 2.6 * M, -(0.4 + f * 1.6) * M, (0.5 + f) * M, '230,230,226', a * A, i); } // (point 14: a column toward the table's eye, tall)
     // the core sputters: sparks fly out in arcs, some to the edge (a new spray ten times a second)
     const fr = Math.floor(u * 10) % 1000; const ss = s + fr * 7; ctx.globalCompositeOperation = 'lighter';
     for (let i = 0; i < 34; i++) {
@@ -728,7 +742,7 @@ const Grenades = (() => {
     }
     const on = sm(0.4, 1.4, u); ctx.globalCompositeOperation = 'source-over'; ctx.lineWidth = q; ctx.strokeStyle = 'rgb(215,255,170)';
     for (const b of P.bub) { const life = (u * 0.8 + b.ph) % 1; const r = (0.04 + b.sz * 0.08) * M * (0.6 + life * 0.6); const a = (life < 0.85 ? 0.85 : (1 - life) / 0.15) * on * A; if (a <= 0.003) continue; ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(cx + b.x, b.y, r, 0, TAU); ctx.stroke(); put(ctx, discS('255,255,255'), cx + b.x - r * 0.4, b.y - r * 0.4, 0.6 * q, a * 0.8); }
-    for (let i = 0; i < P.fumes.length; i++) { const f = P.fumes[i]; const life = (u * 0.09 + f.ph) % 1; puffAt(ctx, cx + f.x + life * 1.4 * M, f.y - life * 0.9 * M, f.r * M * (0.8 + life * 0.5), '205,245,170', 0.12 * Math.sin(Math.PI * life) * on * A, i); }
+    for (let i = 0; i < P.fumes.length; i++) { const f = P.fumes[i]; const life = (u * 0.09 + f.ph) % 1; puffUp(ctx, cx + f.x, f.y, life * 4 * M, life * 1.4 * M, -life * 0.9 * M, f.r * M * (0.8 + life * 0.5), '205,245,170', 0.12 * Math.sin(Math.PI * life) * on * A, i); } // (point 14: toward the table's eye, tall)
   }
 
   function sonicblast(ctx, g, u, s, A, P, gl) {
@@ -784,8 +798,9 @@ const Grenades = (() => {
     try {
       ctx.translate(g.ox, g.oy); ctx.rotate(g.ang);
       const m = ctx.getTransform(); BM.a = m.a; BM.b = m.b; BM.c = m.c; BM.d = m.d; BM.e = m.e; BM.f = m.f;
+      FR.x = g.ox; FR.y = g.oy; FR.c = Math.cos(g.ang); FR.s = Math.sin(g.ang); // (point 14: what rises, in this frame)
       LOOK[sp.skin](ctx, g, u, s, A, P, gl);
-    } finally { ctx.restore(); }
+    } finally { ctx.restore(); FR.x = 0; FR.y = 0; FR.c = 1; FR.s = 0; }
     stats.cp++; if (gl) stats.cpGL++;
     return true;
   }
@@ -802,7 +817,7 @@ const Grenades = (() => {
     ctx.save();
     try {
       if (sp.skin === 'frag') frag(ctx, O, R, k, u, s, A, lw);
-      else if (sp.skin === 'flashbang') flashbang(ctx, O, R, k, u, s, A);
+      else if (sp.skin === 'flashbang') flashbang(ctx, O, R, k, u, s, A, !!opts.gm);
       else if (sp.skin === 'smoke') smoke(ctx, O, R, k, u, s, A, opts.dark);
       else if (sp.skin === 'emp') { emp(ctx, O, R, k, u, s, A, lw); stats.emp++; }
       else cpDraw(ctx, sp, tpl, u, s, opts.alpha ?? 1, now, opts); // (7 Dec 2026: the other eleven; fx.js has faded them out already)

@@ -18,7 +18,7 @@ const WallsTool = (() => {
     { value: 'wall', label: 'Walls', icon: 'wall', tip: 'Click from corner to corner. Double-click, Enter or right-click ends the line' },
     { value: 'room', label: 'Room', icon: 'border-outer', tip: 'Drag a rectangle: four walls at once' },
     { value: 'door', label: 'Door', icon: 'door', tip: 'Click a wall to put a door into it, or drag to draw one' },
-    { value: 'edit', label: 'Edit', icon: 'vector', tip: 'Drag a corner or a whole wall. Click a wall to select it' },
+    { value: 'edit', label: 'Edit', icon: 'vector', tip: 'Drag a corner or a whole wall. Click a wall to select it. Right-click for more' }, // (YC10)
     { value: 'erase', label: 'Erase', icon: 'eraser', tip: 'Click a wall to remove it, or drag a box over several' },
   ];
   const PLAY_TOOLS = ['select', 'token', 'fog', 'party', 'spell'];
@@ -218,7 +218,8 @@ const WallsTool = (() => {
       if (!m) return null;
       const doorEl = e.target.closest && e.target.closest('.sv-door');
       // (UI audit VG4, Glinn: ask first) while the map is on the table a door's marker asks before it opens, as in the Play tools
-      if (doorEl && W.mode !== 'edit' && W.mode !== 'erase') { if (onTable()) askDoor(doorEl.dataset.id); else toggleDoor(doorEl.dataset.id); return null; }
+      // (YC34) a line being drawn places its corner on a door marker: the click does not open the door
+      if (doorEl && W.mode !== 'edit' && W.mode !== 'erase' && !(W.chain && W.mode === 'wall')) { if (onTable()) askDoor(doorEl.dataset.id); else toggleDoor(doorEl.dataset.id); return null; }
       switch (W.mode) {
         case 'wall': {
           if (e.detail >= 2 && W.chain) { endChain(); return null; } // double-click ends the line
@@ -272,6 +273,8 @@ const WallsTool = (() => {
         }
         case 'erase': {
           const w = (doorEl && wallOf(doorEl.dataset.id)) || view().wallAtScreen(e.clientX, e.clientY, 10);
+          // (YC29) a door erased becomes wall, not a hole the party sees through; a second click erases that
+          if (w && w.door) { undoable('wall.update', { id: w.id, door: 0 }, 'Door removed: a wall is left'); return null; }
           if (w) { undoable('wall.remove', { ids: [w.id] }); return null; }
           return { kind: 'wallbox', a: pt, b: pt };
         }
@@ -301,7 +304,8 @@ const WallsTool = (() => {
         view().setWallPreview({ at: q, snapped: q.snapped });
       } else if (d.kind === 'wallbox') {
         d.b = pt;
-        view().setWallPreview({ box: rectOf(d.a, d.b) });
+        const r = rectOf(d.a, d.b); // (YC16: the walls the box will take light up while it is dragged)
+        view().setWallPreview({ box: r, hot: 'erase', segs: map().walls.filter((w) => segInRect(w, r)).map((w) => [w.x1, w.y1, w.x2, w.y2]) });
       }
     }
     function pointerUp(d, e, pt) {
@@ -369,8 +373,10 @@ const WallsTool = (() => {
       view().setWallMode(t === 'walls' ? 'edit' : PLAY_TOOLS.includes(t) ? 'doors' : false); // (Prototype 4: the locks show in every Play tool)
     }
     function select(id) {
+      const was = W.sel;
       W.sel = id;
       view().setWallSelected(id);
+      if (was !== id && ctx.popId() === 'walls') ctx.refreshPop(); // (YC10: the panel's Kind follows the picked wall)
     }
     function setMode(m) {
       endChain();
@@ -379,11 +385,26 @@ const WallsTool = (() => {
       if (ui.tool !== 'walls') ctx.setTool('walls');
       if (ctx.popId() === 'walls') ctx.openPop('walls'); // the hint and options depend on the mode
       if (view().wallPreview) view().setWallPreview(null);
+      if (ctx.hint) ctx.hint(); // (YC34: the hint line follows the tool at once)
     }
+    // (YC34) W cycles Walls, Room, Door, Edit: never into Erase (a slip of the key there and the next click removes a wall)
     function cycle() {
-      const i = MODES.findIndex((x) => x.value === W.mode);
-      setMode(MODES[(i + 1) % MODES.length].value);
+      const list = MODES.filter((x) => x.value !== 'erase');
+      const i = list.findIndex((x) => x.value === W.mode);
+      setMode(list[(i + 1) % list.length].value);
       return MODES.find((x) => x.value === W.mode).label;
+    }
+    // (YC34) the arrow keys nudge the picked wall half a square (Shift: a pixel); walls joined at its ends stretch along
+    function nudge(ax, ay, fine) {
+      const w = ui.tool === 'walls' && W.mode === 'edit' ? wallOf(W.sel) : null;
+      if (!w) return false;
+      const g = map().grid;
+      const st = fine ? pxIn() : g.size / 2;
+      const o = Geom.fromLocal(g, 0, 0); const q = Geom.fromLocal(g, ax * st, ay * st);
+      const dx = q.x - o.x; const dy = q.y - o.y;
+      const a = { x: w.x1, y: w.y1 }; const b = { x: w.x2, y: w.y2 };
+      cmd('wall.many', { coalesce: `wallnudge-${w.id}`, patches: movePatches([{ ends: endsAt(a), to: { x: a.x + dx, y: a.y + dy } }, { ends: endsAt(b), to: { x: b.x + dx, y: b.y + dy } }]) });
+      return true;
     }
     function removeSelected() {
       if (!W.sel || !wallOf(W.sel)) return false;
@@ -394,6 +415,7 @@ const WallsTool = (() => {
     // Enter / Esc while drawing end the line of walls
     function key(k) {
       if ((k === 'enter' || k === 'escape') && W.chain) { endChain(); return true; }
+      if (k === 'escape' && W.sel && ui.tool === 'walls') { select(null); return true; } // (YC34: Esc lets go of the picked wall first)
       if ((k === 'delete' || k === 'backspace') && W.chain) return back(); // (VG1)
       if ((k === 'delete' || k === 'backspace') && ui.tool === 'walls') return removeSelected();
       return false;
@@ -426,17 +448,30 @@ const WallsTool = (() => {
     }
 
     // ---------- walls from a file ----------
-    async function loadFile(path, scene) {
+    // (YC9) the map has walls already: Replace them, Add to them, or Cancel
+    function askHow(n) {
+      return new Promise((resolve) => {
+        let said = false;
+        const done = (v) => { if (said) return; said = true; dlg.close(); resolve(v); };
+        const b = (label, v, cls = '') => h('button', { class: `btn ${cls}`, onclick: () => done(v) }, label);
+        const dlg = UI.dialog('Load walls', h('div', { class: 'stack' }, h('p', {}, `The map has ${n} wall${n === 1 ? '' : 's'} and doors.`),
+          h('div', { class: 'modal-actions' }, b('Cancel', null), b('Add to them', 'add', 'primary'), b('Replace them', 'replace', 'danger'))),
+        { onClose: () => { if (!said) { said = true; resolve(null); } } });
+      });
+    }
+    async function loadFile(path, scene, how) {
       if (!path) { path = await ts.pickFile('walls'); if (!path) return null; }
-      const r = await cmd('walls.load', { path, scene });
+      const n = ((map() && map().walls) || []).length;
+      if (!how && n) { how = await askHow(n); if (!how) return null; }
+      const r = await cmd('walls.load', { path, scene, add: how === 'add' });
       if (r && r.choose) {
         // a Foundry file with several scenes: which one?
         const el = document.querySelector('#pop .wl-load');
         const rc = el ? el.getBoundingClientRect() : { left: innerWidth / 2, bottom: innerHeight / 2 };
-        openMenu(rc.left, rc.bottom + 4, [{ header: 'Which scene?' }, ...r.choose.map((x) => ({ label: `${x.name} (${x.walls} walls)`, icon: 'map-2', action: () => loadFile(path, x.name) }))]);
+        openMenu(rc.left, rc.bottom + 4, [{ header: 'Which scene?' }, ...r.choose.map((x) => ({ label: `${x.name} (${x.walls} walls)`, icon: 'map-2', action: () => loadFile(path, x.name, how) }))]);
         return r;
       }
-      if (r && r.ok) toast(r.label || 'Walls loaded', { undo: () => cmd('history.undo', { mapId: r && r.mapId }), ms: 6000 });
+      if (r && r.ok) toast(r.label || 'Walls loaded', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }), ms: 6000 });
       else if (r && r.error) toast(r.error, { kind: 'error' });
       return r;
     }
@@ -449,18 +484,38 @@ const WallsTool = (() => {
       const { tiles, toggle, slider, btn, row, bind, sideTabs, popFold, popFoot } = c();
       sides = { els: [sideTabs(MODES, () => W.mode, setMode, { cls: 'side-tools wl-modes', again: o.again, label: 'Tool' })] };
       const out = [];
+      // (YC22) a map without walls: the import stands at the top (the foot keeps its Load)
+      const loadTop = btn('Load walls from a file', 'file-import', () => loadFile(), { kind: 'wide wl-load-top', tip: 'Dungeon Alchemist, Dungeondraft, Dungeon Fog, Arkenforge (Universal VTT: .dd2vtt, .uvtt) or Foundry VTT (.json, .db)' });
+      bind(() => { loadTop.hidden = !!map().walls.length; });
+      out.push(loadTop);
       // Prototype 14: what the walls and rooms are: walls, windows (see through, no walking through), invisible (only feet stop)
       const kinds = (list, get, set) => { const t = tiles(list, get, set); t.classList.add('pop-tiles', `n${list.length}`, 'wl-kinds'); return h('div', { class: 'ctl' }, h('span', { class: 'ctl-label pop-sec' }, 'Kind'), t); };
-      if (W.mode === 'wall' || W.mode === 'room') out.push(kinds([
+      const KINDS = [
         { id: 'wall', label: 'Wall', icon: KIND_ICON.wall, tip: 'Stops sight, light and feet' },
         { id: 'window', label: 'Window', icon: KIND_ICON.window, tip: 'Nobody walks through. Open, sight and light pass; closed, they stop. Its window icon opens and closes it' },
-        { id: 'invisible', label: 'Invisible', icon: KIND_ICON.invisible, tip: 'Only feet stop: cliffs, deep water, rubble, a barrier. Never on the table' }],
-      () => W.kind || 'wall', (v) => { W.kind = v; save(); }));
+        { id: 'invisible', label: 'Invisible', icon: KIND_ICON.invisible, tip: 'Only feet stop: cliffs, deep water, rubble, a barrier. Never on the table' }];
+      // (YC34) Erase: the Kind stays where it was, greyed, so the switches below do not jump up
+      if (W.mode === 'erase') { const ke = kinds(KINDS, () => W.kind || 'wall', () => {}); ke.querySelectorAll('.tile').forEach((b) => { b.disabled = true; }); out.push(ke); }
+      if (W.mode === 'wall' || W.mode === 'room') out.push(kinds(KINDS, () => W.kind || 'wall', (v) => { W.kind = v; save(); }));
+      // (YC10) Edit: the picked wall's Kind tiles change it, the bin removes it (a door keeps its right-click menu)
+      if (W.mode === 'edit') {
+        const picked = () => wallOf(W.sel);
+        const kt = kinds(KINDS, () => { const w = picked(); return w && !w.door ? w.kind || 'wall' : ''; },
+          (v) => { const w = picked(); if (w && !w.door && (w.kind || 'wall') !== v) cmd('wall.update', { id: w.id, kind: v === 'wall' ? null : v }); });
+        kt.querySelector('.tiles').classList.replace('wl-kinds', 'wl-sel-kinds'); // (the drawing Kind stays the one .wl-kinds)
+        const bin = btn('Remove', 'trash', () => removeSelected(), { kind: 'small danger wl-sel-bin', tip: 'Remove the picked wall (Delete)' });
+        const box = h('div', { class: 'stack wl-picked' }, kt, row(bin));
+        // (YC34) nothing picked: the Kind and the bin stay, greyed (they hid, and the switches jumped up)
+        bind(() => { const w = picked(); const off = !w || !!w.door; kt.querySelectorAll('.tile').forEach((b) => { b.disabled = off; }); bin.disabled = !w; });
+        out.push(box);
+      }
       if (W.mode === 'door') out.push(kinds([{ id: '1', label: 'Door', icon: 'door' }, { id: '2', label: 'Secret door', icon: 'eye-off', tip: 'Marked for you in another colour (players never see walls or doors anyway)' }],
         () => String(W.door), (v) => { W.door = Number(v); save(); ctx.refreshPop(); }));
-      out.push(toggle({ label: 'Snap to the grid', get: () => W.snap, set: (v) => { W.snap = v; save(); } }));
+      const snapT = toggle({ label: 'Snap to the grid', get: () => W.snap, set: (v) => { W.snap = v; save(); } });
+      snapT.querySelector('input').disabled = W.mode === 'erase' || Geom.isHex(map().grid); // (YC34: greyed where it does nothing)
+      out.push(snapT);
       // line of sight
-      out.push(toggle({ label: 'Line of sight', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }));
+      out.push(toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }));
       out.push(popFold('wallsMore', 'More',
         slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => ctx.send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }),
         row(btn('Party marker', 'users-group', () => { ctx.setTool('party'); ctx.openPop('party'); }, { kind: 'small', tip: 'The party sees and explores from its marker: put it on the map, set its light and darkvision (U)' }))));
@@ -479,7 +534,7 @@ const WallsTool = (() => {
     }
     return {
       pointerDown, pointerMove, pointerUp, hover, leave, toolChanged, owns: (k) => OWN.has(k), cancelDrag: (d) => { if (OWN.has(d.kind)) view().setWallPreview(null); }, back, buildPop, around: () => sides, cycle, key, radial,
-      endChain, chainActive, toggleDoor, askDoor, closeAsk, loadFile, select, removeSelected, MODES,
+      endChain, chainActive, toggleDoor, nudge, askDoor, closeAsk, loadFile, select, removeSelected, MODES,
     };
   }
 

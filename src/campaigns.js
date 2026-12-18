@@ -110,7 +110,7 @@ class CampaignStore {
           meta, // (Beta 3.17: main.js reads the home screen's preview from it, then drops it)
         };
       })
-      .sort((a, b) => b.updated - a.updated);
+      .sort((a, b) => (b.meta ? b.meta.created || 0 : 0) - (a.meta ? a.meta.created || 0 : 0) || b.updated - a.updated); // (YA35: slots keep their places; opening one does not move it to the front)
   }
   findDir(id) {
     if (typeof id === 'string' && id.startsWith('broken:')) {
@@ -122,8 +122,26 @@ class CampaignStore {
   }
 
   // ---------- create / open / close ----------
+  // (audit YA38) a name no other campaign carries: "… (2)", as Import does
+  freeName(name, exceptId) {
+    const names = new Set();
+    for (const c of this.scan()) if (c.meta && c.meta.name && c.meta.id !== exceptId) names.add(c.meta.name);
+    if (this.cur && this.cur.meta.id !== exceptId) names.add(this.cur.meta.name);
+    let out = name;
+    for (let i = 2; names.has(out); i++) out = `${name} (${i})`;
+    return out;
+  }
+  // (audit YA38) the folder follows the name, under a free folder name; a folder in use keeps its old name
+  moveFolder(dir, name) {
+    const base = safeName(name);
+    const now = path.basename(dir);
+    if (now === base || (now.startsWith(`${base} (`) && /^ \(\d+\)$/.test(now.slice(base.length)))) return dir;
+    let dest = path.join(this.dir, base);
+    for (let i = 2; fs.existsSync(dest) && dest.toLowerCase() !== dir.toLowerCase(); i++) dest = path.join(this.dir, `${base} (${i})`); // (only the case changed: the same folder)
+    try { fs.renameSync(dir, dest); return dest; } catch (err) { console.error('campaign folder rename', err); return dir; }
+  }
   create(name, { chapterName = 'Chapter 1' } = {}) {
-    name = clampName(name, 'New campaign');
+    name = this.freeName(clampName(name, 'New campaign'));
     let folder = safeName(name);
     let dir = path.join(this.dir, folder);
     for (let i = 2; fs.existsSync(dir); i++) dir = path.join(this.dir, `${folder} (${i})`);
@@ -200,14 +218,16 @@ class CampaignStore {
     let ok = this.flush();
     for (let i = 0; !ok && i < 3; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); ok = this.flush(); }
     if (!ok && !force) return false;
+    if (ok && this.cur.renamed) this.moveFolder(this.cur.dir, this.cur.meta.name); // (audit YA38: renamed while open: its folder follows now)
     this.cur = null;
+    clearTimeout(this.retryTimer); this.lastError = null; // (YT4: nothing left to save)
     return ok;
   }
 
   // ---------- saving ----------
   touch(mapId) {
     if (!this.cur) return;
-    if (mapId) this.cur.dirty.add(mapId);
+    if (mapId) { this.cur.dirty.add(mapId); if (!this.cur.revs) this.cur.revs = new Map(); this.cur.revs.set(mapId, (this.cur.revs.get(mapId) || 0) + 1); } // (Floors, batch 3: every change of a map, for what a window was sent of the floor below)
     this.cur.metaDirty = true;
     // Speed 3 (WC6): 0.7 s after the last change, as before, but 5 s after the first unsaved one at the latest. Every
     // change put the saving off again, so nothing reached the disk while one kept working without a pause.
@@ -240,12 +260,16 @@ class CampaignStore {
         c.metaDirty = false;
       }
       if (this.onSaved) this.onSaved();
+      const was = this.lastError;
       this.lastError = null;
+      clearTimeout(this.retryTimer);
+      if (was && this.onSaveBack) { try { this.onSaveBack(); } catch {} } // (YT4: "Saved again")
       return true;
     } catch (err) {
       console.error('save failed', err);
       this.lastError = err;
       if (this.onSaveError) { try { this.onSaveError(err); } catch {} }
+      clearTimeout(this.retryTimer); this.retryTimer = setTimeout(() => { if (this.lastError && this.cur) this.flush(); }, 30000); // (YT4: tried again every 30 s, not only at the next change)
       return false;
     }
   }
@@ -267,6 +291,7 @@ class CampaignStore {
   everyMapId() { return [...this.allMapIds(), ...this.atlasIds()]; }
   chapterOf(mapId) { return this.cur ? this.cur.meta.chapters.find((ch) => ch.maps.includes(mapId)) || null : null; }
   map(id) { return this.cur ? this.cur.maps.get(id) || null : null; }
+  rev(id) { return this.cur && this.cur.revs ? this.cur.revs.get(id) || 0 : 0; }
   history(id) {
     if (!this.cur) return new History();
     if (!this.cur.pool) this.cur.pool = { bytes: 0, list: new Set() }; // (Q1: all the maps' undo steps within one size)
@@ -278,19 +303,23 @@ class CampaignStore {
   rename(id, name) {
     const dir = this.findDir(id);
     if (!dir) return false;
-    if (this.cur && this.cur.meta.id === id) { this.cur.meta.name = clampName(name, this.cur.meta.name); this.touch(); this.flush(); return true; }
+    if (this.cur && this.cur.meta.id === id) { this.cur.meta.name = clampName(name, this.cur.meta.name); this.cur.renamed = true; this.touch(); return this.flush(); }
     const meta = readJson(path.join(dir, 'campaign.json'));
+    if (!meta) return false;
     meta.name = clampName(name, meta.name);
     writeJson(path.join(dir, 'campaign.json'), meta);
+    this.moveFolder(dir, meta.name);
     return true;
   }
   remove(id) {
-    if (this.cur && this.cur.meta.id === id) this.close({ force: true }); // (it goes to Recently deleted as it is on the disk)
+    const open = this.cur && this.cur.meta.id === id;
+    if (open) this.flush(); // (it goes to Recently deleted as it is on the disk)
     const dir = this.findDir(id);
     if (!dir) return null;
     fs.mkdirSync(this.trashDir, { recursive: true }); // (J6: the folder may have been deleted while Tablescape runs)
     const trash = path.join(this.trashDir, `${path.basename(dir)}-${Date.now()}`);
-    fs.renameSync(dir, trash);
+    fs.renameSync(dir, trash); // (audit YA7: a file in use throws here, and the campaign stays open)
+    if (open) this.cur = null;
     return { trash, dir };
   }
   restore(token) {
@@ -340,7 +369,8 @@ class CampaignStore {
     const from = k && path.join(this.trashDir, k);
     if (!from || !fs.existsSync(path.join(from, 'campaign.json'))) return null;
     const meta = readJson(path.join(from, 'campaign.json'));
-    if (meta && typeof meta === 'object' && (!meta.id || this.findDir(meta.id))) { meta.id = newId('c'); writeJson(path.join(from, 'campaign.json'), meta); }
+    if (meta && typeof meta === 'object' && (!meta.id || this.findDir(meta.id))) meta.id = newId('c');
+    if (meta && typeof meta === 'object') { const nm = this.freeName(meta.name || 'Campaign', meta.id); if (nm !== meta.name) meta.name = nm; writeJson(path.join(from, 'campaign.json'), meta); } // (audit YA38: a second one of the same name gets "(2)")
     // (J2: a damaged one comes back as it is: the campaign list shows it as damaged, with its backups)
     const base = k.replace(/-\d{13}$/, '');
     let dest = path.join(this.dir, base);
@@ -414,7 +444,20 @@ class CampaignStore {
       }
       case 'map.add': {
         const x = ch(p.chapterId) || chapters[0];
-        const m = emptyMap(clampName(p.name, p.path ? path.parse(p.path).name : p.oldschool ? 'Drawn map' : `Map ${x.maps.length + 1}`));
+        // (audit YA39) a new chapter's untouched empty "New map" takes the first picture added, so it does not stay first and empty
+        // (YU20.2: a new campaign's "First map" too)
+        const kind0 = p.path ? library.kindOf(p.path) : null;
+        const lone = x.maps.length === 1 ? c.maps.get(x.maps[0]) : null;
+        if ((kind0 === 'image' || kind0 === 'video') && lone && !lone.broken && (lone.name === 'New map' || lone.name === 'First map') && !lone.bg && !lone.os && !lone.layers.length && !lone.fx.length && !(lone.spells || []).length
+          && !(lone.draw || []).length && !(lone.marks || []).length && !(lone.walls || []).length && !((lone.fog && lone.fog.ops) || []).length && !(lone.snaps || []).length) {
+          lone.name = clampName(p.name, path.parse(p.path).name);
+          lone.bg = { ...library.media(p.path), kind: kind0, x: 0, y: 0, scale: null, volume: 0, rate: 1 };
+          this.touch(lone.id);
+          return { ok: true, id: lone.id, label: `${lone.name} added` };
+        }
+        // (YH33: each new drawn map a name of its own: Drawn map, Drawn map 2, Drawn map 3 ...)
+        const drawnName = () => { const taken = new Set([...c.maps.values()].map((q) => q.name)); let n = 1; while (taken.has(n === 1 ? 'Drawn map' : `Drawn map ${n}`)) n++; return n === 1 ? 'Drawn map' : `Drawn map ${n}`; };
+        const m = emptyMap(clampName(p.name, p.path ? path.parse(p.path).name : p.oldschool ? drawnName() : `Map ${x.maps.length + 1}`));
         if (p.oldschool && !p.path) { m.os = defaultOs(); m.grid = { ...m.grid, show: false }; } // (Beta 3.22) an Oldschool map: drawn, no picture; 3.24: the tiles are its grid (it is there, unseen)
         if (p.path) {
           const kind = library.kindOf(p.path);
@@ -435,6 +478,7 @@ class CampaignStore {
         const m = c.maps.get(p.id); const x = this.chapterOf(p.id);
         if (!m || !x) return { ok: false };
         const copy = { ...structuredClone(m), id: newId('m'), name: `${m.name} copy` };
+        delete copy.floor; // (Floors: a copy is a map of its own, not one more floor of the stack)
         // its snapshots are its own (new ids, their pictures copied)
         // (U3: a picture is named in s.thumb, "<id>-<time>.jpg"; the copy looked for "<id>.jpg", found nothing and the
         // duplicate shared the original's pictures, gone with it. Pictures of the old naming are copied too.)
@@ -480,7 +524,10 @@ class CampaignStore {
         if (from === to && idx > oldIndex) idx -= 1;
         to.maps.splice(Math.max(0, Math.min(idx, to.maps.length)), 0, p.id);
         this.touch();
-        return { ok: true };
+        if (from === to) return { ok: true };
+        // (YC25) to another chapter: it says where, and Undo puts it back at the same place
+        const mm = c.maps.get(p.id);
+        return { ok: true, chapterId: to.id, label: `${mm ? mm.name : 'Map'} moved to ${to.name}`, undo: { type: 'map.move', payload: { id: p.id, chapterId: from.id, index: oldIndex } } };
       }
       // ---------- Beta 3.11: the atlas ----------
       case 'atlas.add': {
@@ -491,6 +538,7 @@ class CampaignStore {
           if (kind === 'image' || kind === 'video') m.bg = { ...library.media(p.path), kind, x: 0, y: 0, scale: null, volume: 0, rate: 1 };
         }
         m.grid.show = false; // (a world map usually brings its own hexes; the Grid tool lays one over it)
+        m.atlas = { mist: 'dark' }; // (YO27: a new map opens in dark mist, kinder to eyes in a dim room than white cloud; maps made before keep theirs)
         c.maps.set(m.id, m);
         A.maps.push({ id: m.id, found: false });
         if (!A.world) A.world = m.id;
@@ -505,7 +553,9 @@ class CampaignStore {
         c.deletedMaps.set(p.id, { atlas: { index, found: entry.found, world: A.world === p.id } });
         if (A.world === p.id) A.world = A.maps[0] ? A.maps[0].id : null;
         this.touch();
-        return { ok: true, label: `${m.name} taken out of the atlas`, undo: { type: 'atlas.restore', payload: { id: p.id } } };
+        // (audit YP34) the places that led there now lead nowhere: the toast says how many
+        let led = 0; for (const e of A.maps) { const o = c.maps.get(e.id); if (o) led += (o.marks || []).filter((k) => k.kind === 'place' && k.to === p.id).length; }
+        return { ok: true, label: `${m.name} taken out of the atlas${led ? `; ${led} place${led === 1 ? '' : 's'} led there` : ''}`, undo: { type: 'atlas.restore', payload: { id: p.id } } };
       }
       case 'atlas.restore': {
         const A = this.atlas(); const d = c.deletedMaps.get(p.id);
@@ -545,6 +595,7 @@ function hydrateMap(m) {
   if (m.bg && m.bg.sharp && Array.isArray(m.bg.sharp.tiles)) for (const t of m.bg.sharp.tiles) library.hydrate(t); // (Beta 3.25: an Oldschool map's sharp tiles)
   for (const l of m.layers) library.hydrate(l);
   for (const k of m.marks || []) if (k.ho) library.hydrate(k.ho); // (Beta 3.11: a place's handout)
+  if (m.spawn && Array.isArray(m.spawn.list)) for (const a of m.spawn.list) library.hydrate(a); // (18 Dec 2026: the assets that spawn in)
   for (const s of m.snaps || []) { // the files a snapshot brings back (a picture, assets, films, map sounds)
     if (s.data.bg) library.hydrate(s.data.bg);
     for (const l of s.data.layers || []) library.hydrate(l);

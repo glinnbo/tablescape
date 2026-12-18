@@ -87,16 +87,16 @@ module.exports = (area) => {
     await t.cmd('history.undo', {}); await t.cmd('history.undo', {});
   });
 
-  area.quick('VA5: a right-click on a token with Fog in hand keeps Fog; the next click only closes the sheet', async (t) => {
+  area.quick('VA5: a right-click on a token with Fog in hand keeps Fog; the next click only closes its list', async (t) => {
     await start(t);
     await t.g(`Play.setTool('fog'); Play.openPop('fog')`); await t.sleep(300);
     const k = tokens(t).find((l) => !l.hidden); const p = await t.scr(k.x, k.y);
     await t.click(p.x, p.y, 'right');
-    await t.until(() => t.g(`document.querySelector('#token-sheet').classList.contains('on')`), 2500, 'the token\'s sheet');
+    await t.until(() => t.g(`!!document.getElementById('tok-grid')`), 2500, 'the token\'s list');
     t.eq(await t.tool(), 'fog', 'the tool is still Fog');
     const m = await mid(t); const u0 = hist(t);
     await t.click(m.x - 200, m.y + 100); await t.sleep(400);
-    t.ok(!(await t.g(`document.querySelector('#token-sheet').classList.contains('on')`)), 'a click on the map closes the sheet');
+    t.ok(!(await t.g(`!!document.getElementById('tok-grid') || document.querySelector('#token-sheet').classList.contains('on')`)), 'a click on the map closes the list');
     t.eq(hist(t), u0, 'and paints nothing');
     await t.click(m.x - 200, m.y + 100); await t.sleep(400);
     t.eq(hist(t), u0 + 1, 'the next click paints fog');
@@ -200,6 +200,13 @@ module.exports = (area) => {
     await t.g(`document.activeElement.blur()`);
     await t.key('Delete'); await t.sleep(300);
     t.eq(tokens(t).length, n0, 'Delete removed no token behind the Library');
+    // (YB12) B and the hotbar keys fire with the Library open, they do not type into its search
+    const bo = !!t.state.blackout;
+    await t.key('B'); await t.sleep(300);
+    t.eq(!!t.state.blackout, !bo, 'B: Blackout');
+    t.ok(!/b/i.test(await t.g(`document.querySelector('#drawer .lib-search').value`)), 'B is not in the search');
+    await t.key('B'); await t.sleep(300);
+    t.eq(!!t.state.blackout, bo, 'B again: back');
     await t.g(`Play.Drawer.close()`);
   });
 
@@ -302,6 +309,39 @@ module.exports = (area) => {
     t.eq(hstate(t).canRedo, false, 'with nothing left to redo');
   });
 
+  area.quick('YT1, YT2, YT5: a toast\'s Undo takes back only its own step; dragging the map is no step and keeps Redo; Ctrl Z says what it took back', async (t) => {
+    await start(t);
+    const mapId = t.state.editMapId; const toasts = () => t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent).join(' | ')`);
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`);
+    const [a, b] = tokens(t).filter((l) => !l.hidden);
+    const gone = t.handle('layer.remove', { mapId, id: a.id });
+    t.ok(gone.ok && gone.step, 'the removal tells its step', gone);
+    const bx = tok(t, b.id).x;
+    t.handle('layer.update', { mapId, id: b.id, x: bx + 1 });
+    const r = t.handle('history.undo', { mapId, step: gone.step });
+    t.ok(r.ok === false && r.later, 'its Undo with a newer change on top: nothing is taken back', r);
+    t.eq([!!tok(t, a.id), tok(t, b.id).x], [false, bx + 1], 'the other token stays moved');
+    t.handle('history.undo', { mapId });
+    t.ok(t.handle('history.undo', { mapId, step: gone.step }).ok && !!tok(t, a.id), 'with its step on top it brings the token back');
+    // YT5: a fog step, a drag of the map, Undo: the fog goes back, the map stays where it was dragged
+    const u0 = hist(t); const v0 = { ...M(t).view };
+    t.handle('fog.op', { mapId, mode: 'reveal', shape: 'rect', x: 1, y: 1, w: 2, h: 2 });
+    t.eq(hist(t), u0 + 1, 'a fog step');
+    t.handle('view.update', { mapId, x: v0.x + 2, y: v0.y, zoom: v0.zoom, coalesce: 'yt5-pan', pan: true });
+    t.eq(hist(t), u0 + 1, 'the drag of the map is no step');
+    const undone = t.handle('history.undo', { mapId });
+    t.eq([hist(t), M(t).view.x], [u0, v0.x + 2], 'Undo takes the fog back and leaves the map where it was dragged');
+    t.eq(undone.what, 'Fog', 'and says what it took back');
+    t.handle('view.update', { mapId, ...v0, coalesce: 'yt5-pan2', pan: true });
+    t.ok(t.handle('history.redo', { mapId }).ok, 'a drag after Undo keeps Redo');
+    t.handle('history.undo', { mapId });
+    // YT2: Ctrl Z on the GM screen says it
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`);
+    t.handle('fog.op', { mapId, mode: 'reveal', shape: 'rect', x: 1, y: 1, w: 2, h: 2 }); await t.settle();
+    await t.key('Z', ['control']); await t.sleep(400);
+    t.ok(/Undone( on [^:]+)?: Fog/.test(await toasts()), 'Ctrl Z: "Undone: Fog"', await toasts());
+  });
+
   area.quick('VD2, VD3: Esc in a field only leaves the field; Esc lets go of a picked effect before it closes the panel', async (t) => {
     await start(t);
     await t.g(`Play.setTool('spell'); Play.openPop('spell')`);
@@ -350,7 +390,7 @@ module.exports = (area) => {
   const undoTo = async (t, n) => { for (let i = 0; i < 12 && hist(t) > n; i++) await t.cmd('history.undo', {}); };
   const asking = (t) => t.g(`(() => { const a = document.querySelector('.door-ask'); return a ? a.textContent : null; })()`);
 
-  area.quick('VF1: "Reveal all" asks first while the map is on the table; N keeps the fog, Enter reveals', async (t) => {
+  area.quick('VF1, YS4: "Reveal all" asks first while the map is on the table; N and Enter keep the fog, Y reveals', async (t) => {
     await start(t);
     t.eq(t.state.liveMapId, t.state.editMapId, 'the map is on the table');
     if (!M(t).fog.enabled) { await t.cmd('fog.enabled', { enabled: true }); }
@@ -363,12 +403,17 @@ module.exports = (area) => {
     t.eq(await asking(t), null, 'N: the question goes');
     t.eq(hist(t), u0, 'and the fog stays');
     await t.clickText('#pop button', 'Reveal all'); await t.sleep(300);
-    await t.key('Enter'); await t.sleep(400); await t.settle();
-    t.eq(hist(t), u0 + 1, 'Enter reveals');
+    t.eq(await t.g(`document.activeElement && document.activeElement.textContent`), 'No', 'YS4: No has the focus');
+    await t.key('Enter'); await t.sleep(300);
+    t.eq(await asking(t), null, 'YS4: Enter closes the question');
+    t.eq(hist(t), u0, 'YS4: and Enter keeps the fog');
+    await t.clickText('#pop button', 'Reveal all'); await t.sleep(300);
+    await t.key('Y'); await t.sleep(400); await t.settle();
+    t.eq(hist(t), u0 + 1, 'Y reveals');
     await undoTo(t, u0);
   });
 
-  area.quick('VF3, VF4: a Fog box snaps to half squares; the brush turns the fog on', async (t) => {
+  area.quick('VF3, VF4: a Fog box snaps to half squares; the Cover brush turns the fog on', async (t) => {
     await start(t);
     if (!M(t).fog.enabled) { await t.cmd('fog.enabled', { enabled: true }); }
     const u0 = hist(t);
@@ -382,9 +427,11 @@ module.exports = (area) => {
     else t.ok(true, '(this map\'s grid is turned or not square: no snap)');
     await t.cmd('fog.enabled', { enabled: false });
     t.eq(M(t).fog.enabled, false, 'fog switched off');
-    await t.g(`Play.ui.fogShape = 'brush'`);
+    // (YE2: on the table a Reveal stroke keeps the fog off and offers Fog on; a Cover stroke still switches it on)
+    await t.g(`Play.ui.fogShape = 'brush'; Play.ui.fogMode = 'cover'`);
     await t.drag({ x: m.x - 233, y: m.y + 47 }, { x: m.x - 121, y: m.y + 139 }, 8);
-    await t.until(() => M(t).fog.enabled === true, 3000, 'the brush to switch the fog on');
+    await t.g(`Play.ui.fogMode = 'reveal'`);
+    await t.until(() => M(t).fog.enabled === true, 3000, 'the Cover brush to switch the fog on');
     await undoTo(t, u0);
     if (!M(t).fog.enabled) await t.cmd('fog.enabled', { enabled: true });
   });
@@ -441,6 +488,9 @@ module.exports = (area) => {
     t.eq(await t.g(`(Play.ui.areaPts || []).length`), 4, 'Ctrl Z: two corners left');
     t.eq(hist(t), u0, 'and nothing else undone');
     await t.key('Escape'); await t.sleep(200);
+    t.eq(await t.g(`[!!Play.ui.areaPts, Play.ui.fogShape]`), [false, 'area'], 'Esc: the corners go, still marking (YE23)');
+    await t.key('Escape'); await t.sleep(200);
+    t.eq(await t.g(`Play.ui.fogShape`), 'brush', 'a second Esc: the Brush is back in hand (YE23)');
     await t.g(`Play.ui.fogShape = 'brush'; Play.setTool('walls'); Play.ui.walls.mode = 'wall'`); await t.sleep(300);
     const w0 = M(t).walls.length;
     for (const [dx, dy] of [[-240, 40], [-150, 40], [-150, 120]]) { await t.click(m.x + dx, m.y + dy); await t.sleep(350); }
@@ -547,8 +597,10 @@ module.exports = (area) => {
     const win = t.gm(); const max = win.isMaximized(); const was = win.getContentSize();
     try {
       if (max) { win.unmaximize(); await t.sleep(300); }
-      const look = () => t.g(`(() => { const p = document.querySelector('#pop').getBoundingClientRect(); const right = Math.max(p.right, ...[...document.querySelector('#pop').children].map((c) => c.getBoundingClientRect().right));
+      const look = () => t.g(`(() => { const p = document.querySelector('#pop').getBoundingClientRect();
         const s = document.querySelector('#hotbar .hb-slot'); if (!s) return { none: true }; const r = s.getBoundingClientRect(); const b = document.querySelector('#hotbar').getBoundingClientRect();
+        // a card beside the panel that ends above the slots (the list On this map) covers nothing of the bar
+        const right = Math.max(p.right, ...[...document.querySelector('#pop').children].map((c) => c.getBoundingClientRect()).filter((c) => c.bottom > r.top).map((c) => c.right));
         return { slotLeft: Math.round(r.left), popRight: Math.round(right), popBottom: Math.round(p.bottom), slotTop: Math.round(r.top), barRight: Math.round(b.right), win: [innerWidth, innerHeight] }; })()`);
       win.setContentSize(1280, 720); await t.sleep(700); await t.settle();
       await t.g(`Play.setTool('fx'); Play.openPop('fx')`); await t.sleep(700);
@@ -568,7 +620,7 @@ module.exports = (area) => {
     await start(t); await clearToasts(t);
     await t.g(`UI.toast('Kept', { undo: () => { window.__undone = true; } }); UI.toast('one'); UI.toast('two'); UI.toast('three'); UI.toast('four')`);
     await t.sleep(200);
-    const texts = await t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.firstChild.textContent)`);
+    const texts = await t.g(`[...document.querySelectorAll('#toasts .toast:not(.out)')].map((x) => x.firstChild.textContent)`); // (YT10.1, YB12: one pushed out fades first)
     t.ok(texts.includes('Kept'), 'the one with Undo is still there', texts);
     t.eq(texts.length, 3, 'three toasts at most');
     await clearToasts(t);
@@ -604,9 +656,9 @@ module.exports = (area) => {
     t.ok(!(await t.g(`UI.menuOpen()`)), 'Esc closes it');
     await t.g(`document.getElementById('zz-menu').remove()`);
     // one confirm
-    await t.g(`window.__said = 'nothing yet'; UI.confirm('Forget it?', 'For the test.', { ok: 'Forget it', cancel: 'Keep it' }).then((v) => { window.__said = v; }); 0`);
+    await t.g(`window.__said = 'nothing yet'; UI.confirm('Forget it?', 'For the test.', { ok: 'Forget it' }).then((v) => { window.__said = v; }); 0`);
     await t.sleep(250);
-    t.eq(await t.g(`document.activeElement.textContent`), 'Keep it', 'the way out has the keyboard');
+    t.eq(await t.g(`document.activeElement.textContent`), 'Cancel', 'the way out has the keyboard, and it says Cancel (YS23.2)');
     { // (Enter as a keyboard sends it: a focused button acts on the typed character, which t.key leaves out for named keys)
       const w = t.gm().webContents;
       w.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); w.sendInputEvent({ type: 'char', keyCode: '\r' }); w.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' });
@@ -622,6 +674,184 @@ module.exports = (area) => {
     t.ok(await t.g(`getComputedStyle(document.querySelector('.modal > .dlg-body')).maxHeight !== 'none'`), 'and its content cannot grow past the window');
     await t.key('Escape'); await t.sleep(200);
     t.ok(!(await t.g(`!!document.querySelector('.modal-back')`)), 'Esc still closes it');
+  });
+
+  // (review 14 Dec 2026, point 19) a held button dips 1 px (YS2): the buttons on a dialog's bottom edge made its
+  // scrolling body 1 px too tall and a scroll bar flashed up while the button was held
+  area.quick('review 14 Dec, point 19: a dialog\'s button held down: no scroll bar in the dialog', async (t) => {
+    await start(t);
+    await t.g(`window.__said = 'nothing yet'; UI.confirm('Hold it?', 'For the test.', { ok: 'Hold it' }).then((v) => { window.__said = v; }); 0`);
+    await t.sleep(300);
+    for (const label of ['Cancel', 'Hold it']) {
+      const r = await t.g(`(() => { const b = [...document.querySelectorAll('.modal-back .modal-actions .btn')].find((x) => x.textContent.trim() === ${JSON.stringify(label)}); const q = b.getBoundingClientRect(); return { x: q.left + q.width / 2, y: q.top + q.height / 2 }; })()`);
+      await t.mouse('mouseMove', r.x, r.y); await t.mouse('mouseDown', r.x, r.y); await t.sleep(120);
+      const held = await t.g(`(() => { const b = document.querySelector('.modal-back .modal > .dlg-body'); return { active: !!document.querySelector('.modal-back .modal-actions .btn:active'), sh: b.scrollHeight, ch: b.clientHeight }; })()`);
+      await t.mouse('mouseMove', 4, 4); await t.mouse('mouseUp', 4, 4); await t.sleep(120); // (let go beside it: no click)
+      t.ok(held.active, `${label} held down`, held);
+      t.ok(held.sh <= held.ch, `${label} held: the dialog's body does not grow past its box (no scroll bar)`, held);
+    }
+    t.eq(await t.g(`window.__said`), 'nothing yet', 'neither hold answered the question');
+    await t.key('Escape'); await t.sleep(200);
+  });
+
+  // (review 14 Dec 2026, point 20: Glinn's variant A) the short question: in the middle, an orange icon beside the
+  // title, two equal bigger buttons; only UI.confirm, not the other dialogs
+  area.quick('review 14 Dec, point 20: the short question: in the middle, an orange icon by the title, two equal big buttons', async (t) => {
+    await start(t);
+    const look = () => t.g(`(() => {
+      const m = document.querySelector('.modal-back .modal'); const r = m.getBoundingClientRect(); const h2 = m.querySelector('.dlg-head h2'); const hr = h2.getBoundingClientRect();
+      const mark = h2.querySelector('svg.mark'); const x = m.querySelector('.dlg-head .icon-btn').getBoundingClientRect();
+      const bs = [...m.querySelectorAll('.modal-actions .btn')]; const br = bs.map((b) => b.getBoundingClientRect());
+      return { ask: m.classList.contains('ask'), w: Math.round(r.width), mid: Math.abs((hr.left + hr.right) / 2 - (r.left + r.right) / 2) < 3, align: getComputedStyle(m).textAlign,
+        mark: mark ? { color: getComputedStyle(mark).color, torch: (() => { const s = document.createElement('i'); s.style.color = 'var(--torch)'; document.body.append(s); const c = getComputedStyle(s).color; s.remove(); return c; })(), icon: mark.innerHTML } : null,
+        x: Math.abs(x.right - r.right) < 16 && Math.abs(x.top - r.top) < 16,
+        btns: bs.map((b) => b.textContent.trim()), big: bs.every((b) => b.classList.contains('big')), same: Math.abs(br[0].width - br[1].width) < 1.5 && Math.abs(br[0].top - br[1].top) < 1,
+        danger: bs[1].classList.contains('danger'), primary: bs[1].classList.contains('primary'), focus: document.activeElement === bs[0], radius: getComputedStyle(m).borderTopLeftRadius };
+    })()`);
+    const icons = await t.g(`({ trash: UI.iconEl('trash').innerHTML, help: UI.iconEl('help').innerHTML, unlink: UI.iconEl('unlink').innerHTML })`);
+    await t.g(`window.ts.settings({ corners: 'round' })`);
+    await t.until(() => t.g(`!document.body.classList.contains('corners-sharp')`), 3000, 'Round');
+    // a delete that names its icon
+    await t.g(`UI.confirm('Delete Ruined keep?', '', { ok: 'Delete', icon: 'trash' }); 0`); await t.sleep(300);
+    let L = await look();
+    t.ok(L.ask && L.w === 360 && L.mid && L.align === 'center', 'the box 360 px wide, the title in the middle', L);
+    t.ok(L.mark && L.mark.color === L.mark.torch && L.mark.icon === icons.trash, 'the bin in the app\'s orange beside the title', L.mark);
+    t.ok(L.x, 'the ✕ top right', L);
+    t.ok(L.big && L.same && L.danger && L.focus, 'two equal big buttons; Delete stays red; Cancel has the keyboard', L);
+    t.eq(L.btns, ['Cancel', 'Delete'], 'Cancel, then Delete');
+    t.ok(L.radius !== '0px', 'Round: a round box', L.radius);
+    await t.key('Escape'); await t.sleep(250);
+    // a delete without an icon: the bin; a question that is no delete: a question mark, its orange button
+    await t.g(`UI.confirm('Delete Chapter 2?', '3 maps go with it.', { ok: 'Delete', danger: true }); 0`); await t.sleep(300);
+    L = await look();
+    t.eq(L.mark && L.mark.icon, icons.trash, 'a delete without an icon: the bin');
+    await t.key('Escape'); await t.sleep(250);
+    await t.g(`UI.confirm('Export tonight\\'s session log?', 'It goes into the campaign\\'s Session logs folder.', { ok: 'Export', cancel: 'Not now', danger: false }); 0`); await t.sleep(300);
+    L = await look();
+    t.ok(L.mark && L.mark.icon === icons.help && L.primary && !L.danger && L.focus && L.same, 'an ordinary question: a question mark, the orange button, Not now has the keyboard', L);
+    await t.key('Escape'); await t.sleep(250);
+    await t.g(`UI.confirm('Unlink Spotify?', 'x', { ok: 'Unlink', icon: 'unlink' }); 0`); await t.sleep(300);
+    L = await look();
+    t.eq(L.mark && L.mark.icon, icons.unlink, 'a call that names its icon: that icon');
+    // Sharp
+    await t.g(`window.ts.settings({ corners: 'sharp' })`);
+    await t.until(() => t.g(`document.body.classList.contains('corners-sharp')`), 3000, 'Sharp');
+    L = await look();
+    t.ok(L.radius === '0px' && L.w === 360 && L.same, 'Sharp: the same box, square', L);
+    await t.key('Escape'); await t.sleep(250);
+    // the big dialogs keep their look
+    await t.g(`window.__dlg = UI.dialog('Not a question', UI.h('div', { class: 'stack' }, UI.h('p', {}, 'x'), UI.h('div', { class: 'modal-actions' }, UI.h('button', { class: 'btn' }, 'Fine')))); 0`); await t.sleep(250);
+    t.eq(await t.g(`(() => { const m = document.querySelector('.modal-back .modal'); return { ask: m.classList.contains('ask'), mark: !!m.querySelector('svg.mark'), w: Math.round(m.getBoundingClientRect().width) }; })()`), { ask: false, mark: false, w: 400 }, 'another dialog: untouched');
+    await t.key('Escape'); await t.sleep(250);
+  });
+
+  area.quick('YS23, YS24, YS25: a dialog fades out but is gone at once; tips on Tab, above near the bottom, quick after one; one message for the same text', async (t) => {
+    await start(t);
+    await t.g(`window.__dlg = UI.dialog('Fades', UI.h('p', {}, 'x')); 0`); await t.sleep(250);
+    t.eq(await t.g(`document.querySelector('.modal-back .dlg-head .icon-btn').dataset.tip`), 'Close', 'YS23.4: the ✕ says Close');
+    await t.key('Escape');
+    t.ok(!(await t.g(`!!document.querySelector('.modal-back, .modal')`)), 'YS23.1: Esc closes it at once for every look at the page');
+    await t.sleep(250);
+    t.eq(await t.g(`document.querySelectorAll('body > div[inert]').length`), 0, 'and its fading copy is gone after 0.2 s');
+    // tips
+    await t.g(`(() => { for (const [id, top] of [['zz-ta', 200], ['zz-tb', 200], ['zz-tc', innerHeight - 30]]) { const b = document.createElement('button'); b.id = id; b.textContent = id; b.dataset.tip = 'Tip ' + id; b.style.cssText = 'position:fixed;z-index:3200;left:' + (id === 'zz-tb' ? 600 : 420) + 'px;top:' + top + 'px;height:24px'; document.body.append(b); } })()`);
+    const a = await t.rect('#zz-ta'); const b = await t.rect('#zz-tb'); const c = await t.rect('#zz-tc');
+    await t.mouse('mouseMove', a.cx, a.cy); await t.sleep(600);
+    t.eq(await t.g(`document.getElementById('tooltip').classList.contains('on') && document.getElementById('tooltip').textContent`), 'Tip zz-ta', 'the first tip after its wait');
+    await t.mouse('mouseMove', 520, 120); await t.sleep(60); await t.mouse('mouseMove', b.cx, b.cy); await t.sleep(120);
+    t.eq(await t.g(`document.getElementById('tooltip').classList.contains('on') && document.getElementById('tooltip').textContent`), 'Tip zz-tb', 'YS24.2: the next one shows at once');
+    await t.mouse('mouseMove', c.cx, c.cy); await t.sleep(200);
+    t.ok(await t.g(`(() => { const r = document.getElementById('tooltip').getBoundingClientRect(); return document.getElementById('tooltip').classList.contains('on') && r.bottom <= ${c.y} + 1; })()`), 'YS24.1: near the bottom the tip is above its button');
+    await t.mouse('mouseMove', 2, 2); await t.sleep(800);
+    await t.g(`['zz-ta', 'zz-tb', 'zz-tc'].forEach((id) => document.getElementById(id).remove()); UI.hideTip(); 0`);
+    await t.g(`window.__dlg = UI.dialog('Tabs', UI.h('div', {}, UI.h('button', { id: 'zz-d1', 'data-tip': 'Tip one' }, 'One'), UI.h('button', { id: 'zz-d2', 'data-tip': 'Tip two' }, 'Two'))); 0`); await t.sleep(250);
+    await t.g(`document.getElementById('zz-d1').focus(); 0`); await t.key('Tab'); await t.sleep(500);
+    t.eq(await t.g(`document.activeElement.id + ':' + (document.getElementById('tooltip').classList.contains('on') ? document.getElementById('tooltip').textContent : '')`), 'zz-d2:Tip two', 'YS24.1: Tab onto a button shows its tip');
+    await t.g(`window.__dlg.close(); UI.hideTip(); 0`); await t.sleep(250);
+    // messages
+    await t.g(`UI.toast('zz same'); UI.toast('zz same'); UI.toast('zz same'); UI.toast('zz broke', { kind: 'error' }); 0`); await t.sleep(100);
+    t.eq(await t.g(`[...document.querySelectorAll('.toast:not(.out)')].filter((x) => x.textContent === 'zz same').length`), 1, 'YS25.3: the same message three times is one');
+    t.ok(await t.g(`!!([...document.querySelectorAll('.toast.error')].find((x) => /zz broke/.test(x.textContent)) || {}).querySelector('svg')`), 'YS25.2: an error has its icon');
+    // the working sign: once shown it stays 0.4 s
+    await t.g(`window.__ld = performance.now(); window.__ldGone = 0; UI.withLoader('zz', () => new Promise((r) => setTimeout(r, 270)), 250).then(() => { const iv = setInterval(() => { if (!document.querySelector('.loader-back')) { window.__ldGone = performance.now() - window.__ld; clearInterval(iv); } }, 10); }); 0`);
+    await t.until(() => t.g(`window.__ldGone`), 3000, 'the working sign goes');
+    const gone = await t.g(`window.__ldGone`);
+    t.ok(gone >= 250 + 400, 'YS25.4: shown at 0.25 s, it stays at least 0.4 s', gone);
+  });
+
+  area.quick('YS16, YS17: a name box has a ✕ and Esc works after a click beside it; the keyboard goes back to what opened a menu', async (t) => {
+    await start(t);
+    await t.g(`window.__ask = 'waiting'; UI.askText('Name it', 'Old').then((v) => { window.__ask = v; }); 0`);
+    await t.sleep(250);
+    t.ok(await t.g(`!!document.querySelector('.modal-back .dlg-head .icon-btn[aria-label="Close"]')`), 'the name box has a ✕');
+    await t.g(`document.querySelector('.modal-back input').value = 'New'; 0`);
+    await t.click(12, 300); await t.sleep(200);
+    t.ok(await t.g(`!!document.querySelector('.modal-back')`), 'a click beside it with text typed leaves it open');
+    await t.g(`document.activeElement && document.activeElement.blur && document.activeElement.blur(); 0`);
+    await t.key('Escape'); await t.sleep(200);
+    t.ok(!(await t.g(`!!document.querySelector('.modal-back')`)), 'Esc closes it with the focus outside');
+    t.eq(await t.g(`window.__ask`), null, 'and the answer is none');
+    // a menu opened by keyboard: Esc gives the keyboard back to its button; Tab in it closes it
+    await t.g(`(() => { const b = document.createElement('button'); b.id = 'zz-more'; b.textContent = 'More'; b.style.cssText = 'position:fixed;left:420px;top:260px;z-index:99';
+      b.onclick = () => UI.openMenu(420, 290, [{ label: 'One', action: () => {} }, { label: 'Two', action: () => {} }]); document.body.append(b); b.focus(); })()`);
+    await t.key('Enter'); await t.sleep(200);
+    if (!(await t.g(`UI.menuOpen()`))) await t.g(`document.getElementById('zz-more').click(); 0`);
+    await t.until(() => t.g(`UI.menuOpen()`), 2000, 'the menu');
+    await t.key('Escape'); await t.sleep(200);
+    t.eq(await t.g(`document.activeElement && document.activeElement.id`), 'zz-more', 'after Esc the keyboard is on the button that opened it');
+    await t.g(`document.getElementById('zz-more').click(); 0`); await t.sleep(150);
+    await t.key('Tab'); await t.sleep(200);
+    t.ok(!(await t.g(`UI.menuOpen()`)), 'Tab closes a menu');
+    await t.g(`document.getElementById('zz-more').remove()`);
+  });
+
+  area.quick('YS19, YS21: holding + keeps counting and the number can be typed; Tab in a panel walks on instead of folding the map bar', async (t) => {
+    await start(t);
+    await t.g(`Play.TB.openPanel('dice')`);
+    const B = '.fp[data-id="dice"] .ctl-stepper';
+    await t.until(() => t.rect(`${B} [aria-label="Bonus bigger"]`), 4000, 'the Bonus counter');
+    const bonus = () => t.g(`document.querySelector(${JSON.stringify(`${B} output`)}).textContent`);
+    const b0 = Number(String(await bonus()).replace('−', '-').replace('+', '')) || 0;
+    const p = await t.rect(`${B} [aria-label="Bonus bigger"]`);
+    await t.mouse('mouseMove', p.cx, p.cy); await t.mouse('mouseDown', p.cx, p.cy);
+    await t.sleep(1000);
+    await t.mouse('mouseUp', p.cx, p.cy); await t.sleep(200);
+    const b1 = Number(String(await bonus()).replace('−', '-').replace('+', '')) || 0;
+    t.ok(b1 - b0 > 5 || b1 === 20, 'held for a second the bonus climbs by more than 5', [b0, b1]);
+    await t.clickSel(`${B} output`); await t.sleep(150);
+    t.ok(await t.g(`document.activeElement && document.activeElement.classList.contains('ctl-type')`), 'a click on the number gives a field');
+    await t.g(`document.activeElement.value = '7'; 0`);
+    await t.key('Enter'); await t.sleep(250);
+    t.eq(await bonus(), '+7', 'typed 7 and Enter: +7');
+    // YS21: Tab from a control in the panel moves on; the map bar stays
+    const r0 = await t.g(`!!(Play.ui && Play.ui.rosterCollapsed)`);
+    await t.g(`document.querySelector(${JSON.stringify(`${B} [aria-label="Bonus smaller"]`)}).focus(); 0`);
+    await t.key('Tab'); await t.sleep(200);
+    t.eq(await t.g(`!!(Play.ui && Play.ui.rosterCollapsed)`), r0, 'the map bar did not fold');
+    t.ok(await t.g(`!!document.activeElement && document.activeElement !== document.body`), 'the keyboard is on the next control');
+    await t.g(`Play.Floats.closeAll()`);
+  });
+
+  area.quick('YS22: Enter runs the menu line under the mouse; a wheel outside the menu closes it', async (t) => {
+    await start(t);
+    await t.g(`window.__ran = null; UI.openMenu(420, 290, [{ label: 'One', action: () => { window.__ran = 1; } }, { label: 'Two', action: () => { window.__ran = 2; } }, { label: 'Three', action: () => { window.__ran = 3; } }]); 0`);
+    await t.sleep(150);
+    const r = await t.g(`(() => { const b = [...document.querySelectorAll('#menu .menu-item')][2].getBoundingClientRect(); return { x: b.left + b.width / 2, y: b.top + b.height / 2 }; })()`);
+    await t.mouse('mouseMove', r.x, r.y - 2); await t.mouse('mouseMove', r.x, r.y); await t.sleep(120);
+    { const w = t.gm().webContents; w.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); w.sendInputEvent({ type: 'char', keyCode: '\r' }); w.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); }
+    await t.sleep(250);
+    t.eq(await t.g(`window.__ran`), 3, 'Enter ran the third line, the one under the mouse');
+    await t.g(`UI.openMenu(420, 290, [{ label: 'One', action: () => {} }]); 0`); await t.sleep(100);
+    await t.g(`document.querySelector('#viewport').dispatchEvent(new WheelEvent('wheel', { bubbles: true, cancelable: true, deltaY: 100, clientX: 200, clientY: 200 })); 0`);
+    await t.sleep(150);
+    t.ok(!(await t.g(`UI.menuOpen()`)), 'a wheel on the map closes the menu');
+  });
+
+  area.quick('YS20: a picture already known shows at once when a list is built anew', async (t) => {
+    const p = t.pic('tokens');
+    const u = await t.g(`UI.Thumbs.get(${JSON.stringify(p)}, 'image')`);
+    t.ok(!!u, 'the picture has a thumbnail');
+    t.ok(await t.g(`(() => { const e = UI.Thumbs.img(${JSON.stringify(p)}, 'image'); return e.classList.contains('loaded') && !!e.getAttribute('src'); })()`), 'a new thumb of it is filled when built');
   });
 
   area.quick('VH10: Esc cancels the drag of an Initiative row', async (t) => {
@@ -692,6 +922,82 @@ module.exports = (area) => {
     t.eq(await t.g(`Play.ui.brushIn`), 2.25, '] is a quarter inch, the slider\'s step');
     await t.key('['); await t.key('['); await t.sleep(150);
     t.eq(await t.g(`Play.ui.brushIn`), 1.75, '[ too');
+  });
+
+  area.quick('YS15, YS14: a slider off its default shows the arrow back; a menu marks its current line with the check', async (t) => {
+    await start(t);
+    await t.g(`(() => { const v = { x: 0.5 }; window.__ys = v; const el = UI.slider((fn) => fn(), { label: 'Probe', min: 0, max: 1, step: 0.01, def: 0.5, get: () => v.x, set: (x) => { v.x = x; }, fmt: (x) => Math.round(x * 100) + '%' }); el.id = 'ys-probe'; el.style.cssText = 'position:fixed;left:320px;top:220px;width:240px;z-index:5000;background:#191b20;padding:10px;border-radius:10px'; document.body.append(el); })()`);
+    t.ok(await t.g(`document.querySelector('#ys-probe .ctl-back').hidden`), 'at its default: no arrow');
+    await t.clickSel('#ys-probe output.typed');
+    await t.until(() => t.g(`document.activeElement && document.activeElement.classList.contains('ctl-type')`), 2000, 'a field to type in');
+    await t.type('80'); await t.key('Enter'); await t.sleep(200);
+    t.eq(await t.g(`window.__ys.x`), 0.8, 'typed: 80 %');
+    t.ok(!(await t.g(`document.querySelector('#ys-probe .ctl-back').hidden`)), 'off its default: the arrow shows');
+    await t.clickSel('#ys-probe .ctl-back'); await t.sleep(150);
+    t.eq(await t.g(`window.__ys.x`), 0.5, 'one click: back to the default');
+    t.ok(await t.g(`document.querySelector('#ys-probe .ctl-back').hidden`), 'and the arrow is gone');
+    await t.g(`document.getElementById('ys-probe').remove(); delete window.__ys`);
+    await t.g(`UI.openMenu(320, 220, [{ icon: 'sun', label: 'Clear', checked: true, action() {} }, { icon: 'cloud-rain', label: 'Rain', checked: false, action() {} }, { header: 'Changes come in' }, { label: 'Slowly', checked: true, action() {} }, { label: 'Quickly', checked: false, action() {} }])`);
+    const m = await t.g(`(() => { const all = [...document.querySelectorAll('#menu .menu-item')]; return { lines: all.length, marks: document.querySelectorAll('#menu .menu-ck .i').length, open: all.filter((b) => !b.disabled).length, iconless: !!all[2].querySelector('.menu-ck .i'), bright: getComputedStyle(all[2]).opacity }; })()`);
+    t.eq(m.marks, 2, 'one check in each choice, also on a line without an icon', m);
+    t.ok(m.iconless && m.open === m.lines && m.bright === '1', 'the current lines stay bright and can be picked', m);
+    await t.g(`UI.closeMenu()`);
+  });
+
+  area.quick('YS10: a pick-one list is a button with the choice; the app\'s own menu marks it, keys work; no Windows dropdown left', async (t) => {
+    await start(t);
+    await t.g(`(() => { window.__pk = 0; const p = UI.pick({ 'aria-label': 'Probe wheel', onchange: () => { window.__pk++; } }, ...['d4', 'd6', 'd8', 'd12', 'd20', 'd100'].map((x) => UI.h('option', { value: x }, x))); p.id = 'ys-pick'; p.style.cssText = 'position:fixed;left:320px;top:220px;width:160px;z-index:5000'; p.value = 'd20'; document.body.append(p); })()`);
+    const face = await t.g(`(() => { const p = document.getElementById('ys-pick'); return { tag: p.tagName, face: getComputedStyle(p, '::before').content, label: p.getAttribute('aria-label'), value: p.value }; })()`);
+    t.ok(face.tag === 'BUTTON' && face.face === '"d20"' && face.label === 'Probe wheel' && face.value === 'd20', 'a button showing the current choice, its aria-label kept', face);
+    await t.clickSel('#ys-pick');
+    await t.until(() => t.g(`UI.menuOpen()`), 2000, 'the app\'s own menu opens');
+    const m = await t.g(`(() => { const all = [...document.querySelectorAll('#menu .menu-item')]; const on = all.filter((b) => b.classList.contains('checked')); return { lines: all.length, checked: on.map((b) => b.textContent), marks: document.querySelectorAll('#menu .menu-ck .i').length, focus: document.activeElement && document.activeElement.textContent }; })()`);
+    t.ok(m.lines === 6 && m.checked.join() === 'd20' && m.marks === 1 && m.focus === 'd20', 'six lines, d20 checked and under the keyboard', m);
+    await t.key('Down');
+    { const w = t.gm().webContents; w.sendInputEvent({ type: 'keyDown', keyCode: 'Enter' }); w.sendInputEvent({ type: 'char', keyCode: '\r' }); w.sendInputEvent({ type: 'keyUp', keyCode: 'Enter' }); await t.sleep(250); } // (a button takes Enter as a real keyboard sends it, with its char)
+    const a = await t.g(`(() => { const p = document.getElementById('ys-pick'); return { value: p.value, face: getComputedStyle(p, '::before').content, changes: window.__pk, open: UI.menuOpen(), focus: document.activeElement === p }; })()`);
+    t.ok(a.value === 'd100' && a.face === '"d100"' && a.changes === 1 && !a.open && a.focus, 'arrow down and Enter pick d100; the keyboard is back on the button', a);
+    await t.g(`document.getElementById('ys-pick').focus()`);
+    await t.key('Up'); await t.until(() => t.g(`UI.menuOpen()`), 2000, 'an arrow key opens it too');
+    await t.key('Escape'); await t.sleep(150);
+    t.ok(await t.g(`!UI.menuOpen() && document.activeElement === document.getElementById('ys-pick') && window.__pk === 1`), 'Esc closes it, nothing picked, the keyboard back on the button');
+    await t.g(`document.getElementById('ys-pick').remove(); delete window.__pk`);
+    const fs = require('fs'); const path = require('path'); const dir = path.join(__dirname, '..', '..', 'renderer');
+    const left = fs.readdirSync(dir).filter((f) => /\.(js|html)$/.test(f)).filter((f) => /h\('select'|<select\b|createElement\('select'\)/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    t.eq(left.join(), '', 'no Windows dropdown left in the renderer');
+  });
+
+  area.quick('YS11: "Any colour" opens the app\'s own colour panel; a drag changes the light at once, one undo step; no Windows colour box left', async (t) => {
+    await start(t);
+    const fx = (M(t).fx || []).find((f) => !f.attachTo && f.kind === 'light') || (M(t).fx || []).find((f) => !f.attachTo && f.preset !== 'party' && f.kind !== 'light');
+    t.ok(fx, 'an effect on the map to colour');
+    await t.g(`Play.setTool('fx'); Play.openPop('fx'); Play.selectFx(${JSON.stringify(fx.id)})`); await t.sleep(400);
+    const box = await t.rect('#pop .swatch.pick');
+    if (box) {
+      const col = () => String((M(t).fx.find((f) => f.id === fx.id) || {}).color || '');
+      const u0 = hist(t); const c0 = col();
+      await t.clickSel('#pop .swatch.pick'); // (where it is once the panel has stopped moving)
+      await t.until(() => t.g(`!!document.getElementById('colour-pop')`), 2000, 'the app\'s own colour panel opens');
+      await t.sleep(500); // (it unrolls as a menu does)
+      const p = await t.g(`(() => { const r = document.getElementById('colour-pop').getBoundingClientRect(); return { in: r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight, sw: document.querySelectorAll('#colour-pop .cpop-s').length, hex: !!document.querySelector('#colour-pop .cpop-hex'), hue: !!document.querySelector('#colour-pop .cpop-hue'), pip: !!document.querySelector('#colour-pop .cpop-pip'), eye: 'EyeDropper' in window }; })()`);
+      t.ok(p.in && p.sw === 8 && p.hex && p.hue && p.pip === p.eye, 'inside the GM window: swatches, shade square, hue strip, hex, the pipette where the app has one', p);
+      const sq = await t.rect('#colour-pop .cpop-sq');
+      await t.mouse('mouseMove', sq.x + 10, sq.y + 10); await t.mouse('mouseDown', sq.x + 10, sq.y + 10);
+      for (let i = 1; i <= 8; i++) { await t.mouse('mouseMove', sq.x + 10 + i * 20, sq.y + 10 + i * 8, 'left', { modifiers: ['leftButtonDown'] }); await t.sleep(30); }
+      await t.sleep(300); await t.settle();
+      const mid1 = col();
+      t.ok(mid1 && mid1 !== c0, 'the light changes while the hand is still down', [c0, mid1]);
+      await t.mouse('mouseUp', sq.x + 170, sq.y + 74); await t.sleep(400); await t.settle();
+      t.eq(hist(t), u0 + 1, 'the whole drag is one undo step');
+      t.ok(await t.g(`!!document.getElementById('colour-pop')`), 'the panel stays open after the drag');
+      await t.key('Escape'); await t.sleep(200);
+      t.ok(await t.g(`!document.getElementById('colour-pop') && !!document.querySelector('#pop.on')`), 'Esc closes the colour panel, the effect panel stays');
+      await undoTo(t, u0);
+    } else t.ok(true, '(this effect has no colour of its own)');
+    await t.g(`Play.selectFx(null); Play.closePop(); Play.setTool('select')`);
+    const fs = require('fs'); const path = require('path'); const dir = path.join(__dirname, '..', '..', 'renderer');
+    const left = fs.readdirSync(dir).filter((f) => /\.(js|html)$/.test(f) && f !== 'ui.js').filter((f) => /type: 'color'|type="color"|type=color/.test(fs.readFileSync(path.join(dir, f), 'utf8')));
+    t.eq(left.join(), '', 'every colour field is the app\'s own (no Windows colour box left)');
   });
 
   area.quick('VI2: a settings slider saves once the hand rests', async (t) => {
@@ -770,6 +1076,40 @@ module.exports = (area) => {
     t.eq(await t.g(`getComputedStyle(document.querySelector('#viewport')).cursor`), 'grab', 'a hand while Space is held');
     t.gm().webContents.sendInputEvent({ type: 'keyUp', keyCode: 'Space' }); await t.sleep(150);
     t.ok(!(await t.g(`document.body.classList.contains('space-held')`)), 'and gone when it is let go');
+  });
+
+  area.quick('YC1: in Fit, a change of Opacity lets the match go: the next drag moves the view, the grid keeps its size', async (t) => {
+    await start(t);
+    await t.g(`Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = false; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
+    t.ok(await t.g(`!!(Play.ui.align && Play.ui.align.fit)`), 'Fit in hand: step 1 armed');
+    const g0 = await t.g(`(() => { const g = Play.state().map.grid; return [g.size, g.angle, g.opacity]; })()`);
+    await t.g(`(() => { const r = document.querySelector('#pop input[aria-label="Opacity"]'); r.value = 0.4; r.dispatchEvent(new Event('input', { bubbles: true })); })()`); await t.sleep(300);
+    t.ok(await t.g(`!Play.ui.align`), 'the match let go');
+    const m = await mid(t); const c0 = await cam(t);
+    await t.drag({ x: m.x - 200, y: m.y + 120 }, { x: m.x - 60, y: m.y + 180 }, 8); await t.sleep(300);
+    const c1 = await cam(t);
+    const g1 = await t.g(`(() => { const g = Play.state().map.grid; return [g.size, g.angle, g.opacity]; })()`);
+    t.eq(g1.slice(0, 2), g0.slice(0, 2), 'the grid keeps its size and tilt');
+    t.ok(Math.abs(c1.tx - c0.tx) > 60, 'the drag moved the view', [c0, c1]);
+    await t.clickSel('#pop .grid-step');
+    t.ok(await t.g(`!!(Play.ui.align && Play.ui.align.fit)`), 'a click on step 1 arms it again');
+    await t.key('Escape'); await t.g(`Play.ui.gridShape = 'brush'; Play.closePop(); Play.setTool('select')`);
+    t.handle('grid.update', { mapId: t.state.editMapId, opacity: g0[2] });
+  });
+
+  area.quick('YC16: Grid, Shape, three corners, right-click: the shape is made (no menu over a half-drawn shape)', async (t) => {
+    await start(t);
+    const id = t.state.editMapId;
+    const ops = () => { const P = t.store.map(id).grid.paint; return P && P.ops ? P.ops.length : 0; };
+    await t.g(`Play.ui.gridShape = 'shape'; Play.ui.gridMode = 'erase'; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(300);
+    const n0 = ops(); const m = await mid(t);
+    for (const [dx, dy] of [[-150, -60], [-40, -60], [-90, 40]]) await t.click(m.x + dx, m.y + dy);
+    t.ok(await t.g(`!!Play.ui.areaPts`), 'a shape half drawn');
+    await t.click(m.x - 90, m.y + 40, 'right');
+    await t.until(() => ops() === n0 + 1, 3000, 'the shape made by the right-click');
+    t.ok(await t.g(`!Play.ui.areaPts`), 'nothing half drawn any more');
+    t.handle('history.undo', { mapId: id }); await t.settle();
+    await t.key('Escape'); await t.g(`Play.ui.gridShape = 'brush'; Play.closePop(); Play.setTool('select')`);
   });
 
   area.quick('VK3, VK4: a pinch (small Ctrl + wheel steps) zooms and turns nothing; a notch sizes the brush by a quarter inch', async (t) => {
@@ -875,6 +1215,11 @@ module.exports = (area) => {
     // VM3: the Toolbox with Dice open
     await t.g(`Play.TB.openPanel('dice'); 0`);
     await t.until(async () => (await t.panels()).some((x) => x.id === 'dice'), 4000, 'Dice');
+    // YS3: a greyed button looks greyed, and Roll's tip says why it is greyed
+    const grey = await t.g(`[...document.querySelectorAll('.fp button:disabled')].map((b) => [b.textContent.trim(), +getComputedStyle(b).opacity])`);
+    t.ok(grey.every((x) => x[1] <= 0.5), 'YS3: greyed buttons are faded', grey);
+    const roll = await t.g(`(() => { const b = [...document.querySelectorAll('.fp button')].find((x) => x.textContent.includes('Roll on the table')); return b ? [b.disabled, b.dataset.tip] : null; })()`);
+    t.ok(roll && (roll[1] === 'Pick dice first') === roll[0], 'YS3: Roll says "Pick dice first" exactly while greyed', roll);
     await t.g(`document.querySelector('#pop.on') ? 0 : (Play.openPop('toolbox'), 0)`);
     await t.until(() => t.rect('#pop .tb-tile.open'), 4000, 'the Toolbox with an open tile');
     await t.mouse('mouseMove', 900, 500); await t.sleep(200);
@@ -886,8 +1231,9 @@ module.exports = (area) => {
     // VM2: pressed, and let go off the button (no click)
     await t.mouse('mouseDown', other.cx, other.cy); await t.sleep(120);
     const pressed = await css('#pop .tb-tile:not(.open):not(.on)', 'filter');
+    const dip = await css('#pop .tb-tile:not(.open):not(.on)', 'translate');
     await t.mouse('mouseMove', 900, 500); await t.mouse('mouseUp', 900, 500); await t.sleep(150);
-    t.eq(pressed, 'brightness(1.15)', 'a pressed button is brighter');
+    t.eq([pressed, dip], ['brightness(0.82)', '0px 1px'], 'YS2: a pressed button darkens and dips 1 px');
     // VM5: a double click on the panel's title selects nothing
     const title = await t.rect('#pop .pop-title');
     for (const n of [1, 2]) { await t.mouse('mouseDown', title.cx, title.cy, 'left', { clickCount: n }); await t.mouse('mouseUp', title.cx, title.cy, 'left', { clickCount: n }); }
@@ -913,6 +1259,12 @@ module.exports = (area) => {
       await t.until(() => t.rect('#pop.on'), 3000, 'the Fog panel');
       const dur = parseFloat(await css('#pop.on', 'animationDuration'));
       t.ok(dur < 0.001, 'the panel\'s slide takes no time with animations off', dur);
+      // (YS13) one rule for every moving control: a menu, a button's hover, the rail's blinking dot
+      await t.g(`UI.openMenu(300, 300, [{ label: 'One', action: () => {} }]); 0`);
+      const calm = await t.g(`(() => { const ms = (v) => Math.max(...String(v).split(',').map((x) => parseFloat(x) * (/ms/.test(x) ? 1 : 1000))); const m = getComputedStyle(document.querySelector('#menu.on')); const b = getComputedStyle(document.querySelector('.rail-btn, .btn'));
+        return [ms(m.animationDuration), ms(m.transitionDuration), ms(b.transitionDuration)]; })()`);
+      await t.g(`UI.closeMenu && UI.closeMenu(); 0`);
+      t.ok(calm.every((v) => v <= 20), 'with animations off a menu and a button move for no more than 20 ms', calm);
     } finally {
       try { await dbg.sendCommand('Emulation.setEmulatedMedia', { features: [] }); dbg.detach(); } catch {}
       await t.g(`Play.closePop(); Play.setTool('select'); 0`);
@@ -932,5 +1284,30 @@ module.exports = (area) => {
     t.handle('light.update', { mapId: t.state.editMapId, darkness: 0 }); await t.settle(); await t.sleep(150);
     await t.mouse('mouseUp', r.cx, r.cy);
     await t.until(() => t.state.liveMapId === t.state.editMapId, 5000, 'the map to go to the table');
+  });
+
+  // YU1: a new map's fog is off; before it goes on the table the prep bar says so and offers the fog
+  area.quick('YU1: the prep bar warns that a new map has no fog, and Fog on covers it', async (t) => {
+    await t.newMap('Fog check');
+    await t.until(() => t.g(`!!document.querySelector('.bar-prep .prep-fog-off')`), 5000, 'the fog-off line');
+    const b = await t.g(`(() => { const b = [...document.querySelectorAll('.bar-prep .btn')].find((x) => x.textContent.trim() === 'Fog on'); if (b) b.click(); return !!b; })()`);
+    t.ok(b, 'a Fog on button in the prep bar');
+    await t.settle();
+    await t.until(() => t.g(`!document.querySelector('.bar-prep .prep-fog-off')`), 5000, 'the line to go once the fog is on');
+    t.ok(t.E().fog.enabled, 'the map\'s fog is on');
+    t.ok(await t.g(`!!document.querySelector('.bar-prep .btn.primary')`), 'Send to table is still there');
+  });
+
+  // YU16.1: the prep bar names what the players really see: black under a blackout
+  area.quick('YU16: the prep bar says "Players see black" under a blackout', async (t) => {
+    await t.newMap('Blackout words');
+    await t.until(() => t.g(`!!document.querySelector('.bar-prep')`), 5000, 'the prep bar');
+    const txt = () => t.g(`(document.querySelector('.bar-prep span') || {}).textContent || ''`);
+    try {
+      t.handle('table.blackout', { on: true }); await t.settle();
+      await t.until(async () => /Players see black/.test(await txt()), 5000, 'the bar to say black');
+      t.ok(/Players see black/.test(await txt()), 'the bar says the players see black', await txt());
+    } finally { t.handle('table.blackout', { on: false }); await t.settle(); }
+    await t.until(async () => !/Players see black/.test(await txt()), 5000, 'the words to go back');
   });
 };

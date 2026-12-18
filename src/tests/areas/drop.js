@@ -201,6 +201,7 @@ const gmDrop = (t) => t.g('(() => { const s = Play.view().stats.living; return s
     t.handle('live.set', { mapId: own, fx: 'drop', set: { sun: 135 } });
     const nature = await t.g(`FXDATA.ELEMENTS.filter((e) => e.family === 'nature').map((e) => e.key)`);
     t.eq(nature.slice(0, 2), ['r:drop', 'r:rise'], 'Rise in Nature, beside Drop', nature);
+    t.eq(await t.g(`FXDATA.ELEMENTS.slice(0, 2).map((e) => e.key)`), ['r:drop', 'r:rise'], 'YF14: Drop and Rise first under All, in sight');
     await t.g(`(() => { Play.setTool('fx'); Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxMode = 'paint'; Play.ui.region = 'rise'; Play.ui.paintShape = 'box'; Play.ui.fxFly = true; Play.openPop('fx'); })()`);
     await t.sleep(600);
     const card = await t.g(`(() => ({ heights: [...document.querySelectorAll('.fx-fly .os-riseft .seg-btn')].map((b) => b.textContent.trim()), on: (document.querySelector('.fx-fly .os-riseft .seg-btn.on') || {}).textContent, faces: [...document.querySelectorAll('.fx-fly .os-faces .os-pick')].map((b) => b.dataset.v), made: !!document.querySelector('.fx-fly .os-edgemat:not([hidden])'), sun: !!document.querySelector('.fx-fly .os-sun-dial') }))()`);
@@ -384,7 +385,7 @@ const gmDrop = (t) => t.g('(() => { const s = Play.view().stats.living; return s
     const tr = await t.g('Play.view().tableRectInMap()'); const X = (q) => tr.x + q * k; const Y = (q) => tr.y + q * k;
     const at = (u, v) => t.g(`Play.view().mapToScreen(${X(u)}, ${Y(v)})`);
     const rises = () => M(t).fx.filter((f) => f.preset === 'rise');
-    const G = { ox: M(t).grid.ox || 0, oy: M(t).grid.oy || 0 }; const sn = (v, o) => Math.round((o + Math.round((v - o) / (k / 2)) * (k / 2)) * 1000) / 1000; // (corners snap to half squares)
+    const near = (a, b) => !!a && a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06 * k); // (review 14 Dec, point 5: corners where the mouse is, not on half squares; a pixel or so of the mouse)
     const draft = () => t.g(`(() => { const s = document.querySelector('.fx-poly'); return s ? { line: s.querySelector('polyline').getAttribute('points').trim().split(' ').length, fill: !!s.querySelector('polygon'), erase: s.classList.contains('erase') } : null; })()`);
     // an L: six corners (one wrong, taken back), then the first again
     const L = [[4, 3], [12, 3], [12, 6], [8, 6], [8, 10], [4, 10]];
@@ -398,11 +399,11 @@ const gmDrop = (t) => t.g('(() => { const s = Play.view().stats.living; return s
     const f0 = await at(4, 3); await t.click(f0.x, f0.y);
     const r = await t.until(() => { const x = rises(); return x.length === 1 && x[0]; }, 5000, 'the shape sent');
     const outline = r.strokes.find((x) => x.poly && !x.cut);
-    t.eq([outline && outline.pts.length / 2, outline && outline.pts.slice(0, 4), r.rise ?? 20, r.face], [6, [sn(X(4), G.ox), sn(Y(3), G.oy), sn(X(12), G.ox), sn(Y(3), G.oy)], 20, 'cliff'], 'a click on the first corner closes it: a Rise of those six corners, with the card\'s height and walls', outline && outline.pts);
+    t.eq([outline && outline.pts.length / 2, near(outline && outline.pts.slice(0, 4), [X(4), Y(3), X(12), Y(3)]), r.rise ?? 20, r.face], [6, true, 20, 'cliff'], 'a click on the first corner closes it: a Rise of those six corners (where they were clicked), with the card\'s height and walls', outline && outline.pts);
     t.ok(r.strokes.some((x) => x.nm), 'with its dots inside', r.strokes.length);
     await t.until(async () => { const x = await gmDrop(t); const c = await t.g('Play.cliffs()'); return x && x.drop && x.drop.rise && x.drop.rich && !x.drop.baking && !c.waiting; }, 90000, 'the rise drawn on the GM screen, the outline gone');
     await t.until(async () => { const d = (await t.tvDebug()).living; return d && d.on && d.drop && d.drop.rise && d.drop.rich && !d.drop.baking; }, 90000, 'and on the TV');
-    t.eq(await t.g('document.querySelectorAll(".fx-poly").length'), 0, 'the outline gone once the cliff shows');
+    await t.until(() => t.g('document.querySelectorAll(".fx-poly").length === 0'), 2000, 'the outline gone once the cliff shows'); // (it fades for 0.3 s first; counted at once it was still there when the TV was quick)
     await t.sleep(600); await t.shot(t.tv(), 'rise-shape-tv'); await t.shot(t.gm(), 'rise-shape-gm');
     // Esc: a half one goes, nothing made
     for (const [u, v] of [[16, 3], [20, 3]]) { const p = await at(u, v); await t.click(p.x, p.y); }
@@ -436,7 +437,7 @@ const gmDrop = (t) => t.g('(() => { const s = Play.view().stats.living; return s
     // and Drop's Below (10 Dec 2026: Depth and the fog are on the Drop tile's card alone)
     await t.clickSel('.os-groups .tile[data-g="ground"]'); await t.sleep(600);
     const gp = await t.g(`(() => [[...document.querySelectorAll('#pop .os-groups .tile')].map((b) => b.dataset.g), !!document.querySelector('#pop .os-tabs2:not([hidden])'), [...document.querySelectorAll('#pop .os-ground .wet-preset')].map((b) => b.dataset.v + (b.querySelector('img') && b.querySelector('img').getAttribute('src') ? '' : ' (no picture)')), (document.querySelector('#pop .os-ground .wet-preset.on') || {}).dataset.v])()`);
-    t.eq(gp, [['ground', 'terrain', 'structure', 'texture', 'style'], false, ['drawing', 'dark', 'tile', 'picture', 'streets', 'sea', 'lava', 'clouds', 'void'], 'drawing'], 'Ground above Terrain, no second column; Drawing, Dark, Tile, Picture and the five scenes, each a picture; Drawing to begin with', gp);
+    t.eq(gp, [['ground', 'terrain', 'structure', 'texture', 'style'], false, ['drawing', 'tile', 'picture', 'streets', 'sea', 'lava', 'clouds', 'dark', 'void'], 'drawing'], 'Ground above Terrain, no second column; None, Tile, Picture, the scenes, Dark beside Void, each a picture; Drawing to begin with', gp);
     const rg = await t.g(`[...document.querySelectorAll('#pop input[type=range]')].filter((x) => x.offsetParent).map((x) => x.getAttribute('aria-label'))`);
     t.ok(!rg.includes('Depth') && !rg.includes('Fog'), 'no Depth or Fog in Draw: they are on the Drop tile\'s card', rg);
     await t.g(`document.querySelector('#pop .os-ground [data-v="streets"]').click()`);

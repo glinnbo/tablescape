@@ -98,6 +98,17 @@ const NeonText = (() => {
     }
     return out;
   }
+  // (audit YJ31) the letters of a text a sign cannot draw ("日本", "★"), each once; [] when it knows them all
+  function unknown(text, face = 'block') {
+    const F = FACES[face] || BLOCK; const out = [];
+    const plain = String(text == null ? '' : text).replace(/ß/g, 'SS').replace(/[–—]/g, '-').replace(/[’‘`´]/g, "'").replace(/[“”„]/g, '"').replace(/[•∙]/g, '·');
+    for (const ch of plain) {
+      if (/\s/.test(ch)) continue;
+      const base = ch.toUpperCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '');
+      if (![...base].every((c) => F[c]) && !out.includes(ch)) out.push(ch);
+    }
+    return out;
+  }
   // the text as it is kept: one line, no more than MAX letters, something to draw in it
   function clean(text) {
     const s = String(text == null ? '' : text).replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim().slice(0, MAX).trim();
@@ -182,7 +193,7 @@ const NeonText = (() => {
     return inQ;
   }
   const areaOf = (q) => { let a = 0; for (let i = 0; i < 8; i += 2) a += q[i] * q[(i + 3) % 8] - q[(i + 2) % 8] * q[i + 1]; return Math.abs(a) / 2; };
-  return { MAX, H, FACES, clean, glyphs, layout, quadMap, fits, strokes, flat, retyped, inside, areaOf };
+  return { MAX, H, FACES, clean, unknown, glyphs, layout, quadMap, fits, strokes, flat, retyped, inside, areaOf };
 })();
 
 if (typeof module === 'object' && module.exports) module.exports = NeonText;

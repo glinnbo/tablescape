@@ -3,14 +3,15 @@
 // nothing else: the map on the TV (blurred), the bands in their look and the portraits with their looks (Bloodied,
 // Shaded, Hidden), still, without the animations, the weather or the effects. talk-layout.js lays them out exactly as
 // the TV does. A frame on each portrait of the near side:
-//   click a portrait            it speaks (steps to the front) and is picked
+//   click a portrait            it is picked (YK27: one behind no longer speaks; double-click or Speaks in the bar does)
 //   drag the speaker sideways   where they all stand (settings.talk.pos; partly off the TV is fine)
 //   drag one up or down         its own nudge (talk.offset; below its band too); a portrait behind: sideways too
 //   pull a top corner           its own size (talk.size, 30 to 500 %; past the top of the TV is fine)
 //   ✕ on it, or Delete          it leaves (a click on a portrait never takes anyone out; a party token clicked again does)
 // While dragging only this small TV changes, at once; on letting go one change goes to the TV, which glides there.
-// The window's own bottom right corner sizes it: the small TV fills its width, the list of portraits below gets the
-// rest of its height (the thumbnails keep their size).
+// The window's own bottom right corner sizes it, wider and taller on their own (review 14 Dec, second walkthrough): the
+// small TV keeps the TV's shape, as wide as the window at the most; a lower window makes it smaller (centred), never
+// the one row of portraits below (Glinn: "we want one row").
 // Beta 3.56 (Glinn): while a conversation runs the small TV has a green frame and End in its corner; the party's
 // tokens sit on its bottom edge (toolbox.js); under them the picked portrait: Take out, Mirror, Hidden, and its looks
 // as two small upright sliders (Blood in four notches, Shade up to 100 %). Ctrl + wheel on the small TV sizes the
@@ -22,13 +23,19 @@
 'use strict';
 window.TalkStage = (() => {
   const { h, iconEl, clamp, Thumbs } = UI;
-  const KEY_W = 'talkWinW'; const KEY_H = 'talkStripH'; // (the window's width; the list's height, 0: as it comes)
-  let width = 600; let stripH = 0;
-  try { width = Number(localStorage.getItem(KEY_W)) || 600; stripH = Number(localStorage.getItem(KEY_H)) || 0; } catch {}
+  const KEY_W = 'talkWinW'; const KEY_H = 'talkWinH'; // (the window's width; its height, 0: as it comes)
+  let width = 600; let winH = 0;
+  const load = () => { try { width = Number(localStorage.getItem(KEY_W)) || 600; winH = Number(localStorage.getItem(KEY_H)) || 0; } catch {} };
+  load();
   let picked = null; // the picked portrait's path (else the speaker)
   const stages = new Set(); // { stage, draw } of the open ones
   const aspects = new Map(); // url → width / height (0 while loading)
   let sizeNow = null; // { v, t }: the ⚙ Size slider while it moves (the TV gets it once it rests)
+
+  // YK2: End leaves a toast with Undo: the same portraits, the same order, the same speaker
+  function endTalk(cmd) {
+    return Promise.resolve(cmd('talk.off')).then((r) => { if (r && r.ok && r.undo) UI.toast(r.label, { undo: () => cmd('talk.restore') }); return r; });
+  }
 
   function aspectOf(url, done) {
     if (aspects.has(url)) return aspects.get(url);
@@ -57,12 +64,40 @@ window.TalkStage = (() => {
   // (second-conversation-rework: the small TV no longer shows the TV's picture, so it asks for none)
   function preview() {}
   function wantWidth() { return 0; }
-  // the window: as wide as it was left; the list of portraits as high
+  // the window: as wide and as high as it was left (review 14 Dec, second walkthrough: the height on its own, no longer
+  // tied to the small TV's shape). Never smaller than the bar, a small TV of 240 px and the one row of portraits; never
+  // higher than with the small TV as wide as the window, nor than the map area; as it comes: as high as that allows.
+  // A screen too low for the least (1280 × 720 with All): a small TV down to 190 px and the empty card under it gives
+  // its room, and should it still not fit (someone picked) the window's body scrolls, so all stays reachable (cs-cramped).
   const KEEP = { min: 380 };
-  function applySize(fp) {
+  function applySize(fp, o = {}) {
     if (!fp) return;
     fp.style.width = `${Math.round(clamp(width, KEEP.min, Math.max(KEEP.min, window.innerWidth - 120)))}px`;
-    if (stripH) fp.style.setProperty('--cs-strip-h', `${Math.round(stripH)}px`); else fp.style.removeProperty('--cs-strip-h');
+    const body = fp.querySelector(':scope > .fp-body'); const head = fp.querySelector(':scope > .fp-head');
+    if (!body || !head || fp.classList.contains('folded')) return;
+    const keep = body.style.maxHeight; body.style.maxHeight = '';
+    // (measured: at height 0 everything stands at its least and overflows the body; the panel's max-height is the most)
+    const least = () => { fp.style.height = '0px'; return Math.ceil(head.offsetHeight + (fp.offsetHeight - fp.clientHeight) + body.scrollHeight); };
+    // the room: down to the map area's bottom, above the hotbar (YI34); from where it stands while the corner is dragged,
+    // else from as high as it may go (under the search line, VC1; float-panels.js moves it up there when it must)
+    const r = fp.getBoundingClientRect(); const vp = document.getElementById('viewport');
+    let bottom = (vp && vp.offsetHeight ? vp.getBoundingClientRect().bottom : window.innerHeight) - 8;
+    const hb = document.querySelector('#hotbar:not(.folded):not([hidden]) .hb-bar'); const q = hb && hb.offsetWidth ? hb.getBoundingClientRect() : null;
+    if (q && q.top > window.innerHeight / 2 && q.left < r.right && q.right > r.left) bottom = Math.min(bottom, q.top - 8);
+    let top = r.top;
+    if (!o.below) {
+      top = fp.parentNode ? fp.parentNode.getBoundingClientRect().top : 0;
+      const sb = document.querySelector('#cmdk .ck-bar'); const b = sb && sb.offsetWidth ? sb.getBoundingClientRect() : null;
+      if (b && r.left < b.right && r.right > b.left) top = Math.max(top, b.bottom + 6);
+    }
+    fp.style.height = '100000px'; let most = Math.min(fp.offsetHeight, Math.max(0, Math.floor(bottom - top)));
+    fp.classList.remove('cs-cramped');
+    let lo = least();
+    if (lo > most) { fp.classList.add('cs-cramped'); lo = least(); }
+    fp.style.height = ''; const natural = fp.offsetHeight; // (the small TV as wide as the window: no higher than that)
+    most = Math.min(most, natural);
+    fp.style.height = `${Math.round(clamp(winH || natural, Math.min(lo, most), most))}px`;
+    body.style.maxHeight = keep;
   }
   // its bottom right corner: wider and narrower, taller and shorter
   function corner(fp) {
@@ -71,27 +106,27 @@ window.TalkStage = (() => {
     grip.addEventListener('pointerdown', (e) => {
       if (e.button !== 0) return;
       e.preventDefault(); e.stopPropagation();
-      const x0 = e.clientX; const y0 = e.clientY; const w0 = fp.getBoundingClientRect().width;
-      const strip = fp.querySelector('.talk-strip'); const h0 = strip ? strip.getBoundingClientRect().height : 300;
+      const x0 = e.clientX; const y0 = e.clientY; const r0 = fp.getBoundingClientRect(); const w0 = r0.width; const h0 = r0.height;
       grip.setPointerCapture(e.pointerId);
       fp.classList.add('sizing');
       const move = (ev) => {
         width = clamp(w0 + (ev.clientX - x0), KEEP.min, Math.max(KEEP.min, window.innerWidth - 120));
-        stripH = clamp(h0 + (ev.clientY - y0), 110, Math.max(110, window.innerHeight - 260));
-        applySize(fp);
+        winH = Math.max(1, h0 + (ev.clientY - y0));
+        applySize(fp, { below: true });
       };
       const up = () => {
         grip.removeEventListener('pointermove', move); grip.removeEventListener('pointerup', up); grip.removeEventListener('pointercancel', up);
         fp.classList.remove('sizing');
-        try { localStorage.setItem(KEY_W, String(Math.round(width))); localStorage.setItem(KEY_H, String(Math.round(stripH))); } catch {}
+        winH = Math.round(fp.getBoundingClientRect().height);
+        try { localStorage.setItem(KEY_W, String(Math.round(width))); localStorage.setItem(KEY_H, String(winH)); } catch {}
       };
       grip.addEventListener('pointermove', move); grip.addEventListener('pointerup', up); grip.addEventListener('pointercancel', up);
     });
     fp.append(grip);
   }
 
-  // the band of each look, as high as on the TV (table-overlays.js drawInk)
-  const BAND_H = { parchment: 0.1, city: 0.1, ink: 0.14, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24, neon: 0.15, glitch: 0.13, data: 0.1, lockdown: 0.15, crime: 0.18, corp: 0.11 };
+  // the band of each look, as high as on the TV (YK18: the one table in talk-layout.js)
+  const BAND_H = TalkLayout.BAND_H;
   const LOOKS = ['ink', 'smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'];
   function bandSvg(look, W, hgt, seed) {
     try {
@@ -116,8 +151,9 @@ window.TalkStage = (() => {
     const scene = h('div', { class: 'cs-scene' }, ...sides.map((x) => x.base), ...sides.map((x) => x.cast), ...sides.map((x) => x.front), ...sides.map((x) => x.name));
     const frames = h('div', { class: 'cs-frames' });
     const hint = h('p', { class: 'cs-hint' }, 'Click a portrait below, or drag one here');
-    const endBtn = h('button', { class: 'cs-end', 'data-tip': 'End the conversation', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); o.cmd('talk.off'); } }, iconEl('player-stop'), 'End');
+    const endBtn = h('button', { class: 'cs-end', 'data-tip': 'End the conversation', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); endTalk(o.cmd); } }, iconEl('player-stop'), 'End');
     const stage = h('div', { class: 'cs-stage', tabindex: '0', 'aria-label': 'The conversation on the TV' }, bg, scene, frames, hint, endBtn);
+    const tvBox = h('div', { class: 'cs-tv' }, stage); // (review 14 Dec: the room the small TV gets; it fits in it, centred)
     const me = { stage, draw: () => { redraw(); barSig = ''; drawBar(); } };
     stages.add(me);
 
@@ -192,6 +228,7 @@ window.TalkStage = (() => {
       hint.hidden = on;
       stage.classList.toggle('empty', !on);
       stage.style.setProperty('--cs-h', `${H}px`);
+      if (o.party) { const bx = tvBox.getBoundingClientRect(); const sx = stage.getBoundingClientRect(); o.party.style.marginLeft = `${Math.round(sx.left - bx.left + 10)}px`; } // (the party's tokens on the small TV's edge, also when it is narrower than the window)
       drawBg();
       if (picked && !list.some((c) => c.path === picked)) picked = null;
       const pick = picked || (on ? list[list.length - 1].path : null);
@@ -201,7 +238,8 @@ window.TalkStage = (() => {
       const both = seats() === 'both';
       const names = t ? !!t.names : !!prefs().names;
       const speaker = on ? list[list.length - 1] : null;
-      const nm = speaker ? String(speaker.name || '').replace(/[_-]+/g, ' ') : '';
+      // (YK1: a speaker brought in Hidden keeps their name to themselves until Hidden is off)
+      const nm = speaker && !PortraitFx.norm(fxOf(speaker)).hidden ? String(speaker.name || '').replace(/[_-]+/g, ' ') : '';
       const clip = TalkLayout.clips(L.spans, W);
       for (const sd of sides) {
         const shown = on && (sd.s === 'near' || both);
@@ -236,27 +274,24 @@ window.TalkStage = (() => {
           picture(c);
           if (n.k !== (pics.get(c.path) || {}).outKey) paint(c.path);
         });
-        // the speaker's name: on the band (every look but the parchment, which has its own plate in the band)
+        // the speaker's name: on the band (YK17: on the parchment too, in dark ink on the paper)
         const fb = L.items[list.length - 1];
-        const show = names && nm && look !== 'parchment';
+        const show = names && nm;
         sd.plate.hidden = !show;
+        sd.plate.classList.toggle('parch', look === 'parchment');
         if (show) { if (sd.plate.textContent !== nm) sd.plate.textContent = nm; sd.plate.style.left = `${fb.left + fb.dx + fb.width / 2}px`; sd.plate.style.bottom = `${hgt * 0.42}px`; sd.plate.style.fontSize = `${H * 0.034}px`; }
-        for (const plate of [...sd.base.querySelectorAll('.tb-parch-name'), ...sd.front.querySelectorAll('.tb-parch-name')]) {
-          if (plate.textContent !== nm) plate.textContent = nm;
-          plate.style.left = `${fb.left + fb.width / 2}px`;
-          plate.hidden = !nm;
-        }
       }
       // the frames to grab (the near side)
       for (const [p, f] of nodes) if (!list.some((c) => c.path === p)) { f.remove(); nodes.delete(p); }
       list.forEach((c, i) => {
         let f = nodes.get(c.path);
         if (!f) {
-          f = h('div', { class: 'cs-frame', dataset: { path: c.path } },
+          f = h('div', { class: 'cs-frame', dataset: { path: c.path }, tabindex: '0', role: 'button', 'aria-label': c.name, onkeydown: (e) => frameKey(e, c.path) }, // (audit YK14: Tab picks it, Enter lets it speak, arrows nudge)
             h('span', { class: 'cs-h tl', dataset: { h: 'tl' } }), h('span', { class: 'cs-h tr', dataset: { h: 'tr' } }),
             h('button', { class: 'cs-x', 'aria-label': `Take ${c.name} out`, 'data-tip': 'Take out (Delete)', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); takeOut(c.path); } }, iconEl('x')),
             h('span', { class: 'cs-tag' }), h('span', { class: 'cs-size' }));
           f.addEventListener('pointerdown', (e) => down(e, c.path));
+          f.addEventListener('dblclick', (e) => { if (e.target.closest('.cs-x')) return; speak(c.path); }); // (YK27)
           nodes.set(c.path, f); frames.append(f);
         }
         const b = L.items[i];
@@ -278,7 +313,28 @@ window.TalkStage = (() => {
         if (!g.isConnected) frames.append(g);
       }
     }
-    function takeOut(path) { if (picked === path) picked = null; o.cmd('talk.toggle', { path, out: true }); }
+    // (audit YK14) a frame with the keyboard: Enter or Space speaks (and picks it), the arrows nudge it by 5 % (Shift: 20 %), Delete takes it out
+    function frameKey(e, path) {
+      const list = cast(); const i = list.findIndex((c) => c.path === path); if (i < 0) return;
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault(); e.stopPropagation();
+        picked = path;
+        if (i < list.length - 1) o.cmd('talk.toggle', { path }); else me.draw();
+        return;
+      }
+      if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); takeOut(path); return; }
+      const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
+      if (!d) return;
+      e.preventDefault(); e.stopPropagation();
+      const k = e.shiftKey ? 0.2 : 0.05; const o0 = offOf(path) || { x: 0, y: 0 };
+      const v = { x: Math.round(clamp(o0.x + d[0] * k, -1, 1) * 100) / 100, y: Math.round(clamp(o0.y + d[1] * k, -0.8, 0.8) * 100) / 100 };
+      picked = path;
+      local = { off: { path, v }, t: Date.now() };
+      o.cmd('talk.offset', { path, x: v.x, y: v.y });
+      redraw();
+    }
+    function speak(path) { const list = cast(); const i = list.findIndex((c) => c.path === path); if (i < 0) return; picked = path; if (i < list.length - 1) o.cmd('talk.toggle', { path }); else me.draw(); } // (YK27)
+    function takeOut(path) { if (picked === path) picked = null; const r = o.cmd('talk.toggle', { path, out: true }); if (o.outSaid && r && r.then) r.then(o.outSaid); } // (audit YK14: a toast with Undo)
     // Beta 3.56: Ctrl + wheel sizes the picked portrait (the speaker when none is picked) in steps of 5 %: this small TV
     // at once, the TV once the wheel rests
     let wheelAt = 0; let wheelT = 0;
@@ -326,9 +382,9 @@ window.TalkStage = (() => {
         const f = nodes.get(path); if (f) { f.removeEventListener('pointermove', move); f.removeEventListener('pointerup', up); f.removeEventListener('pointercancel', up); }
         const a = act; act = null;
         if (a && a.ghost) a.ghost.remove();
-        if (a && !a.moved) { // a click: it speaks, and is picked
+        if (a && !a.moved) { // a click picks it (YK27: one behind does not speak; a double-click or Speaks in the bar brings it forward)
           picked = path;
-          if (!a.front) o.cmd('talk.toggle', { path }); else me.draw();
+          me.draw();
         } else if (local) { // let go: the TV gets it now, once
           local.t = Date.now();
           if (local.scale) o.cmd('talk.size', { path: local.scale.path, scale: local.scale.v });
@@ -363,16 +419,29 @@ window.TalkStage = (() => {
     // Second Builder (second-conversation-sliders): a small upright slider, smooth (0 … 1 in a thousand steps), with its
     // name on top and nothing beside it. live (u): while it moves, only this small TV; done (u): let go, the TV gets it.
     // It is never drawn anew while held; get () → u sets it again whenever nobody holds it.
-    function upright(label, cls, tip, get, live, done) {
+    // YK21: with fmt (u) → text its value shows under the word only while held; a double-click puts it back to home (u)
+    function upright(label, cls, tip, get, live, done, fmt, home) {
       const input = h('input', { type: 'range', min: '0', max: '1000', step: '1', 'aria-label': label });
-      let held = false; let calm = 0;
+      const val = h('span', { class: 'cs-vs-v', hidden: true });
+      let held = false; let calm = 0; let valT = 0;
+      const say = (on) => { clearTimeout(valT); if (!fmt) return; if (on) val.textContent = fmt(Number(input.value) / 1000); val.hidden = !on; };
       const set = () => { if (!held && Date.now() > calm) { const v = String(Math.round(clamp(get(), 0, 1) * 1000)); if (input.value !== v) input.value = v; } };
-      input.addEventListener('pointerdown', () => { held = true; });
-      input.addEventListener('input', () => { held = true; live(Number(input.value) / 1000); });
+      input.addEventListener('pointerdown', () => { held = true; say(true); });
+      input.addEventListener('input', () => { held = true; say(true); live(Number(input.value) / 1000); });
       input.addEventListener('change', () => { held = false; calm = Date.now() + 1600; done(Number(input.value) / 1000); }); // (let go; with the keys, each step)
-      input.addEventListener('pointerup', () => { if (held) setTimeout(() => { held = false; }, 0); });
+      input.addEventListener('pointerup', () => { say(false); if (held) setTimeout(() => { held = false; }, 0); });
+      input.addEventListener('lostpointercapture', () => say(false));
+      if (home != null) input.addEventListener('dblclick', () => { held = false; say(false); input.value = String(Math.round(home * 1000)); calm = Date.now() + 1600; done(home); });
+      input.addEventListener('keydown', (e) => { // (audit YK14: 5 % a key, 20 % with Page Up and Down; was a thousandth)
+        const st = { ArrowUp: 50, ArrowRight: 50, ArrowDown: -50, ArrowLeft: -50, PageUp: 200, PageDown: -200 }[e.key];
+        if (!st) return;
+        e.preventDefault(); e.stopPropagation();
+        const u = clamp(Number(input.value) + st, 0, 1000); input.value = String(u);
+        held = false; calm = Date.now() + 1600; done(u / 1000);
+        say(true); valT = setTimeout(() => say(false), 900);
+      });
       set();
-      const el = h('div', { class: `cs-vs ${cls}`, 'data-tip': tip }, h('span', { class: 'cs-vs-l' }, label), input);
+      const el = h('div', { class: `cs-vs ${cls}`, 'data-tip': tip }, h('span', { class: 'cs-vs-l' }, label), val, input);
       el.sync = set;
       return el;
     }
@@ -395,12 +464,23 @@ window.TalkStage = (() => {
       const raw = c ? (o.fx.of(c.path) || {}) : {};
       const mirror = c && !!((S().settings && S().settings.portraitMirror) || {})[c.path];
       const moved = c && (Math.abs(sizeOf(c.path) - 1) > 0.001 || !!offOf(c.path));
+      const nfx = PortraitFx.norm(raw); const looked = !!(nfx.blood || nfx.shade || nfx.hidden); // (YK4)
       // (the bar is built anew only when what it shows changes, not for the sliders' values: they keep moving in your hand)
-      const sig = JSON.stringify([c && c.path, c && c.name, c && list[list.length - 1].path === c.path, !!raw.hidden, mirror, moved]);
+      const sig = JSON.stringify([c && c.path, c && c.name, c && list[list.length - 1].path === c.path, !!raw.hidden, mirror, moved, looked]);
       if (sig === barSig) { syncSliders(); return; }
       barSig = sig;
-      bar.hidden = !c;
-      if (!c) { bar.replaceChildren(); sliders = []; return; }
+      // YK28: the bar keeps its room while nobody is on the small TV (calm, greyed), so the shelf below never jumps
+      bar.classList.toggle('empty', !c);
+      if (!c) {
+        sliders = [];
+        const still = (label) => { const el = upright(label, '', '', () => 0, () => {}, () => {}); el.querySelector('input').disabled = true; el.removeAttribute('data-tip'); return el; };
+        bar.replaceChildren(
+          h('div', { class: 'cs-bar-l' }, h('b', { class: 'ellipsis' }, '\u00a0'),
+            h('div', { class: 'cs-row' }, h('button', { class: 'btn small', disabled: true }, iconEl('x'), 'Take out'), h('button', { class: 'btn small', disabled: true }, iconEl('flip-horizontal'), 'Mirror')),
+            h('div', { class: 'cs-row' }, h('button', { class: 'cs-look', disabled: true }, iconEl('eye-off'), 'Hidden'))),
+          h('div', { class: 'cs-bar-r' }, ...['Height', 'Size', 'Blood', 'Shade'].map(still)));
+        return;
+      }
       const path = c.path;
       const front = list[list.length - 1].path === path;
       const fxPatch = (patch, active) => { fxNow = { path, fx: { ...(fxNow && fxNow.path === path ? fxNow.fx : {}), ...patch }, t: Date.now(), active }; redraw(); };
@@ -408,34 +488,44 @@ window.TalkStage = (() => {
       // (Glinn: down too) the middle of the slider is where it stands by itself; up raises it, down sinks it behind its band
       const height = upright('Height', 'cs-height', 'Height: raise it or sink it (the middle is where it stands)', () => (offNow(path).y + 0.8) / 1.6,
         (u) => { local = { off: { path, v: { x: offNow(path).x, y: r2(u * 1.6 - 0.8) } }, t: Date.now() }; redraw(); },
-        (u) => { const v = { x: offNow(path).x, y: r2(u * 1.6 - 0.8) }; local = { off: { path, v }, t: Date.now() }; o.cmd('talk.offset', { path, x: v.x, y: v.y }); redraw(); });
+        (u) => { const v = { x: offNow(path).x, y: r2(u * 1.6 - 0.8) }; local = { off: { path, v }, t: Date.now() }; o.cmd('talk.offset', { path, x: v.x, y: v.y }); redraw(); },
+        (u) => { const v = Math.round((u * 1.6 - 0.8) * 100); return `${v > 0 ? '+' : ''}${v} %`; }, 0.5);
       const size = upright('Size', 'cs-size-s', 'Size: 30 to 500 % (Ctrl + wheel on the small TV too)', () => sizeToU(scaleNow(path)),
         (u) => { local = { scale: { path, v: uToSize(u) }, t: Date.now() }; wheelAt = Date.now(); redraw(); },
         (u) => { const v = uToSize(u); local = { scale: { path, v }, t: Date.now() }; wheelAt = Date.now(); o.cmd('talk.size', { path, scale: v }); redraw(); });
       const blood = upright('Blood', 'cs-blood', 'Blood: from a few drops to soaked', () => PortraitFx.norm(fxOf(cur())).blood,
         (u) => fxPatch({ blood: r2(u), bloodOn: u > 0.005 }, true),
-        (u) => { fxPatch({ blood: r2(u), bloodOn: u > 0.005 }, false); o.fx.send(path, { blood: r2(u), bloodOn: u > 0.005 }); });
+        (u) => { fxPatch({ blood: r2(u), bloodOn: u > 0.005 }, false); o.fx.send(path, { blood: r2(u), bloodOn: u > 0.005 }); },
+        (u) => `${Math.round(u * 100)} %`, 0);
       const shade = upright('Shade', 'cs-shade', 'Shade: from the top down; at the top the head is black', () => PortraitFx.norm(fxOf(cur())).shade,
         (u) => fxPatch({ shade: r2(u), shadeOn: u > 0.005 }, true),
-        (u) => { fxPatch({ shade: r2(u), shadeOn: u > 0.005 }, false); o.fx.send(path, { shade: r2(u), shadeOn: u > 0.005 }); });
+        (u) => { fxPatch({ shade: r2(u), shadeOn: u > 0.005 }, false); o.fx.send(path, { shade: r2(u), shadeOn: u > 0.005 }); },
+        (u) => `${Math.round(u * 100)} %`, 0);
       sliders = [height, size, blood, shade];
+      const fk = bar.contains(document.activeElement) && document.activeElement.dataset ? document.activeElement.dataset.k : null; // (audit YK14: the keyboard stays on the button it was on)
       bar.replaceChildren(
         h('div', { class: 'cs-bar-l' },
           h('b', { class: 'ellipsis' }, c.name, front ? h('small', {}, ' speaking') : null),
           h('div', { class: 'cs-row' },
-            h('button', { class: 'btn small danger', onclick: () => takeOut(path) }, iconEl('x'), 'Take out'),
-            h('button', { class: `btn small ${mirror ? 'on' : ''}`, 'data-tip': 'Mirror (face the other way)', onclick: () => o.cmd('talk.mirror', { path }) }, iconEl('flip-horizontal'), 'Mirror'),
-            moved ? h('button', { class: 'icon-btn', 'aria-label': 'Back to 100 %, in its place', 'data-tip': 'Back to 100 %, in its place', onclick: () => { o.cmd('talk.size', { path, scale: 1 }); o.cmd('talk.offset', { path, x: 0, y: 0 }); } }, iconEl('arrow-back-up')) : null),
+            front ? null : h('button', { class: 'btn small', dataset: { k: 'speak' }, 'data-tip': 'Speaks: step to the front (or double-click it)', onclick: () => speak(path) }, iconEl('message'), 'Speaks'), // (YK27)
+            h('button', { class: 'btn small', dataset: { k: 'out' }, onclick: () => takeOut(path) }, iconEl('x'), 'Take out'), // (audit YK14: a plain button, not red like danger)
+            h('button', { class: `btn small ${mirror ? 'on' : ''}`, dataset: { k: 'mirror' }, 'data-tip': 'Mirror (face the other way)', onclick: () => o.cmd('talk.mirror', { path }) }, iconEl('flip-horizontal'), 'Mirror'),
+            // YK4: As it came: size, place and looks (blood, shade, hidden) back as the picture came
+            moved || looked ? h('button', { class: 'icon-btn', 'aria-label': 'As it came', 'data-tip': 'As it came: 100 %, in its place, no blood, shade or Hidden', onclick: () => {
+              if (moved) { o.cmd('talk.size', { path, scale: 1 }); o.cmd('talk.offset', { path, x: 0, y: 0 }); }
+              if (looked) { fxNow = null; o.fx.send(path, { reset: true }); }
+            } }, iconEl('arrow-back-up')) : null),
           h('div', { class: 'cs-row' },
-            h('button', { class: `cs-look ${raw.hidden ? 'on' : ''}`, 'aria-pressed': String(!!raw.hidden), 'data-tip': 'Hidden: a black figure; off, it fades in', onclick: () => o.fx.send(path, { hidden: !raw.hidden }) }, iconEl('eye-off'), 'Hidden'))),
+            h('button', { class: `cs-look ${raw.hidden ? 'on' : ''}`, dataset: { k: 'hidden' }, 'aria-pressed': String(!!raw.hidden), 'data-tip': 'Hidden: a black figure; off, it fades in', onclick: () => o.fx.send(path, { hidden: !raw.hidden }) }, iconEl('eye-off'), 'Hidden'))),
         h('div', { class: 'cs-bar-r' }, ...sliders));
+      if (fk) { const n = bar.querySelector(`[data-k="${fk}"]`); if (n) n.focus({ preventScroll: true }); }
     }
     o.bind(() => { redraw(); drawBar(); });
     stage.addEventListener('pointerup', () => setTimeout(syncSliders, 0)); // (Second Builder (second-conversation-sliders): after a drag on the small TV)
     let rT = 0;
-    if (window.ResizeObserver) new ResizeObserver(() => { if (!rT) rT = requestAnimationFrame(() => { rT = 0; redraw(); }); }).observe(stage);
+    if (window.ResizeObserver) { const ro = new ResizeObserver(() => { if (!rT) rT = requestAnimationFrame(() => { rT = 0; const fp = stage.closest('.fp'); if (fp && !fp.style.height && !fp.classList.contains('folded')) applySize(fp); redraw(); }); }); ro.observe(stage); ro.observe(tvBox); } // (the box too: a wider window moves a height-bound small TV to the middle; opened folded, then unfolded: the window gets its size)
     requestAnimationFrame(() => { const fp = stage.closest('.fp'); applySize(fp); corner(fp); redraw(); });
-    return h('div', { class: 'cs stack' }, stage, o.party || null, bar); // (Beta 3.56: the party's tokens on the small TV's edge)
+    return h('div', { class: 'cs stack' }, tvBox, o.party || null, bar); // (Beta 3.56: the party's tokens on the small TV's edge)
   }
   const pick = (path) => { picked = path || null; };
   // draw the open ones again (a portrait picked from the list below)
@@ -443,5 +533,8 @@ window.TalkStage = (() => {
   // the ⚙ Size slider: this small TV follows at once, the TV once the slider rests (toolbox.js sends it)
   const size = (v) => { sizeNow = { v, t: Date.now() }; for (const s of live()) s.draw(); };
   const shownSize = () => (sizeNow && Date.now() - sizeNow.t < 1500 ? sizeNow.v : null);
-  return { build, preview, wantWidth, pick, refresh, size, shownSize, picked: () => picked, KEY_W };
+  // the app's window changed size, or the stored size was changed (the self-test): the open window fits again
+  const fit = () => { load(); for (const s of live()) applySize(s.stage.closest('.fp')); };
+  window.addEventListener('resize', () => { for (const s of live()) applySize(s.stage.closest('.fp')); });
+  return { build, preview, wantWidth, pick, refresh, size, shownSize, picked: () => picked, endTalk, fit, KEY_W, KEY_H };
 })();

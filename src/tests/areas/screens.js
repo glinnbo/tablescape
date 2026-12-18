@@ -15,8 +15,11 @@ module.exports = (area) => {
     t.eq(roll.total, roll.dice.reduce((a, d) => a + d.value, 0) + 3, 'the total');
     t.ok(roll.dice.every((d) => d.value >= 1 && d.value <= d.sides), 'every die shows a number it has', roll.dice);
     await t.until(async () => { const d = (await tv(t)).dice; return d && d.on && d.kind === 'dice'; }, 4000, 'the dice on the TV');
+    await t.sleep(400); // (the reels turning, not still waiting for their start)
+    const cleared = Date.now();
     await t.cmd('dice.clear', {});
     await t.until(async () => { const d = (await tv(t)).dice; return !d || !d.on; }, 4000, 'the dice to leave the TV');
+    t.ok(Date.now() - cleared > 350, 'YG33: taken off, it fades instead of vanishing', Date.now() - cleared);
   });
 
   area.quick('a screen effect plays on the TV and ends by itself', async (t) => {
@@ -41,13 +44,43 @@ module.exports = (area) => {
     t.ok(none.ok === false && /Pick some dice/.test(none.error), 'no dice picked is said so', none);
   });
 
+  area.deep('a double click on Roll rolls once (YG2)', async (t) => {
+    await t.cmd('dice.clear', {});
+    const [a, b] = await Promise.all([t.cmd('dice.roll', { pool: { 20: 1 }, bonus: 0 }), t.cmd('dice.roll', { pool: { 20: 1 }, bonus: 0 })]);
+    t.ok(a.ok && b.ok, 'both clicks answered', [a, b]);
+    t.eq(a.id, b.id, 'one roll, not two');
+    await t.sleep(450);
+    const c = await t.cmd('dice.roll', { pool: { 20: 1 }, bonus: 0 });
+    t.ok(c.id && c.id !== a.id, 'a click a moment later rolls again', [a.id, c.id]);
+    await t.cmd('dice.clear', {});
+  });
+
+  area.deep('Toolbox → Dice: a die clicked after a roll starts a fresh hand; the Death save tab lists the saves before (YG35, YG34)', async (t) => {
+    await t.cmd('dice.clear', {});
+    await t.g(`(() => { Play.closePop(); Object.assign(Play.ui.dice, { tab: 'dice', pool: { 6: 8 }, bonus: 2, adv: null }); Play.TB.openPanel('dice'); })()`);
+    const roll = '.fp[data-id="dice"] .dice-panel .btn.primary';
+    await t.until(() => t.g(`!!document.querySelector(${JSON.stringify(roll)})`), 3000, 'the Dice panel');
+    await t.clickSel(roll);
+    await t.until(() => t.state.dice && t.state.dice.kind === 'dice', 3000, 'the roll');
+    await t.g(`document.querySelector('.fp[data-id="dice"] .dice-btn[data-s="20"]').click()`);
+    t.eq(await t.g(`[Play.ui.dice.pool, Play.ui.dice.bonus]`), [{ 20: 1 }, 0], 'a d20 after 8d6 + 2 is a fresh 1d20');
+    await t.g(`document.querySelector('.fp[data-id="dice"] .dice-btn[data-s="20"]').click()`);
+    t.eq(await t.g(`Play.ui.dice.pool[20]`), 2, 'the next click adds to it');
+    for (let i = 0; i < 3; i++) { await t.cmd('death.roll', {}); await t.sleep(450); }
+    await t.g(`(() => { Play.Floats.hide('dice'); Play.ui.dice.tab = 'death'; Play.TB.openPanel('dice'); })()`);
+    await t.until(() => t.g(`document.querySelectorAll('.fp[data-id="dice"] .dice-log-row').length === 2`), 3000, 'the two saves before listed');
+    await t.cmd('dice.clear', {});
+    await t.g(`(() => { Play.ui.dice.tab = 'dice'; Play.Floats.hide('dice'); })()`);
+  });
   area.deep('a death save: a d20, 10 or more is a success', async (t) => {
     for (let i = 0; i < 4; i++) {
       await t.cmd('death.roll', {});
       const roll = t.state.dice.roll || t.state.dice;
       t.ok(roll.value >= 1 && roll.value <= 20, 'a number from 1 to 20', roll);
       t.eq(roll.good, roll.value >= 10, 'success from 10');
-      t.eq(roll.label, roll.value >= 10 ? 'Success' : 'Failure', 'what it says');
+      t.eq(roll.label, roll.value === 20 ? 'Natural 20' : roll.value === 1 ? 'Natural 1' : roll.value >= 10 ? 'Success' : 'Failure', 'what it says'); // (YI18: a 20 and a 1 by their names)
+      t.eq(roll.meaning || null, roll.value === 20 ? 'Up with 1 HP' : roll.value === 1 ? 'Two failures' : null, 'in 5e a 20 and a 1 say what they mean (YG39.7)');
+      await t.sleep(450); // (YG2: a second roll within 0.4 s counts as a double click)
     }
     await t.until(async () => { const d = (await tv(t)).dice; return d && d.on && d.kind === 'death'; }, 4000, 'the death save on the TV');
     await t.cmd('dice.clear', {});
@@ -68,6 +101,19 @@ module.exports = (area) => {
     await t.cmd('dice.clear', {});
   });
 
+  area.deep('a deleted wheel entry comes back in its old place on Undo (YG39.6)', async (t) => {
+    const r = await t.cmd('wheel.save', { wheel: { name: 'zz order', entries: [{ label: 'A' }, { label: 'B' }, { label: 'C' }] } });
+    const get = async () => ((await t.g(`((Play.state().campaign || {}).wheels || []).find((w) => w.id === ${JSON.stringify(r.id)}) || null`)) || {}).entries;
+    const names = async () => ((await get()) || []).map((e) => e.label).join();
+    await t.until(async () => (await names()) === 'A,B,C', 3000, 'the wheel');
+    const b = (await get())[1];
+    await t.cmd('wheel.edit', { id: r.id, remove: b.id });
+    await t.until(async () => (await names()) === 'A,C', 3000, 'B is gone');
+    await t.cmd('wheel.edit', { id: r.id, add: { label: b.label, weight: b.weight, color: b.color, at: 1 } });
+    await t.until(async () => (await names()) === 'A,B,C', 3000, 'B is back between A and C', async () => names());
+    await t.cmd('wheel.remove', { id: r.id });
+  });
+
   area.deep('a lasting screen effect stays until it is clicked again; Stop effects ends everything', async (t) => {
     await t.cmd('moment.play', { id: 'gas' });
     t.ok(t.state.moments.some((m) => m.id === 'gas' && !m.stop), 'the poison gas is on');
@@ -78,6 +124,35 @@ module.exports = (area) => {
     await t.cmd('moment.play', { id: 'gas' });
     await t.cmd('moment.stop', {});
     await t.until(() => !t.state.moments.some((m) => !m.stop), 6000, 'Stop effects to end it');
+  });
+
+  area.deep('a lasting effect that is on, dragged to a new spot, moves there; too many at once lets the oldest burst fade, not the gas (YG12, YG13)', async (t) => {
+    await t.cmd('moment.stop', {});
+    await t.until(() => !t.state.moments.length, 6000, 'no effects left');
+    await t.cmd('moment.play', { id: 'gas', x: 2, y: 2 });
+    const r = await t.cmd('moment.play', { id: 'gas', x: 8, y: 6 });
+    t.ok(r && !r.stopped, 'not stopped', r);
+    const on = t.state.moments.filter((m) => m.id === 'gas' && !m.stop);
+    t.ok(on.length === 1 && on[0].x === 8 && on[0].y === 6, 'one gas, at the new spot', on);
+    for (const id of ['explosion', 'puff', 'teleport', 'holy', 'blood', 'birds']) await t.cmd('moment.play', { id });
+    t.ok(t.state.moments.some((m) => m.id === 'gas' && !m.stop), 'the gas is still on after six bursts', t.state.moments.map((m) => [m.id, !!m.stop]));
+    t.ok(t.state.moments.some((m) => m.stop) && t.state.moments.filter((m) => !m.stop).length === 6, 'the oldest burst fades out, six stay', t.state.moments.map((m) => [m.id, !!m.stop]));
+    await t.cmd('moment.stop', {});
+    await t.until(() => !t.state.moments.some((m) => !m.stop), 6000, 'Stop effects to end it');
+  });
+
+  area.deep('Stop all says how many it stopped; Undo starts the lasting ones again where and as they were (YG6)', async (t) => {
+    await t.cmd('moment.stop', {});
+    await t.cmd('moment.play', { id: 'gas', x: 4, y: 5, look: { str: 1.5 } });
+    await t.cmd('moment.play', { id: 'dread' });
+    const r = await t.cmd('moment.stop', {});
+    t.eq(r.stopped, 2, 'two stopped', r);
+    t.eq((r.again || []).map((a) => a.id).sort(), ['dread', 'gas'], 'both can start again', r.again);
+    for (const a of r.again) await t.cmd('moment.play', { ...a, toggle: false });
+    const gas = t.state.moments.find((m) => m.id === 'gas' && !m.stop);
+    t.ok(gas && gas.x === 4 && gas.y === 5 && gas.o && gas.o.str === 1.5, 'the gas at its spot, with its look', gas);
+    t.ok(t.state.moments.some((m) => m.id === 'dread' && !m.stop), 'the dread is on again');
+    await t.cmd('moment.stop', {});
   });
 
   area.deep('every screen effect starts without an error', async (t) => {
@@ -121,8 +196,16 @@ module.exports = (area) => {
     t.ok(t.state.timer.endsAt && Math.abs(t.state.timer.endsAt - Date.now() - left) < 400, 'it goes on from there', [t.state.timer.endsAt - Date.now(), left]);
     await t.cmd('timer.add', { seconds: 30 });
     t.ok(t.state.timer.endsAt - Date.now() > left + 25000, 'thirty seconds more', t.state.timer.endsAt - Date.now());
-    await t.cmd('timer.stop', {});
+    await t.cmd('timer.add', { seconds: -10 });
+    t.ok(t.state.timer.endsAt - Date.now() < left + 21000, 'ten seconds off (YG16)', t.state.timer.endsAt - Date.now());
+    await t.cmd('timer.pause', {});
+    const was = t.state.timer.left;
+    const st = await t.cmd('timer.stop', {});
     t.ok(!t.state.timer, 'stopped');
+    t.ok(st && st.undo && st.label === 'Countdown stopped', 'the stop can be undone (YG17)', st);
+    await t.cmd(st.undo.type, st.undo.payload);
+    t.ok(t.state.timer && !t.state.timer.endsAt && Math.abs(t.state.timer.left - was) < 50, 'Undo: the same time left, still paused', [t.state.timer, was]);
+    await t.cmd('timer.stop', {});
   });
 
   area.deep('a countdown that reaches zero leaves the TV by itself a little later', async (t) => {
@@ -130,6 +213,17 @@ module.exports = (area) => {
     t.ok(!!t.state.timer, 'the countdown runs');
     await t.until(() => !t.state.timer, 15000, 'the finished countdown to be cleared');
   }, { ms: 30000 });
+  area.deep('a roll during a dramatic countdown: the number makes room for the dice (YG31)', async (t) => {
+    await t.cmd('timer.start', { seconds: 90, mode: 'dramatic' });
+    const sc = () => t.t(`(() => { const e = document.querySelector('#table-timer .tt-big.a'); return e ? getComputedStyle(e).scale : null; })()`);
+    await t.until(async () => (await sc()) != null, 3000, 'the dramatic countdown on the TV');
+    t.ok(['none', '1'].includes(await sc()), 'full size without dice', await sc());
+    await t.cmd('dice.roll', { pool: { 6: 2 }, bonus: 0 });
+    await t.until(async () => (await sc()) === '0.5', 3000, 'the number to shrink toward the edge while the dice roll');
+    await t.cmd('dice.clear', {});
+    await t.until(async () => ['none', '1'].includes(await sc()), 4000, 'the number back to full size');
+    await t.cmd('timer.stop', {});
+  });
   // I8 (Glinn): the Screen effects panel as pads. Starred, Once, Until stopped; a lasting one glows while it is on; a
   // right-click sets it up (Strength, Colour, Stays / Comes in) and it plays so on the TV; a pad dragged onto the map
   // plays there
@@ -157,6 +251,7 @@ module.exports = (area) => {
       await t.sleep(150);
       await pick('Slowly');
       await t.until(() => gasLook(t).len === 2, 3000, 'Comes in slowly');
+      t.ok(await t.g(`!!document.querySelector('.pad-sheet .ps-listen')`), 'YG32: its sound can be heard here');
       await t.key('Escape');
       t.ok(!(await t.rect('.pad-sheet')), 'Escape closes the sheet');
       await t.cmd('moment.play', { id: 'gas' });

@@ -53,6 +53,29 @@ module.exports = (area) => {
     await away(t);
   });
 
+  // YK6: a click alone and Clear sweep the table; Undo lays it back as it lay
+  area.quick('a click alone and Clear the table can be undone: the handouts come back in their places', async (t) => {
+    forget(t); await away(t);
+    t.handle('handout.show', { path: A });
+    t.handle('handout.show', { path: B, add: true });
+    t.handle('handout.layout', { path: B, patch: { x: 0.2, y: 0.3 } });
+    const was = JSON.stringify(lay(t, B));
+    const r = t.handle('handout.show', { path: A }); // (A again: on the table already, it goes away)
+    t.ok(r.ok && !r.undo, 'putting one away is not a sweep', r);
+    const r2 = t.handle('handout.show', { path: A }); // (A alone: B is swept away)
+    t.ok(r2.ok && r2.undo && r2.undo.type === 'handout.restore', 'shown alone, with an Undo', r2);
+    t.eq(t.state.handouts.map((x) => x.name), [path.parse(A).name], 'alone on the table');
+    t.ok(t.handle(r2.undo.type, r2.undo.payload).ok, 'Undo');
+    t.eq(t.state.handouts.map((x) => x.name), ['Old map'], 'the table as it lay before');
+    t.eq(JSON.stringify(lay(t, B)), was, 'in its place');
+    const c = t.handle('handout.hide', {});
+    t.ok(c.ok && c.undo, 'cleared, with an Undo', c);
+    t.eq(t.state.handouts.length, 0, 'nothing on the table');
+    t.handle(c.undo.type, c.undo.payload);
+    t.eq(t.state.handouts.map((x) => x.name), ['Old map'], 'back after Clear');
+    await away(t);
+  });
+
   area.quick('handouts lie under the portraits of a conversation, on both sides of the table', async (t) => {
     forget(t); await away(t);
     const faces = t.lib('portraits');
@@ -182,6 +205,7 @@ module.exports = (area) => {
     t.ok(tv.rot > 91 && tv.rot < 97, 'turned on the TV too', tv.rot);
     await t.clickSel(`${HT} [data-tip="Turn it a quarter to the left"]`);
     await t.until(() => lay(t, A).rot === 0, 3000, 'the quarter button to make it straight', lay(t, A));
+    t.ok(await t.t(`(() => { const f = document.querySelector('.tv-handout .ho-one'); return !!f && f.classList.contains('glide') && parseFloat(getComputedStyle(f).transitionDuration) > 0.2; })()`), 'YK29: turned with a button, it glides on the TV');
     await t.clickSel(`${HT} .hot-tools .hot-x`);
     await t.until(() => t.state.handouts.length === 0, 3000, 'the ✕ to put it away');
     await away(t); await closeTable(t);
@@ -240,6 +264,13 @@ module.exports = (area) => {
     t.eq(t.state.handouts.map((x) => x.name), [path.parse(A).name, 'Old map'], 'both are back on the table');
     t.near(tv[0].x, w.w * 0.2, w.w * 0.02, 'the first lies where it lay');
     t.eq([tv[0].rot, tv[1].rot], [15, 200], 'turned as they were');
+    // (audit YK15) saved again under the same name: it says replaced, and Undo brings the old one back
+    t.handle('handout.hide', { path: B });
+    const again = t.handle('handout.spread.save', { name: 'the evidence' });
+    t.ok(again.replaced && /replaced/.test(again.label) && again.undo, 'a name in use: replaced, with Undo', again);
+    t.eq((t.store.cur.meta.handoutSpreads || []).map((x) => x.items.length), [1], 'one spread, the new one');
+    t.handle(again.undo.type, again.undo.payload);
+    t.eq((t.store.cur.meta.handoutSpreads || []).map((x) => [x.name, x.items.length]), [['The evidence', 2]], 'Undo: the old one back');
     t.ok(t.handle('handout.spread.remove', { id: saved.id }).ok, 'removed');
     t.eq((t.store.cur.meta.handoutSpreads || []).length, 0, 'spreads left');
     await away(t); await closeTable(t);
@@ -345,11 +376,35 @@ module.exports = (area) => {
     await away(t);
   });
 
+  // YK25: Handouts on the rail beside Conversation and on Shift + O; the Session log on Shift + J
+  area.quick('Handouts is one click (the rail) or one key (Shift + O) away; the Session log is Shift + J', async (t) => {
+    const open = (id) => t.g(`!!document.querySelector('.fp[data-id="${id}"]:not(.hidden)')`);
+    const shut = async (id) => { if (await open(id)) await t.g(`Play.TB.togglePanel('${id}')`); await t.until(async () => !(await open(id)), 3000, `${id} closed`); };
+    await shut('handouts'); await shut('notes');
+    t.eq(await t.count('.g-play .rail-btn[data-id="handouts"]'), 1, 'Handouts on the rail, in Play');
+    t.ok(await t.g(`(() => { const b = document.querySelector('.g-play .rail-btn[data-id="handouts"]'); return b.previousElementSibling && b.previousElementSibling.dataset.id === 'talk'; })()`), 'right below Conversation');
+    await t.g(`document.querySelector('.rail-btn[data-id="handouts"]').click()`);
+    await t.until(() => open('handouts'), 3000, 'one click opens Handouts');
+    await t.until(() => t.g(`document.querySelector('.rail-btn[data-id="handouts"]').classList.contains('is-open')`), 2000, 'its rail button lit while open');
+    await t.g(`document.querySelector('.rail-btn[data-id="handouts"]').click()`);
+    await t.until(async () => !(await open('handouts')), 3000, 'a second click closes it');
+    t.gm().webContents.focus(); await t.g(`document.activeElement && document.activeElement.blur()`);
+    const talk0 = await open('talk');
+    await t.key('O', ['shift']);
+    await t.until(() => open('handouts'), 3000, 'Shift + O opens Handouts');
+    t.eq(await open('talk'), talk0, 'and leaves Conversation as it was');
+    await shut('handouts');
+    await t.g(`document.activeElement && document.activeElement.blur()`);
+    await t.key('J', ['shift']);
+    await t.until(() => open('notes'), 3000, 'Shift + J opens the Session log');
+    await shut('notes');
+  });
+
   // ---------- deep ----------
   const P = '.fp[data-id="handouts"]';
   const panel = async (t) => { await t.g(`Play.TB.openPanel('handouts')`); await t.until(async () => (await t.panels()).some((p) => p.id === 'handouts'), 3000, 'the Handouts panel'); };
 
-  area.deep('on the small TV the turn buttons turn in quarter steps, the wheel sizes and Shift + wheel turns', async (t) => {
+  area.deep('on the small TV the turn buttons turn in quarter steps, Ctrl + wheel sizes, Shift + wheel turns, the plain wheel leaves it alone', async (t) => {
     forget(t); await away(t); await table(t);
     t.handle('handout.show', { path: A });
     t.handle('handout.layout', { path: A, patch: { x: 0.5, y: 0.5, rot: 20, size: 0.3 } });
@@ -364,18 +419,22 @@ module.exports = (area) => {
     const it = await t.rect(`${HT} .hot-item`);
     const gm = t.gm().webContents;
     gm.sendInputEvent({ type: 'mouseMove', x: Math.round(it.cx), y: Math.round(it.cy) });
-    for (let i = 0; i < 5; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: Math.round(it.cx), y: Math.round(it.cy), deltaX: 0, deltaY: 100 }); await t.sleep(30); }
-    await t.until(() => lay(t, A).size > 0.38, 3000, 'the wheel to make it bigger', lay(t, A));
+    // YK19: the plain wheel over a handout only scrolls the window; Ctrl + wheel sizes it (one rule with Conversation)
+    for (let i = 0; i < 3; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: Math.round(it.cx), y: Math.round(it.cy), deltaX: 0, deltaY: 100 }); await t.sleep(30); }
+    await t.sleep(400);
+    t.eq(lay(t, A).size, 0.3, 'the plain wheel over the handout leaves it alone');
+    for (let i = 0; i < 5; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: Math.round(it.cx), y: Math.round(it.cy), deltaX: 0, deltaY: 100, modifiers: ['control'] }); await t.sleep(30); }
+    await t.until(() => lay(t, A).size > 0.38, 3000, 'Ctrl + wheel to make it bigger', lay(t, A));
     for (let i = 0; i < 2; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: Math.round(it.cx), y: Math.round(it.cy), deltaX: 0, deltaY: 100, modifiers: ['shift'] }); await t.sleep(30); }
     await t.until(() => lay(t, A).rot !== 90, 3000, 'Shift + wheel to turn it', lay(t, A));
-    // Beta 3.8: Ctrl + wheel turns the picked handout too, also with the pointer beside it
+    // Shift + wheel turns the picked handout also with the pointer beside it
     await t.sleep(400);
     const before = lay(t, A).rot;
     const st = await t.rect(`${HT} .hot-stage`);
     const off = { x: Math.round(st.x + 12), y: Math.round(st.y + 12) };
     gm.sendInputEvent({ type: 'mouseMove', x: off.x, y: off.y });
-    for (let i = 0; i < 3; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: off.x, y: off.y, deltaX: 0, deltaY: -100, modifiers: ['control'] }); await t.sleep(30); }
-    await t.until(() => Math.abs((((lay(t, A).rot - before) % 360) + 540) % 360 - 180) === 15, 3000, 'Ctrl + wheel to turn it three steps of 5 degrees', [before, lay(t, A)]);
+    for (let i = 0; i < 3; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: off.x, y: off.y, deltaX: 0, deltaY: -100, modifiers: ['shift'] }); await t.sleep(30); }
+    await t.until(() => Math.abs((((lay(t, A).rot - before) % 360) + 540) % 360 - 180) === 15, 3000, 'Shift + wheel beside it to turn it three steps of 5 degrees', [before, lay(t, A)]);
     const size = lay(t, A).size;
     for (let i = 0; i < 2; i++) { gm.sendInputEvent({ type: 'mouseWheel', x: off.x, y: off.y, deltaX: 0, deltaY: -100 }); await t.sleep(30); }
     await t.sleep(400);
@@ -408,7 +467,7 @@ module.exports = (area) => {
     await t.until(async () => (await t.g(`document.querySelectorAll('${P} .ho-row .talk-pick').length`)) === 2, 3000, 'both under Shown today');
     await group(t, 'all');
     await t.until(() => t.rect(`${P} .ho-all input[type="search"]`), 3000, 'the search of All');
-    t.ok(await t.findText(`${P} .ho-all .btn`, 'From this PC'), 'From this PC is there');
+    t.ok(await t.findText(`${P} .ho-all .btn`, 'Add from PC'), 'Add from PC is there');
     t.ok((await t.g(`document.querySelectorAll('${P} .ho-all .pl-it').length`)) >= 2, 'the library\'s handouts');
     // (Glinn, 30 Nov 2026) All is one row as well: it scrolls sideways
     const one = await t.g(`(() => { const g = document.querySelector('${P} .ho-all .pl-grid'); const cs = getComputedStyle(g); return { wrap: cs.flexWrap, ox: cs.overflowX, tops: [...g.querySelectorAll('.pl-it')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
@@ -667,7 +726,7 @@ Typed while it was shown`, base });
     t.handle('handout.show', { path: P });
     t.handle('handout.layout', { path: P, patch: { x: 0.5, y: 0.5, rot: 0, size: 0.9 } });
     const [x] = await shownText(t);
-    await t.until(() => t.rect(`${HT} .ho-textbar:not([hidden]) .ho-pages`), 4000, 'the looks and the pages under the small TV');
+    await t.until(() => t.rect(`${HT} .ho-textbar:not(.idle) .ho-pages`), 4000, 'the looks and the pages under the small TV');
     t.eq(await t.g(`[...document.querySelectorAll('${HT} .ho-look')].map((b) => [b.dataset.look, b.getAttribute('aria-label'), b.getAttribute('aria-pressed')])`),
       [['holo', 'Hologram', 'false'], ['up', 'Datapad upright', 'true'], ['wide', 'Datapad wide', 'false'], ['nomad', 'Datapad nomad', 'false']], 'the four tiles, the look on marked');
     const num = () => t.text(`${HT} .ho-pages .hot-num`);
@@ -687,9 +746,16 @@ Typed while it was shown`, base });
     await t.clickSel(`${HT} .ho-look.wide`);
     await t.until(async () => (await tvText(t))[0].look === 'wide', 3000, 'a tile changes the look on the TV');
     await t.until(async () => { const v = (await tvText(t))[0]; const n = await num(); return n ? Number(n.split('/')[1]) === v.pages : v.pages === 1; }, 3000, 'the wide pad\'s pages counted alike');
+    const shelfTop = () => t.g(`Math.round(document.querySelector('${HT} .ho-shelf').getBoundingClientRect().top)`);
+    const sh0 = await shelfTop();
     t.handle('handout.show', { path: A });
-    await t.until(() => t.g(`document.querySelector('${HT} .ho-textbar').hidden`), 3000, 'for a picture no tiles');
+    await t.until(() => t.g(`document.querySelector('${HT} .ho-textbar').classList.contains('idle')`), 3000, 'for a picture no tiles');
+    t.eq(await shelfTop(), sh0, 'YK28: the shelf stays put from a text to a picture');
     t.handle('handout.look', { path: P, look: 'holo' });
+    // (audit YK13) as a hologram too: page-high, in pages, not one tall narrow column
+    t.handle('handout.show', { path: P });
+    await t.until(async () => { const v = (await tvText(t))[0]; return v && v.look === 'holo' && v.pages >= 3 && v.h0 < 600; }, 3000, 'the hologram in pages of a readable height');
+    await t.until(async () => { const v = (await tvText(t))[0]; const n = await num(); return n && Number(n.split('/')[1]) === v.pages; }, 3000, 'the hologram\'s pages counted on the GM\'s bar too');
     await away(t); await closeTable(t);
   });
 
@@ -706,7 +772,7 @@ Typed while it was shown`, base });
       await t.shot(t.tv(), name);
     }
     await table(t);
-    await t.until(() => t.rect(`${HT} .ho-textbar:not([hidden]) .ho-look`), 4000, 'the tiles');
+    await t.until(() => t.rect(`${HT} .ho-textbar:not(.idle) .ho-look`), 4000, 'the tiles');
     await t.sleep(500);
     await t.shot(t.gm(), 'handout-gm');
     await closeTable(t);
@@ -720,6 +786,9 @@ Typed while it was shown`, base });
       const js = (code) => w.webContents.executeJavaScript(code);
       await t.until(() => js(`!!document.querySelector('.pl-ho') && !document.querySelector('.pl-ho').hidden`), 8000, 'the Party bag button on the phone');
       await js(`document.querySelector('.pl-ho').click()`);
+      // (audit YM28) the bag always opens as its list, with one thing in it too: a tap on the tile opens the text
+      await t.until(() => js(`!!document.querySelector('.ho-list .ho-tile-text')`), 4000, 'the Party bag\'s list on the phone');
+      await js(`document.querySelector('.ho-list .ho-tile-text').click()`);
       const v = await t.until(() => js(`(() => { const d = document.querySelector('.ho-textview .ho-doc'); return d && { h1: d.querySelector('h1').textContent, look: d.className, bad: d.querySelectorAll('script, img, a').length, all: document.body.textContent }; })()`), 4000, 'the text on the phone');
       t.ok(v.h1 === 'Data Shard 7-Delta' && /look-wide/.test(v.look) && !v.bad && !v.all.includes('Zq7'), 'the phone shows the text, in the look\'s colours, without the file name', v.look);
       await t.sleep(400);

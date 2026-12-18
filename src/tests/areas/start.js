@@ -110,14 +110,27 @@ module.exports = (area) => {
     t.ok(look.same && look.glow, 'Play: the same size, glowing', look);
     t.eq(look.marked, ['play'], 'Play is marked when the screen opens');
     t.eq(await t.count('.hm-status, .hm-big'), 0, 'no status line, no big buttons');
-    // the self-test's table is a window and not calibrated: Tablescape settings says so with a dot, and opens on the table check
-    t.ok(await t.count('.hm-item[data-id="options"] .hm-dot') === 1 && /Not calibrated/.test(await t.g(`document.querySelector('.hm-item[data-id="options"]').dataset.tip || ''`)), 'the dot on Tablescape settings, its tip says what');
-    await t.clickSel('.hm-item[data-id="options"]');
+    // (audit YA20) the self-test's table is a window and not calibrated: nothing to fix there, so no dot; the table check still says it
+    t.eq(await t.count('.hm-item[data-id="options"] .hm-dot'), 0, 'no dot for a table in a window or no calibration');
+    await t.g(`App.openOptions('check')`);
     await t.until(async () => (await t.g(`App.optionsScope() === 'app' && (document.querySelector('.opt-tab.on') || {}).dataset.id`)) === 'check', 3000, 'Tablescape settings on the table check');
     await t.until(async () => (await t.count('.opt-body .chk-row')) >= 5, 3000, 'its rows');
     t.ok(/Not calibrated/.test(await t.text('.opt-body .chk-row[data-id="size"]')), 'the size row says it');
+    t.eq(await t.count('.opt-body .chk-row.warn'), 0, 'and no row warns');
+    // (YQ1) the phones' row: switched off it warns, and its button switches them on again
+    if (await t.g(`!!(App.state && App.state.remote)`)) {
+      try {
+        await t.g(`window.ts.remote('allow', { on: false })`);
+        await t.until(() => t.g(`!!document.querySelector('.opt-body .chk-row.warn[data-id="phones"] .btn')`), 3000, 'a warning row for the phones');
+        await t.clickSel('.opt-body .chk-row[data-id="phones"] .btn');
+        await t.until(() => t.g(`App.state.remote.allowed !== false`), 3000, 'Switch on switches them on');
+        await t.until(() => t.g(`/Phones: on/.test((document.querySelector('.opt-body .chk-row[data-id="phones"]') || {}).textContent || '')`), 3000, 'the row says so');
+      } finally { await t.g(`window.ts.remote('allow', { on: true })`); }
+    }
     await t.g('App.closeOptions()');
     t.ok(/maps?/.test(await t.text('.hm-meta')), 'the line under the name', await t.text('.hm-meta'));
+    const games = await t.g(`[...document.querySelectorAll('.hm-slot:not(.new):not(.broken)')].map((b) => (b.querySelector('.hm-slot-game') || {}).textContent)`);
+    t.ok(games.length && games.every((g) => ['2014', '2024', 'PF2', 'RED'].includes(g)), 'each campaign card shows its game (audit YJ26)', games);
     t.eq(t.settings.lastCampaignId, demo.id, 'the pick is remembered for the next start');
   });
 
@@ -128,6 +141,30 @@ module.exports = (area) => {
     t.ok(t.store.allMapIds().length >= 2, 'the demo campaign has its maps', t.store.allMapIds().length);
     t.ok(!t.state.session, 'no session started');
     t.ok(await t.count('.rail-btn') > 10, 'the tool rail is there');
+  });
+
+  area.quick('after Prepare the maps, the first send starts the session without a title: Back to the table (YU8)', async (t) => {
+    await t.openDemo();
+    if (t.state.session) t.handle('session.end');
+    t.handle('campaign.play');
+    await t.until(() => t.state.screen === 'play', 5000, 'the maps');
+    const last = t.store.cur.meta.lastSession;
+    try {
+      t.store.cur.meta.lastSession = Date.now() - 3 * 86400000;
+      t.handle('table.send', { id: t.state.editMapId });
+      t.ok(!!t.state.session, 'the send started the session');
+      t.ok(!t.state.title, 'no title over the map');
+      t.ok(Date.now() - t.store.cur.meta.lastSession < 5000, 'Last played: now');
+      t.handle('campaign.page');
+      await t.until(async () => (await t.text('.hm-item[data-id="play"]')) === 'Back to the table', 3000, 'Back to the table');
+      await t.clickSel('.hm-item[data-id="play"]');
+      await t.until(() => t.state.screen === 'play', 4000, 'back on the maps');
+      t.ok(!t.state.title, 'still no title');
+    } finally {
+      t.handle('session.end');
+      t.store.cur.meta.lastSession = last;
+      t.handle('campaign.play');
+    }
   });
 
   area.quick('the campaign button on the maps leads back to the home screen with that campaign; campaign.home closes it', async (t) => {
@@ -147,6 +184,29 @@ module.exports = (area) => {
     t.ok(t.store.cur && t.store.cur.meta.name === 'Test campaign', 'the new campaign is open', r);
     t.eq(t.store.cur.meta.chapters.length, 1, 'chapters of a new campaign');
     t.eq(t.store.allMapIds().length, 1, 'maps of a new campaign');
+  });
+
+  // (audit YJ1) the new-campaign dialog asks for the game, the one played last already picked; the campaign plays it
+  area.quick('New campaign asks which game it plays: the four games under the name, the last one picked; the new campaign plays the one chosen', async (t) => {
+    await home(t);
+    const was = t.settings.rules || 'dnd2014';
+    await t.clickSel('.hm-slot.new');
+    await t.until(() => t.g(`!!document.querySelector('.modal .hm-new-rules')`), 3000, 'the dialog with the games');
+    const d = await t.g(`[...document.querySelectorAll('.modal .hm-new-rules .seg-btn')].map((b) => ({ v: b.dataset.v, on: b.classList.contains('on') }))`);
+    t.eq(d.length, 4, 'four games to choose from', d);
+    t.eq((d.find((x) => x.on) || {}).v, was, 'the game played last is picked', d);
+    await t.g(`document.querySelector('.modal-back').remove()`);
+    try {
+      t.handle('campaign.create', { name: 'Zz game asked (test)', rules: was === 'cpred' ? 'dnd2024' : 'cpred' });
+      await t.sleep(600);
+      t.eq(t.settings.rules, was === 'cpred' ? 'dnd2024' : 'cpred', 'the new campaign plays the game chosen');
+      t.eq(t.store.cur.meta.table && t.store.cur.meta.table.rules, t.settings.rules, 'and keeps it');
+    } finally {
+      const c = t.store.list().find((x) => x.name === 'Zz game asked (test)');
+      t.handle('campaign.home');
+      if (c) { t.handle('campaign.delete', { id: c.id }); }
+      t.settings.rules = was;
+    }
   });
 
   area.quick('a slot only shows its campaign (nothing opens); the others are greyed out; arrows move between them', async (t) => {
@@ -175,6 +235,15 @@ module.exports = (area) => {
     t.eq(await marked(), ['players'], 'the up arrow goes on from where the mouse put it');
     const lit = await t.g(`[...document.querySelectorAll('.hm-item')].filter((b) => getComputedStyle(b, '::before').content !== 'none').map((b) => b.dataset.id)`);
     t.eq(lit, ['players'], 'one diamond, even with the mouse on another line');
+    // (audit YA14) the diamond follows the focus (Tab), and Enter runs the focused line, not the one marked before
+    await t.key('Up'); await t.key('Up');
+    t.eq(await marked(), ['play'], 'Play marked again');
+    await t.g(`document.querySelector('.hm-item[data-id="players"]').focus()`);
+    t.eq(await marked(), ['players'], 'the focus moves the diamond');
+    await t.key('Enter');
+    await t.until(() => t.g('Home.isDrawerOpen()'), 3000, 'Enter on the focused Players: its drawer');
+    t.ok(!t.state.session, 'no session started');
+    await t.g('Home.closeDrawer()');
     t.gm().webContents.sendInputEvent({ type: 'mouseMove', x: 5, y: 5 });
     await home(t);
     t.eq(t.settings.lastCampaignId, demo.id, 'the demo is picked again');
@@ -190,9 +259,51 @@ module.exports = (area) => {
     t.handle('campaign.page');
     await t.until(async () => (await t.text('.hm-item[data-id="play"]')) === 'Back to the table', 3000, 'Back to the table');
     t.eq(await t.count('.hm-item[data-id="prep"]'), 0, 'Prepare the maps is not there while a session runs');
+    t.eq(await t.count('.hm-slot.live .hm-slot-live'), 1, '(YA33) its slot carries the live dot');
     await t.clickSel('.hm-item[data-id="play"]');
     await t.until(() => t.state.screen === 'play', 4000, 'back on the maps');
     t.ok(!!t.state.session, 'the same session');
+    // (YA35) Esc on the campaign page goes back to the maps
+    t.handle('campaign.page');
+    await t.until(() => t.g(`document.body.dataset.screen === 'campaign' && !document.getElementById('home').hidden`), 3000, 'the campaign page again');
+    await t.g(`document.activeElement && document.activeElement.blur()`);
+    await t.key('Escape');
+    await t.until(() => t.state.screen === 'play', 3000, 'Esc: back on the maps');
+    // (audit YA1) the end of the evening: End the session asks once, the table goes dark, the menu offers Play again
+    t.handle('campaign.page');
+    await t.until(() => t.rect('.hm-item[data-id="end"]'), 3000, 'End the session under Back to the table');
+    t.eq(await t.g(`[...document.querySelectorAll('.hm-menu .hm-item')].map((b) => b.dataset.id).slice(0, 2)`), ['play', 'end'], 'right under it');
+    await t.clickSel('.hm-item[data-id="end"]');
+    await t.until(() => t.findText('.modal .btn.danger', 'End the session'), 3000, 'the question');
+    await t.clickText('.modal .btn.danger', 'End the session');
+    await t.until(() => !t.state.session, 3000, 'the session ended');
+    t.ok(!t.state.title && !t.state.liveMapId && t.state.screen === 'campaign' && !!t.store.cur, 'the table dark, the campaign still open on its page');
+    await t.until(async () => (await t.text('.hm-item[data-id="play"]')) === 'Play', 3000, 'Play again');
+    if (await t.count('.modal')) await t.key('Escape'); // (the session log question, if the log changed)
+  });
+
+  area.quick('with a session running, the Players of another campaign are only looked at: the session runs on (audit YA11)', async (t) => {
+    if (!t.store.list().some((c) => c.name === 'Test campaign')) { t.handle('campaign.create', { name: 'Test campaign' }); await t.sleep(600); }
+    const other = t.store.list().find((c) => c.name === 'Test campaign');
+    await t.openDemo();
+    const demoId = t.store.cur.meta.id;
+    t.handle('session.start');
+    try {
+      t.handle('campaign.page');
+      await t.until(() => t.g(`document.body.dataset.screen !== 'play' && !!document.querySelector('.hm-slot[data-id="${other.id}"]')`), 5000, 'the home');
+      await t.clickSel(`.hm-slot[data-id="${other.id}"]`);
+      await t.until(async () => (await t.text('.hm-name')) === 'Test campaign', 3000, 'the other campaign shown');
+      await t.clickSel('.hm-item[data-id="players"]');
+      await t.until(async () => (await drawerKind(t)) === 'players', 3000, 'its players');
+      t.eq(await t.count('.modal'), 0, 'no question');
+      t.ok(!!(await t.rect('.hm-dr .pl-open')) && (await t.count('.hm-dr .pl-here')) === 0, 'to look at, with Open to change');
+      t.ok(t.store.cur.meta.id === demoId && !!t.state.session, 'the demo\'s session runs on');
+      await t.key('Escape');
+    } finally {
+      t.handle('session.end');
+      if (await t.count('.modal')) await t.key('Escape');
+      await home(t);
+    }
   });
 
   area.quick('the pop-ups slide in from the right with the orange edge: Players, the table check, Campaign settings; Esc closes', async (t) => {
@@ -234,6 +345,88 @@ module.exports = (area) => {
     t.eq(inn, { slide: 'hm-slide', secs: 0.55, left: 0 }, 'it slides in over a good half second; closed in a hurry it is gone at once', inn);
   });
 
+  area.quick('the row of campaigns scrolls with the wheel and fades where it is cut (audit YA3)', async (t) => {
+    await home(t);
+    try {
+      await t.g(`(() => { const s = document.querySelector('.hm-slots'); s.style.flex = 'none'; s.style.width = '240px'; s.scrollLeft = 0; s.dispatchEvent(new Event('scroll')); })()`);
+      await t.sleep(100);
+      t.ok(await t.g(`document.querySelector('.hm-slots').classList.contains('cut-r')`), 'a fade at the cut end');
+      const r = await t.rect('.hm-slots');
+      for (const dy of [-120, -120, 120, 120]) { t.gm().webContents.sendInputEvent({ type: 'mouseWheel', x: Math.round(r.x + 60), y: Math.round(r.cy), deltaX: 0, deltaY: dy, canScroll: true }); await t.sleep(250); if (await t.g(`document.querySelector('.hm-slots').scrollLeft`) > 0) break; }
+      await t.until(() => t.g(`document.querySelector('.hm-slots').scrollLeft > 0`), 2000, 'the wheel scrolls the row');
+      await t.until(() => t.g(`document.querySelector('.hm-slots').classList.contains('cut-l')`), 2000, 'and a fade at the start once scrolled');
+    } finally { await t.g(`(() => { const s = document.querySelector('.hm-slots'); s.style.flex = ''; s.style.width = ''; })()`); }
+  });
+
+  area.quick('players marked not here are back on a new day\'s Play, not on the same day (audit YA5)', async (t) => {
+    await t.openDemo();
+    const party = (t.store.cur.meta.party || []).slice();
+    const last = t.store.cur.meta.lastSession;
+    try {
+      await t.cmd('party.set', { names: ['Ayla', 'Bo'] });
+      await t.cmd('party.away', { name: 'Bo', away: true });
+      t.store.cur.meta.lastSession = Date.now() - 36 * 3600000;
+      const r = t.handle('session.start');
+      t.eq(t.store.cur.meta.away, [], 'Bo is here again');
+      t.ok(/everyone is here again/.test(r.label), 'and it says so', r.label);
+      await t.cmd('party.away', { name: 'Bo', away: true });
+      t.handle('session.start');
+      t.eq(t.store.cur.meta.away, ['Bo'], 'the same day: Bo stays away');
+    } finally {
+      t.handle('session.end');
+      await t.cmd('party.away', { name: 'Bo', away: false });
+      await t.cmd('party.set', { names: party });
+      t.store.cur.meta.lastSession = last;
+    }
+  });
+
+  area.quick('a session starts the log with the evening\'s date line, once; Export writes only tonight (audit YK12)', async (t) => {
+    await t.openDemo();
+    const notes = t.store.cur.meta.notes;
+    try {
+      t.store.cur.meta.notes = { text: '── 1 Jan 2020 ──\nlast year\n' };
+      t.handle('session.start');
+      t.handle('session.start');
+      const text = t.store.cur.meta.notes.text;
+      const marks = text.split('\n').filter((l) => /^── .+ ──$/.test(l));
+      t.eq(marks.length, 2, 'one line for tonight', text);
+      t.store.cur.meta.notes = { ...t.store.cur.meta.notes, text: `${text}tonight's note\n` };
+      const r = await t.cmd('notes.export', {});
+      const out = fs.readFileSync(r.file, 'utf8');
+      t.ok(out.includes('tonight\'s note') && !out.includes('last year') && out.includes(marks[1]), 'the file holds tonight only', out);
+      // YK31: the folder is Session logs; only typing (not the app's own lines) makes it ask to export again
+      t.ok(/[\\/]Session logs[\\/]/.test(r.file), 'exported into Session logs', r.file);
+      const n1 = t.store.cur.meta.notes;
+      t.ok(!((n1.typed || 0) > (n1.exported || 0)), 'nothing typed since the export');
+      await t.cmd('notes.set', { text: `${n1.text}typed after\n`, base: n1.text });
+      const n2 = t.store.cur.meta.notes;
+      t.ok((n2.typed || 0) >= (n2.exported || 0) && n2.typed > 0, 'typed: it asks again');
+    } finally {
+      t.handle('session.end');
+      t.store.cur.meta.notes = notes;
+    }
+  });
+
+  area.quick('trying a screen never lifts a real blackout, title or break (audit YA2)', async (t) => {
+    await t.openDemo();
+    try {
+      t.handle('table.blackout', { on: true });
+      t.handle('screens.preview', { which: 'blackout' });
+      t.handle('screens.preview', { which: null });
+      t.ok(t.state.blackout === true && !t.state.blackoutPreview, 'still blacked out', { b: t.state.blackout });
+      t.handle('table.blackout', { on: false });
+      t.handle('break.start', { minutes: 5 });
+      const real = t.state.brk;
+      t.handle('screens.preview', { which: 'brk' });
+      t.ok(t.state.brk.preview, 'the try is on');
+      t.handle('screens.preview', { which: 'title' });
+      t.ok(t.state.brk && !t.state.brk.preview && t.state.brk.id === real.id && t.state.brk.endsAt === real.endsAt, 'another tab: the real break is back with its own time');
+      t.handle('screens.preview', { which: null });
+      t.ok(!t.state.title, 'the tried title goes again');
+      t.eq(t.state.brk && t.state.brk.endsAt, real.endsAt, 'the break runs on');
+    } finally { t.handle('break.end'); t.handle('table.blackout', { on: false }); t.handle('screens.preview', { which: null }); }
+  });
+
   area.quick('Players: several at once with commas; who is here today', async (t) => {
     await t.openDemo();
     await t.cmd('party.set', { names: [] });
@@ -247,9 +440,31 @@ module.exports = (area) => {
     await t.until(() => (t.store.cur.meta.party || []).length === 3, 3000, 'three players added');
     t.eq(t.store.cur.meta.party, ['Ayla', 'Bo', 'Cy'], 'the party');
     await t.until(() => t.count('.hm-dr .hm-pl-row'), 3000, 'their rows');
+    await t.g(`window.__boSw = document.querySelector('.hm-dr .hm-pl-row[data-name="Bo"] .hm-switch')`);
     await t.clickSel('.hm-dr .hm-pl-row[data-name="Bo"] .hm-switch');
     await t.until(() => (t.store.cur.meta.away || []).includes('Bo'), 3000, 'Bo is not here today');
+    // (YA32) the same switch flips in place: it slides, the row is not built again
+    await t.until(() => t.g(`!window.__boSw.classList.contains('on') && window.__boSw.isConnected && window.__boSw.closest('.hm-pl-row').classList.contains('away')`), 3000, 'the same switch, off, its row away');
     await t.until(async () => (await t.count('.hm-party .hm-pc.away')) === 1, 3000, 'Bo greyed out under the name');
+    // (YA37) a double is said with a toast; the first Esc leaves a filled field and keeps the name, the second closes
+    t.eq(await t.g(`document.querySelector('.hm-dr .pl-add').placeholder`), 'Names, with commas', 'the field says it takes commas');
+    await t.clickSel('.hm-dr .pl-add');
+    await t.type('Ayla, Ayla');
+    await t.key('Enter');
+    await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => /Ayla is already/.test(x.textContent))`), 3000, 'a toast for the double');
+    t.eq(t.store.cur.meta.party, ['Ayla', 'Bo', 'Cy'], 'still one Ayla');
+    await t.clickSel('.hm-dr .pl-add');
+    await t.type('Dee');
+    await t.key('Escape');
+    await new Promise((r) => setTimeout(r, 300));
+    t.ok(await t.g('Home.isDrawerOpen()'), 'the first Esc keeps the drawer');
+    t.eq(await t.g(`document.querySelector('.hm-dr .pl-add').value`), 'Dee', 'and the typed name');
+    await t.key('Escape');
+    await t.until(async () => !(await t.g('Home.isDrawerOpen()')), 3000, 'the second Esc closes');
+    await t.until(async () => (await t.count('.hm-dr-back')) === 0, 3000, 'slid out');
+    // (YA37) a party face opens the drawer at its own row
+    await t.clickSel('.hm-party .hm-pc[data-tip="Cy"]');
+    await t.until(() => t.g(`!!document.querySelector('.hm-dr .hm-pl-row[data-name="Cy"].flash')`), 3000, "Cy's row lit");
     await t.key('Escape');
     await t.cmd('party.away', { name: 'Bo', away: false });
   });
@@ -269,6 +484,16 @@ module.exports = (area) => {
     await t.clickSel('.hm-cover:nth-child(3)');
     await t.until(() => t.store.cur.meta.coverPick && t.store.cur.meta.coverPick.path === second.bg.path, 3000, 'the second map as the cover');
     await t.until(async () => decodeURIComponent((await t.g(`(document.querySelector('.hm-bg .hm-pic:not(.out)') || {}).src || ''`))).endsWith(path.basename(second.bg.path)), 4000, 'the background shows it');
+    // (audit YA41) a pick goes back to the rows, the cover named there; leaving the tab closes the picker
+    await t.until(async () => ((await t.text('.hm-set-row[data-id="cover"]')) || '').includes(second.name), 3000, 'back on the rows, the cover named');
+    await t.clickSel('.hm-set-row[data-id="cover"]');
+    await t.until(async () => (await t.count('.hm-cover')) >= 3, 3000, 'the picker again');
+    await t.clickSel('.opt-tab:not([data-id="campaign"])');
+    await t.sleep(200);
+    await t.clickSel('.opt-tab[data-id="campaign"]');
+    await t.until(() => t.rect('.hm-set-row[data-id="cover"]'), 3000, 'another tab and back: the rows');
+    await t.clickSel('.hm-set-row[data-id="cover"]');
+    await t.until(async () => (await t.count('.hm-cover')) >= 3, 3000, 'the picker again');
     await t.clickSel('.hm-cover:nth-child(1)');
     await t.until(() => !t.store.cur.meta.coverPick, 3000, 'back to the first map');
     await t.key('Escape');
@@ -282,6 +507,7 @@ module.exports = (area) => {
     t.handle('campaign.page');
     await t.until(async () => /On the table when you stopped/.test(await t.text('.hm-cont')), 4000, 'Continue');
     t.ok((await t.text('.hm-cont')).includes(t.store.map(a).name), 'Continue names the map that was on the table');
+    t.ok(await t.findText('.hm-caps', 'Last map'), 'the card is named Last map (audit YA4)');
     t.ok((await t.text('.hm-right')).includes(t.store.map(b).name), 'the other among the latest maps');
     await t.clickSel('.hm-cont');
     await t.until(() => t.state.screen === 'play' && t.state.editMapId === a, 4000, 'its map open');
@@ -333,7 +559,28 @@ module.exports = (area) => {
         return { hs: +getComputedStyle(document.getElementById('home')).getPropertyValue('--hs'), play: inView('.hm-item[data-id="play"]'), options: inView('.hm-item[data-id="options"]'), slot: inView('.hm-slot.on'), right: inView('.hm-right'), top: inView('.hm-actions') }; })()`);
       t.ok(r.hs > 0.6 && r.hs < 0.8, 'scaled down', r);
       t.ok(r.play && r.options && r.slot && r.right && r.top, 'all in view', r);
+      // (audit YA12) the pop-ups do not shrink with the stage: their small type stays readable
+      await t.clickSel('.hm-item[data-id="players"]');
+      await t.until(async () => (await drawerKind(t)) === 'players', 4000, 'the Players pop-up');
+      await t.sleep(700);
+      const px = await t.g(`(() => { const e = document.querySelector('.hm-dr .hm-dr-sub'); const b = e.getBoundingClientRect(); return { fs: parseFloat(getComputedStyle(e).fontSize), k: +getComputedStyle(document.getElementById('home')).getPropertyValue('--hs') * +(getComputedStyle(document.getElementById('home')).getPropertyValue('--hd') || 1), inView: b.right <= innerWidth + 1 }; })()`);
+      t.ok(px.fs * px.k >= 12 && px.inView, 'its text 12 px or more on screen', px);
+      await t.key('Escape');
     });
+  });
+
+  area.quick('Ctrl + makes the home screen bigger, Ctrl 0 brings it back (audit YA12)', async (t) => {
+    await home(t);
+    const big = () => t.g(`+getComputedStyle(document.getElementById('home')).getPropertyValue('--hs')`);
+    const z = () => t.gm().webContents.getZoomFactor();
+    const was = t.settings.uiScale || 1;
+    try {
+      const a = (await big()) * z();
+      await t.g(`window.ts.settings({ uiScale: 1.2 })`);
+      await t.until(async () => (await big()) * z() > a * 1.05, 3000, 'everything bigger on screen');
+      await t.g(`window.ts.settings({ uiScale: ${was} })`);
+      await t.until(async () => Math.abs((await big()) * z() - a) < 0.02, 3000, 'and back');
+    } finally { await t.g(`window.ts.settings({ uiScale: ${was} })`); }
   });
 
   // Beta 3.19: a tall window: the top at the top, the campaigns at the bottom, the campaign itself in the middle
@@ -438,6 +685,7 @@ module.exports = (area) => {
     const long = 'The Unbelievably Long Campaign of the Neon Saints and Their Many Sorrows';
     try {
       await t.cmd('campaign.rename', { id: red.id, name: long }); await t.g('Home.refresh()');
+      if (!(t.store.cur && t.store.cur.meta.id === red.id)) t.eq(path.basename(t.store.findDir(red.id)), long, 'the folder follows the name (YA38)');
       await t.clickSel(`.hm-slot[data-id="${red.id}"]`);
       await t.until(async () => (await t.text('.hm-name')) === long, 3000, 'the long name shown');
       await t.until(async () => (await t.g('Home.motionInfo()')).look === 'cpred', 3000, 'Cyberpunk RED');

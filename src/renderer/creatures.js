@@ -22,6 +22,15 @@ const Creatures = (() => {
     const a = h(s + 0.77) * TAU;
     return [Math.cos(a), Math.sin(a), 0.6];
   }
+  // (review 14 Dec 2026, point 14) steam and gas that rise go toward the eye over the TV's middle (fx.js rise) AND with
+  // the wind, the two added; in calm air (no wind set: windVec's seeded drift) outward only. Without the table's eye (a
+  // tile): the old drift (ox, oy). Puts where it is seen into UP (x, y, times bigger)
+  const UP = [0, 0, 1];
+  function steamUp(x, y, z, ox, oy, wox, woy) {
+    if (!F().riseOn || !F().riseOn()) { UP[0] = x + ox; UP[1] = y + oy; UP[2] = 1; return UP; }
+    const blow = WIND && WIND.dir != null;
+    return F().riseTo(blow ? x + wox : x, blow ? y + woy : y, z, 0, 0, UP);
+  }
 
   // ---------- WI1 (26 Nov 2026): a clock whose pace may change ----------
   // "Pace times the time" jumps when the pace moves: the time is about a hundred million seconds, so a pace that
@@ -208,13 +217,15 @@ const Creatures = (() => {
           for (let j = 0; j < nd; j++) {
             const a = h(s + i * 11 + j * 3.3 + round * 0.7) * TAU; const d = R * (1 + 2 * h(s + j * 5.1 + round) ) * q;
             const lift = Math.sin(Math.PI * q) * R * 0.5;
-            dot(ctx, sprite(mix(body, hi, 0.3), 0.6), x + Math.cos(a) * d, y + Math.sin(a) * d - lift * 0.2, R * (0.09 + 0.05 * Math.sin(Math.PI * q)), A * 0.9 * (1 - q * 0.5));
+            const k = F().riseTo(x + Math.cos(a) * d, y + Math.sin(a) * d, lift, 0, -lift * 0.2, UP)[2]; // (point 14: thrown up toward the table's eye)
+            dot(ctx, sprite(mix(body, hi, 0.3), 0.6), UP[0], UP[1], R * (0.09 + 0.05 * Math.sin(Math.PI * q)) * k, A * 0.9 * (1 - q * 0.5));
           }
         }
         // a bog breathes out a puff of gas that drifts away with the wind
         if (K.gas && h(s + i * 1.9 + round * 3.1) < 0.5) {
           const q = g; const d = q * (0.6 + 0.6 * ws);
-          dot(ctx, sprite(K.gas), x + wx * d, y + wy * d, R * (1.5 + 4 * q), 0.16 * A * Math.sin(Math.PI * Math.min(1, q * 1.1)));
+          steamUp(x, y, q * R * 12, wx * d, wy * d, wx * q * 0.6 * ws, wy * q * 0.6 * ws); // (point 14: rising toward the table's eye, tall, and with the wind)
+          dot(ctx, sprite(K.gas), UP[0], UP[1], R * (1.5 + 4 * q) * UP[2], 0.16 * A * Math.sin(Math.PI * Math.min(1, q * 1.1)));
         }
       }
     }
@@ -248,8 +259,9 @@ const Creatures = (() => {
       const ph = t / life + h(s + i * 6.7); const u = fract(ph); const n = Math.floor(ph);
       const p = o.at(i * 3 + n * 53, 41);
       const d = u * (0.5 + 0.8 * ws);
-      const x = p[0] + wx * d + Math.sin(t * 0.7 + i) * 0.12 * u; const y = p[1] + wy * d + Math.cos(t * 0.6 + i) * 0.12 * u;
-      dot(ctx, sprite(K.steam), x, y, 0.35 + 0.9 * u, 0.3 * A * Math.sin(Math.PI * u));
+      // (point 14: rising toward the table's eye, tall: 3 squares, and with the wind)
+      steamUp(p[0] + Math.sin(t * 0.7 + i) * 0.12 * u, p[1] + Math.cos(t * 0.6 + i) * 0.12 * u, u * 3, wx * d, wy * d, wx * u * 0.8 * ws, wy * u * 0.8 * ws);
+      dot(ctx, sprite(K.steam), UP[0], UP[1], (0.35 + 0.9 * u) * UP[2], 0.3 * A * Math.sin(Math.PI * u));
     }
     ctx.globalAlpha = 1;
   }
@@ -454,6 +466,19 @@ const Creatures = (() => {
     return c;
   }
   let work = null; // (the whirlpool's work canvas, made on first use)
+  // (YF15) a turn whose rate changes (Whirlpool <-> Maelstrom, its way round) goes on from where it was: CLAUDE.md's
+  // animation rule 1. Until the rate first changes it is t × rate, the same in every window
+  const turns = new Map();
+  function turnOf(key, rate, t) {
+    let e = turns.get(key);
+    if (!e || e.rate !== rate) {
+      const p = e ? e.p0 + (t - e.t0) * e.rate : t * rate;
+      e = { rate, t0: t, p0: ((p % TAU) + TAU) % TAU };
+      if (turns.size > 200) turns.clear();
+      turns.set(key, e);
+    }
+    return e.p0 + (t - e.t0) * rate;
+  }
   function whirl(ctx, fx, x, y, t, r, I, C) {
     const { dot, sprite, mix, rgba } = F();
     const s = F().seedOf(fx.id || 'w');
@@ -462,7 +487,7 @@ const Creatures = (() => {
     const A = Math.min(1.3, I);
     const foam = C ? mix(C, '#ffffff', 0.85) : '#eef8fb';
     const deep = C ? mix(C, '#000000', 0.75) : mael ? '#020609' : '#05202a';
-    const rot = t * (mael ? 0.55 : 0.32);
+    const rot = turnOf(`${fx.id}|r`, mael ? 0.55 : 0.32, t);
     const life = mael ? 6 : 9; // seconds from the rim to the eye (debris)
     ctx.globalCompositeOperation = 'source-over';
     const m = ctx.getTransform(); const Rd = r * Math.hypot(m.a, m.b); // the whirlpool's radius in pixels
@@ -505,7 +530,7 @@ const Creatures = (() => {
     // further in still goes round faster: the flecks and the debris do)
     const pic = foamPic(mael, spin, foam);
     const w = (mael ? 0.62 : 0.4) * 1.3; // radians a second
-    ctx.save(); ctx.translate(x, y); ctx.rotate(spin * w * t + h(s) * TAU); ctx.globalAlpha = Math.min(1, A * (mael ? 1 : 0.85));
+    ctx.save(); ctx.translate(x, y); ctx.rotate(turnOf(`${fx.id}|f`, spin * w, t) + h(s) * TAU); ctx.globalAlpha = Math.min(1, A * (mael ? 1 : 0.85));
     ctx.drawImage(pic, -r, -r, r * 2, r * 2); ctx.restore();
     // loose flecks of foam circling in
     const nf = F().count(mael ? 56 : 44, fx);
@@ -730,14 +755,16 @@ const Creatures = (() => {
         const L = 14 + 10 * h(s + i * 3.3); const k = age / L;
         if (k > 1) continue;
         const a = h(s + i * 7.7) * TAU; const out = r * (0.3 + 1.2 * Math.sqrt(Math.min(1, age / 3)));
-        const drift = age * (0.25 + 0.35 * ws) * r * 0.5;
-        dot(ctx, sprite('#f4f7f8'), x + Math.cos(a) * out + wx * drift, y + Math.sin(a) * out + wy * drift, r * (0.6 + 1.6 * Math.sqrt(k)), 0.26 * A * (1 - k) * Math.min(1, age * 2));
+        const drift = age * (0.25 + 0.35 * ws) * r * 0.5; const wd = age * 0.35 * ws * r * 0.5;
+        steamUp(x + Math.cos(a) * out, y + Math.sin(a) * out, r * 5 * Math.sqrt(k), wx * drift, wy * drift, wx * wd, wy * wd); // (point 14: toward the table's eye, tall, and with the wind)
+        dot(ctx, sprite('#f4f7f8'), UP[0], UP[1], r * (0.6 + 1.6 * Math.sqrt(k)) * UP[2], 0.26 * A * (1 - k) * Math.min(1, age * 2));
       }
     }
     // between eruptions: a thin wisp of steam, so the table can see something lives there
     for (let j = 0; j < 3; j++) {
       const ph = fract(t * 0.12 + j / 3 + h(s));
-      dot(ctx, sprite('#eef3f5'), x + wx * ph * r * 1.2, y + wy * ph * r * 1.2, r * (0.25 + 0.5 * ph), 0.1 * A * Math.sin(Math.PI * ph));
+      steamUp(x, y, ph * r * 3, wx * ph * r * 1.2, wy * ph * r * 1.2, wx * ph * r * 0.8 * ws, wy * ph * r * 0.8 * ws); // (point 14)
+      dot(ctx, sprite('#eef3f5'), UP[0], UP[1], r * (0.25 + 0.5 * ph) * UP[2], 0.1 * A * Math.sin(Math.PI * ph));
     }
     ctx.globalAlpha = 1;
   }
@@ -907,7 +934,7 @@ const Creatures = (() => {
     if (!w || !Array.isArray(w.layers)) return 0;
     STILL = false;
     let drawn = 0;
-    const fadeMs = (w.fade || 0) * 1000;
+    const fadeMs = FXDATA.CHANGE_S * 1000; // (review 14 Dec, second walkthrough: one time for every change)
     for (const L of w.layers) {
       if (L.type !== 'birds') continue;
       const A = F().layerAlpha(L, now, fadeMs);
@@ -1026,7 +1053,7 @@ const Creatures = (() => {
 
   // =====================================================================
   // Second Builder (second-bats-insects): Bats (a click; Flutter or Stream from here), Insects (a click; butterflies,
-  // bees, dragonflies, moths, flies), Moths round the lights (Scene → Time of day → More) and the moment Bat swarm
+  // bees, dragonflies, moths, flies) and the moment Bat swarm
   // (burst above). All on the fly layer, under the darkness: by a lit light they show, in the dark they do not.
   // =====================================================================
   // a picture in another colour: its coloured parts take the colour, its black veins and white spots stay (made once)
@@ -1279,20 +1306,6 @@ const Creatures = (() => {
   }
   // a moment (seconds, at speed 1) when this Stream is `since` seconds in (for still pictures and the checks)
   function streamAt(fx, since = 4) { for (let t = 0; t < STREAM_PER * 3; t += 0.05) if (Math.abs(streamState(fx, t).since - since) < 0.03) return t; return 0; }
-
-  // Moths round the lights: 2–4 moths circle each lit light (40 in all). lights: [{ x, y, id }] in map units
-  function moths(ctx, lights, t, o) {
-    ctx.globalCompositeOperation = 'source-over';
-    const cell = o.cell; const list = []; let left = 40;
-    for (const L of lights) {
-      if (left <= 0) break;
-      const s = F().seedOf(`${L.id || 'l'}|moths`);
-      const n = Math.min(left, 2 + Math.floor(h(s) * 3)); left -= n;
-      for (let i = 0; i < n; i++) { const sd = s + i * 9.1; const b = orbitMoth(i, sd, t, cell * (0.22 + 0.3 * h(sd + 2)), cell); b.x += L.x; b.y += L.y; b.height = 0.2; list.push(b); }
-    }
-    drawBugs(ctx, 'moth', list, { sq: cell, dark: o.dark, alpha: 1 });
-    return list.length;
-  }
 
   // =====================================================================
   // Second Builder (second-ground-life): Fish and Critters, painted areas. The same painted pictures (head to the right),
@@ -1683,57 +1696,7 @@ const Creatures = (() => {
     ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     ctx.drawImage(c, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h); ctx.restore();
   }
-  // Sun through leaves: soft spots of light under a canopy that shift as the leaves move (faster in a storm), a light
-  // shade between them. Moonlight: the same, cool and faint. Rays: soft beams slanting from the top-left, dust in them
-  const DAPPLE = { sunlight: { light: '#fff0c2', shade: '#0c1606', la: 0.55, sa: 0.28 }, moonlight: { light: '#c9dcff', shade: '#02050c', la: 0.45, sa: 0.32 }, rays: { light: '#fff1cc', shade: '#0c1606', la: 0.45, sa: 0.1 } };
-  function dapple(ctx, fx, t, o) {
-    const { regionBox, scratch, dot, sprite } = F();
-    const K = DAPPLE[fx.variant] || DAPPLE.sunlight; const I = Math.min(1.6, o.I);
-    const m = ctx.getTransform(); const W = ctx.canvas.width; const H = ctx.canvas.height;
-    const B = regionBox(ctx, fx, 0.6); if (!B) return;
-    const wind = Wd().strength || 1; const sway = t * 0.5; const amp = 0.06 * (0.55 + 0.45 * Math.min(2, wind)); // (M2: a steady pace; more wind sways further, not faster: wind times the time jumped with every change of wind)
-    const light = o.C || K.light;
-    const sc = scratch(14, W, H, B); const g = sc.g;
-    // the shade
-    g.globalAlpha = K.sa * I; g.fillStyle = K.shade; g.fillRect(B.x, B.y, B.w, B.h); g.globalAlpha = 1;
-    // the spots: soft round patches of light, each swaying a little with the leaves and breathing; cut out of the shade,
-    // then lit (a few dozen sprite stamps, no per-dot work)
-    const S = samplesOf(fx); if (!S.length) return;
-    const spots = scratch(15, W, H, B); const sg = spots.g; sg.setTransform(m);
-    const spr = F().sprite('#ffffff');
-    const area = S.reduce((q, p) => q + 1.6 * p[2] * p[2], 0);
-    const n = Math.min(220, Math.round(area * 2.2 * (fx.density ?? 1)));
-    const big = fx.variant === 'rays' ? 1.6 : 1;
-    for (let i = 0; i < n; i++) {
-      const p = S[Math.floor(h(o.s + i * 3.7) * S.length)]; const a0 = h(o.s + i * 5.1) * TAU; const d0 = Math.sqrt(h(o.s + i * 6.9)) * p[2];
-      const x = p[0] + Math.cos(a0) * d0 + Math.sin(sway * (0.8 + h(o.s + i)) + i) * amp; const y = p[1] + Math.sin(a0) * d0 + Math.cos(sway * (0.7 + h(o.s + i * 2)) + i * 2) * amp;
-      const r = (0.12 + 0.3 * h(o.s + i * 8.3)) * big / Math.sqrt(Math.max(0.4, fx.density ?? 1));
-      F().dot(sg, spr, x, y, r, 0.55 + 0.45 * Math.sin(sway * 1.3 + i * 1.7));
-    }
-    sg.setTransform(1, 0, 0, 1, 0, 0);
-    if (light !== '#ffffff') { sg.globalCompositeOperation = 'source-atop'; sg.fillStyle = light; sg.fillRect(B.x, B.y, B.w, B.h); sg.globalCompositeOperation = 'source-over'; }
-    if (fx.variant !== 'rays') { g.globalCompositeOperation = 'destination-out'; g.drawImage(spots.c, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h); g.globalCompositeOperation = 'source-over'; }
-    g.globalAlpha = K.la * I * (0.9 + 0.1 * Math.min(1.5, wind) * Math.sin(t * 1.7)); g.drawImage(spots.c, B.x, B.y, B.w, B.h, B.x, B.y, B.w, B.h); g.globalAlpha = 1;
-    if (fx.variant === 'rays') { // soft beams from the top-left, slowly breathing, motes drifting in them
-      g.setTransform(m);
-      if (S.length) {
-        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity; for (const p of S) { x0 = Math.min(x0, p[0] - p[2]); y0 = Math.min(y0, p[1] - p[2]); x1 = Math.max(x1, p[0] + p[2]); y1 = Math.max(y1, p[1] + p[2]); }
-        const n = 5; const span = Math.hypot(x1 - x0, y1 - y0);
-        g.globalCompositeOperation = 'lighter';
-        for (let i = 0; i < n; i++) {
-          const u = (i + 0.5) / n; const cx = x0 + (x1 - x0) * u; const cy = y0 + (y1 - y0) * (1 - u);
-          const w = span * (0.06 + 0.06 * h(o.s + i)); const a = 0.34 * I * (0.6 + 0.4 * Math.sin(t * 0.3 + i * 1.7));
-          g.save(); g.translate(cx, cy); g.rotate(Math.PI / 4);
-          const gr = g.createLinearGradient(0, -w, 0, w); gr.addColorStop(0, 'rgba(255,240,200,0)'); gr.addColorStop(0.5, `rgba(255,240,200,${a})`); gr.addColorStop(1, 'rgba(255,240,200,0)');
-          g.fillStyle = gr; g.fillRect(-span, -w, span * 2, w * 2); g.restore();
-        }
-        const motes = Math.min(40, Math.round(S.length * 0.8)); const spr = sprite('#fff6dc');
-        for (let i = 0; i < motes; i++) { const p = S[Math.floor(h(o.s + i * 3.1) * S.length)]; const x = p[0] + (h(o.s + i * 5.3) - 0.5) * p[2] * 2 + Math.sin(t * 0.2 + i) * 0.3; const y = p[1] + (h(o.s + i * 7.9) - 0.5) * p[2] * 2 + Math.cos(t * 0.17 + i * 2) * 0.3; dot(g, spr, x, y, 0.05, 0.5 * I * (0.5 + 0.5 * Math.sin(t * 0.9 + i))); }
-        g.globalCompositeOperation = 'source-over';
-      }
-    }
-    finish(ctx, fx, g, sc.c, B, 1.2);
-  }
+  // (Sun through leaves, 'dapple', is drawn by daylight.js since the review of 14 Dec 2026: it brightens the map itself)
   // Drifting sand: low streamers sliding over the painted dunes the way the wind blows (the way it was painted when the
   // air is calm), a fine shimmer, puffs lifting off. Snow and Ash kinds
   const DRIFT = { sand: { col: '#e3c48c', puff: '#f0dcb0' }, snow: { col: '#f4f8ff', puff: '#ffffff' }, ash: { col: '#8d8a86', puff: '#b9b4ae' } };
@@ -1794,7 +1757,9 @@ const Creatures = (() => {
     const leaves = fx.variant === 'leaves';
     const A = Math.min(1, I) * k; if (A <= 0.004) return;
     const R = r * (0.35 + 0.65 * k); const spin = t * 2; // (Beta 3.66, Glinn: "too fast?": it was 3.6; and until 3.66 the cloud did not turn at all on a real table, it stood and jumped (see boot.js))
-    const top = (z) => [fx0 + Math.cos(wr) * lean * z * r * 1.3, fy0 + Math.sin(wr) * lean * z * r * 1.3 - z * r * 0.2];
+    // (review 14 Dec 2026, point 14: the top leaned downwind plus a fixed tilt "up the screen") the top stands up toward
+    // the eye over the TV's middle (tall: 2.5 r), leaning downwind as before; without that eye (a tile) the old tilt
+    const top = (z) => { F().riseTo(fx0 + Math.cos(wr) * lean * z * r * 1.3, fy0 + Math.sin(wr) * lean * z * r * 1.3, z * r * 2.5, 0, -z * r * 0.2, UP); return [UP[0], UP[1]]; };
     const pic = whirlPic(DEVIL[fx.variant] ? fx.variant : 'dust', cols);
     ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = 1;
     // its shadow on the ground (it stands up from the table: on sand the dust alone hardly shows)
@@ -1872,7 +1837,7 @@ const Creatures = (() => {
   function tumble(ctx, w, W, H, t, now, o) {
     if (!w || !Array.isArray(w.layers)) return 0;
     STILL = false;
-    let drawn = 0; const fadeMs = (w.fade || 0) * 1000;
+    let drawn = 0; const fadeMs = FXDATA.CHANGE_S * 1000; // (review 14 Dec, second walkthrough: one time for every change)
     for (const L of w.layers) {
       if (L.type !== 'tumble') continue;
       const A = F().layerAlpha(L, now, fadeMs); if (A <= 0.003) continue;
@@ -1911,7 +1876,8 @@ const Creatures = (() => {
     ctx.globalAlpha = 1;
     return drawn;
   }
-  // Turning parts (a Round turns the map picture about its middle, a Box rolls it in a loop the way it was dragged).
+  // Turning parts (a Round turns the map picture about its middle, a Box rolls it in a loop the way it was dragged:
+  // rollOf below).
   // Steady: at Speed. Ticking: a step a second with a little overshoot. Windmill: with the map's wind, from an anchor the
   // GM stores whenever the wind or the Speed changes (fx.anc: { at (ms), a (turns then), r0, r1 (turns a second then, and
   // where it is heading) }), so both screens show the same angle and nothing jumps. Angles in turns (1 = once round)
@@ -1933,7 +1899,75 @@ const Creatures = (() => {
     const A = fx.anc;
     const a = A ? millTurns(A, nowMs) : r1 * (nowMs / 1000);
     const r0 = A ? (A.r1 || 0) + ((A.r0 || 0) - (A.r1 || 0)) * Math.exp(-Math.max(0, (nowMs - A.at) / 1000) / MILL_TAU) : r1;
-    return { at: Math.round(nowMs), a: Math.round((((a % 1) + 1) % 1) * 1e5) / 1e5, r0: Math.round(r0 * 1e5) / 1e5, r1: Math.round(r1 * 1e5) / 1e5 };
+    // (review 14 Dec, point 15: no longer wrapped to one turn: a rolling Box would jump by a whole turn's squares. The
+    // number stays a double; a Round's angle goes through rotate(), which boot.js wraps)
+    return { at: Math.round(nowMs), a: Math.round(a * 1e5) / 1e5, r0: Math.round(r0 * 1e5) / 1e5, r1: Math.round(r1 * 1e5) / 1e5 };
+  }
+  // review 14 Dec 2026, point 15 (Glinn: "make the box something that actually continuously slides … if I have a box
+  // on the left side, it travels all the way to the right side"): a Box rolls what lies in it from one end to the
+  // other, the way it was dragged, and it comes in again at the start: one copy, no ghosting. A square a second at
+  // Speed 1 (the part's own clock, phaseT, so a new Speed does not jump); Ticking: a square a step, with the Round's
+  // little bounce; Windmill: by the wind's strength from the same anchor as a Round (about a square a second in a
+  // breeze), still when it is calm. Always the way it was drawn: the Turns switch is a Round's. Returns squares rolled
+  const ROLL_MILL = 0.038; // a windmill's turns a second that roll a Box a square a second
+  const tickE = (f) => (f < 0.3 ? 1 + 0.12 * Math.sin((f / 0.3) * Math.PI) * (1 - f / 0.3) - Math.pow(1 - f / 0.3, 3) : 1);
+  function rollOf(fx, t, nowMs) {
+    if (fx.variant === 'windmill') return (fx.anc ? millTurns(fx.anc, nowMs) : millRate(Wd().strength) * (fx.speed ?? 1) * (nowMs / 1000)) / ROLL_MILL;
+    const T = FXDATA.phaseT(fx, t);
+    if (fx.variant === 'ticking') { const k = Math.floor(T); return k + tickE(T - k); }
+    return T;
+  }
+  // Blend (Glinn: "one is a complete cut, and 100 is like a two square blend"): how long, in squares, the end of the
+  // strip fades into what lies just before its start, so where the end meets the start shows no line. Never more than
+  // half the Box. 0.5 (one square) when not set, as the mock-up's soft version
+  const BLEND_DEF = 0.5;
+  const blendOf = (fx) => Math.min(1, Math.max(0, Number(fx.blend ?? BLEND_DEF) || 0));
+  // (review 14 Dec 2026, second walkthrough, Glinn: "we add basically the sharp edges as an extra slider") Soft edges:
+  // how far each end of a Box fades, along the way it rolls: 0 sharp, 1 two squares, never more than a quarter of the
+  // Box (a middle always stays solid). 0.25 (half a square, as every Box before it) when not set
+  const EDGE_DEF = 0.25;
+  const edgeOf = (fx) => Math.min(1, Math.max(0, Number(fx.edge ?? EDGE_DEF) || 0));
+  // the strip a Box rolls: the map picture under it, copied once (every frame for a video map), its end blended
+  const rollSrc = new Map();
+  function rollStrip(id, bg, R, res) {
+    const el = bg && bg.el; if (!el) return null;
+    const video = el.tagName === 'VIDEO';
+    if (video ? el.readyState < 2 : el.tagName === 'IMG' ? !(el.complete && el.naturalWidth) : !(el.width > 0)) return null;
+    const { x0, y0, x1, y1, horiz, sgn, Bm } = R;
+    const key = `${bg.key}|${res}|${x0},${y0},${x1},${y1},${horiz},${sgn},${Bm}|${bg.x},${bg.y},${bg.w},${bg.h},${bg.turn || 0}`;
+    let e = rollSrc.get(id);
+    if (!e) { e = { key: '', c: document.createElement('canvas'), b: document.createElement('canvas') }; rollSrc.set(id, e); }
+    e.at = performance.now(); idleOut(rollSrc, 30);
+    if (!video && e.key === key) return e.c;
+    const c = e.c; const sw = Math.max(1, Math.ceil((x1 - x0) * res)); const sh = Math.max(1, Math.ceil((y1 - y0) * res));
+    if (c.width !== sw || c.height !== sh) { c.width = sw; c.height = sh; }
+    const kx = sw / (x1 - x0); const ky = sh / (y1 - y0);
+    const paint = (g, ax, ay) => { // the map picture with (ax, ay) at the canvas's corner
+      g.setTransform(kx, 0, 0, ky, -ax * kx, -ay * ky);
+      if (bg.turn) { const bx = bg.x + bg.w / 2; const by = bg.y + bg.h / 2; g.translate(bx, by); g.rotate((bg.turn * Math.PI) / 180); g.translate(-bx, -by); }
+      g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high';
+      g.drawImage(el, bg.x, bg.y, bg.w, bg.h);
+      g.setTransform(1, 0, 0, 1, 0, 0);
+    };
+    const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, sw, sh);
+    try { paint(g, x0, y0); } catch { return null; }
+    const bw = Math.round(Bm * (horiz ? kx : ky));
+    if (bw >= 1) {
+      // what lies just before the start (dragged right: left of the Box; dragged left: right of it), fading in towards
+      // the end it meets, laid over that end of the strip
+      const b = e.b; const tw = horiz ? bw : sw; const th = horiz ? sh : bw;
+      if (b.width !== tw || b.height !== th) { b.width = tw; b.height = th; }
+      const bg2 = b.getContext('2d'); bg2.setTransform(1, 0, 0, 1, 0, 0); bg2.globalCompositeOperation = 'source-over'; bg2.clearRect(0, 0, tw, th);
+      const fw = bw / (horiz ? kx : ky); // (in map units, what bw pixels hold)
+      try { paint(bg2, horiz ? (sgn > 0 ? x0 - fw : x1) : x0, horiz ? y0 : (sgn > 0 ? y0 - fw : y1)); } catch { return null; }
+      bg2.globalCompositeOperation = 'destination-in';
+      const gr = horiz ? bg2.createLinearGradient(0, 0, tw, 0) : bg2.createLinearGradient(0, 0, 0, th);
+      gr.addColorStop(0, `rgba(0,0,0,${sgn > 0 ? 0 : 1})`); gr.addColorStop(1, `rgba(0,0,0,${sgn > 0 ? 1 : 0})`);
+      bg2.fillStyle = gr; bg2.fillRect(0, 0, tw, th); bg2.globalCompositeOperation = 'source-over';
+      g.drawImage(b, horiz && sgn > 0 ? sw - tw : 0, !horiz && sgn > 0 ? sh - th : 0);
+    }
+    e.key = video ? '' : key;
+    return c;
   }
   const turnSrc = new Map();
   // the map picture under a part, copied once (every frame for a video map), in device pixels
@@ -1961,7 +1995,7 @@ const Creatures = (() => {
   function turnPart(ctx, fx, t, bg, cell = 1) {
     const { scratch } = F();
     const m = ctx.getTransform(); const W = ctx.canvas.width; const H = ctx.canvas.height;
-    const turns = turnsOf(fx, t, (t + FXDATA.TBASE) * 1000); let n = 0; // (M3: the effects' clock, which stands still in Time Stop)
+    const nowMs = (t + FXDATA.TBASE) * 1000; const turns = turnsOf(fx, t, nowMs); const rolled = rollOf(fx, t, nowMs); let n = 0; // (M3: the effects' clock, which stands still in Time Stop)
     (fx.strokes || []).forEach((st, si) => {
       if (!st.poly || st.cut || !st.pts || st.pts.length < 8) return;
       const q = st.pts; const k = q.length / 2;
@@ -1985,29 +2019,31 @@ const Creatures = (() => {
         const gr = g.createRadialGradient(ccx, ccy, R * 0.94, ccx, ccy, R); gr.addColorStop(0, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
         g.fillStyle = gr; g.fillRect(P.x, P.y, P.w, P.h); g.globalCompositeOperation = 'source-over';
       } else {
-        // a Box: the picture flows through it the way it was dragged. Two copies slide a short way each and fade into
-        // each other (as the swirl does), so there is never a seam
+        // a Box (review 14 Dec, point 15): one copy of what lies in it rolls from one end to the other the way it was
+        // dragged and comes in again at the start (rollOf, rollStrip)
         const ln = st.line; const horiz = ln ? Math.abs(ln[2] - ln[0]) >= Math.abs(ln[3] - ln[1]) : P.w >= P.h;
         const sgn = ln ? Math.sign(horiz ? ln[2] - ln[0] : ln[3] - ln[1]) || 1 : 1;
-        const M = Math.max(8, 0.6 * (cell || 1) * m.a); // device pixels one copy slides
-        const Q = { x: Math.max(0, P.x - (horiz ? Math.ceil(M) : 0)), y: Math.max(0, P.y - (horiz ? 0 : Math.ceil(M))) };
-        Q.w = Math.min(W, P.x + P.w + (horiz ? Math.ceil(M) : 0)) - Q.x; Q.h = Math.min(H, P.y + P.h + (horiz ? 0 : Math.ceil(M))) - Q.y;
-        const wide = underPic(`${fx.id}|${si}|box`, ctx, bg, Q); if (!wide) return;
-        const ph0 = turns * 10 * sgn;
-        g.save(); g.beginPath(); g.rect(P.x, P.y, P.w, P.h); g.clip();
-        for (const [off, top] of [[0.5, false], [0, true]]) {
-          const ph = (((ph0 + off) % 1) + 1) % 1; const d = (ph - 0.5) * M;
-          g.globalAlpha = top ? 1 - Math.abs(2 * ph - 1) : 1;
-          g.drawImage(wide, Q.x + (horiz ? d : 0), Q.y + (horiz ? 0 : d));
+        const cl = cell || 1; const Lm = horiz ? x1 - x0 : y1 - y0;
+        const Bm = Math.round(Math.min(blendOf(fx) * 2 * cl, Lm / 2) * 1000) / 1000;
+        // (its own copy, as sharp as the screen shows it, at most 4096 pixels long; a new one only when the zoom
+        // crosses a power of two)
+        const res = Math.min(2 ** Math.ceil(Math.log2(Math.max(1e-6, Math.abs(m.a)))), 4096 / Math.max(x1 - x0, y1 - y0));
+        const strip = rollStrip(`${fx.id}|${si}`, bg, { x0, y0, x1, y1, horiz, sgn, Bm }, res); if (!strip) return;
+        const o = ((((rolled * cl * sgn) % Lm) + Lm) % Lm); // (in map units, from the start, always small: rule 2)
+        g.save(); g.setTransform(m.a, m.b, m.c, m.d, m.e, m.f);
+        g.beginPath(); g.rect(x0, y0, x1 - x0, y1 - y0); g.clip();
+        g.imageSmoothingEnabled = true;
+        for (const s0 of [o, o - Lm]) g.drawImage(strip, horiz ? x0 + s0 : x0, horiz ? y0 : y0 + s0, x1 - x0, y1 - y0);
+        g.restore();
+        // each end fades over Soft edges (half a square by itself), so things go and come without a pop; 0: sharp ends
+        const L = horiz ? dx1 - dx0 : dy1 - dy0;
+        const f = Math.min(0.25, (edgeOf(fx) * 2 * cl) / Lm);
+        if (L > 0 && f > 0.0005) {
+          g.globalCompositeOperation = 'destination-in';
+          const gr = horiz ? g.createLinearGradient(dx0, 0, dx1, 0) : g.createLinearGradient(0, dy0, 0, dy1);
+          gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(f, 'rgba(0,0,0,1)'); gr.addColorStop(1 - f, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
+          g.fillStyle = gr; g.fillRect(P.x, P.y, P.w, P.h); g.globalCompositeOperation = 'source-over';
         }
-        g.restore(); g.globalAlpha = 1;
-        // feather the two ends
-        g.globalCompositeOperation = 'destination-in';
-        const L = horiz ? P.w : P.h;
-        const gr = horiz ? g.createLinearGradient(P.x, 0, P.x + P.w, 0) : g.createLinearGradient(0, P.y, 0, P.y + P.h);
-        const f = Math.min(0.15, 10 / L);
-        gr.addColorStop(0, 'rgba(0,0,0,0)'); gr.addColorStop(f, 'rgba(0,0,0,1)'); gr.addColorStop(1 - f, 'rgba(0,0,0,1)'); gr.addColorStop(1, 'rgba(0,0,0,0)');
-        g.fillStyle = gr; g.fillRect(P.x, P.y, P.w, P.h); g.globalCompositeOperation = 'source-over';
       }
       ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = A; ctx.globalCompositeOperation = 'source-over';
       ctx.drawImage(sc.c, P.x, P.y, P.w, P.h, P.x, P.y, P.w, P.h); ctx.restore();
@@ -2042,7 +2078,6 @@ const Creatures = (() => {
       case 'traffic': if (typeof Traffic === 'object') Traffic.draw(ctx, fx, t, o); return true; // (Traffic, traffic.js, 8 Dec 2026)
       case 'batflight': batsOver(ctx, fx, t, o); return true; // (Beta 3.66)
       case 'birdflight': birdsOver(ctx, fx, t, o); return true; // (C14)
-      case 'dapple': dapple(ctx, fx, t, o); return true; // (second-sun-sand-gears)
       case 'drift': drift(ctx, fx, t, o); return true; // (second-sun-sand-gears)
       default: return false;
     }
@@ -2052,6 +2087,6 @@ const Creatures = (() => {
   // a moment (seconds, at speed 1) when this geyser is `since` seconds into an eruption (for still pictures)
   function eruptionAt(fx, since = 1.2) { for (let t = 0; t < GEYSER_PER * 3; t += 0.05) if (Math.abs(geyserState(fx, t).since - since) < 0.03) return t; return 0; }
 
-  return { _orbitMoth: orbitMoth, _run: run, _runForget: () => RUN.clear(), forget, emitter, region, swirl, wind, windVec, cycle, erupting, eruptionAt, GEYSER_PER, scene, sky, burst, ready, SPR, FLOCKS, CIRCLERS, SWARMS, moths, streamAt, STREAM_PER, GROUND, FISH, CRITS, tumble, turnPart, turnsOf, millAnchor, millRate, devilAt, tourOf, twistOf, walker }; // (second-ground-life: GROUND, FISH, CRITS; second-sun-sand-gears: tumble … millRate) // (second-birds: scene … CIRCLERS; second-bats-insects: SWARMS … STREAM_PER)
+  return { _orbitMoth: orbitMoth, _run: run, _runForget: () => RUN.clear(), forget, emitter, region, swirl, wind, windVec, cycle, erupting, eruptionAt, GEYSER_PER, scene, sky, burst, ready, SPR, FLOCKS, CIRCLERS, SWARMS, streamAt, STREAM_PER, GROUND, FISH, CRITS, tumble, turnPart, turnsOf, rollOf, millAnchor, millRate, devilAt, tourOf, twistOf, walker }; // (second-ground-life: GROUND, FISH, CRITS; second-sun-sand-gears: tumble … millRate) // (second-birds: scene … CIRCLERS; second-bats-insects: SWARMS … STREAM_PER)
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Creatures;

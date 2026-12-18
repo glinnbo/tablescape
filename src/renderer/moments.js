@@ -68,7 +68,7 @@
   // ---------- what the whole picture does: shake, a colour filter, frozen effects ----------
   // returns { x, y } shake in table inches, a CSS filter, and the time effects stand still at (time stop)
   function screen(list, now) {
-    let sx = 0; let sy = 0; const filters = []; let freeze = null;
+    let sx = 0; let sy = 0; const filters = []; let freeze = null; let env = 0;
     for (const m of list) {
       if (!alive(m, now)) continue;
       const age = (now - m.t0) / 1000;
@@ -76,7 +76,9 @@
       const shake = (amp, dur, from = 0) => {
         const age = (now - m.t0) / 1000 - from;
         if (age < 0 || age > dur) return;
-        const e = (age < 0.12 ? age / 0.12 : 1) * (1 - age / dur) ** 1.4 * amp * ((m.o && m.o.str) || 1); // (I8: Strength)
+        const ev = (age < 0.12 ? age / 0.12 : 1) * (1 - age / dur) ** 1.4 * ((m.o && m.o.str) || 1); // (I8: Strength)
+        env = Math.max(env, ev); // (YG14: the TV's slight zoom grows and fades with the shake)
+        const e = ev * amp;
         sx += e * (Math.sin(age * 61 + m.seed) * 0.6 + Math.sin(age * 37.3 + m.seed * 1.7) * 0.4);
         sy += e * (Math.sin(age * 53 + m.seed * 2.3) * 0.6 + Math.sin(age * 29.1 + m.seed * 0.7) * 0.4);
       };
@@ -89,7 +91,7 @@
       if (m.id === 'timestop') { filters.push(`grayscale(${(0.85 * k).toFixed(3)}) contrast(${(1 + 0.06 * k).toFixed(3)})`); if (!m.stop) freeze = m.t0; }
       if (m.id === 'frost') filters.push(`saturate(${(1 - 0.25 * k).toFixed(3)})`);
     }
-    return { x: sx, y: sy, filter: filters.length ? filters.join(' ') : '', freeze };
+    return { x: sx, y: sy, shake: Math.min(1, env), filter: filters.length ? filters.join(' ') : '', freeze };
   }
 
   // ---------- drawing (windows only) ----------
@@ -116,6 +118,17 @@
     if (a <= 0.004 || r <= 0) return;
     ctx.globalAlpha = Math.min(1, a);
     ctx.drawImage(img, x - r, y - r, 2 * r, 2 * r);
+  }
+
+  // (review 14 Dec 2026, point 14: motes, sparks and smoke rose "up the screen", one side of the table) what rises is
+  // seen from the eye over the TV's middle (fx.js's rule; the moments are drawn in the TV's own inches, so its middle
+  // is W / 2, H / 2, the eye 1.1 times its longer side up): a point z high over (x, y) shows at UP[0], UP[1], UP[2]
+  // times bigger; it never reaches the eye (0.6 of its height at most)
+  const UP = [0, 0, 1];
+  function riseAt(P, x, y, z) {
+    const E = 1.1 * Math.max(P.W, P.H); const s = E / (E - Math.min(z, 0.6 * E));
+    UP[0] = P.W / 2 + (x - P.W / 2) * s; UP[1] = P.H / 2 + (y - P.H / 2) * s; UP[2] = s;
+    return UP;
   }
 
   // ctx: transformed to table inches; W, H: the table in inches; at(m): where a spot moment is (table inches)
@@ -580,7 +593,8 @@
       for (let i = 0; i < Math.round(70 * Q); i++) {
         const u = fract(age / (2 + hs(i) * 1.5) + hs(s + i * 2.1));
         const a = hs(s + i * 3.9) * TAU; const d = Math.sqrt(hs(s + i * 6.3)) * R * 0.6;
-        blob(ctx, mote, cx + Math.cos(a) * d, cy + Math.sin(a) * d - u * 0.6, 0.04 + hs(i * 3) * 0.05, Math.sin(u * Math.PI) * up * k);
+        riseAt(P, cx + Math.cos(a) * d, cy + Math.sin(a) * d, u * 2.5); // (point 14: toward the eye, tall)
+        blob(ctx, mote, UP[0], UP[1], (0.04 + hs(i * 3) * 0.05) * UP[2], Math.sin(u * Math.PI) * up * k);
       }
     },
     // Glinn's tendrils, tinted, breathe at the edges and sway; colours drift (the filter in screen())
@@ -641,10 +655,12 @@
         if (u > 1) continue;
         const a = hs(s + i * 1.3) * TAU; const v = 5 + hs(s + i * 2.1) * 12;
         const d = (v * (1 - Math.exp(-age * 2.2))) / 2.2;
-        const x = cx + Math.cos(a) * d + Math.sin(age * 3 + i) * 0.15; const y = cy + Math.sin(a) * d + age * 0.5;
+        // (point 14) thrown up high, it falls back onto the table by the rain's rule: seen from the eye over the TV's
+        // middle, high up further out and bigger, coming down inward (it fell "down the screen")
+        const [x, y, zk] = riseAt(P, cx + Math.cos(a) * d + Math.sin(age * 3 + i) * 0.15, cy + Math.sin(a) * d, 6 * (1 - u));
         const spin = Math.cos(age * (6 + hs(i) * 6) + i);
         ctx.globalAlpha = Math.min(1, (1 - u) * 1.5) * k; ctx.fillStyle = cols[i % 5];
-        ctx.save(); ctx.translate(x, y); ctx.rotate(hs(i * 7) * TAU + age * 2); ctx.fillRect(-0.09, -0.05 * Math.abs(spin) - 0.005, 0.18, 0.1 * Math.abs(spin) + 0.01); ctx.restore();
+        ctx.save(); ctx.translate(x, y); ctx.rotate(hs(i * 7) * TAU + age * 2); ctx.scale(zk, zk); ctx.fillRect(-0.09, -0.05 * Math.abs(spin) - 0.005, 0.18, 0.1 * Math.abs(spin) + 0.01); ctx.restore();
       }
       // (Glinn: no big 20 any more)
       const t = clamp(age / 0.35, 0, 1); const out = clamp((age - 1.5) / 0.9, 0, 1);
@@ -716,7 +732,8 @@
           const w = (age - pull) / (0.8 + hs(i * 3) * 0.6);
           if (w > 1) continue;
           const a = hs(s + i * 5.1) * TAU; const d = R * (0.1 + ease(w) * (0.4 + hs(s + i) * 0.5));
-          blob(ctx, spark, cx + Math.cos(a) * d, cy + Math.sin(a) * d - w * 0.3, R * 0.025, (1 - w) * 0.8 * k);
+          riseAt(P, cx + Math.cos(a) * d, cy + Math.sin(a) * d, w * 1.2); // (point 14: toward the eye)
+          blob(ctx, spark, UP[0], UP[1], R * 0.025 * UP[2], (1 - w) * 0.8 * k);
         }
       }
     },
@@ -732,7 +749,8 @@
         if (u >= 1) continue;
         const a = hs(s + i * 1.9) * TAU + u * 0.6 * (hs(i) < 0.5 ? 1 : -1);
         const d = ease(u) * R * (0.4 + hs(s + i * 3.1) * 0.9);
-        cloud(ctx, cx + Math.cos(a) * d, cy + Math.sin(a) * d - u * 0.3, R * (0.3 + ease(u) * (0.45 + hs(i * 5) * 0.4)), Math.min(1, (1 - u) * 1.6) * 0.5 * k, a + u, cols[i % 3], i);
+        riseAt(P, cx + Math.cos(a) * d, cy + Math.sin(a) * d, u * 1.5); // (point 14: rising toward the eye)
+        cloud(ctx, UP[0], UP[1], R * (0.3 + ease(u) * (0.45 + hs(i * 5) * 0.4)) * UP[2], Math.min(1, (1 - u) * 1.6) * 0.5 * k, a + u, cols[i % 3], i);
       }
     },
     // the lights die (scene-view.js does that); a gust sweeps across and a thread of smoke rises from each flame
@@ -756,7 +774,8 @@
         for (let i = 0; i < 6; i++) {
           const u = (age - 0.4 - hs(j * 7 + 1) * 1.4 - i * 0.25) / 2.6;
           if (u < 0 || u > 1) continue;
-          cloud(ctx, l.x + Math.sin(u * 5 + i + j) * 0.25 + u * 0.6, l.y - u * 2.2, 0.25 + u * 0.8, Math.sin(Math.PI * u) * 0.5 * k, u * 2 + i, 'rgb(180,180,186)', i + j);
+          riseAt(P, l.x + Math.sin(u * 5 + i + j) * 0.25, l.y + Math.cos(u * 4 + i + j) * 0.25, u * 5.5); // (point 14: the thread rises toward the eye, tall)
+          cloud(ctx, UP[0], UP[1], (0.25 + u * 0.8) * UP[2], Math.sin(Math.PI * u) * 0.5 * k, u * 2 + i, 'rgb(180,180,186)', i + j);
         }
       });
     },

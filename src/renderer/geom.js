@@ -110,12 +110,13 @@ const Geom = (() => {
   const setUnit = (u) => { if (u && Number(u.cell) > 0) UNIT = { cell: Number(u.cell), unit: String(u.unit || 'ft') }; };
   const unit = () => UNIT;
   const distToIn = (g, d) => (d / UNIT.cell) * g.size;
-  // (8 Dec 2026, Glinn: "Rules + Grid = Scale") how many metres one square is: the map's own (the grid panel's One
-  // square, grid.real) or the game's (2 m under Cyberpunk RED, 5 ft = 1.524 m under D&D and Pathfinder). Things with a
-  // real size (security pieces, vehicles, Traffic's cars, Crowd's people) are drawn by it.
+  // (8 Dec 2026, Glinn: "Rules + Grid = Scale") how many metres one square is: the game's (2 m under Cyberpunk RED,
+  // 5 ft = 1.524 m under D&D and Pathfinder). Things with a real size (security pieces, vehicles, Traffic's cars,
+  // Crowd's people) are drawn by it. (review 14 Dec 2026, point 12, Glinn: "we don't need to have this setting": a map's
+  // own One square is gone; a grid.real an older map still has is not read, every map counts the game's square)
   const M_PER = { m: 1, ft: 0.3048 };
   const gameMetres = () => UNIT.cell * (M_PER[UNIT.unit] || 1);
-  const metresPerCell = (g) => (g && Number(g.real) > 0 ? Number(g.real) : gameMetres());
+  const metresPerCell = () => gameMetres();
   const squaresOf = (metres, g) => metres / metresPerCell(g);
   const dist = (d) => `${d} ${UNIT.unit}`;
 
@@ -264,6 +265,9 @@ const Geom = (() => {
     return n;
   }
   const routeLabel = (g, m) => (m && m.pts && m.pts.length >= 4 ? unitLabel(g, routeCells(g, m.pts)) : '');
+  // (audit YP19) on a world map a length means something once a cell stands for something, or the grid is shown
+  const counts = (g) => !!g && (!!(g.unit && g.unit.name) || !!g.show);
+  const atlasRouteLabel = (g, m) => (counts(g) ? routeLabel(g, m) : '');
 
   // 4.10: how big a token's picture is drawn, as a share of the squares it takes (Options → Tokens: one value per 5e size,
   // sizes in between lie between them), times its own adjustment (l.pic). The token still takes its squares.
@@ -282,6 +286,6 @@ const Geom = (() => {
     }
     return k * (Number(own) > 0 ? Number(own) : 1);
   }
-  return { isHex, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, distToIn, setUnit, unit, dist, gameMetres, metresPerCell, squaresOf, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel };
+  return { isHex, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, distToIn, setUnit, unit, dist, gameMetres, metresPerCell, squaresOf, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel, atlasRouteLabel, counts };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Geom; // (Prototype 1: the main process steps tokens on the grid too)

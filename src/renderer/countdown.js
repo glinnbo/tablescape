@@ -1,5 +1,5 @@
 // Countdown timers on the TV.
-//   normal:   a small clock at the top of the table, a soft tick in the last ten seconds, a chime at zero
+//   normal:   a round dial at one end (or the middle) of the table, a soft tick in the last ten seconds, a chime at zero
 //   dramatic: a big number in the middle of the table; every second a dull pulse that gets darker
 //             and deeper the less time is left, the screen darkening around it; a low boom at zero
 // The pulses are synthesised with WebAudio, so no sound files are needed.

@@ -3,7 +3,7 @@
 
 // id, key, what must be true afterwards
 const RAIL = [
-  ['map', 'M', { tool: 'map', pop: true }], ['grid', null, { pop: true }], ['fx', 'E', { tool: 'fx', pop: true }], ['asset', 'S', { tool: 'asset', pop: true }],
+  ['map', 'M', { tool: 'map', pop: true }], ['grid', null, { tool: 'grid', pop: true }], ['fx', 'E', { tool: 'fx', pop: true }], ['asset', 'S', { tool: 'asset', pop: true }],
   ['walls', 'W', { tool: 'walls', pop: true }], ['layers', 'K', { pop: true }], ['sound', null, { pop: true }], ['toolbox', 'Q', { pop: true }],
   ['select', 'V', { tool: 'select' }], ['token', 'N', { tool: 'token', pop: true }], ['fog', 'R', { tool: 'fog', pop: true }], ['party', 'U', { tool: 'party', pop: true }],
   ['spell', 'A', { tool: 'spell', pop: true }], ['talk', 'O', { win: true }], // (Second Builder, second-conversation-stage: Conversation is a window of its own)
@@ -26,6 +26,7 @@ module.exports = (area) => {
     t.ok(!(await folded()), 'Build is open while the map is on the table');
     await t.clickSel('.g-build .rail-fold-btn');
     await t.until(folded, 2000, 'Build to fold');
+    t.ok(await t.g(`!!document.querySelector('.g-build .rail-btn[data-id="sound"]').offsetParent`), 'Ambience stays on the rail while Build is folded'); // (YL3)
     const other = t.store.allMapIds().find((id) => id !== t.state.editMapId);
     t.handle('edit.open', { id: other });
     await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(other)}`), 5000, 'the other map');
@@ -71,6 +72,28 @@ module.exports = (area) => {
       if (want.win) { await t.key(key); await after(t, id, want, false); }
     });
   }
+
+  // YU15.4: O opens Conversation beside the open rail panel (Fog stays); YU15.1: outside a fight the first Enter only asks
+  area.quick('R then O: Fog and Conversation both open; Enter outside a fight asks before it counts rounds (YU15)', async (t) => {
+    t.gm().webContents.focus();
+    await t.key('V'); await t.g(`Play.closePop(); Play.Floats.hide('talk')`); await t.calm();
+    await t.key('R'); await t.sleep(250);
+    await t.key('O'); await t.sleep(300);
+    await t.until(() => t.count('.fp[data-id="talk"]'), 3000, 'the Conversation window');
+    t.ok(!!(await t.popTitle()), 'Fog stays open beside it');
+    await t.g(`Play.Floats.hide('talk'); Play.closePop()`); await t.key('V');
+    t.handle('init.end', {});
+    const L = t.L(); const n0 = L.round.n;
+    if (n0 != null) t.handle('round.set', { mapId: L.id, n: null });
+    try {
+      await t.g(`document.activeElement && document.activeElement.blur()`);
+      await t.key('Enter'); await t.sleep(300);
+      t.eq(t.L().round.n, null, 'the first Enter counts nothing');
+      t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((e) => /Count rounds\\? Enter again/.test(e.textContent))`), 'it asks');
+      await t.key('Enter'); await t.sleep(300);
+      t.eq(t.L().round.n, 1, 'Enter again: round 1');
+    } finally { t.handle('round.set', { mapId: L.id, n: n0 == null ? null : n0 }); }
+  });
 
   // bug hunt MP4 (30 Nov 2026): a chalk line drawn just before a map change stayed over every map
   area.quick('a chalk line does not come along to another map', async (t) => {
@@ -133,6 +156,12 @@ module.exports = (area) => {
     t.eq(!!m().grid.show, !g0, 'the grid after G');
     await t.key('G');
     t.eq(!!m().grid.show, g0, 'the grid after G again');
+    t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((x) => /^Grid (on|off)/.test(x.textContent.trim()))`), 'G says Grid on or off (YC37)');
+    await t.key('G', ['shift']);
+    await t.until(async () => (await t.g('Play.ui.tool')) === 'grid', 2000, 'Shift + G: the Grid tool (YC37)');
+    t.eq(!!m().grid.show, g0, 'Shift + G leaves the grid as it was');
+    await t.until(() => t.popTitle(), 2000, 'the Grid panel');
+    await t.key('Escape'); await t.key('Escape');
   });
 
   area.quick('Ctrl + , opens Options and ? opens the Guide', async (t) => {
@@ -163,6 +192,11 @@ module.exports = (area) => {
     await t.key('R');
     const hint = await t.until(() => t.g(`(() => { const e = document.querySelector('#toolhint'); return e && e.classList.contains('on') ? e.textContent : null; })()`), 3000, 'the tool hint');
     t.ok(hint.length > 10, 'the hint says something', hint);
+    // (YB11) during Align grid only the align bar speaks
+    await t.g(`Play.startAlign()`); await t.sleep(400);
+    t.eq(await t.g(`getComputedStyle(document.querySelector('#toolhint')).opacity`), '0', 'no tool hint under the align bar');
+    t.gm().webContents.focus(); await t.key('Escape'); await t.sleep(200);
+    t.eq(await t.g(`document.body.classList.contains('aligning')`), false, 'Esc ends Align grid');
   });
 
   area.quick('undo and redo sit on the rail and work', async (t) => {
@@ -173,9 +207,59 @@ module.exports = (area) => {
     t.gm().webContents.focus();
     await t.key('Z', ['control']);
     await t.until(() => t.E().layers.length === n0, 3000, 'Ctrl + Z to take the token away');
+    await t.until(() => t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /^Undone/.test(x.textContent))`), 2000, 'YB12: Ctrl Z says "Undone: …"');
     await t.key('Y', ['control']);
     await t.until(() => t.E().layers.length === n0 + 1, 3000, 'Ctrl + Y to bring it back');
     await t.key('Z', ['control']);
+  });
+
+  // audit 12 Dec 2026, YC17 to YC27: setting a map up, and sorting maps into chapters
+  area.quick('a grid never matched opens on Fit with the kind first; Squares 1 inch asks for the match; Layers and the map bar (YC17-YC27)', async (t) => {
+    const here = t.state.editMapId;
+    const made = [];
+    let ch2 = null;
+    try {
+      // YC18, YC19, YC20: a grid as a new map has it
+      const id = await t.newMap('Grid not matched (test)'); made.push(id);
+      await t.cmd('grid.update', { mapId: id, type: 'square', size: 1, ox: 0, oy: 0, angle: 0, matched: false });
+      await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; 0`);
+      await t.g(`document.querySelector('.rail-btn[data-id="grid"]').click()`); await t.sleep(350);
+      t.eq(await t.g(`[Play.ui.tool, Play.ui.gridShape, !!document.querySelector('#pop .grid-step.on')]`), ['grid', 'fit', true], 'YC17, YC18: Grid from the rail: the grid tool in hand, on Fit, step 1 lit');
+      t.ok(await t.g(`(() => { const k = document.querySelector('#pop .grid-kinds'); const st = document.querySelector('#pop .grid-steps'); return !!(k && st && (k.compareDocumentPosition(st) & Node.DOCUMENT_POSITION_FOLLOWING)); })()`), 'YC19: the kind tiles come before the two steps');
+      const z0 = t.E().view.zoom;
+      await t.g(`Play.oneInch(); 0`); await t.sleep(350);
+      t.eq(t.E().view.zoom, z0, 'YC20: Squares 1 inch does not scale a map whose grid was never matched');
+      t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((x) => /Match the print first/.test(x.textContent))`), 'YC20: it says "Match the print first"');
+      await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; 0`);
+      // YC22: no walls yet: the import on top
+      await t.g(`Play.setTool('walls'); Play.openPop('walls'); 0`); await t.sleep(300);
+      t.ok(await t.g(`(() => { const b = document.querySelector('#pop .wl-load-top'); return !!(b && b.offsetParent && b === document.querySelector('#pop .walls-pop').firstElementChild); })()`), 'YC22: "Load walls from a file" stands at the top while there are no walls');
+      await t.g(`Play.closePop(); Play.setTool('select'); 0`);
+      // YC25: to another chapter and back to the same place
+      const c2 = await t.cmd('chapter.add', { name: 'Zz moved to (test)', withMap: false }); ch2 = c2.id;
+      const ch1 = t.store.chapterOf(id); const at = ch1.maps.indexOf(id);
+      const mv = await t.cmd('map.move', { id, chapterId: ch2 });
+      t.ok(mv.ok && /moved to Zz moved to \(test\)/.test(mv.label || '') && mv.undo, 'YC25: a move to another chapter says where, with an Undo', mv);
+      if (mv.undo) await t.cmd(mv.undo.type, mv.undo.payload);
+      t.eq([t.store.chapterOf(id).id, t.store.chapterOf(id).maps.indexOf(id)], [ch1.id, at], 'YC25: Undo puts it back at the same place');
+      // YC27: the open map deleted: its neighbour in the chapter opens
+      const a = await t.newMap('Zz a (test)'); const b = await t.newMap('Zz b (test)'); const c = await t.newMap('Zz c (test)'); made.push(a, b, c);
+      await t.cmd('edit.open', { id: b });
+      await t.cmd('map.remove', { id: b });
+      t.eq(t.state.editMapId, c, 'YC27: deleting the open map opens the next one in its chapter');
+      // YC24: Layers lists what a GM looks for first
+      await t.cmd('edit.open', { id: here }); await t.sleep(300);
+      await t.g(`Play.openPop('layers'); 0`); await t.sleep(300);
+      const gs = await t.g(`[...document.querySelectorAll('#pop .layer-group')].map((g) => g.dataset.g)`);
+      const ORDER = ['Tokens', null, 'Lights', 'Atmosphere', 'Assets', 'Drawings and markers', 'Walls', 'Weather (whole table)'];
+      const idx = gs.map((g) => (ORDER.includes(g) ? ORDER.indexOf(g) : 1));
+      t.ok(idx.every((v, i) => !i || v >= idx[i - 1]), 'YC24: Tokens first, Walls and Weather last', gs);
+      await t.g(`Play.closePop(); 0`);
+    } finally {
+      for (const m of made) if (t.store.map(m) && t.store.chapterOf(m)) await t.cmd('map.remove', { id: m });
+      if (ch2) await t.cmd('chapter.remove', { id: ch2 });
+      if (t.store.map(here)) await t.cmd('edit.open', { id: here });
+    }
   });
 
   // Third Builder (third-small-labels): open points C2, C3, C7, C9, D2, D6, E1, H3 (Party marker)
@@ -194,8 +278,12 @@ module.exports = (area) => {
     await pop('walls', 'walls');
     t.ok((await btns()).includes('Remove all'), 'Walls: "Remove all" is a labelled button in the foot (Beta 3.61)', await btns());
     await pop('token', 'token');
-    const tagRow = await t.g(`(() => { const r = document.querySelector('#pop .tag-all'); return r && r.parentElement.querySelector('.ctl-label').textContent; })()`);
-    t.eq(tagRow, 'Name tags', 'Tokens: the row for all tokens is called Name tags');
+    // (review 14 Dec, point 8: More is a row whose card slides out beside the panel)
+    await t.g(`(() => { const f = document.querySelector('#pop .fold-row[data-v="tokMore"]'); if (f && !f.classList.contains('open')) f.click(); })()`);
+    const tagRow = await t.until(() => t.g(`(() => { const r = document.querySelector('.fold-fly .tag-all'); return r && r.parentElement.querySelector('.ctl-label').textContent; })()`), 3000, 'the More card');
+    t.eq(tagRow, 'All on this map', 'Tokens: the row for all tokens says All on this map (YD19)');
+    t.ok(await t.g(`!!document.querySelector('.fold-fly .tag-next')`), 'Tokens: More has a Name tag for the next token (YD19)');
+    await t.g(`(() => { const f = document.querySelector('#pop .fold-row[data-v="tokMore"].open'); if (f) f.click(); })()`);
     await pop('spell', 'spell');
     const look = () => t.g(`(document.querySelector('#pop .skin-grid .skin.on em') || {}).textContent`); // (Beta 3.61: every look has its name on its tile)
     await t.g(`document.querySelector('#pop .skin-grid .skin[data-v="psychic"]').click()`);
@@ -273,6 +361,7 @@ module.exports = (area) => {
     await t.until(() => !E().marks.some((m) => ['pin', 'x', 'dot', 'counter'].includes(m.kind) && !m.hidden) && !E().draw.some((d) => d.kind === 'text' && !d.hidden), 3000, 'Clear takes every mark and label on the table');
     if (E().marks.some((m) => m.hidden || m.kind === 'note') || E().draw.some((d) => d.kind === 'text' && d.hidden)) {
       await t.sleep(300);
+      t.ok(await t.g(`[...document.querySelectorAll('#pop .btn')].some((b) => b.textContent.trim() === 'Clear my notes')`), 'only your notes are left: the button says "Clear my notes" (YB16)');
       await t.clickText('#pop .btn', 'Clear');
       await t.until(() => !E().marks.some((m) => ['pin', 'x', 'dot', 'counter', 'note'].includes(m.kind)) && !E().draw.some((d) => d.kind === 'text'), 3000, 'a second Clear takes your own notes too');
       await t.key('Z', ['control']);

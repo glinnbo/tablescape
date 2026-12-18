@@ -652,6 +652,8 @@ module.exports = function createRoomLights(o) {
       lamps: [...lamps.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)).map((L) => ({
         id: L.id, name: nameOf(L), sku: L.sku, kind: L.kind, ...member(L), online: L.online, pos: (c.pos || {})[L.id] || null,
         color: L.shown && L.shown.on ? hex(L.shown.rgb) : null, fast: L.kind === 'lan', ...optsOf(L.id),
+        lit: ((L.hold || L.shown || {}).on) !== false, bri: Math.round((L.hold || L.shown || {}).bri ?? 80), // (YE33: the scene maker shows the lamp as it is now)
+        hold: L.hold ? { on: L.hold.on !== false, rgb: hex(L.hold.rgb), bri: L.hold.bri ?? 80 } : null, // (YL28: the scene maker shows a lamp as the scene has it)
       })),
       preview: preview ? preview.id : null, ambience: c.ambience === 'mood' ? 'mood' : 'table', tvArea: c.tvArea === 'whole' ? 'whole' : 'side',
       tv: table ? (() => { const x = colourOf(table.cells, null); return { rgb: hex(x.rgb), bri: Math.round(x.bri), age: Date.now() - table.at }; })() : null, // what the TV shows right now
@@ -765,7 +767,7 @@ module.exports = function createRoomLights(o) {
           action('mode', { mode: b.mode, sceneId: b.sceneId });
           back = true;
         } else {
-          c.brightness = clamp(Math.round(((c.brightness ?? 1) + by) * 20) / 20, 0.1, 1);
+          c.brightness = clamp(Math.round(((c.brightness ?? 1) + by) * 20) / 20, 0.05, 1); // (YL39: one floor, 5 %, as the slider has it)
           saveSoon(); for (const x of lamps.values()) x.wantSig = ''; changed();
         }
         return { ok: true, brightness: c.brightness, back, mode: c.mode };
@@ -813,6 +815,7 @@ module.exports = function createRoomLights(o) {
         const sc = sceneOf(p.id);
         if (!sc) return { ok: false };
         for (const [id, x] of Object.entries(sc.lamps)) { const L = lamps.get(id); if (L) L.hold = { on: x.on !== false, rgb: x.rgb, bri: x.bri }; }
+        changed(); // (YL28: the scene maker reads each lamp's own on, colour and brightness)
         return { ok: true };
       }
       case 'scene.rename': { const sc = sceneOf(p.id); if (!sc) return { ok: false }; sc.name = String(p.name || sc.name).trim().slice(0, 40) || sc.name; o.save(); changed(); return { ok: true }; }

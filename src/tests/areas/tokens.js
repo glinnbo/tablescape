@@ -12,6 +12,24 @@ module.exports = (area) => {
     return r.selected;
   };
   const tok = (t, id) => t.L().layers.find((l) => l.id === id);
+  // (Glinn, 17 Dec 2026: style A) a right-click opens the big list; its tiles; a part of the sheet folded out
+  const bigList = async (t, id) => {
+    await t.rightClickSel(`.sv-token[data-id="${id}"]`);
+    await t.until(() => t.rect('#tok-grid'), 3000, 'the big list');
+    return t.g(`[...document.querySelectorAll('#tok-grid .tg-t')].map((b) => b.textContent)`);
+  };
+  const tile = async (t, w) => { t.ok(await t.g(`(() => { const b = [...document.querySelectorAll('#tok-grid .tg-t')].find((x) => x.textContent.startsWith(${JSON.stringify(w)})); if (b) b.click(); return !!b; })()`), `the list has ${w}`); };
+  const fold = async (t, k) => {
+    if (!(await t.g(`!!document.querySelector('#token-sheet .ts-fold-${k}')`))) await t.clickSel(k === 'name' ? '#token-sheet .ts-namebtn' : `#token-sheet .ts-p-${k}`);
+    return t.until(() => t.rect(`#token-sheet.on .ts-fold-${k}`), 3000, `the ${k} part folded out`);
+  };
+  // (audit TOKEN-17) a check that opened a map of its own leaves the GM on the map the TV shows: the next checks put
+  // their tokens there (t.L()) and look for them on the GM screen
+  const backToLive = async (t) => {
+    const id = t.state.liveMapId; if (!id || t.state.editMapId === id) return;
+    t.handle('edit.open', { id });
+    await t.until(() => t.g(`Play.state() && Play.state().map && Play.state().map.id === ${JSON.stringify(id)}`), 8000, 'the GM back on the map on the TV');
+  };
 
   area.quick('dragging a token moves it and snaps it to its square', async (t) => {
     const id = add(t);
@@ -51,8 +69,9 @@ module.exports = (area) => {
     await t.until(() => t.g(`!!document.querySelector('#token-sheet.on')`), 3000, 'the token sheet');
     await t.sleep(250);
     t.ok((await t.g(`(() => { const a = [...document.querySelectorAll('#token-sheet .ts-bar')].flatMap((b) => b.getAnimations()); return a.filter((x) => x.playState === 'running').length; })()`)) > 0, 'a quarter of a second in, the lines are still sliding out (redraws no longer cut it short)');
-    // Beta 3.68: as it comes, four lines: the name, conditions, the light (an NPC), More; no toolbar
-    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.classList[1])`), ['ts-name', 'ts-conds', 'ts-sight', 'ts-more'], 'four lines: name, conditions, light, More');
+    // (Glinn, 17 Dec 2026: style A) two rows: the name, and the parts (an NPC: light, conditions, size, turn)
+    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.classList[1])`), ['ts-name', 'ts-parts'], 'two rows: the name, the parts');
+    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-part')].map((b) => b.classList[1])`), ['ts-p-light', 'ts-p-conds', 'ts-p-size', 'ts-p-turn'], 'an NPC\'s parts: light, conditions, size, turn');
     t.ok(!(await t.g(`document.getElementById('token-card').classList.contains('on')`)), 'no toolbar above the token');
     const v0 = (await t.tvDebug()).tokensVisible;
     await t.key('H');
@@ -85,13 +104,130 @@ module.exports = (area) => {
     await t.until(() => !!tok(t, id), 3000, 'the token to come back');
   });
 
+  area.quick('YD24: removing a token that carries a light says the light stays; its button removes that too', async (t) => {
+    const id = add(t, 8, 4);
+    t.handle('fx.add', { mapId: t.L().id, kind: 'light', preset: 'torch', x: tok(t, id).x, y: tok(t, id).y, bright: 20, dim: 40, attachTo: id });
+    const lit = () => t.L().fx.find((f) => f.kind === 'light' && f.attachTo === id);
+    const fid = (await t.until(() => lit(), 3000, 'the token carries a light')).id;
+    await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+    t.gm().webContents.focus();
+    await t.key('V');
+    await t.clickSel(`.sv-token[data-id="${id}"]`);
+    await t.key('Delete');
+    await t.until(() => !tok(t, id), 3000, 'the token to go');
+    const txt = await t.until(() => t.g(`(() => { const x = [...document.querySelectorAll('.toast')].find((e) => /stays/.test(e.textContent)); return x && x.textContent; })()`), 3000, 'the message naming the light');
+    t.ok(/too/.test(txt), 'with a button to remove it too', txt);
+    t.ok(t.L().fx.some((f) => f.id === fid), 'the light still stands');
+    await t.g(`[...document.querySelectorAll('.toast .toast-undo')].find((b) => / too$/.test(b.textContent)).click()`);
+    await t.until(() => !t.L().fx.some((f) => f.id === fid), 3000, 'the light gone too');
+  });
+
+  // (YD17, YD35, 14 Dec 2026) on the TV a token shown, hidden or taken off fades (its name tag and marks with it) instead of
+  // blinking; a condition's mark fades in, and a mark that stays is not made again when another comes (no second fade)
+  area.quick('YD17, YD35: on the TV a token fades in and out with its marks; a new condition fades in, one that stays is kept', async (t) => {
+    const id = add(t, 9, 2);
+    const q = `document.querySelector('.tv-layer.shown .sv-token[data-id="${id}"]')`;
+    const qb = `document.querySelector('.tv-layer.shown .sv-token[data-id="${id}"]')`;
+    // a frame by frame log on the TV: [the token's display, its tag box's, fades running] (null: the token gone)
+    const rec = () => t.t(`(() => { const log = window.__ydLog = []; const f = () => { const e = ${q}; const b = ${qb}; log.push(e ? [e.style.display, b ? b.style.display : 'x', e.getAnimations().filter((a) => a.constructor === Animation && a.playState === 'running').length] : null); if (log.length < 240) requestAnimationFrame(f); }; requestAnimationFrame(f); return true; })()`);
+    const log = () => t.t('window.__ydLog.slice()');
+    const settle = () => t.until(async () => { const l = await log(); return l.length >= 60 && l; }, 4000, 'a second of frames on the TV');
+    try {
+      await t.until(() => t.t(`!!${q}`), 4000, 'the token on the TV');
+      await t.sleep(400);
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Poisoned'] });
+      const fade = await t.until(() => t.t(`(() => { const b = ${qb}; const o = b && b.querySelector('.sv-conds:not(.sv-conds-under) > .cd-ov'); return o && getComputedStyle(o).animationName; })()`), 3000, 'the mark on the TV');
+      t.ok(/cd-in/.test(fade), 'a condition mark fades in', fade);
+      await t.t(`${qb}.querySelector('.sv-conds:not(.sv-conds-under) > .cd-ov').dataset.kept = '1'`);
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Poisoned', 'Blinded'] });
+      const two = await t.until(() => t.t(`(() => { const o = [...${qb}.querySelectorAll('.sv-conds:not(.sv-conds-under) > *')]; return o.length >= 2 && o.map((x) => x.dataset.kept || ''); })()`), 3000, 'two marks on the TV');
+      t.eq(two.filter((x) => x === '1').length, 1, 'Poisoned\'s mark is the same element after Blinded comes (it does not fade again)', two);
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Blinded'] });
+      t.eq(await t.until(() => t.t(`(() => { const o = [...${qb}.querySelectorAll('.sv-conds:not(.sv-conds-under) > *')]; return o.every((x) => !x.dataset.kept) && o.length; })()`), 3000, 'Poisoned\'s mark gone'), 1, 'one that goes is taken out, the other stays');
+      // hidden: it fades out (still there for some frames, a fade running), then it and its tag box are gone
+      await rec(); t.handle('layer.update', { mapId: t.L().id, id, hidden: true });
+      let l = await settle(); await t.until(async () => { l = await log(); const z = l[l.length - 1]; return z && z[0] === 'none' && l; }, 3000, 'hidden on the TV');
+      t.ok(l.some((x) => x && x[0] === '' && x[2] > 0), 'hiding fades it out (a fade runs while it is still shown)', l.slice(0, 30));
+      t.eq(l[l.length - 1], ['none', 'none', 0], 'then it is gone, its name tag and marks too');
+      await rec(); t.handle('layer.update', { mapId: t.L().id, id, hidden: false });
+      l = await settle();
+      t.ok(l.some((x) => x && x[0] === '' && x[2] > 0), 'showing it fades it in', l.slice(0, 30));
+      t.eq(l[l.length - 1], ['', '', 0], 'then it stands, its tag box with it');
+      await rec(); t.handle('layer.remove', { mapId: t.L().id, id });
+      l = await settle();
+      t.ok(l.some((x) => x && x[2] > 0) && l[l.length - 1] === null, 'taken off: it fades out, then it is gone', l.slice(0, 30));
+    } finally {
+      if (tok(t, id)) t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  // (YD6, Glinn 14 Dec 2026: "Link them") under D&D the card's exhaustion level and a player token's Exhausted are one thing
+  area.quick('YD6: the card\'s exhaustion level shows as Exhausted with its number on the hero\'s token; taken off the token, the level is 0', async (t) => {
+    const party0 = [...((t.store.cur && t.store.cur.meta.party) || [])]; const rules0 = t.settings.rules;
+    const ch0 = { ...((t.store.cur.meta.characters || {}).Mira || {}) };
+    if (rules0 && !/^dnd/.test(rules0)) { await t.g('window.ts.settings({ rules: \'dnd2014\' })'); await t.sleep(400); }
+    t.handle('party.set', { names: [...new Set([...party0, 'Mira'])] });
+    t.handle('char.set', { name: 'Mira', patch: { token: t.pic('tokens', /Hero/i), exh: 0 } });
+    const m = t.L(); const s = m.grid.size;
+    const pc = t.handle('layer.add', { mapId: m.id, path: t.pic('tokens', /Hero/i), role: 'token', x: 2.5 * s, y: 6.5 * s, size: 1 }).selected;
+    const npc = add(t, 3, 6);
+    const lvl = () => (t.store.cur.meta.characters.Mira || {}).exh || 0;
+    const cond = (id) => JSON.stringify(tok(t, id).cond || []);
+    try {
+      t.handle('char.set', { name: 'Mira', patch: { exh: 1 }, live: true });
+      t.eq(cond(pc), '["Exhausted 1"]', 'level 1 on the card: Exhausted 1 on her token');
+      t.handle('char.set', { name: 'Mira', patch: { exh: 2 }, live: true });
+      t.eq(cond(pc), '["Exhausted 2"]', 'level 2: the number follows');
+      const badge = await t.until(() => t.t(`(() => { const b = document.querySelector('.tv-layer.shown .sv-token[data-id="${pc}"]'); const v = b && b.querySelector('.sv-conds:not(.sv-conds-under) .cd-val text'); return v && v.textContent; })()`), 3000, 'the number on the TV');
+      t.eq(badge, '2', 'the TV shows Exhausted with a 2 on it');
+      t.handle('layer.update', { mapId: m.id, id: pc, cond: [] });
+      t.eq(lvl(), 0, 'Exhausted taken off her token: the card\'s level is 0');
+      t.handle('layer.update', { mapId: m.id, id: pc, cond: ['Poisoned', 'Exhausted'] });
+      t.eq([cond(pc), lvl()], ['["Poisoned","Exhausted 1"]', 1], 'put on her token: level 1, and the token says so');
+      t.handle('char.set', { name: 'Mira', patch: { exh: 0 }, live: true });
+      t.eq(cond(pc), '["Poisoned"]', 'level 0: Exhausted goes, the rest stays');
+      t.handle('layer.update', { mapId: m.id, id: npc, cond: ['Exhausted'] });
+      t.eq([cond(npc), lvl()], ['["Exhausted"]', 0], 'an enemy\'s Exhausted stays a plain condition');
+    } finally {
+      t.handle('char.set', { name: 'Mira', patch: { exh: ch0.exh || 0, ...(ch0.token ? {} : { token: null }) } });
+      for (const id of [pc, npc]) if (tok(t, id)) t.handle('layer.remove', { mapId: m.id, id });
+      t.handle('party.set', { names: party0 });
+      if (rules0 && !/^dnd/.test(rules0)) await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0)} })`);
+    }
+  });
+
   // D3 (open point): conditions are kept on the token, show as small animations on the TV, and the turn order shows and
   // changes the same list. Beta 3.68 (Glinn): the token sheet took the wheel's place: a right-click opens the sheet with
   // More open (hit points, armour class, the turn order, size, hide, rename … Lines …, Remove); conditions on their line
-  area.quick('a token\'s sheet: a right-click opens More; conditions on their line show on the TV and in the turn order; hit points and AC on the token', async (t) => {
+  // (D5, Glinn 17 Dec 2026) Shift-click picks several tokens: dragged together, one undo step; the arrows move them all
+  area.quick('Shift-click picks two tokens: a drag moves both, one Undo takes both back; an arrow nudges both', async (t) => {
+    const a = add(t, 3, 2); const b = add(t, 3, 7); // (b far below: the sheet that opens beside a never covers it)
+    const s = t.L().grid.size; const at = (id) => [Math.round(tok(t, id).x / s - 0.5), Math.round(tok(t, id).y / s - 0.5)];
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${b}"]`), 3000, 'both tokens on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      const ra = await t.rect(`.sv-token[data-id="${a}"]`); const rb = await t.rect(`.sv-token[data-id="${b}"]`);
+      await t.click(ra.cx, ra.cy); await t.key('Escape'); await t.click(ra.cx, ra.cy);
+      await t.click(rb.cx, rb.cy, 'left', ['shift']);
+      await t.until(() => t.g(`document.querySelectorAll('.sv-token.is-selected').length === 2`), 3000, 'both marked as picked');
+      const cell = rb.w; // (one square on the screen)
+      await t.drag({ x: rb.cx, y: rb.cy }, { x: rb.cx, y: rb.cy + 2 * cell });
+      await t.until(() => at(a)[1] === 4 && at(b)[1] === 9, 3000, 'both two squares down');
+      t.eq([at(a), at(b)], [[3, 4], [3, 9]], 'each on its own square');
+      t.handle('history.undo', {});
+      await t.until(() => at(a)[1] === 2 && at(b)[1] === 7, 3000, 'one Undo: both back');
+      await t.key('Right');
+      await t.until(() => at(a)[0] === 4 && at(b)[0] === 4, 3000, 'an arrow: both one square right');
+    } finally {
+      for (const id of [a, b]) if (tok(t, id)) t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  area.quick('a token\'s sheet: a right-click opens the big list; its parts fold out; conditions show on the TV and in the turn order; no hit points or AC on it', async (t) => {
     const id = add(t, 7, 3);
     const has = (c) => JSON.stringify(tok(t, id).cond || []) === JSON.stringify(c);
-    const tv = () => t.t(`(() => { const e = document.querySelector('.tv-layer.shown .sv-token[data-id="${id}"]'); const b = document.querySelector('.tv-layer.shown .sv-tagbox[data-id="${id}"]'); return e && b && { bub: b.querySelectorAll('.sv-conds .cd-bub').length, prone: e.classList.contains('cd-prone') }; })()`);
+    const tv = () => t.t(`(() => { const e = document.querySelector('.tv-layer.shown .sv-token[data-id="${id}"]'); const b = document.querySelector('.tv-layer.shown .sv-token[data-id="${id}"]'); return e && b && { bub: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-bub').length, prone: !!b.querySelector('.sv-conds:not(.sv-conds-under) .cd-down'), upright: [...e.querySelectorAll('.sv-token-pic > img, .sv-token-pic > video')].every((x) => getComputedStyle(x).rotate === 'none') }; })()`); // (Prone: its arrows; second pass of 14 Dec 2026: the picture no longer turned)
     const typeIn = async (v) => {
       await t.until(() => t.g(`!!document.querySelector('.modal-back form input')`), 3000, 'the field to type in');
       await t.g(`(() => { const i = document.querySelector('.modal-back form input'); i.value = ${JSON.stringify(v)}; i.closest('form').requestSubmit(); })()`);
@@ -101,59 +237,47 @@ module.exports = (area) => {
       await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
       t.gm().webContents.focus();
       await t.key('V');
-      const more = async () => {
-        await t.rightClickSel(`.sv-token[data-id="${id}"]`);
-        return t.until(() => t.menu(), 3000, 'the sheet with More open');
-      };
       const inOrder = () => t.state.init && t.state.init.entries.some((e) => e.tokens.includes(id));
-      const items = await more();
-      t.ok(await t.g(`!!document.querySelector('#token-sheet.on .ts-more')`), 'the right-click opened the sheet');
-      t.ok((await t.g(`(() => { const a = [...document.querySelectorAll('#token-sheet .ts-bar')].flatMap((b) => b.getAnimations()); return a.filter((x) => x.playState === 'running').length; })()`)) > 0, 'after a right-click the lines slide out as after a left click');
-      // (Beta 3.68, Glinn: in Sharp the menu had scroll bars: its corner lines stuck out of it)
-      t.ok(await t.g(`(() => { const m = document.getElementById('menu'); return m.scrollWidth <= m.clientWidth && m.scrollHeight <= m.clientHeight; })()`), 'More has nothing to scroll');
-      // (Glinn) it drops down right under its line
-      await t.sleep(1000); // (the lines are still sliding out after a right-click)
-      const mg = await t.g(`(() => { const m = document.getElementById('menu').getBoundingClientRect(); const b = document.querySelector('#token-sheet .ts-more').getBoundingClientRect(); return { dy: Math.round(m.top - b.bottom), left: Math.round(m.left - b.left), right: Math.round(b.right - m.right) }; })()`);
-      t.ok(Math.abs(mg.dy) <= 2 && Math.abs(mg.right) <= 1, 'More drops down right under its line, the right edges in line', mg);
-      for (const want of ['Hit points', 'Armour class', 'Size', 'Ping', 'Duplicate', 'Lines', 'Remove']) t.ok(items.some((x) => x.startsWith(want)), `More has ${want}`, items);
-      // one place for each: what a line shows (conditions, its light) and the name things (the name line, and since
-      // 9 Dec 2026 Hide / Show: Glinn) are not in More
-      for (const not of ['Conditions', 'Carry a light', 'Turn 45°', 'Name', 'Rename', 'Hide from players', 'Show to players']) t.ok(!items.some((x) => x.startsWith(not)), `More has no ${not}`, items);
+      const items = await bigList(t, id);
+      t.ok(!(await t.g(`!!document.querySelector('#token-sheet.on')`)), 'the right-click opens the list alone, no sheet');
+      t.ok(await t.g(`(() => { const m = document.getElementById('tok-grid').getBoundingClientRect(); return m.top >= 0 && m.left >= 0 && m.bottom <= innerHeight && m.right <= innerWidth; })()`), 'the list inside the window');
+      t.ok(await t.g(`(() => { const m = document.getElementById('tok-grid'); return m.scrollWidth <= m.clientWidth && m.scrollHeight <= m.clientHeight; })()`), 'the list has nothing to scroll');
+      for (const want of ['Turn order', 'Conditions', 'Light', 'Ping', 'Size', 'Duplicate', 'Name', 'Remove']) t.ok(items.some((x) => x.startsWith(want)), `the list has ${want}`, items);
+      for (const not of ['Hit points', 'Armour class', 'Lines', 'Vision', 'Sight', 'Phone']) t.ok(!items.some((x) => x.startsWith(not)), `an NPC's list has no ${not}`, items);
+      // Turn order: the sheet opens with that part folded out
+      await tile(t, 'Turn order');
+      await t.until(() => t.rect('#token-sheet.on .ts-fold-turn'), 3000, 'the sheet, Turn order folded out');
+      t.ok(!(await t.rect('#tok-grid')), 'the list closed');
+      await t.sleep(900); // (the sheet slides out)
       if (inOrder()) { // (a prepared turn order takes the map's tokens by itself)
-        await t.menuPick('In the turn order');
+        await t.clickText('#token-sheet .ts-fold-turn .tsf-btn', 'Take it out');
         await t.until(() => !inOrder(), 3000, 'the token out of the turn order');
-        await more();
       }
-      // hit points on the token, as long as it is not in the turn order
-      await t.menuPick('Hit points');
-      await typeIn('7');
-      await t.until(() => tok(t, id).hp && tok(t, id).hp.cur === 7 && tok(t, id).hp.max === 7, 3000, 'the first number: 7 of 7');
-      await more(); await t.menuPick('Hit points'); await typeIn('-3');
-      await t.until(() => tok(t, id).hp.cur === 4, 3000, 'minus 3: 4 of 7');
-      await more(); await t.menuPick('Armour class'); await typeIn('15');
-      await t.until(() => tok(t, id).ac === 15, 3000, 'armour class 15 on the token');
-      // into the turn order: it brings them; a change there comes back onto the token
-      await more(); await t.menuPick('Into the turn order');
+      // (D1, Glinn 17 Dec 2026) no hit points or AC on the sheet: the turn order keeps them
+      await t.until(() => t.rect('#token-sheet .ts-fold-turn .tsf-btn.primary'), 3000, 'Into the turn order');
+      await t.clickSel('#token-sheet .ts-fold-turn .tsf-btn.primary');
       await t.until(() => inOrder(), 3000, 'the token in the turn order');
-      const ent = await t.until(() => t.g(`(() => { const I = Play.state().init; const hc = I && I.cols.find((x) => x.kind === 'hp'); const ac = I && I.cols.find((x) => x.kind === 'ac'); const e = I && I.entries.find((q) => (q.tokens || []).includes(${JSON.stringify(id)})); return e && hc && ac && { id: e.id, hc: hc.id, hp: e.vals[hc.id], ac: e.vals[ac.id] }; })()`), 3000, 'its line in the turn order');
-      t.eq([ent.hp, ent.ac], [{ cur: 4, max: 7 }, 15], 'the turn order takes its hit points and AC');
-      t.handle('init.set', { id: ent.id, vals: { [ent.hc]: { delta: -2 } } });
-      await t.until(() => tok(t, id).hp.cur === 2, 3000, 'damage in the turn order: on the token too');
-      // conditions: + on their line opens the grid, which stays open for several
-      await t.key('Escape');
-      await t.clickSel(`.sv-token[data-id="${id}"]`);
-      await t.until(() => t.rect('#token-sheet.on .ts-conds .ts-add'), 3000, 'the conditions line');
-      await t.clickSel('#token-sheet .ts-conds .ts-add');
-      await t.until(() => t.rect('#cond-pick'), 3000, 'the conditions');
-      t.eq(await t.count('#cond-pick .cond-chip'), 17, 'all seventeen'); // (11 Dec 2026: with Rage)
-      await t.clickText('#cond-pick .cond-chip', 'Poisoned');
-      await t.clickText('#cond-pick .cond-chip', 'Prone');
+      await t.until(() => t.g(`document.querySelector('#token-sheet .ts-p-turn').classList.contains('on')`), 3000, 'its part lit');
+      // conditions: a click on their part folds out the grid, which stays open for several
+      await t.clickSel('#token-sheet .ts-p-conds');
+      await t.until(() => t.rect('#token-sheet .ts-fold-conds .cond-chip'), 3000, 'the conditions');
+      t.ok(!(await t.rect('#token-sheet .ts-fold-turn')), 'only one part folded out');
+      t.eq(await t.count('#token-sheet .ts-fold-conds .cond-chip'), 33, 'all thirty-three'); // (11 Dec 2026: with Rage; review 14 Dec 2026: 20 debuffs with Sleeping, 13 buffs)
+      { // (YD14) never over the token
+        const [pr, tr] = [await t.rect('#token-sheet .ts-fold-conds'), await t.rect(`.sv-token[data-id="${id}"]`)];
+        const apart = (a, b) => a.x >= b.x + b.w - 1 || a.x + a.w <= b.x + 1 || a.y >= b.y + b.h - 1 || a.y + a.h <= b.y + 1;
+        t.ok(apart(pr, tr), 'the conditions cover not the token');
+      }
+      await t.clickText('#token-sheet .ts-fold-conds .cond-chip', 'Poisoned');
+      await t.until(() => has(['Poisoned']), 3000, 'one condition on the token');
+      await t.clickText('#token-sheet .ts-fold-conds .cond-chip', 'Prone');
       await t.until(() => has(['Poisoned', 'Prone']), 3000, 'two conditions on the token');
-      t.ok(await t.rect('#cond-pick'), 'the grid stays open for more');
+      t.ok(await t.rect('#token-sheet .ts-fold-conds'), 'the grid stays open for more');
+      await t.until(async () => (await t.text('#token-sheet .ts-p-conds span')) === 'Poisoned +1', 3000, 'the part says Poisoned +1');
       await t.key('Escape');
-      await t.until(async () => !(await t.rect('#cond-pick')), 2000, 'Esc closes it');
-      await t.until(async () => (await t.count('#token-sheet .ts-conds .ts-cond')) === 2, 3000, 'both on the sheet');
-      await t.until(async () => { const v = await tv(); return v && v.bub === 3 && v.prone; }, 3000, 'bubbles rising and the token lying down on the TV');
+      await t.until(async () => !(await t.rect('#token-sheet .ts-fold-conds')), 2000, 'Esc folds it back');
+      t.ok(await t.g(`!!document.querySelector('#token-sheet.on')`), 'the sheet stays');
+      await t.until(async () => { const v = await tv(); return v && v.bub === 4 && v.prone && v.upright; }, 3000, 'bubbles rising and Prone\'s arrows on the TV, the picture upright');
       // the turn order shows them; a change there reaches the token, in one undo step
       const view = await t.until(() => t.g(`(() => { const I = Play.state().init; const c = I && I.cols.find((x) => x.kind === 'cond'); const e = c && I.entries.find((q) => (q.tokens || []).includes(${JSON.stringify(id)})); return e && { id: e.id, col: c.id, v: e.vals[c.id] }; })()`), 3000, 'the turn order\'s Conditions column');
       t.eq(view.v, ['Poisoned', 'Prone'], 'the turn order shows the token\'s conditions');
@@ -165,30 +289,28 @@ module.exports = (area) => {
       await t.g(`window.ts.settings({ tokens: { conds: false } })`);
       await t.until(async () => { const v = await tv(); return v && !v.bub && !v.prone; }, 3000, 'switched off: nothing on the token');
       await t.g(`window.ts.settings({ tokens: { conds: true } })`);
-      await t.until(async () => { const v = await tv(); return v && v.bub === 3; }, 3000, 'on again');
-      // Lines …: Hit points switched on brings its line; As it came takes it away again
-      await more(); await t.menuPick('Lines');
-      await t.until(() => t.rect('#sheet-lines'), 3000, 'Lines');
-      await t.g(`document.querySelector('#sheet-lines .sl-row[data-v="hp"]').click()`);
-      await t.until(() => (t.settings.tokens.sheet.npc || []).includes('hp'), 3000, 'Hit points on for NPCs');
-      await t.until(() => t.g(`(() => { const b = document.querySelector('#token-sheet .ts-hp b'); return !!b && b.textContent.split(' ').join('') === '2/7'; })()`), 3000, 'its line on the sheet: 2 / 7');
-      t.eq(t.settings.tokens.sheet.pc, ['conds', 'sight'], 'the players\' lines stay as they were');
-      await t.key('Escape');
-      const items2 = await more();
-      t.ok(!items2.some((x) => x.startsWith('Hit points')), 'its line on: Hit points leaves More', items2);
-      await t.menuPick('Lines');
-      await t.until(() => t.rect('#sheet-lines'), 3000, 'Lines again');
-      await t.g(`document.querySelector('#sheet-lines .sl-back').click()`);
-      await t.until(() => JSON.stringify(t.settings.tokens.sheet.npc) === '["conds","sight"]', 3000, 'As it came');
-      await t.key('Escape');
-      // Rename: a click on the name
-      await t.g(`document.querySelector('#token-sheet .ts-namebtn').click()`);
-      await t.until(() => t.menu(), 3000, 'the name menu');
-      await t.menuPick('Rename');
+      await t.until(async () => { const v = await tv(); return v && v.bub === 4; }, 3000, 'on again');
+      // (Glinn) an NPC's light: Candle, then Torch: the part and the tile follow each time
+      await fold(t, 'light');
+      for (const [v, w] of [['candle', 'Candle'], ['torch', 'Torch']]) {
+        await t.clickSel(`#token-sheet .ts-fold-light .tsf-tile[data-v="${v}"]`);
+        await t.until(async () => (await t.text('#token-sheet .ts-p-light span')) === w && (await t.g(`!!document.querySelector('#token-sheet .ts-fold-light .tsf-tile.on[data-v="${v}"]')`)), 3000, `${w}: on the part and lit`);
+      }
+      await t.clickSel('#token-sheet .ts-fold-light .tsf-tile[data-v="none"]');
+      // (Glinn) the sheet always opens small: a part folded out closes with it
+      await t.key('Escape'); await t.key('Escape');
+      await t.until(async () => !(await t.g(`!!document.querySelector('#token-sheet.on')`)), 2000, 'the sheet shut');
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await t.until(() => t.rect('#token-sheet.on .ts-parts'), 3000, 'the sheet again');
+      t.ok(!(await t.rect('#token-sheet .ts-fold')), 'opened again: nothing folded out');
+      // Rename: a click on the name folds out its part
+      await fold(t, 'name');
+      t.ok(await t.g(`!!document.querySelector('#token-sheet .ts-fold-name .tsf-vis[aria-checked="true"]')`), 'Seen on the map, on');
+      await t.clickText('#token-sheet .ts-fold-name .tsf-btn', 'Rename');
       await typeIn('Grimgor');
       await t.until(() => tok(t, id).name === 'Grimgor', 3000, 'the token renamed');
     } finally {
-      await t.g(`window.ts.settings({ tokens: { conds: true, sheet: { pc: ['conds', 'sight'], npc: ['conds', 'sight'] } } })`);
+      await t.g(`window.ts.settings({ tokens: { conds: true } })`);
       const e = t.state.init && t.state.init.entries.find((q) => q.tokens.includes(id));
       if (e) t.handle('init.remove', { ids: [e.id] });
       t.handle('layer.remove', { mapId: t.L().id, id });
@@ -203,9 +325,8 @@ module.exports = (area) => {
     await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
     t.gm().webContents.focus();
     await t.key('V');
-    await t.rightClickSel(`.sv-token[data-id="${id}"]`);
-    await t.until(() => t.menu(), 3000, 'the token\'s sheet with More open');
-    await t.menuPick('Show');
+    await bigList(t, id);
+    await tile(t, 'Spotlight');
     await t.until(() => t.state.show && t.state.show.ids.includes(id), 3000, 'the show to start');
     await t.until(async () => (await onTv(t)) === 1, 3000, 'the picture on the TV');
     t.ok(await aside(t, id), 'the token itself steps aside on the TV');
@@ -236,6 +357,27 @@ module.exports = (area) => {
     t.eq([tok(t, id).x, tok(t, id).y], [at.x, at.y], 'the click did nothing else');
   });
 
+  area.quick('while a token is shown, a press outside the map does not end it; a click on the map does (YG5)', async (t) => {
+    const a = add(t, 4, 14);
+    await t.until(() => t.rect(`.sv-token[data-id="${a}"]`), 3000, 'the token on the GM screen');
+    t.gm().webContents.focus();
+    t.ok(t.handle('show.start', { id: a }).ok, 'it is shown');
+    try {
+      await t.until(async () => (await onTv(t)) === 1, 3000, 'it turns on the TV');
+      const r = await t.rect('#rail');
+      await t.click(r.x + r.w / 2, r.y + r.h - 4);
+      await t.sleep(400);
+      t.ok(t.state.show && t.state.show.phase === 'show', 'a press beside the map: the show goes on', t.state.show);
+      const vp = await t.rect('#viewport');
+      await t.click(vp.x + vp.w * 0.5, vp.y + vp.h * 0.6);
+      await t.until(() => !t.state.show || t.state.show.phase === 'back', 2000, 'a click on the map ends it');
+    } finally {
+      t.handle('show.end');
+      await t.until(async () => (await onTv(t)) === 0, 4000, 'it lands');
+      t.handle('layer.remove', { id: a });
+    }
+  });
+
   // bug hunt GM2 (30 Nov 2026): the press on "Add to show" ended the show, so a second token could never join
   area.quick('while one token is shown, a second joins it from its own menu: More → Add to show', async (t) => {
     const a = add(t, 3, 12); const b = add(t, 6, 12);
@@ -245,11 +387,10 @@ module.exports = (area) => {
     t.ok(t.handle('show.start', { id: a }).ok, 'the first one is shown');
     await t.until(async () => (await onTv(t)) === 1, 3000, 'it turns on the TV');
     try {
-      await t.rightClickSel(`.sv-token[data-id="${b}"]`);
-      const items = await t.until(() => t.menu(), 3000, 'the second token\'s sheet with More open');
-      t.ok(items.some((x) => /^Add to show/.test(x)), 'More offers Add to show', items);
+      const items = await bigList(t, b);
+      t.ok(items.some((x) => /^Add to spotlight/.test(x)), 'its list offers Add to spotlight', items);
       t.ok(t.state.show && t.state.show.ids.length === 1, 'the show goes on while its menu is open', t.state.show);
-      await t.menuPick('Add to show');
+      await tile(t, 'Add to spotlight');
       await t.until(() => t.state.show && t.state.show.ids.length === 2, 3000, 'the second one to join the show');
       await t.until(async () => (await onTv(t)) === 2, 3000, 'both on the TV');
     } finally {
@@ -264,6 +405,9 @@ module.exports = (area) => {
     const m = t.L();
     const a = add(t, 3, 9); const b = add(t, 6, 9);
     t.handle('layer.update', { mapId: m.id, id: b, hidden: true });
+    const faded = (id) => t.g(`(() => { const p = document.querySelector('.sv-token[data-id="${id}"] > .sv-token-pic'); return p ? +getComputedStyle(p).opacity : null; })()`);
+    await t.until(async () => { const v = await faded(b); return v != null && v < 0.6; }, 3000, 'YS6: the hidden token faded on the GM screen');
+    t.eq(await faded(a), 1, 'YS6: a seen one is not');
     t.ok(t.handle('show.start', { id: a }).ok, 'the first one shown');
     await t.sleep(300);
     const r = t.handle('show.start', { id: b, reveal: true });
@@ -311,6 +455,29 @@ module.exports = (area) => {
     const p = await t.scr(10.5 * s, 3.5 * s);
     await t.click(p.x, p.y);
     await t.until(() => t.L().layers.filter((l) => l.role === 'token').length === n0 + 1, 3000, 'the new token');
+    const toks = () => t.L().layers.filter((l) => l.role === 'token');
+    const ids0 = new Set(toks().slice(0, n0).map((l) => l.id));
+    try {
+      // YD2: the new token only gets its ring, no sheet: the next click places the next one
+      await t.sleep(300);
+      t.ok(!(await t.g(`!!document.querySelector('#token-sheet.on')`)), 'no sheet beside the token just placed');
+      const p2 = await t.scr(11.5 * s, 3.5 * s);
+      await t.click(p2.x, p2.y);
+      await t.until(() => toks().length === n0 + 2, 3000, 'a second token at the next click');
+      // YD3: a click on a token opens its sheet; a click beside it only closes it; the next click places
+      const first = toks().find((l) => !ids0.has(l.id));
+      await t.clickSel(`.sv-token[data-id="${first.id}"]`);
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on')`), 3000, 'its sheet after a click on it');
+      const p3 = await t.scr(4.5 * s, 6.5 * s);
+      await t.click(p3.x, p3.y);
+      await t.sleep(500);
+      t.eq(toks().length, n0 + 2, 'the click beside the open sheet placed nothing');
+      t.ok(!(await t.g(`!!document.querySelector('#token-sheet.on')`)), 'and closed the sheet');
+      await t.click(p3.x, p3.y);
+      await t.until(() => toks().length === n0 + 3, 3000, 'the next click places');
+    } finally {
+      for (const l of toks().filter((x) => !ids0.has(x.id))) t.handle('layer.remove', { mapId: t.L().id, id: l.id });
+    }
   });
 
   area.quick('copies of a token are numbered on the TV', async (t) => {
@@ -386,7 +553,7 @@ module.exports = (area) => {
       await t.until(() => toks(t).length === P.names.length, 4000, 'the wheel places the missing ones');
       const c3 = await snapAt(t, 6.5 * s, 8.5 * s);
       t.ok(toks(t).filter((l) => l.id !== s0).every((l) => Math.hypot((l.x - c3.x) / s, (l.y - c3.y) / s) < 1.5), 'around the right-click', toks(t).map((l) => [(l.x - c3.x) / s, (l.y - c3.y) / s]));
-    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); }
+    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); await backToLive(t); }
   });
 
   area.quick('YD4: the Party tray marks a hero on the map; picked again and clicked on the map: still one token, at the new spot', async (t) => {
@@ -412,7 +579,7 @@ module.exports = (area) => {
       await t.click(p2.x, p2.y);
       await t.until(() => toks(t).length === 2, 3000, 'the second hero placed');
       await t.until(() => t.count('#pop .tok-pick.is-on-map').then((n) => n === 2), 3000, 'and marked');
-    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); }
+    } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); await backToLive(t); }
   });
 
   area.quick('YV11: a map sent while the phones move, without party tokens: the toast says so, Place the party; with them: the plain toast', async (t) => {
@@ -449,6 +616,7 @@ module.exports = (area) => {
       await t.g(`window.ts.players('set', { on: ${on0} })`);
       if (live0) t.handle('table.send', { id: live0 });
       P.back(); await t.g(`Play.closePop(); Play.setTool('select')`);
+      await t.until(() => t.state.liveMapId === live0, 3000, 'the old map on the table'); await backToLive(t);
     }
   });
 
@@ -480,6 +648,30 @@ module.exports = (area) => {
     t.ok(![1, 3].includes(get(t, d).n), 'a new copy gets a number of its own', get(t, d).n);
   });
 
+  // (review 14 Dec 2026, point 2: Glinn, "We don't need the one if there is only one of these tokens")
+  area.deep('the last one of a kind loses its number; Undo brings it back; a new one makes them 1 and 2; a rename out of the group counts too', async (t) => {
+    await ownMap(t);
+    const a = put(t, 6, 4); const b = put(t, 8, 4); const c = put(t, 10, 4);
+    await t.cmd('layer.remove', { mapId: own, id: b });
+    t.eq([get(t, a).n, get(t, c).n], [1, 3], 'two left keep their numbers');
+    await t.cmd('layer.remove', { mapId: own, id: a });
+    t.ok(get(t, c).n == null, 'the one left has no number', get(t, c));
+    await t.until(async () => (await t.tvDebug()).tokenNumbers.length === 0, 3000, 'no number on the TV');
+    await t.cmd('history.undo', { mapId: own });
+    t.eq([get(t, a) && get(t, a).n, get(t, c).n], [1, 3], 'Undo brings the numbers back as they were');
+    await t.until(async () => (await t.tvDebug()).tokenNumbers.length === 2, 3000, 'the two numbers back on the TV');
+    await t.cmd('layer.removeMany', { mapId: own, ids: [a] });
+    t.ok(get(t, c).n == null, 'removed with others (a box picked): the one left has no number', get(t, c));
+    const d = put(t, 12, 4);
+    t.eq([get(t, c).n, get(t, d).n], [1, 2], 'a new one beside the lone one: 1 and 2');
+    await t.cmd('layer.update', { mapId: own, id: d, name: 'Grimgor', n: null, named: true });
+    t.ok(get(t, c).n == null && get(t, d).n == null, 'one renamed out of the group: the one left has no number', [get(t, c), get(t, d)]);
+    const e = put(t, 14, 4);
+    t.eq([get(t, c).n, get(t, e).n, get(t, d).n], [1, 2, undefined], 'a new one: 1 and 2 again, the named one stays out');
+    await t.cmd('layer.purge', { mapId: own, layers: [e] });
+    t.ok(get(t, c).n == null, 'removed through Layers (remove everything): the one left has no number', get(t, c));
+  });
+
   area.deep('a name tag set to Players too shows on the TV, Only me only on the GM screen, and a hidden token never shows its name', async (t) => {
     await ownMap(t);
     const a = put(t, 6, 4, { tag: 'all' }); const b = put(t, 9, 4, { tag: 'all' });
@@ -503,10 +695,10 @@ module.exports = (area) => {
     await t.key('V');
     await t.clickSel(`.sv-token[data-id="${a}"]`);
     await t.until(() => t.rect('#token-sheet.on .ts-namebtn'), 3000, 'the token sheet');
-    await t.g(`document.querySelector('#token-sheet .ts-namebtn').click()`);
-    const menu = await t.until(() => t.menu(), 3000, 'the name menu');
-    t.ok(menu.some((x) => /^Rename this/.test(x)) && menu.some((x) => /^Rename all/.test(x)), 'the menu offers this one and all copies', menu);
-    await t.menuPick('Rename this');
+    await fold(t, 'name');
+    const menu = await t.g(`[...document.querySelectorAll('#token-sheet .ts-fold-name .tsf-btn')].map((b) => b.textContent)`);
+    t.ok(menu.some((x) => /^Rename this/.test(x)) && menu.some((x) => /^Rename all/.test(x)), 'the name part offers this one and all copies', menu);
+    await t.clickText('#token-sheet .ts-fold-name .tsf-btn', 'Rename this');
     await t.until(() => t.rect('.modal input'), 3000, 'the name field');
     await t.g(`(() => { const i = document.querySelector('.modal input'); i.value = 'Grimgor'; i.dispatchEvent(new Event('input', { bubbles: true })); document.querySelector('.modal .btn.primary').click(); })()`);
     await t.until(() => get(t, a).name === 'Grimgor', 3000, 'the new name');
@@ -537,9 +729,11 @@ module.exports = (area) => {
   area.deep('a duplicate lies beside the original and gets the next number', async (t) => {
     const m = await ownMap(t); const s = m.grid.size;
     const a = put(t, 12, 8);
+    await t.cmd('layer.update', { mapId: own, id: a, cond: ['Poisoned'], hp: { max: 7, cur: 3 } });
     const r = await t.cmd('layer.duplicate', { mapId: own, id: a, dx: s, dy: 0 });
     const c = get(t, r.selected);
     t.ok(c && c.id !== a, 'a second token', r);
+    t.eq([c.cond || [], c.hp, get(t, a).cond], [[], { cur: 7, max: 7 }, ['Poisoned']], 'the copy starts fresh: no condition, full hit points; the original keeps its own (YD23)');
     t.near(c.x - get(t, a).x, s, 0.001, 'one square to the right');
     t.eq([get(t, a).n, c.n], [1, 2], 'the numbers of the two');
   });
@@ -562,7 +756,7 @@ module.exports = (area) => {
 
   // Beta 3.68 (Glinn): a player's token has its own sheet: their name and who plays them, conditions, their sight,
   // darkvision and the light they carry; More holds their phone and own light, the character card, Not a player token
-  area.quick('a player\'s token sheet: their name, sight, darkvision and light; More has the player\'s rows', async (t) => {
+  area.quick('a player\'s token sheet: their name, sight, darkvision and light fold out; their list has the player\'s tiles', async (t) => {
     const party0 = (t.store.cur.meta.party || []).slice();
     t.handle('party.set', { names: [...new Set([...party0, 'Mira'])] });
     t.handle('char.set', { name: 'Mira', patch: { token: t.pic('tokens', /Hero/i), dark: 60, color: '#6cc3ff' } });
@@ -576,33 +770,47 @@ module.exports = (area) => {
       await t.clickSel(`.sv-token[data-id="${id}"]`);
       await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-dot')`), 3000, 'a player\'s sheet');
       t.eq(await t.text('#token-sheet .ts-namebtn b'), 'Mira', 'their name');
-      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.classList[1])`), ['ts-name', 'ts-conds', 'ts-sight', 'ts-more'], 'as it comes: name, conditions, sight and light, More');
-      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-sight .ts-chip')].map((b) => b.textContent.trim())`), ['Sight', 'No light'], 'sight and the light they carry (darkvision: on the character card)');
-      // the lines: at the token's edge, all one length, no big picture of the token
+      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.classList[1])`), ['ts-name', 'ts-parts'], 'two rows: the name, the parts');
+      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-part')].map((b) => b.textContent.trim().replace(/^(In turn|Turn \\d+)$/, 'Turn'))`), ['Sight', 'Light', '60 ft', 'Conditions', 'Medium', 'Turn'], 'sight, the light they carry, their darkvision (YE6: from the character card), conditions, size, turn');
+      // the rows: at the token's edge, both from the same line, no big picture of the token
       await t.sleep(1000); // (once they have slid out)
-      const geo = await t.g(`(() => { const tk = document.querySelector('.sv-token[data-id="${id}"] .sv-token-pic').getBoundingClientRect(); const bs = [...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.getBoundingClientRect()); return { gap: Math.round(bs[0].left - tk.right), widths: [...new Set(bs.map((b) => Math.round(b.width)))], ring: !!document.querySelector('#token-sheet img, .ts-ring') }; })()`);
-      t.ok(Math.abs(geo.gap) <= 2 && geo.widths.length === 1 && !geo.ring, 'at the token\'s edge, one length, no ring', geo);
+      const geo = await t.g(`(() => { const tk = document.querySelector('.sv-token[data-id="${id}"] .sv-token-pic').getBoundingClientRect(); const bs = [...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.getBoundingClientRect()); return { gap: Math.round(bs[0].left - tk.right), lefts: [...new Set(bs.map((b) => Math.round(b.left)))], ring: !!document.querySelector('#token-sheet img, .ts-ring') }; })()`);
+      t.ok(Math.abs(geo.gap) <= 2 && geo.lefts.length === 1 && !geo.ring, 'at the token\'s edge, one start, no ring', geo);
       // Ctrl + wheel turns it
       const r0 = tok(t, id).rotation || 0; const tr = await t.rect(`.sv-token[data-id="${id}"]`);
       t.gm().webContents.sendInputEvent({ type: 'mouseWheel', x: Math.round(tr.cx), y: Math.round(tr.cy), deltaX: 0, deltaY: -120, modifiers: ['control'] });
       await t.until(() => (tok(t, id).rotation || 0) !== r0, 3000, 'Ctrl + wheel turns the token');
       t.eq(Math.abs(((tok(t, id).rotation - r0) % 360 + 360) % 360 - 180), 165, 'by 15°', tok(t, id).rotation);
       const eye0 = (await mira()).eye;
-      await t.clickSel('#token-sheet .ts-sight .ts-eye');
-      await t.until(async () => (await mira()).eye === !eye0, 3000, 'a click on Sight switches it');
-      await t.clickSel('#token-sheet .ts-sight .ts-eye');
+      await fold(t, 'sight');
+      await t.clickSel('#token-sheet .ts-fold-sight .tsf-row');
+      await t.until(async () => (await mira()).eye === !eye0, 3000, 'the switch under Sight switches it');
+      await t.clickSel('#token-sheet .ts-fold-sight .tsf-row');
       await t.until(async () => (await mira()).eye === eye0, 3000, 'and back');
-      await t.clickSel('#token-sheet .ts-more');
-      const items = await t.until(() => t.menu(), 3000, 'More');
-      for (const want of ['Phone', 'Character card', 'Lines']) t.ok(items.some((x) => x.startsWith(want)), `More has ${want}`, items);
-      for (const not of ['Duplicate', 'Armour class', 'Not a player token']) t.ok(!items.some((x) => x.startsWith(not)), `More has no ${not} (a player's AC: on the card; not a player: the name line)`, items);
-      await t.clickSel('#token-sheet .ts-more');
-      await t.until(async () => !(await t.g(`!!document.querySelector('#menu.on')`)), 2000, 'a second click on More closes it');
-      await t.sleep(200);
-      t.ok(!(await t.g(`!!document.querySelector('#menu.on')`)), 'and it stays closed');
-      await t.g(`document.querySelector('#token-sheet .ts-namebtn').click()`);
-      const nm = await t.until(() => t.menu(), 3000, 'the name menu');
-      t.ok(nm.some((x) => x.startsWith('Not a player token')) && nm.some((x) => x.startsWith('Rename')), 'the name line: rename, name tag, not a player token', nm);
+      // Light: the carried lights as tiles; one click sets it on the character
+      await fold(t, 'light');
+      t.ok(!(await t.rect('#token-sheet .ts-fold-sight')), 'one part at a time');
+      await t.clickSel('#token-sheet .ts-fold-light .tsf-tile[data-v="torch"]');
+      await t.until(async () => (await mira()).carry === 'torch', 3000, 'Torch carried');
+      await t.until(async () => (await t.text('#token-sheet .ts-p-light span')) === 'Torch', 3000, 'the part says Torch');
+      await t.clickSel('#token-sheet .ts-fold-light .tsf-tile[data-v="none"]');
+      await t.until(async () => (await mira()).carry === 'none', 3000, 'no light again');
+      // Vision: darkvision tiles
+      await fold(t, 'vision');
+      await t.clickSel('#token-sheet .ts-fold-vision .tsf-tile[data-v="120"]');
+      await t.until(async () => (await mira()).dark === 120, 3000, 'darkvision 120 ft');
+      await t.clickSel('#token-sheet .ts-fold-vision .tsf-tile[data-v="60"]');
+      await t.until(async () => (await mira()).dark === 60, 3000, 'and 60 again');
+      await t.key('Escape');
+      const items = await bigList(t, id);
+      for (const want of ['Phone', 'Character card', 'Vision', 'Sight']) t.ok(items.some((x) => x.startsWith(want)), `a player's list has ${want}`, items);
+      for (const not of ['Duplicate', 'Armour class', 'Not a player token']) t.ok(!items.some((x) => x.startsWith(not)), `no ${not} (a player's AC: on the card; not a player: the name part)`, items);
+      await t.key('Escape');
+      await t.until(async () => !(await t.rect('#tok-grid')), 2000, 'Esc closes the list');
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await fold(t, 'name');
+      const nm = await t.g(`[...document.querySelectorAll('#token-sheet .ts-fold-name button')].map((b) => b.textContent)`);
+      t.ok(nm.some((x) => x.startsWith('Not a player token')) && nm.some((x) => x.startsWith('Rename')), 'the name part: rename, name tag, not a player token', nm);
       await t.key('Escape');
     } finally {
       t.handle('layer.remove', { mapId: t.L().id, id });
@@ -613,6 +821,34 @@ module.exports = (area) => {
   // (11 Dec 2026, Glinn: "Player tokens -> Normal and battlemode -> a second token on the character card -> during
   // initiative changes to the combat token") the Map token's Fight picture: the screens show it from Start fight to the
   // end of the fight (a flip, the same token), the map keeps the normal picture; the sheet switches it by hand
+  // (Glinn, 14 Dec 2026) the character card sets each token picture's middle and ring, beside Normal and Fight
+  area.quick('the character card: Normal and Fight each open Middle and ring for their own picture', async (t) => {
+    const party0 = (t.store.cur.meta.party || []).slice();
+    t.handle('party.set', { names: [...new Set([...party0, 'Mira'])] });
+    const hero = t.pic('tokens', /Hero/i); const fightPic = t.pic('portraits', /captain/i);
+    t.handle('char.set', { name: 'Mira', patch: { token: hero, fight: fightPic } });
+    const library = require('../../library');
+    try {
+      await t.until(() => t.g(`!!(Play.state().chars || []).find((c) => c.name === 'Mira' && c.token && c.fight)`), 3000, 'Mira with both pictures');
+      await t.g(`(Characters.openEditor({ state: () => Play.state(), name: 'Mira' }), true)`);
+      await t.until(() => t.rect('.ch-dlg .ch-look.token .ch-look-ring'), 3000, 'the card with the ring button on Normal');
+      t.eq(await t.g(`[...document.querySelectorAll('.ch-dlg .ch-look-ring')].map((b) => b.getAttribute('aria-label'))`), ['Normal: middle and ring', 'Fight: middle and ring'], 'one on each picture');
+      await t.clickSel('.ch-dlg .ch-look.fight .ch-look-ring');
+      await t.until(() => t.rect('.tring-dlg .tring-stage'), 3000, 'the pop-up for the fight picture');
+      await t.clickText('.tring-dlg .tring-btns .btn', 'Find the ring');
+      await t.sleep(400);
+      await t.clickText('.tring-dlg .tring-foot .btn', 'Done');
+      await t.until(async () => !(await t.rect('.tring-dlg')), 3000, 'Done to close the pop-up');
+      t.ok(await t.rect('.ch-dlg'), 'the card is still open behind it');
+      t.eq(library.ringOf(hero), null, 'the normal picture is untouched');
+    } finally {
+      await t.key('Escape'); await t.sleep(150); await t.key('Escape');
+      await t.g(`window.ts.library('ring', { path: ${JSON.stringify(fightPic)}, ring: null })`);
+      t.handle('char.set', { name: 'Mira', patch: { token: null, fight: null } });
+      t.handle('party.set', { names: party0 });
+    }
+  });
+
   area.quick('a player\'s fight picture: from Start fight to its end on both screens, the map keeps its picture; Normal and Fight by hand', async (t) => {
     const party0 = (t.store.cur.meta.party || []).slice();
     t.handle('party.set', { names: [...new Set([...party0, 'Mira'])] });
@@ -626,7 +862,7 @@ module.exports = (area) => {
     const look = () => (t.L().layers.find((l) => l.id === id) || {}).look || null;
     try {
       await both(/Hero/i, 'the normal picture on both screens');
-      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-look')].length`), 0, 'no sheet open yet');
+      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-p-look')].length`), 0, 'no sheet open yet');
       await t.t(`document.querySelector('.sv-token[data-id="${id}"]').dataset.k = 'same'`);
       t.handle('init.start', { mapId: m.id, list: [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }] });
       await both(/captain/i, 'Start fight: the fight picture on both screens');
@@ -638,15 +874,15 @@ module.exports = (area) => {
       t.gm().webContents.focus();
       await t.key('V');
       await t.clickSel(`.sv-token[data-id="${id}"]`);
-      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-look')`), 3000, 'the sheet: Normal and Fight');
-      t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-look .ts-chip')].map((b) => b.textContent.trim() + (b.classList.contains('on') ? '*' : ''))`), ['Normal', 'Fight*'], 'Normal and Fight, Fight on');
-      await t.clickSel('#token-sheet .ts-look .ts-look-n');
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-p-look')`), 3000, 'the sheet: its look');
+      t.eq(await t.g(`(() => { const b = document.querySelector('#token-sheet .ts-p-look'); return b.textContent.trim() + (b.classList.contains('on') ? '*' : ''); })()`), 'Fight*', 'its look part: Fight, lit');
+      await t.clickSel('#token-sheet .ts-p-look'); // (one click: the other look)
       await both(/Hero/i, 'Normal by hand in the fight');
       t.handle('init.end', {});
       await t.until(() => look() === null, 3000, 'The fight is over: the hand\'s choice is gone');
       await both(/Hero/i, 'and the normal picture');
-      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-look')`), 3000, 'the sheet still open');
-      await t.clickSel('#token-sheet .ts-look .ts-look-f');
+      await t.until(async () => (await t.text('#token-sheet.on .ts-p-look span')) === 'Normal', 3000, 'the sheet still open, Normal');
+      await t.clickSel('#token-sheet .ts-p-look');
       await both(/captain/i, 'Fight by hand, without a fight');
       t.handle('init.start', { mapId: m.id, list: [{ name: 'Mira', init: 15, pc: true }] });
       await t.until(() => look() === null, 3000, 'Start fight clears the hand\'s choice');
@@ -659,6 +895,475 @@ module.exports = (area) => {
       t.handle('layer.remove', { mapId: t.L().id, id });
       t.handle('char.set', { name: 'Mira', patch: { fight: null } });
       t.handle('party.set', { names: party0 });
+    }
+  });
+
+  // YD27 (UX audit, 12 Dec 2026): the conditions picker takes the keyboard (a letter jumps, Enter sets) and has a Clear;
+  // a chosen chip wears its condition's colour, as on the sheet
+  area.quick('the conditions picker: a letter and Enter set a condition, Clear empties the token', async (t) => {
+    const id = add(t, 5, 6);
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await t.until(() => t.rect('#token-sheet.on .ts-p-conds'), 3000, 'the conditions part');
+      await fold(t, 'conds');
+      await t.sleep(200);
+      await t.key('P');
+      await t.key('Enter');
+      await t.until(() => JSON.stringify(tok(t, id).cond || []) === '["Paralyzed"]', 3000, 'P, Enter: Paralyzed on');
+      t.ok(await t.g(`!!document.querySelector('.ts-fold-conds .cond-chip.on.c-paralyzed')`), 'the chosen chip has its condition\'s class');
+      await t.until(async () => (await t.text('#token-sheet .ts-p-conds span')) === 'Paralyzed', 3000, 'the part says Paralyzed');
+      t.ok(await t.g(`(() => { const a = getComputedStyle(document.querySelector('.ts-fold-conds .cond-chip.c-paralyzed')).color; const b = getComputedStyle(document.querySelector('#token-sheet .ts-p-conds span')).color; return a === b; })()`), 'the same colour in the list and on its part');
+      await t.clickText('#token-sheet .ts-fold-conds .tsf-btn', 'Clear');
+      await t.until(() => !(tok(t, id).cond || []).length, 3000, 'Clear: no conditions');
+      await t.key('Escape');
+    } finally {
+      t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  // (review 14 Dec 2026, Glinn: "under conditions, we should separate into buffs and debuffs") two headings over two
+  // grids, each A to Z; Pathfinder the same with its five buffs; Cyberpunk RED one list without headings. Every condition
+  // of every game has its look on both screens, and a new buff and Burning show on the GM screen and the TV
+  area.quick('Buffs and Debuffs: two headings in the conditions list (D&D, Pathfinder), none under Cyberpunk RED; every condition has a look; Flying and Burning on GM and TV', async (t) => {
+    const id = add(t, 5, 6); const rules0 = t.settings.rules;
+    const game = async (r) => { await t.g(`window.ts.settings({ rules: ${JSON.stringify(r)} })`); await t.sleep(400); };
+    const open = async () => {
+      await t.key('Escape'); await t.sleep(150);
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await t.until(() => t.rect('#token-sheet.on .ts-p-conds'), 3000, 'the conditions part');
+      await fold(t, 'conds');
+      await t.sleep(450);
+      return t.g(`[...document.querySelectorAll('.ts-fold-conds .tc-conds > .cond-sub, .ts-fold-conds .tc-conds > .cond-grid')].map((e) => e.classList.contains('cond-sub') ? e.textContent : [...e.querySelectorAll('.cond-chip')].map((b) => b.dataset.v))`);
+    };
+    const DEBUFFS_DND = ['Blinded', 'Burning', 'Charmed', 'Cursed', 'Deafened', 'Exhausted', 'Frightened', 'Grappled', 'Hexed', 'Incapacitated', 'Marked', 'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Restrained', 'Sleeping', 'Slowed', 'Stunned', 'Unconscious'];
+    const BUFFS_DND = ['Blessed', 'Concentrating', 'Dodging', 'Enlarged', 'Flying', 'Hasted', 'Heroic', 'Hidden', 'Inspired', 'Invisible', 'Protected', 'Rage', 'Shielded'];
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      for (const r of ['dnd2014', 'dnd2024']) {
+        await game(r);
+        t.eq(await open(), ['Debuffs', DEBUFFS_DND, 'Buffs', BUFFS_DND], `${r}: Debuffs (20, Sleeping new) and Buffs (13), each A to Z`);
+      }
+      t.eq(await t.g(`[...document.querySelectorAll('.ts-fold-conds .cond-grid')].map((g) => getComputedStyle(g).gridTemplateColumns.split(' ').length)`), [4, 4], 'four columns in each grid');
+      // the keyboard runs over both grids: B jumps from Blinded (the first) to Burning, and on into the buffs to Blessed
+      await t.key('B');
+      t.eq(await t.g(`document.activeElement.dataset.v`), 'Burning', 'a letter goes to the next condition, across the headings');
+      await t.key('B');
+      t.eq(await t.g(`document.activeElement.dataset.v`), 'Blessed', 'and on into the buffs');
+      await game('pf2');
+      const pf = await open();
+      t.eq([pf[0], pf[2], pf[3]], ['Debuffs', 'Buffs', ['Concealed', 'Hidden', 'Invisible', 'Quickened', 'Rage']], 'Pathfinder: the same headings, its five buffs');
+      t.eq(pf[1].length, 28, 'and its 28 debuffs');
+      await game('cpred');
+      const red = await open();
+      t.eq(red.length, 1, 'Cyberpunk RED: one grid, no headings');
+      t.eq(red[0], await t.g(`FXDATA.condsFor('cpred')`), 'its 19 as before');
+      await t.key('Escape');
+      // every condition of every game has its drawing, on both screens; Hasted is Quickened's, On fire is Burning's
+      const all = `['dnd2014', 'pf2', 'cpred'].flatMap((r) => FXDATA.condsFor(r))`;
+      t.eq(await t.g(`${all}.filter((c) => !COND_FX[c])`), [], 'every condition has its look on the GM screen');
+      t.eq(await t.t(`${all}.filter((c) => !COND_FX[c])`), [], 'and on the TV');
+      t.ok(await t.g(`COND_FX.Hasted === COND_FX.Quickened && COND_FX['On fire'] === COND_FX.Burning && !/cd-flame/.test(COND_FX.Burning.html)`), 'Hasted wears Quickened\'s look; On fire and Burning the new fire, no drawn flames');
+      // (review 14 Dec 2026, page 27) D&D's Unconscious and Pathfinder's Dying wear Mortally wounded's look, Sleeping the old
+      // Unconscious (Z's); the painted pictures and the skull every look names are on disk
+      t.ok(await t.g(`COND_FX.Unconscious === COND_FX['Mortally wounded'] && COND_FX.Dying.html === COND_FX['Mortally wounded'].html && /cd-z/.test(COND_FX.Sleeping.html) && COND_RULES.cpred.Unconscious === COND_RULES.pf2.Unconscious && !/cd-z/.test(COND_RULES.cpred.Unconscious.html)`),
+        'Unconscious (D&D) and Dying wear Mortally wounded\'s look; Sleeping the Z\'s; Cyberpunk RED and Pathfinder their own Unconscious');
+      const hrefs = await t.g(`[...new Set([...Object.values(COND_FX), ...Object.values(COND_RULES).flatMap((o) => Object.values(o))].flatMap((L) => [...((L.html || '') + (L.under || '')).matchAll(/href="([^"]+)"/g)].map((m) => m[1])))]`);
+      const fs = require('fs'); const path = require('path');
+      t.eq(hrefs.filter((h) => !fs.existsSync(path.join(__dirname, '..', '..', 'renderer', h))), [], `every picture a look names is on disk (${hrefs.length}: ${hrefs.join(', ')})`);
+      t.ok(hrefs.length >= 10, 'the nine painted pictures and the skull', hrefs.length);
+      // a new buff and Burning on a token: on the GM screen and the TV
+      await game(rules0 || 'dnd2014');
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Flying', 'Burning'] });
+      const look = `(() => { const e = document.querySelector('.sv-token[data-id="${id}"]'); const b = document.querySelector('.sv-token[data-id="${id}"]'); return e && b && { fly: e.classList.contains('cd-fly'), heat: e.classList.contains('cd-heat'), shade: e.querySelectorAll('.sv-conds-under circle[fill="url(#cd-shade)"]').length, sheet: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-fsheet').length, lick: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-lick').length, glow: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-burnglow').length, ember: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-ember').length, smoke: b.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-smoke').length, ring: b.querySelectorAll('.sv-conds:not(.sv-conds-under) circle[fill="url(#cd-burn)"]').length }; })()`;
+      const want = (v) => v && v.fly && v.heat && v.shade === 1 && v.sheet === 3 && v.lick === 10 && v.glow === 2 && v.ember === 6 && v.smoke === 3 && v.ring === 0;
+      t.ok(want(await t.until(async () => { const v = await t.g(look); return want(v) && v; }, 3000, 'Flying and Burning on the GM screen')), 'Flying lifts the token over its shadow; Burning (second pass): three flame sheets rising from the bottom, 10 licks, 6 embers, 3 smoke puffs, no ring (GM screen)');
+      const tvLook = look.split('document.querySelector(\'.sv-').join('document.querySelector(\'.tv-layer.shown .sv-');
+      t.ok(want(await t.until(async () => { const v = await t.t(tvLook); return want(v) && v; }, 3000, 'Flying and Burning on the TV')), 'and on the TV');
+      // (review 14 Dec 2026) one name, a look by the game on: Unconscious knocked out and bloodied under D&D, greyed under
+      // Cyberpunk RED, on both screens; a painted picture (Grappled) shows as a picture on both
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Unconscious', 'Grappled'] });
+      const ko = (q) => `(() => { const e = document.querySelector('${q}.sv-token[data-id="${id}"]'); const b = document.querySelector('${q}.sv-token[data-id="${id}"]'); return e && b && [e.classList.contains('cd-dark'), e.classList.contains('cd-grey'), b.querySelectorAll('.sv-conds:not(.sv-conds-under) image[href="looks/conds/grappled.webp"]').length]; })()`;
+      for (const [r, want2, say] of [['dnd2014', [true, false, 1], 'D&D: Unconscious bloodied (Mortally wounded\'s darkening), the painted hands'], ['cpred', [false, true, 1], 'Cyberpunk RED: Unconscious greyed']]) {
+        await game(r);
+        t.eq(await t.until(async () => { const v = await t.g(ko('')); return JSON.stringify(v) === JSON.stringify(want2) && v; }, 3000, `${r} on the GM screen`), want2, `${say} (GM screen)`);
+        t.eq(await t.until(async () => { const v = await t.t(ko('.tv-layer.shown ')); return JSON.stringify(v) === JSON.stringify(want2) && v; }, 3000, `${r} on the TV`), want2, `${say} (TV)`);
+      }
+    } finally {
+      await t.key('Escape');
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`);
+      t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  // (review 14 Dec 2026, point 21) a token's own middle and ring. The check's own token: a solid disc low and right of the
+  // picture's middle (cx 0.6, cy 0.62, r 0.25 of its 400 px), a ring round it, and a thin axe reaching far out to the
+  // upper left (the shape of Glinn's barbarian; not his picture)
+  const ringPic = async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library');
+    const file = path.join(library.root, 'Tokens', 'Ring test.png');
+    if (!fs.existsSync(file)) {
+      const url = await t.g(`(() => { const c = document.createElement('canvas'); c.width = 400; c.height = 400; const g = c.getContext('2d');
+        g.strokeStyle = '#6b4a2a'; g.lineWidth = 9; g.lineCap = 'round'; g.beginPath(); g.moveTo(230, 240); g.lineTo(40, 40); g.stroke();
+        g.fillStyle = '#c8ccd2'; g.beginPath(); g.moveTo(30, 18); g.quadraticCurveTo(92, 30, 96, 82); g.lineTo(62, 62); g.lineTo(24, 70); g.quadraticCurveTo(10, 40, 30, 18); g.fill();
+        g.fillStyle = '#7a2e1e'; g.beginPath(); g.arc(240, 248, 100, 0, Math.PI * 2); g.fill();
+        for (let i = 0; i < 12; i++) { const a = (i / 12) * Math.PI * 2; g.beginPath(); g.moveTo(240 + Math.cos(a - 0.12) * 98, 248 + Math.sin(a - 0.12) * 98); g.lineTo(240 + Math.cos(a) * 112, 248 + Math.sin(a) * 112); g.lineTo(240 + Math.cos(a + 0.12) * 98, 248 + Math.sin(a + 0.12) * 98); g.fill(); }
+        g.strokeStyle = '#e0b860'; g.lineWidth = 8; g.beginPath(); g.arc(240, 248, 94, 0, Math.PI * 2); g.stroke();
+        g.fillStyle = '#e8c9a0'; g.beginPath(); g.arc(240, 236, 44, 0, Math.PI * 2); g.fill(); g.fillStyle = '#3a2a1e'; g.fillRect(218, 226, 12, 6); g.fillRect(250, 226, 12, 6);
+        return c.toDataURL('image/png'); })()`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, Buffer.from(url.split(',')[1], 'base64'));
+      library.listDirty();
+    }
+    return file;
+  };
+  area.quick('a token\'s own ring: Find the ring lands on its disc; with the ring set it fills the token\'s squares, the select ring and a condition sit on it, on both screens; no ring: as before', async (t) => {
+    const file = await ringPic(t);
+    const library = require('../../library');
+    const P = JSON.stringify(file);
+    // Find the ring, from the picture itself
+    const R = await t.g(`new Promise((ok) => { const im = new Image(); im.onload = () => ok(TokenRing.find(im)); im.onerror = () => ok('no picture'); im.src = UI.pathToUrl(${P}); })`);
+    t.ok(R && typeof R === 'object', 'Find the ring finds a ring', R);
+    t.near(R.cx, 0.6, 0.02, 'its middle across'); t.near(R.cy, 0.62, 0.02, 'its middle down'); t.near(R.r, 0.25, 0.02, 'its radius (the disc, not the axe)');
+    const m = t.L(); const s = m.grid.size;
+    const id = t.handle('layer.add', { mapId: m.id, path: file, role: 'token', x: 6.5 * s, y: 6.5 * s, size: 1 }).selected;
+    const geo = (q) => `(() => { const e = document.querySelector('${q}.sv-token[data-id="${id}"]'); if (!e) return null; const b = e.querySelector('.sv-token-pic'); const im = b && b.querySelector('img'); const tb = document.querySelector('${q}.sv-token[data-id="${id}"]'); if (!im || !im.naturalWidth) return null;
+      const r = (x) => { const k = x.getBoundingClientRect(); return { x: k.left, y: k.top, w: k.width, h: k.height }; }; return { tok: r(e), box: r(b), img: r(im), tag: tb && r(tb), pos: im.style.position, ringK: e.style.getPropertyValue('--ring-k'), conds: tb ? tb.querySelectorAll('.sv-conds:not(.sv-conds-under) .cd-ov').length : 0, under: e.querySelector('.sv-conds-under') ? r(e.querySelector('.sv-conds-under')) : null, rage: e.classList.contains('cd-rage') }; })()`;
+    const tv = '.tv-layer.shown ';
+    try {
+      // no ring: the picture is its box, a Medium's box as big as Options → Tokens draws it (130 % of its square)
+      const a = await t.until(() => t.g(geo('')), 4000, 'the token on the GM screen');
+      t.ok(!a.pos && Math.abs(a.img.w - a.box.w) < 1 && Math.abs(a.box.w / a.tok.w - 1.3) < 0.02, 'no ring: the whole picture in its box, 1.3 squares, as always', a);
+      // set: every screen draws it so the ring fills the squares, its middle on the token's middle; the axe hangs out
+      t.ok(await t.g(`window.ts.library('ring', { path: ${P}, ring: ${JSON.stringify(R)} })`), 'the ring is kept');
+      t.eq(library.ringOf(file), R, 'kept with the picture in the library');
+      t.handle('layer.update', { mapId: m.id, id, cond: ['Rage'] });
+      const fits = (g) => g && g.pos === 'absolute' && Math.abs(g.box.w - g.tok.w) < 1 && Math.abs(g.img.w - g.tok.w / (2 * R.r)) < 1.5
+        && Math.abs(g.img.x + R.cx * g.img.w - (g.tok.x + g.tok.w / 2)) < 1.5 && Math.abs(g.img.y + R.cy * g.img.h - (g.tok.y + g.tok.h / 2)) < 1.5
+        && g.tag && Math.abs(g.tag.w - g.tok.w) < 1 && Math.abs(g.tag.x - g.tok.x) < 1 && g.rage && g.under && Math.abs(g.under.w - g.tok.w) < 1;
+      const b = await t.until(async () => { const g = await t.g(geo('')); return fits(g) && g; }, 4000, 'the ring to fill the token (GM screen)');
+      t.ok(b.img.x < b.tok.x - b.tok.w * 0.5 && b.img.y < b.tok.y - b.tok.w * 0.5, 'the axe hangs out over the squares to the upper left', b);
+      t.eq(b.ringK, '1', 'the select ring goes round the ring (the token\'s squares)');
+      await t.until(async () => fits(await t.t(geo(tv))), 4000, 'the ring to fill the token on the TV');
+      // the wet floor's cut and every copy: a second token of the same picture has it at once
+      const id2 = t.handle('layer.add', { mapId: m.id, path: file, role: 'token', x: 8.5 * s, y: 6.5 * s, size: 2 }).selected;
+      await t.until(() => t.g(`(() => { const l = Play.state().map.layers.find((x) => x.id === ${JSON.stringify(id2)}); return !!(l && l.ring && l.ring.r === ${R.r}); })()`), 4000, 'the copy to have the ring');
+      t.handle('layer.remove', { mapId: m.id, id: id2 });
+      t.ok(!JSON.stringify(t.L().layers.find((x) => x.id === id)).includes('"ring"'), 'the ring is not saved with the map');
+      // Whole picture: back as it was
+      await t.g(`window.ts.library('ring', { path: ${P}, ring: null })`);
+      const c = await t.until(async () => { const g = await t.g(geo('')); return g && !g.pos && g; }, 4000, 'the ring to go');
+      t.ok(Math.abs(c.img.w - c.box.w) < 1 && Math.abs(c.box.w / c.tok.w - 1.3) < 0.02, 'Whole picture: as before', c);
+      t.eq(library.ringOf(file), null, 'nothing kept');
+    } finally {
+      await t.g(`window.ts.library('ring', { path: ${P}, ring: null })`);
+      t.handle('layer.remove', { mapId: m.id, id });
+    }
+  });
+
+  area.quick('a token\'s own ring: the pop-up from the Library and the sheet\'s More; dragging, the grip, Find the ring and Whole picture save as you go', async (t) => {
+    const file = await ringPic(t);
+    const library = require('../../library');
+    const P = JSON.stringify(file);
+    const m = t.L(); const s = m.grid.size;
+    const id = t.handle('layer.add', { mapId: m.id, path: file, role: 'token', x: 5.5 * s, y: 7.5 * s, size: 1 }).selected;
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      const items = await bigList(t, id);
+      t.ok(items.some((x) => /Middle and ring/.test(x)), 'the right-click list has Middle and ring', items);
+      await tile(t, 'Middle and ring');
+      await t.until(() => t.rect('.ts-card-ring .tring-stage'), 3000, 'the pop-up');
+      t.eq(await t.g(`[...document.querySelectorAll('.ts-card-ring .tring-btns .btn')].map((b) => b.textContent)`), ['Find the ring', 'Whole picture'], 'two buttons');
+      t.ok(await t.g(`!!document.querySelector('.ts-card-ring .tring-prev .tring-prev-tok img')`), 'a small preview on a grid square');
+      // Find the ring saves it
+      await t.clickText('.ts-card-ring .tring-btns .btn', 'Find the ring');
+      await t.until(() => library.ringOf(file), 3000, 'the ring to be saved');
+      const r0 = library.ringOf(file);
+      t.near(r0.cx, 0.6, 0.02, 'found: across'); t.near(r0.r, 0.25, 0.02, 'found: radius');
+      // drag the ring 10 % right; then its grip outward
+      const st = await t.rect('.ts-card-ring .tring-stage');
+      await t.drag({ x: st.x + r0.cx * st.w, y: st.y + r0.cy * st.h }, { x: st.x + (r0.cx + 0.1) * st.w, y: st.y + r0.cy * st.h }, 6);
+      await t.until(() => { const v = library.ringOf(file); return v && Math.abs(v.cx - (r0.cx + 0.1)) < 0.01; }, 3000, 'the dragged ring to be saved');
+      const gp = await t.rect('.ts-card-ring .tring-grip');
+      await t.drag({ x: gp.cx, y: gp.cy }, { x: gp.cx + 0.05 * st.w, y: gp.cy + 0.05 * st.h }, 6);
+      await t.until(() => { const v = library.ringOf(file); return v && v.r > r0.r + 0.05; }, 3000, 'the grip to size it');
+      // Ctrl Z in the pop-up: a step back
+      await t.key('Z', ['control']);
+      await t.until(() => { const v = library.ringOf(file); return v && Math.abs(v.r - r0.r) < 0.005; }, 3000, 'Ctrl Z to take the size back');
+      // arrow keys nudge it
+      await t.clickSel('.ts-card-ring .tring-mid').catch(() => {});
+      await t.g(`document.querySelector('.ts-card-ring .tring-stage').focus()`);
+      const before = library.ringOf(file).cy;
+      await t.key('Down');
+      await t.until(() => library.ringOf(file).cy > before + 0.003, 3000, 'the arrow key to nudge it');
+      // the token on the map follows
+      await t.until(() => t.g(`(() => { const l = Play.state().map.layers.find((x) => x.id === ${JSON.stringify(id)}); return !!(l && l.ring && Math.abs(l.ring.cy - ${before} - 0.005) < 0.002); })()`), 3000, 'the token on the map to follow');
+      // Whole picture: no ring
+      await t.clickText('.ts-card-ring .tring-btns .btn', 'Whole picture');
+      await t.until(() => library.ringOf(file) === null, 3000, 'Whole picture to clear it');
+      // Done settles it, and so does Enter (Glinn, 14 Dec 2026: "how do I confirm? I click enter, nothing happens")
+      t.ok(!(await t.g(`!!document.querySelector('.ts-card-ring .tring-foot')`)), 'beside the sheet: no Done, it saves as you go (audit TOKEN-11)');
+      await t.clickText('.ts-card-ring .tring-btns .btn', 'Find the ring');
+      await t.until(() => !!library.ringOf(file), 3000, 'Find the ring to save again');
+      await t.g(`document.querySelector('.ts-card-ring .tring-stage').focus()`);
+      await t.key('Enter');
+      await t.until(async () => !(await t.rect('.ts-card-ring')), 3000, 'Enter to close the card');
+      t.ok(!!library.ringOf(file), 'Enter keeps the ring');
+      // (Esc closes it too)
+      await t.g(`(TokenRing.open({ path: ${P}, kind: 'image' }), true)`);
+      await t.until(() => t.rect('.tring-dlg .tring-stage'), 3000, 'the pop-up again');
+      await t.key('Escape');
+      await t.until(async () => !(await t.rect('.tring-dlg')), 3000, 'the pop-up to close');
+      // the Library's right-click menu on a token picture has it too
+      t.ok(await t.g(`(() => { const s = document.querySelector('script[src="token-ring.js"]'); return !!s && typeof TokenRing.open === 'function'; })()`), 'the pop-up is there for the Library');
+      const fs = require('fs'); const src = fs.readFileSync(require('path').join(__dirname, '..', '..', 'renderer', 'library-drawer.js'), 'utf8');
+      t.ok(/Middle and ring/.test(src) && /it\.cat === 'tokens' \|\| it\.cat === 'party'/.test(src), 'the Library\'s menu names it for token and Party pictures');
+    } finally {
+      await t.key('Escape');
+      await t.g(`window.ts.library('ring', { path: ${P}, ring: null })`);
+      t.handle('layer.remove', { mapId: m.id, id });
+    }
+  });
+
+  // YD26: a token at the right edge of the window keeps its whole sheet on screen
+  area.quick('a token at the right edge keeps its whole sheet inside the window', async (t) => {
+    const id = add(t, 3, 3);
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on')`), 3000, 'the token sheet');
+      for (const side of ['right', 'left']) {
+        const l = tok(t, id);
+        await t.g(`(() => { const v = Play.view(); const st = document.getElementById('token-sheet').parentElement.getBoundingClientRect(); const q = v.mapToScreen(${l.x}, ${l.y}); v.panBy((${side === 'right'} ? st.right - 30 : st.left + 30) - q.x, 0); })()`);
+        await t.sleep(900);
+        const out = await t.g(`(() => { const st = document.getElementById('token-sheet').parentElement.getBoundingClientRect(); return [...document.querySelectorAll('#token-sheet .ts-bar')].map((b) => b.getBoundingClientRect()).filter((r) => r.left < st.left - 1 || r.right > st.right + 1).length; })()`);
+        t.eq(out, 0, `token at the ${side} edge: no line of its sheet outside the window`);
+      }
+      await t.key('Escape');
+    } finally {
+      t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  // YD10.9: Esc tucks the sheet back (0.2 s, all bars at once) instead of dropping it in one frame; YD27: every
+  // condition of every game wears a colour of its own family, the same on the sheet's chip and the picker's chosen one
+  area.quick('the sheet tucks back on Esc; every condition of every game has its colour, the same on the sheet and in the picker', async (t) => {
+    const id = add(t, 5, 6);
+    try {
+      await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
+      t.gm().webContents.focus();
+      await t.key('V');
+      await t.clickSel(`.sv-token[data-id="${id}"]`);
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-bars')`), 3000, 'the token sheet');
+      await t.sleep(1500);
+      await t.key('Escape');
+      t.eq(await t.g(`(() => { const s = document.getElementById('token-sheet'); return [s.classList.contains('on'), s.classList.contains('closing'), !!s.querySelector('.ts-bar'), getComputedStyle(s.querySelector('.ts-bar')).animationName]; })()`),
+        [false, true, true, 'ts-back'], 'Esc: shut at once (no .on), the bars still there tucking back');
+      await t.until(() => t.g(`!document.querySelector('#token-sheet .ts-bar') && !document.querySelector('#token-sheet.closing')`), 1500, 'the bars gone after the tuck');
+      const miss = await t.g(`(() => {
+        const out = [];
+        const plain = document.createElement('button'); plain.className = 'ts-cond'; document.body.append(plain);
+        const base = getComputedStyle(plain).color;
+        for (const r of ['dnd2014', 'pf2', 'cpred']) for (const c of FXDATA.condsFor(r)) {
+          const cls = 'c-' + c.toLowerCase().replace(/[^a-z0-9]+/g, '-');
+          const a = document.createElement('button'); a.className = 'ts-cond ' + cls;
+          const b = document.createElement('button'); b.className = 'cond-chip on ' + cls;
+          document.body.append(a, b);
+          const ca = getComputedStyle(a).color; const cb = getComputedStyle(b).color;
+          if (ca === base || ca !== cb) out.push(r + ': ' + c);
+          a.remove(); b.remove();
+        }
+        plain.remove(); return out;
+      })()`);
+      t.eq(miss, [], 'every condition of D&D, Pathfinder and Cyberpunk RED has its colour, the same on the sheet and in the picker');
+    } finally {
+      t.handle('layer.remove', { mapId: t.L().id, id });
+    }
+  });
+
+  // YD1, YD11, YD22 (UX audit, 12 Dec 2026): every way in gives the token the Tokens tool would: its own size, Place
+  // hidden, snapped; the tool in hand stays in hand and the new token is picked with its sheet open
+  area.quick('YD1, YD11: a token from the Ready ring and from the Library is placed as the Tokens panel says (its size, hidden, snapped); the tool in hand stays', async (t) => {
+    const gob = t.pic('tokens', /Goblin/i); const P = JSON.stringify(gob);
+    const s = t.L().grid.size;
+    const ids0 = new Set(t.L().layers.map((l) => l.id));
+    const nu = () => t.L().layers.filter((l) => l.role === 'token' && !ids0.has(l.id));
+    const was = await t.g(`({ hidden: Play.ui.tok.hidden, size: Play.ui.tok.sizes[${P}] || null, brush: Play.ui.tok.brush })`);
+    try {
+      await t.g(`(() => { Play.closePop(); Play.ui.tok.brush = null; Play.ui.tok.hidden = true; Play.ui.tok.sizes[${P}] = 'large'; Play.setTool('fog'); })()`);
+      await t.sleep(300);
+      const v0 = (await t.tvDebug()).tokensVisible;
+      const at = { x: 7.3 * s, y: 7.6 * s };
+      await t.g(`Play.Drawer.useAt({ cat: 'tokens', path: ${P}, name: 'Goblin' }, ${JSON.stringify(at)})`); // (the right-click wheel's Ready ring)
+      await t.until(() => nu().length === 1, 3000, 'the token from the Ready ring');
+      const l = nu()[0];
+      t.eq([l.size, l.hidden], [2, true], 'Large (the size this picture was last placed at) and hidden, as the Tokens panel says');
+      const want = await t.g(`Geom.snap(Play.state().map.grid, ${at.x}, ${at.y}, 2)`);
+      t.ok(Math.abs(l.x - want.x) < 0.01 && Math.abs(l.y - want.y) < 0.01, 'snapped as a 2 × 2', [l.x, l.y, want]);
+      await t.sleep(500);
+      t.eq((await t.tvDebug()).tokensVisible, v0, 'the TV does not show it');
+      t.eq(await t.tool(), 'fog', 'Fog stays in hand (YD11)');
+      t.eq(await t.g(`Play.ui.selected`), l.id, 'the new token is picked');
+      await t.until(() => t.g(`!!document.querySelector('#token-sheet.on')`), 3000, 'with its sheet open');
+      // the Library's drag onto the map: the same (library-drawer's place purpose goes the same way)
+      await t.g(`(() => { Play.ui.tok.hidden = false; Play.ui.tok.sizes[${P}] = 'huge'; })()`);
+      await t.g(`Play.Drawer.useAt({ cat: 'tokens', path: ${P}, name: 'Goblin' }, { x: ${3.5 * s}, y: ${9.5 * s} })`);
+      await t.until(() => nu().length === 2, 3000, 'the second token');
+      const l2 = nu().find((x) => x.id !== l.id);
+      t.eq([l2.size, l2.hidden], [3, false], 'Huge and seen, as the panel says now');
+      t.eq(await t.tool(), 'fog', 'Fog still in hand');
+    } finally {
+      for (const x of nu()) t.handle('layer.remove', { mapId: t.L().id, id: x.id });
+      await t.g(`(() => { Play.ui.tok.brush = ${JSON.stringify(was.brush)}; Play.ui.tok.hidden = ${!!was.hidden}; if (${JSON.stringify(was.size)}) Play.ui.tok.sizes[${P}] = ${JSON.stringify(was.size)}; else delete Play.ui.tok.sizes[${P}]; Play.ui.selected = null; Play.setTool('select'); })()`);
+    }
+  });
+  area.quick('YD22: the size in the Tokens panel follows the token in hand; YD31: the banner names 1 × 1 Small / Medium', async (t) => {
+    const ps = [...new Set([t.pic('tokens', /Goblin/i), ...t.lib('tokens').map((x) => x.path)])].slice(0, 2);
+    t.ok(ps.length === 2, 'two token pictures in the library', ps);
+    const ch = t.store.chapterOf(t.L().id);
+    const ready0 = ((ch.ready || {}).tokens || []).slice();
+    const was = await t.g(`({ sizes: JSON.parse(JSON.stringify(Play.ui.tok.sizes)), size: Play.ui.tok.size, brush: Play.ui.tok.brush, group: Play.ui.tok.group })`);
+    const on = () => t.g(`(document.querySelector('#pop .seg-sizes .seg-btn.on') || {}).dataset?.v || null`);
+    const pick = async (i) => {
+      await t.until(async () => {
+        await t.g(`document.querySelectorAll('#pop .tok-row .tok-pick')[${i}].click()`);
+        await t.sleep(200);
+        return t.g(`Play.ui.tok.brush && Play.ui.tok.brush.path === ${JSON.stringify(ps[i])}`);
+      }, 4000, `token ${i + 1} in hand`);
+    };
+    try {
+      t.handle('ready.set', { chapterId: ch.id, kind: 'tokens', items: ps.map((path) => ({ path })) });
+      await t.g(`(() => { for (const p of ${JSON.stringify(ps)}) delete Play.ui.tok.sizes[p]; Play.ui.tok.group = 'ready'; Play.closePop(); Play.setTool('token'); Play.openPop('token'); })()`);
+      await t.until(() => t.count('#pop .tok-row .tok-pick').then((n) => n >= 2), 5000, 'the two Ready tokens');
+      const def = await t.g(`Play.tokPref('size')`);
+      await pick(0);
+      t.eq(await on(), def, 'a picture never placed starts at the settings\' size');
+      t.ok(/Small \/ Medium|Tiny|Large|Huge|Gargantuan|×/.test(await t.text('#pop .tok-ban .cap')), 'the banner names the size', await t.text('#pop .tok-ban .cap'));
+      await t.g(`document.querySelector('#pop .seg-sizes .seg-btn[data-v="large"]').click()`);
+      t.eq(await on(), 'large', 'Large for the first');
+      await pick(1);
+      t.eq(await on(), def, 'the second comes at the settings\' size, not Large');
+      await pick(0);
+      t.eq(await on(), 'large', 'the first comes back Large');
+      await t.g(`document.querySelector('#pop .seg-sizes .seg-btn[data-v="medium"]').click()`);
+      t.ok(/Small \/ Medium/.test(await t.text('#pop .tok-ban .cap')), 'Medium reads Small / Medium on the banner (YD31)', await t.text('#pop .tok-ban .cap'));
+    } finally {
+      t.handle('ready.set', { chapterId: ch.id, kind: 'tokens', items: ready0.map((x) => ({ path: x.path })) });
+      await t.g(`(() => { const w = ${JSON.stringify(was)}; Play.ui.tok.sizes = w.sizes; Play.ui.tok.size = w.size; Play.ui.tok.brush = w.brush; Play.ui.tok.group = w.group; Play.closePop(); Play.setTool('select'); })()`);
+    }
+  });
+  area.quick('YD31, YD18: with nothing in hand the hint says Pick a token first; names on two lines; All tokens has a star on each tile', async (t) => {
+    const was = await t.g(`Play.ui.tok.brush`);
+    try {
+      await t.g(`(() => { Play.ui.tok.brush = null; Play.ui.tok.group = 'all'; Play.closePop(); Play.setTool('select'); Play.setTool('token'); Play.openPop('token'); })()`);
+      const hint = await t.until(() => t.g(`(() => { const e = document.querySelector('#toolhint'); return e && e.classList.contains('on') ? e.textContent : null; })()`), 3000, 'the tool hint');
+      t.ok(/Pick a token first/.test(hint), 'the hint says Pick a token first', hint);
+      await t.until(() => t.count('#pop .tok-row .tok-pick').then((n) => n > 0), 5000, 'the tray');
+      t.eq(await t.g(`getComputedStyle(document.querySelector('#pop .tok-row .tok-name')).webkitLineClamp`), '2', 'names on two lines');
+      await t.g(`document.querySelector('#pop .tok-all').click()`);
+      await t.until(() => t.count('.pl-star').then((n) => n > 0), 4000, 'stars on the tiles of All tokens');
+    } finally {
+      await t.g(`(() => { Play.ui.tok.brush = ${JSON.stringify(was)}; const b = document.querySelector('#pop .tok-all.on'); if (b) b.click(); Play.closePop(); Play.setTool('select'); })()`);
+    }
+  });
+  area.quick('YB2: a big picture without see-through parts dropped on a map that has its picture is guessed a token; on a map without one, the map', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library');
+    const big = path.join(library.root, 'Tokens', 'Yb2 big picture.jpg'); // (a JPG of 1200 px, no see-through parts)
+    const data = await t.g(`(() => { const c = document.createElement('canvas'); c.width = 1200; c.height = 800; const g = c.getContext('2d'); g.fillStyle = '#6a4'; g.fillRect(0, 0, 1200, 800); return c.toDataURL('image/jpeg', 0.8); })()`);
+    fs.writeFileSync(big, Buffer.from(data.split(',')[1], 'base64'));
+    try {
+      t.eq(await t.g(`Play._classify(${JSON.stringify(big)}, 'image', 'Big picture.jpg', false)`), 'map', 'no picture on the map yet: it becomes the map');
+      t.eq(await t.g(`Play._classify(${JSON.stringify(big)}, 'image', 'Big picture.jpg', true)`), 'token', 'the map has its picture: a token, the toast offers Map picture');
+    } finally { fs.rmSync(big, { force: true }); }
+  });
+
+  // (Glinn, 14 Dec 2026: "One size bigger") Enlarged makes a token one named size bigger while it is on
+  area.quick('Enlarged: a Medium token is 2 × 2 while it is on (on the GM screen too), 1 × 1 on its own square when it is off; a size set by hand meanwhile steps one down; a copy starts at the size from before', async (t) => {
+    const id = add(t, 5, 8);
+    const s = t.L().grid.size;
+    const ids0 = new Set(t.L().layers.map((l) => l.id));
+    try {
+      const p0 = await t.g(`Geom.snap(Play.state().map.grid, ${tok(t, id).x}, ${tok(t, id).y}, 1)`); // (the demo map's grid has an origin of its own)
+      t.handle('layer.update', { mapId: t.L().id, id, x: p0.x, y: p0.y });
+      const a = { ...tok(t, id) };
+      const w0 = (await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen')).w;
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Poisoned', 'Enlarged'] });
+      t.eq(tok(t, id).size, 2, 'Enlarged on: 2 × 2');
+      const want = await t.g(`(() => { const g = Play.state().map.grid; const q = Geom.toLocal(g, ${a.x}, ${a.y}); return Geom.fromLocal(g, q.u + g.size / 2, q.v + g.size / 2); })()`); // (down and right: the rule, whichever of the four equal fits the snap would name)
+      t.ok(Math.abs(tok(t, id).x - want.x) < 0.01 && Math.abs(tok(t, id).y - want.y) < 0.01, 'it sits on the grid as a 2 × 2', [tok(t, id).x / s, tok(t, id).y / s]);
+      await t.until(async () => { const r = await t.rect(`.sv-token[data-id="${id}"]`); return r && r.w > w0 * 1.6; }, 3000, 'bigger on the GM screen');
+      // a copy starts fresh: no condition, the size and square from before
+      const r = t.handle('layer.duplicate', { mapId: t.L().id, id, dx: s, dy: 0 });
+      const c = tok(t, r.selected);
+      t.eq([c.size, c.cond || [], c.big || null], [1, [], null], 'the copy: 1 × 1, no condition');
+      t.ok(Math.abs(c.x - (a.x + s)) < 0.01 && Math.abs(c.y - a.y) < 0.01, 'on the square beside where the first stood', [c.x / s, c.y / s]);
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Poisoned'] });
+      t.eq([tok(t, id).size, tok(t, id).x, tok(t, id).y], [1, a.x, a.y], 'Enlarged off: 1 × 1 on its own square again');
+      await t.until(async () => { const q = await t.rect(`.sv-token[data-id="${id}"]`); return q && Math.abs(q.w - w0) < 2; }, 3000, 'its size again on the GM screen');
+      // a size set by hand while Enlarged stands; off steps one size down from it
+      t.handle('layer.update', { mapId: t.L().id, id, cond: ['Enlarged'] });
+      t.handle('layer.update', { mapId: t.L().id, id, size: 4 });
+      t.handle('layer.update', { mapId: t.L().id, id, cond: [] });
+      t.eq(tok(t, id).size, 3, 'Gargantuan set by hand, Enlarged off: Huge');
+    } finally {
+      for (const l of t.L().layers.filter((x) => !ids0.has(x.id) || x.id === id)) t.handle('layer.remove', { mapId: t.L().id, id: l.id });
+    }
+  });
+
+  // (Glinn, 14 Dec 2026: "is there a possibility that tokens move through walls? or have the vision go through walls?
+  // I want to make sure that that is not happening") growing shifts the middle by half a square: never past a wall
+  area.quick('Enlarged beside a wall: the bigger token\'s middle stays on its own side; walled in on every side, it keeps its middle', async (t) => {
+    const id = add(t, 9, 8);
+    const m = t.L(); const s = m.grid.size;
+    const walls0 = new Set((m.walls || []).map((w) => w.id));
+    const clear = () => { for (const w of [...(t.L().walls || [])]) if (!walls0.has(w.id)) t.handle('wall.remove', { mapId: m.id, id: w.id }); };
+    try {
+      const p0 = await t.g(`Geom.snap(Play.state().map.grid, ${tok(t, id).x}, ${tok(t, id).y}, 1)`);
+      t.handle('layer.update', { mapId: m.id, id, x: p0.x, y: p0.y });
+      // map points at (u, v) squares from the token's middle, along the grid's own axes
+      const Geom = require('../../renderer/geom'); const g = m.grid; let a0 = Geom.toLocal(g, p0.x, p0.y);
+      // a square with no wall within four squares (other checks and the demo map leave walls about)
+      const far = (p) => (m.walls || []).every((w) => { const dx = w.x2 - w.x1; const dy = w.y2 - w.y1; const k = Math.max(0, Math.min(1, ((p.x - w.x1) * dx + (p.y - w.y1) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(p.x - w.x1 - k * dx, p.y - w.y1 - k * dy) > 4 * s; });
+      const spots = []; for (let i = -10; i <= 10; i++) for (let j = -8; j <= 8; j++) spots.push([i, j]);
+      spots.sort((p, q) => Math.abs(p[0]) + Math.abs(p[1]) - Math.abs(q[0]) - Math.abs(q[1]));
+      const spot = spots.map(([i, j]) => Geom.fromLocal(g, a0.u + i * s, a0.v + j * s)).find(far);
+      t.ok(!!spot, 'a square with no wall near it');
+      t.handle('layer.update', { mapId: m.id, id, x: spot.x, y: spot.y });
+      a0 = Geom.toLocal(g, tok(t, id).x, tok(t, id).y);
+      const at = (u, v) => Geom.fromLocal(g, a0.u + u * s, a0.v + v * s);
+      const local = () => { const l = tok(t, id); const b = Geom.toLocal(g, l.x, l.y); return [Math.round((b.u - a0.u) / s * 100) / 100, Math.round((b.v - a0.v) / s * 100) / 100, l.size]; };
+      // no wall: down and right, as before
+      t.handle('layer.update', { mapId: m.id, id, cond: ['Enlarged'] });
+      t.eq(local(), [0.5, 0.5, 2], 'no wall near: it grows down and to the right');
+      t.handle('layer.update', { mapId: m.id, id, cond: [] });
+      t.eq(local(), [0, 0, 1], 'off: its own square again');
+      // a wall along the right edge of its square: the bigger token stands to the left of it
+      const a = at(0.5, -3); const b = at(0.5, 3);
+      t.handle('wall.add', { mapId: m.id, segs: [[a.x, a.y, b.x, b.y]] });
+      t.handle('layer.update', { mapId: m.id, id, cond: ['Enlarged'] });
+      const q = local();
+      t.ok(q[0] < 0.5 - 0.01 && q[2] === 2, 'a wall on its right: 2 × 2 with its middle left of the wall', q);
+      t.eq(q, [-0.5, 0.5, 2], 'it took the fit down and to the left');
+      t.handle('layer.update', { mapId: m.id, id, cond: [] });
+      t.eq(local(), [0, 0, 1], 'off: its own square again');
+      // walled in on all four sides: it keeps its middle and only grows
+      const c = [at(-0.5, -0.5), at(0.5, -0.5), at(0.5, 0.5), at(-0.5, 0.5)];
+      t.handle('wall.add', { mapId: m.id, segs: c.map((p, k) => [p.x, p.y, c[(k + 1) % 4].x, c[(k + 1) % 4].y]) });
+      t.handle('layer.update', { mapId: m.id, id, cond: ['Enlarged'] });
+      t.eq(local(), [0, 0, 2], 'a wall on every side: 2 × 2 round its own middle, not past a wall');
+      t.handle('layer.update', { mapId: m.id, id, cond: [] });
+      t.eq(local(), [0, 0, 1], 'off: 1 × 1 where it stood');
+    } finally {
+      clear();
+      t.handle('layer.remove', { mapId: m.id, id });
     }
   });
 };

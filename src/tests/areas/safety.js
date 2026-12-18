@@ -119,9 +119,12 @@ module.exports = (area) => {
     t.ok(listed.length === 1 && listed[0].backups >= 1, 'it is listed as damaged, with an earlier version', listed);
     await t.clickSel('.hm-slot.broken'); // (Beta 3.17: picked, it offers its backups where PLAY is)
     await t.until(async () => (await t.text('.hm-item[data-id="backups"]')) === 'Backups', 3000, 'Backups instead of Play');
+    t.eq(await t.count('.hm-item[data-id="delete"]'), 1, 'it can be deleted too (audit YA18)');
     await t.clickSel('.hm-item[data-id="backups"]');
     await t.until(async () => (await t.count('.modal .dlg-row')) >= 1, 4000, 'its earlier versions');
     await t.clickText('.modal .dlg-btns .btn, .modal .dlg-row .btn', 'Restore');
+    await t.until(() => t.findText('.modal .btn', 'Bring it back'), 3000, 'a question before the restore (audit YA17)');
+    await t.clickText('.modal .btn', 'Bring it back');
     await t.until(() => (t.handle('campaign.list').campaigns || []).some((c) => c.name === 'Half written' && !c.broken), 6000, 'the campaign to be whole again');
     await t.openDemo();
   }, { allow: /damaged|broken|JSON|parse|Unexpected/i });
@@ -172,13 +175,53 @@ module.exports = (area) => {
     try {
       t.store.flush = function () { this.lastError = Object.assign(new Error('busy'), { code: 'EBUSY' }); return false; };
       const r = t.handle('campaign.home');
-      t.ok(r && r.ok === false && /couldn't be saved/.test(r.error) && /sync tool or an antivirus/.test(r.error), 'Home is refused, with the reason', r);
+      t.ok(r && r.ok === false && /couldn't be saved/.test(r.error) && /folder is busy/.test(r.error), 'Home is refused, with the reason', r);
       t.ok(t.store.cur && t.store.cur.meta.id === id, 'the campaign stays open');
       t.ok(t.store.allMapIds().some((m) => (t.store.map(m) || {}).name === name), 'with the change still in it');
     } finally { t.store.flush = flush; }
     t.ok(t.store.flush(), 'saving works again');
     await reopen(t, id);
     t.ok(t.store.allMapIds().some((m) => (t.store.map(m) || {}).name === name), 'and the change was kept');
+  });
+
+  // YT7: Ctrl Z brings back the last deleted map after its toast is gone; the chapter menu lists it with Restore
+  area.quick('YT7: a deleted map comes back with Ctrl Z after its toast, and is listed in the chapter menu', async (t) => {
+    const name = `Deleted map ${Date.now()}`;
+    const a = t.handle('map.add', { chapterId: t.store.cur.meta.chapters[0].id, name, open: false });
+    t.ok(t.handle('map.remove', { id: a.id }).ok, 'the map is deleted');
+    await t.settle();
+    t.ok(await t.g(`(Play.state().campaign.deleted || []).some((d) => d.name === ${JSON.stringify(name)})`), 'the chapter menu has it under Deleted maps');
+    const r = t.handle('history.undo', {});
+    t.ok(r.ok && new RegExp(name).test(r.what || ''), 'Ctrl Z brings it back and names it', r);
+    t.ok(t.store.allMapIds().includes(a.id), 'it is in its chapter again');
+    t.handle('map.remove', { id: a.id });
+  });
+
+  area.quick('YT8.2: deleting the open campaign ends its session; Undo opens it again with the same map on the TV', async (t) => {
+    const id = t.store.cur.meta.id; const live = t.store.allMapIds()[0];
+    t.handle('session.start', {}); t.handle('table.send', { id: live }); await t.settle();
+    t.ok(!!t.state.session && t.state.liveMapId === live, 'a session runs with a map on the TV', [!!t.state.session, t.state.liveMapId]);
+    const r = t.handle('campaign.delete', { id });
+    t.ok(r.ok && !t.store.cur && !t.state.session && !t.state.liveMapId, 'deleted: the session ended, the TV is dark', [r.ok, !!t.store.cur, !!t.state.session, t.state.liveMapId]);
+    const b = t.handle(r.undo.type, r.undo.payload);
+    t.ok(b.ok && t.store.cur && t.store.cur.meta.id === id, 'Undo: the campaign is open again', b);
+    t.eq([!!t.state.session, t.state.liveMapId], [true, live], 'Undo: the session runs on and the TV shows the same map');
+    t.handle('campaign.play'); await t.settle();
+  });
+
+  area.quick('YT10, YT11.5: the same message once; an error has a close button; Undo says it; Delete with nothing picked answers', async (t) => {
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`);
+    await t.g(`UI.toast('Same words'); UI.toast('Same words'); UI.toast('Same words')`);
+    t.eq(await t.g(`[...document.querySelectorAll('#toasts .toast')].filter((x) => x.textContent === 'Same words').length`), 1, 'three times the same message: one toast');
+    await t.g(`UI.toast('Broken', { kind: 'error' })`);
+    t.ok(await t.g(`!!document.querySelector('#toasts .toast.error .toast-x')`), 'an error toast has a close button');
+    await t.g(`document.querySelector('#toasts .toast.error .toast-x').click()`); await t.sleep(600);
+    t.ok(await t.g(`!document.querySelector('#toasts .toast.error')`), 'and it closes');
+    await t.g(`UI.toast('Thing gone', { undo: async () => ({ ok: true }) }); [...document.querySelectorAll('#toasts .toast')].pop().querySelector('.toast-undo').click()`); await t.sleep(200);
+    t.ok(await t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => x.textContent === 'Undone')`), 'Undo in a toast says Undone');
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); Play.setTool('select'); document.activeElement && document.activeElement.blur && document.activeElement.blur()`);
+    await t.key('Delete'); await t.sleep(300);
+    t.ok(await t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => x.textContent === 'Nothing picked')`), 'Delete with nothing picked: "Nothing picked"', await t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent)`));
   });
 
   // bug hunt MA1 (30 Nov 2026): "Try again" only called the quit off, and left Tablescape running without a window
@@ -231,6 +274,7 @@ module.exports = (area) => {
       revoked = true;
       await Promise.resolve(S.refresh()).catch(() => {});
       t.eq(S.linked(), false, 'Spotify says the link was taken back: unlinked');
+      t.eq([S.info().lost, S.info().clientId], [true, 'test-client'], '(YL25) it says the link was lost and keeps the Client ID for Link again');
     } finally {
       if (env0 === undefined) delete process.env.TS_SPOTIFY_ACCOUNTS; else process.env.TS_SPOTIFY_ACCOUNTS = env0;
       await new Promise((r) => srv.close(r));

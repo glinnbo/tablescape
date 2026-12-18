@@ -3,7 +3,7 @@
 
 // Beta 3.18: two panels, Tablescape settings (for every campaign) and Campaign settings (kept in the campaign)
 const SECTIONS = [['check', 'Table check'], ['tv', 'TV'], ['picture', 'Picture'], ['tokens', 'Tokens'], ['sound', 'Sound'], ['perf', 'Performance'], ['screen', 'This screen'], ['library', 'Library']];
-const CAMP = [['campaign', 'Campaign'], ['rules', 'Rules'], ['screens', 'Screens'], ['looks', 'Looks'], ['init', 'Initiative'], ['players', 'Seating'], ['tabletok', 'Tokens']];
+const CAMP = [['campaign', 'Campaign'], ['rules', 'Rules'], ['screens', 'Screens'], ['looks', 'Looks'], ['init', 'Initiative'], ['players', 'Seating'], ['tabletok', 'On the table']];
 
 module.exports = (area) => {
   area.title('Options');
@@ -34,23 +34,64 @@ module.exports = (area) => {
       await t.g(`App.openOptions(${JSON.stringify(id)})`);
       await t.until(() => t.g(`App.optionsOpen() && document.querySelector('.opt-tab.on') && document.querySelector('.opt-tab.on').dataset.id === ${JSON.stringify(id)}`), 3000, `the ${label} section`);
       await t.sleep(250);
-      t.ok((await t.text('.opt-title')).startsWith(label), 'the title of the section', await t.text('.opt-title'));
+      t.ok((await t.text('.opt-title')).toLowerCase().includes(label.toLowerCase()), 'the title of the section', await t.text('.opt-title')); // (YS27: "On the table" is titled Tokens on the table)
       const info = await t.g(`(() => { const b = document.querySelector('.opt-body'); return { chars: b.textContent.length, controls: b.querySelectorAll('button, input, select, .seg, .toggle').length }; })()`);
       t.ok(info.chars > (id === 'players' || id === 'rules' ? 20 : 40) && info.controls >= 1, 'the section has content and controls', info); // (F4: Players is the seats alone now; Rules is the one choice)
     });
   }
+
+  // YS27: no two sections share a name or an icon, across both lists; Picture's Reset has an Undo
+  area.quick('No two settings sections share a name or icon; Picture Reset can be undone', async (t) => {
+    const all = [];
+    for (const open of ['App.openOptions()', 'App.openCampaignSettings()']) {
+      await t.g(open); await t.sleep(200);
+      all.push(...await t.g(`[...document.querySelectorAll('.opt-tab')].map((b) => [b.textContent.trim(), b.querySelector('svg') ? b.querySelector('svg').innerHTML : ''])`));
+    }
+    const dup = (i) => all.map((x) => x[i]).filter((v, k, a) => a.indexOf(v) !== k);
+    t.eq(dup(0), [], 'names used twice');
+    t.eq(dup(1).length, 0, 'icons used twice', all.filter((x) => dup(1).includes(x[1])).map((x) => x[0]));
+    const br = () => t.g(`Play.state().settings.picture.brightness`);
+    const b0 = await br();
+    await t.g(`App.openOptions('picture')`);
+    await t.until(() => t.findText('.opt-body', 'Brightness'), 3000, 'the Picture section');
+    try {
+      await t.g(`window.ts.settings({ picture: { brightness: 1.3 } })`);
+      await t.until(async () => Math.abs((await br()) - 1.3) < 0.001, 3000, 'Brightness 130%');
+      await t.clickText('.opt-body button', 'Reset');
+      await t.until(async () => (await br()) === 1, 3000, 'Brightness back to 100%');
+      await t.until(() => t.g(`!!document.querySelector('.toast .toast-undo, .toast button')`), 2000, 'a message with Undo');
+      await t.g(`[...document.querySelectorAll('.toast button')].find((b) => /Undo/.test(b.textContent)).click()`);
+      await t.until(async () => Math.abs((await br()) - 1.3) < 0.001, 3000, 'Undo brings Brightness 130% back');
+    } finally { await t.g(`window.ts.settings({ picture: { brightness: ${JSON.stringify(b0 ?? 1)} } })`); await t.g('App.closeOptions()'); }
+  });
+
+  area.quick('YS9: Settings → Picture: the Brightness number can be typed, and one click puts it back', async (t) => {
+    await t.g(`App.openOptions('picture')`);
+    await t.until(() => t.rect('.pic-panel .ctl-slider output.typed'), 3000, 'the Brightness number');
+    await t.sleep(250);
+    await t.clickSel('.pic-panel .ctl-slider output.typed');
+    await t.until(() => t.g(`document.activeElement && document.activeElement.classList.contains('ctl-type')`), 2000, 'a field to type in');
+    await t.type('120'); await t.key('Enter');
+    await t.until(async () => (await t.text('.pic-panel .ctl-slider output')) === '120%', 3000, 'Brightness 120 %');
+    t.ok(true, 'typed: 120 %');
+    await t.until(() => t.g(`!document.querySelector('.pic-panel .ctl-slider .ctl-back').hidden`), 2000, 'the arrow back');
+    await t.clickSel('.pic-panel .ctl-slider .ctl-back');
+    await t.until(async () => (await t.text('.pic-panel .ctl-slider output')) === '100%', 3000, 'Brightness back at 100 %');
+    t.ok(await t.g(`document.querySelector('.pic-panel .ctl-slider .ctl-back').hidden`), 'back at its default, the arrow is gone');
+    await t.g('App.closeOptions()');
+  });
 
   // F4 (open point): the phones' rules have one home (Player phones); a player's speed is on their card
   area.quick('Campaign settings → Players keeps the seats only; the phones\' rules are in Player phones, the speed on the card', async (t) => {
     await t.g(`App.openOptions('players')`);
     await t.until(() => t.findText('.opt-body', 'Players sit on'), 3000, 'Players at the table');
     const body = await t.text('.opt-body');
-    t.ok(!/Players may move their tokens|Speed without a card|A trace of the steps|Pings on the table/.test(body), 'no phone rules here any more', body);
+    t.ok(!/Players move their tokens|Speed without a card|A trace of the steps|Pings on the table/.test(body), 'no phone rules here any more', body);
     await t.g('App.closeOptions()');
     await t.g(`Play.TB.openPanel('players')`);
     await t.until(async () => (await t.panels()).some((x) => x.id === 'players'), 4000, 'Player phones');
     const pp = await t.g(`document.querySelector('.fp[data-id="players"]').textContent`);
-    t.ok(/Players may move their tokens/.test(pp) && /A trace of the steps/.test(pp) && /Pings on the table/.test(pp) && !/Speed without a card/.test(pp), 'Player phones has them, without "Speed without a card"');
+    t.ok(/Players move their tokens/.test(pp) && /A trace of the steps/.test(pp) && /Pings on the table/.test(pp) && !/Speed without a card/.test(pp), 'Player phones has them, without "Speed without a card"');
     await t.g(`Play.Floats.hide('players')`);
   });
 
@@ -72,6 +113,10 @@ module.exports = (area) => {
       }
       await t.g(`window.ts.settings({ quality: 'low' })`);
       await t.until(async () => (await lit()) === '', 2000, 'a mix of its own: none lit');
+      const custom = await t.g(`(() => { const l = [...document.querySelectorAll('.opt-body .ctl-label')].find((e) => e.textContent === 'Quality'); return l ? l.dataset.custom : null; })()`);
+      t.eq(custom, 'Custom', 'and Quality says Custom (YQ24.1)');
+      const bench = await t.g(`(() => { const b = [...document.querySelectorAll('.opt-body .bench .btn')].find((x) => x.textContent.includes('Run benchmark')); const s = App.state.table; return b && { off: b.disabled, want: !s.open || !s.liveMapId || !!s.blackout, tip: b.dataset.tip }; })()`);
+      t.ok(bench && bench.off === bench.want && (!bench.off || /first|Blackout/.test(bench.tip)), 'the benchmark is grey with the reason while there is nothing to measure (YQ24.2)', bench);
     } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); }
   });
 
@@ -131,14 +176,16 @@ module.exports = (area) => {
       B = t.store.cur.meta.id;
       t.ok(B !== A, 'a new campaign is open');
       t.eq([tb().tableStyle, tb().seats, tb().phones.pings, nat(tb().deck.phone)], ['meadow', 'one', false, true], 'it starts like the one played last');
-      await set({ tableStyle: 'ice', seats: 'both', tokens: { shadow: false } });
+      await set({ tableStyle: 'ice', seats: 'both', tokens: { shadow: false, diag: 'one' } }); // (audit YM31: diagonals belong to the campaign too)
       await t.until(() => tb().tableStyle === 'ice' && tb().seats === 'both', 3000, 'its own');
       // each campaign brings its own back
       t.handle('campaign.open', { id: A });
       await t.until(() => t.settings.tableStyle === 'meadow' && t.settings.seats === 'one' && t.settings.tokens.shadow === true && t.settings.players.pings === false && nat(t.settings.remote.decks.phone.pages), 3000, 'the first campaign\'s again');
+      t.ok(t.settings.tokens.diag !== 'one', 'YM31: the first campaign keeps its own diagonals', t.settings.tokens.diag);
       await t.until(async () => (await t.g('App.state.settings.tableStyle')) === 'meadow', 3000, 'the GM window knows it');
       t.handle('campaign.open', { id: B });
       await t.until(() => t.settings.tableStyle === 'ice' && t.settings.seats === 'both' && t.settings.tokens.shadow === false, 3000, 'the second\'s again');
+      t.eq(t.settings.tokens.diag, 'one', 'YM31: and the second its own');
       // a campaign without them (saved before Beta 3.18) takes the ones set now
       t.handle('campaign.open', { id: A });
       const f = path.join(t.store.findDir(B), 'campaign.json');
@@ -153,7 +200,7 @@ module.exports = (area) => {
       t.ok(full.tableStyle === 'meadow' && full.seats === 'one' && full.phones && nat(full.deck && full.deck.phone), 'a full copy: all of it', full);
     } finally {
       await t.openDemo();
-      await set({ tableStyle: was.tableStyle || 'ink', initFoes: was.initFoes || 'names', seats: was.seats || 'both', tokens: { shadow: !!(was.tokens && was.tokens.shadow) } });
+      await set({ tableStyle: was.tableStyle || 'ink', initFoes: was.initFoes || 'names', seats: was.seats || 'both', tokens: { shadow: !!(was.tokens && was.tokens.shadow), diag: (was.tokens && was.tokens.diag) || null } });
       await t.g(`window.ts.players('set', { pings: ${pings0} })`);
       await t.g(`window.ts.remote('deck.set', { which: 'phone', deck: ${JSON.stringify(deck0)} })`);
       if (B) {
@@ -192,6 +239,17 @@ module.exports = (area) => {
     await t.g('App.closeOptions()');
   });
 
+  // (audit YQ23) the spell sounds' slider says whose volume; Test says where the chime went
+  area.quick('Sound: the volume names its sounds; Test says where it played', async (t) => {
+    await t.g(`App.openOptions('sound')`);
+    await t.until(() => t.g(`!!document.querySelector('.opt-body .sound-outs')`), 3000, 'the Sound page');
+    const labels = await t.g(`[...document.querySelectorAll('.opt-body .ctl-label')].map((x) => x.textContent.trim())`);
+    t.ok(!labels.includes('Volume') && labels.some((l) => /^Volume of .+ sounds$| and thunder$/.test(l)), 'not just "Volume" (YL18: Spells, areas and thunder)', labels);
+    await t.g(`document.querySelector('.opt-body .sound-outs .sound-out-row .btn:not(.pick-btn)').click()`); // (YS10: the list of speakers is a button too; this is Test)
+    await t.until(() => t.g(`(() => { const p = document.querySelector('.opt-body .sound-test-say:not([hidden])'); return p && p.textContent; })()`), 3000, 'the line under the row');
+    t.ok(/^(Playing on |Not connected: played on the system speaker)/.test(await t.g(`document.querySelector('.opt-body .sound-test-say').textContent`)), 'it names the speaker');
+    await t.g('App.closeOptions()');
+  });
   area.quick('Esc closes Options', async (t) => {
     await t.g(`App.openOptions('tv')`);
     await t.until(() => t.g('App.optionsOpen()'), 3000, 'Options');
@@ -206,8 +264,10 @@ module.exports = (area) => {
     await t.until(() => t.g(`!!document.querySelector('.opt-body .opt-adv')`), 3000, 'the TV page');
     const labels = await t.g(`[...document.querySelectorAll('.opt-body .ctl-label')].map((x) => x.textContent.trim())`);
     t.ok(!labels.includes('Blackout'), 'no Blackout switch on the TV page', labels);
-    const adv = await t.g(`(() => { const d = [...document.querySelectorAll('.opt-body details.opt-adv')].find((x) => x.textContent.includes('Animated maps and overlays')); return d && { open: d.open, opts: [...d.querySelectorAll('.seg-btn')].map((b) => b.textContent.trim()) }; })()`);
-    t.ok(adv && !adv.open, 'the video choices are folded under Advanced', adv);
+    const adv = await t.g(`(() => { const d = [...document.querySelectorAll('.opt-body details.opt-adv')].find((x) => x.textContent.includes('Animated maps and overlays')); return d && { open: d.open, fold: d.querySelector('summary').textContent.trim(), opts: [...d.querySelectorAll('.seg-btn')].map((b) => b.textContent.trim()) }; })()`);
+    t.ok(adv && !adv.open, 'the video choices are folded', adv);
+    t.eq(adv && adv.fold, 'Video on the TV', 'the fold itself says what it is, no heading over it (YQ21.2)');
+    t.ok(!(await t.g(`[...document.querySelectorAll('.opt-body h3.opt-h')].some((x) => x.textContent.trim() === 'Video on the TV')`)), 'no heading over a single fold');
     t.eq(adv && adv.opts, ['Best picture', 'Smoothest', 'Safest'], 'named by what they do');
     await t.g('App.closeOptions()');
   });
@@ -243,5 +303,32 @@ module.exports = (area) => {
     t.ok(L.pop !== '0px' && !L.clip, 'round again, no cut corners (Beta 3.68: the left edge of the panel lies against the rail, square in both)', L);
     await t.g(`Play.closePop()`);
     await t.g(`window.ts.settings({ corners: 'sharp' })`); // (back to the default for the checks after this one)
+  });
+  // (review 14 Dec 2026, point 10) a closing dialog fades as a copy in a shadow root, where "body.corners-sharp *" finds
+  // no body: in Sharp the copy stays square, a switch's knob (::after) too; in Round it stays round
+  area.quick('review 14 Dec, point 10: Corners: Sharp: a closing dialog\'s fading copy stays square, its ::after too', async (t) => {
+    const fade = () => t.g(`(() => {
+      const d = UI.dialog('Corners (test)', UI.h('div', { class: 'stack' }, UI.h('span', { class: 'switch' }), UI.h('div', { class: 'modal-actions' }, UI.h('button', { class: 'btn' }, 'Fine'))));
+      const sw = d.el.querySelector('.switch'); const live = { box: getComputedStyle(d.el).borderTopLeftRadius, btn: getComputedStyle(d.el.querySelector('.btn')).borderTopLeftRadius, knob: getComputedStyle(sw, '::after').borderTopLeftRadius };
+      d.close();
+      const root = [...document.body.children].map((x) => x.shadowRoot).find((r) => r && r.querySelector('.modal-leave'));
+      if (!root) return { live, ghost: null };
+      const m = root.querySelector('.modal');
+      return { live, ghost: { box: getComputedStyle(m).borderTopLeftRadius, btn: getComputedStyle(m.querySelector('.btn')).borderTopLeftRadius, knob: getComputedStyle(m.querySelector('.switch'), '::after').borderTopLeftRadius } };
+    })()`);
+    await t.g(`window.ts.settings({ corners: 'sharp' })`);
+    await t.until(() => t.g(`document.body.classList.contains('corners-sharp')`), 3000, 'Sharp');
+    let r = await fade();
+    t.ok(r.ghost, 'the fading copy is there', r);
+    t.eq(r.ghost, { box: '0px', btn: '0px', knob: '0px' }, 'Sharp: the copy, its button and the switch\'s knob square', r);
+    await t.sleep(300);
+    await t.g(`window.ts.settings({ corners: 'round' })`);
+    await t.until(() => t.g(`!document.body.classList.contains('corners-sharp')`), 3000, 'Round');
+    r = await fade();
+    t.eq(r.ghost, r.live, 'Round: the copy as round as the dialog was', r);
+    t.ok(r.live.box !== '0px', 'and that is round', r);
+    await t.sleep(300);
+    await t.g(`window.ts.settings({ corners: 'sharp' })`); // (back to the default)
+    await t.until(() => t.g(`document.body.classList.contains('corners-sharp')`), 3000, 'Sharp again');
   });
 };

@@ -10,7 +10,8 @@
 // Weather and "table" overlays ignore the view: they cover the whole TV.
 //
 // Layer order, bottom to top:
-//   map background > (grid, when it lies under the assets) > assets, atmosphere overlays > atmosphere effects >
+//   map background > (grid, when it lies under the assets) > assets, atmosphere overlays > (the water's effects >
+//   the sky, while the map is Flying high > travel assets on the water, while a map has one) > atmosphere effects > travel assets over the effects >
 //   grid > magical darkness > tokens >
 //   darkness and lights > spell areas > pen drawings > labels, markers, counters > spell badges > fog >
 //   weather overlays > weather > ink (chalk, ruler, spotlight, round badge, GM notes) > GM handles > pings
@@ -20,6 +21,8 @@ const FogCache = new Map(); // mapId -> fog object (fog is only resent when it c
 const MaskCache = new Map(); // fog op id -> the picture of a folded fog
 const FOG_SCALE = 0.5;
 const FOG_M = 40; // fog canvas overhangs the table so the soft edge never shows at the border
+const FOG_FADE = 600; // (YE10: ms the fog fades on the TV at Reveal all, Cover all and the fog switch)
+const GM_FOG_TINT = '#16244a'; // (YE13: the GM's covered fog, told apart from explored ground)
 const FOG_BLUR = 6; // the fog's soft edge in table pixels (drawn into the fog picture, 4.4)
 const T0 = 1.7e9; // seconds; keeps animation time small so the trig stays smooth
 
@@ -87,11 +90,86 @@ const OsLeaves = (() => {
 })();
 
 const TV_GAP = 13; // (ms between two drawings of the effects on the TV: see loop)
+// (review 14 Dec 2026, point 17, Glinn: "make the boat kind of bob back and forth just a tiny little bit") Bob, a
+// placed asset's idle motion: a slow rock of a degree or two, a drift of a few pixels and a faint rise and fall, four
+// slow paces that never line up; ph (from the asset's id) puts each asset out of step. k: its Strength (0.1 to 1).
+// The time is wrapped to each pace's own period first (the animation rules: no raw time into a CSS value); the paces
+// never change, so no rate times the time. rot in degrees; ax, ay: the drift along and across the asset, in its widths.
+const BOB_P = [6.7, 11.3, 9.1, 5.3]; // (seconds: the rock, the drift along, the drift across, the rise and fall)
+const BOB_GAP = 32; // (ms: about 30 a second. Its fastest point moves under 0.1 px a frame at that rate)
+function bobPose(t, ph, k) {
+  const a = (P) => (((t % P) + P) % P) / P * Math.PI * 2;
+  return {
+    rot: k * 3 * Math.sin(a(BOB_P[0]) + ph),
+    ax: k * 0.05 * Math.sin(a(BOB_P[1]) + ph * 1.7),
+    ay: k * 0.05 * Math.sin(a(BOB_P[2]) + ph * 2.3),
+    sc: 1 + k * 0.03 * Math.sin(a(BOB_P[3]) + ph * 0.7),
+  };
+}
+const TAU_ = Math.PI * 2;
+const ph01 = (t, P) => (((t % P) + P) % P) / P; // (0..1 in a fixed period: no rate ever times the time)
+const snP = (t, P, o = 0) => Math.sin(ph01(t, P) * TAU_ + o);
+const smE = (a, b, x) => { const q = Math.min(1, Math.max(0, (x - a) / (b - a))); return q * q * (3 - 2 * q); };
+const PX = 1 / 200; // (the motions page's pixels, for an asset 200 px long)
+// (17 Dec 2026, Glinn's motions page 2) the hull each water motion gives the wave field (wake-gl.js): a boat's pointed
+// bow, a raft's square, a serpent's body; how deep it presses, how much foam, how long the waves last
+const WAKE_SHAPE = { drift: { shape: 0, depth: 0.45, foam: 0.45, fade: 0.984 }, row: { shape: 0, depth: 0.6, foam: 0.6 }, rapids: { shape: 1, depth: 0.7, foam: 0.5, rough: 1 }, sail: { shape: 0, depth: 0.8, foam: 0.8 }, swim: { shape: 2, depth: 0.6, foam: 0.5 } };
+// (17 Dec 2026, Glinn: his boat's wake was "in the wrong place, pointing the wrong way") a travel asset's hull: its long
+// side, whichever side of the picture that is (an upright boat turned 90° to the way has its length in the picture's
+// height), its half length and half width, and the angle its bow points to (an upright picture: its top; a wide one:
+// its right, or its left when flipped)
+const hullOf = (l, n, g) => {
+  const hw = (l.w || g) / 2; const hh = n && n.nw ? (hw * n.nh) / n.nw * (l.stretch || 1) : hw / 2;
+  const r = ((l.rotation || 0) * Math.PI) / 180;
+  return hh > hw ? { len: hh, wid: hw, ang: r - Math.PI / 2 } : { len: hw, wid: hh, ang: r + (l.flip ? Math.PI : 0) };
+};
+const WAKE_FLOW = { current: 0.9, rapids: 1.6 }; // (17 Dec 2026, Glinn: "like the demo": the water runs past a still boat; map inches a second, as fast as their streaks)
+const WAKE_WATER = new Set(['water', 'current', 'rapids']); // (17 Dec 2026, Glinn: a token on painted water leaves a wake)
+const wakeOf = (l) => (l.wake == null ? 0.5 : l.wake); // (D7, Glinn 17 Dec 2026: a travel asset's wake, dust or trail: none set is the default)
+// (17 Dec 2026, Glinn) a travel asset's motion (l.tmo): each a few paces of its own, fixed (no rate times the time),
+// each [size, seconds]; h: a second, quicker pace on top of the rock (the rapids' toss, the rowing stroke's pull)
+const TMO = {
+  drift: { rot: [2.2, 5.3], ax: [0.012, 7.1], ay: [0.02, 6.1], sc: [0.012, 4.3] },
+  row: { rot: [1.2, 3.9], ax: [0.03, 2.1, 0.35], ay: [0.008, 4.7], sc: [0.01, 2.1] },
+  rapids: { rot: [4.5, 1.3, 0.45], ax: [0.02, 0.9], ay: [0.035, 1.1], sc: [0.02, 0.8] },
+  walk: { rot: [0.8, 1.9], ax: [0.006, 0.95], ay: [0.004, 1.9], sc: [0.012, 0.95] },
+  trot: { rot: [1.4, 1.1], ax: [0.012, 0.55], ay: [0.006, 1.1], sc: [0.022, 0.55] },
+  gallop: { rot: [2.2, 0.84], ax: [0.03, 0.42, 0.3], ay: [0.008, 0.84], sc: [0.04, 0.42] },
+  // (17 Dec 2026, Glinn's motions page 2) shaped paces: a pose for a time (each in a fixed period, every change eased so
+  // nothing jumps). ax, ay: shares of its length; rot: degrees; h: how high a flyer is now (0 low .. 1 high)
+  sail: { pose: (t) => { const q = ph01(t, 6.5); const gust = smE(0, 0.3, q) * (1 - smE(0.45, 1, q)); return { ax: 5 * gust * PX, ay: (2 * gust + snP(t, 5.2)) * PX, rot: 1.6 * snP(t, 7.3) + 1.2 * gust, sc: 1 }; } }, // (leans and surges in the gusts)
+  swim: { pose: (t) => ({ ax: 0, ay: 4 * snP(t, 1.9) * PX, rot: 7 * snP(t, 1.9, -0.6), sc: 1 }) }, // (side to side)
+  lumber: { pose: (t) => { // (heavy steps: it sinks at each, leans to the foot it stands on, riders bounce)
+    const q = ph01(t, 1.6); const fall = q < 0.12 ? q / 0.12 : 1 - smE(0.12, 0.7, q); const side = ph01(t, 3.2) < 0.5 ? 1 : -1; const env = smE(0, 0.3, q) * (1 - smE(0.75, 1, q));
+    return { ax: 0, ay: 1.5 * side * env * PX, rot: 2.4 * side * env, sc: 1 - 0.03 * fall, bounce: Math.max(0, 1 - q / 0.25) };
+  } },
+  skitter: { pose: (t) => { // (quick jitters, then a still beat)
+    const q = ph01(t, 3.1); const still = 1 - 0.85 * smE(0.78, 0.82, q) * (1 - smE(0.96, 1, q));
+    return { ax: (2 * snP(t, 0.23) + 1.4 * snP(t, 0.37)) * still * PX, ay: (1.5 * snP(t, 0.31) + snP(t, 0.17)) * still * PX, rot: (3 * snP(t, 0.29) + 2 * snP(t, 0.53)) * still, sc: 1 };
+  } },
+  wingbeat: { air: true, pose: (t) => { // (three beats lift it, then a long calm glide down)
+    const q = ph01(t, 7); const b = ph01(q * 7, 0.6) * TAU_; const gl = smE(0.24, 0.3, q) * (1 - smE(0.96, 1, q)); const bt = 1 - gl;
+    const hg = q < 0.27 ? 0.55 + 0.45 * smE(0, 0.27, q) : 1 - 0.45 * smE(0.27, 1, q);
+    return { ax: bt * 2 * Math.sin(b) * PX, ay: (bt * -2 * Math.cos(b) + gl * 2 * snP(t, 4.4)) * PX, rot: bt * 0.8 * snP(t, 0.6) + gl * 3 * snP(t, 5.1), sc: 0.92 + 0.14 * hg, h: hg };
+  } },
+  hover: { air: true, pose: (t) => ({ ax: 1.5 * snP(t, 5.3) * PX, ay: 1.5 * snP(t, 6.1) * PX, rot: 25 * snP(t, 24), sc: 1, h: 0.45 + 0.12 * snP(t, 4) }) }, // (floats up and down, turns slowly)
+  sway: { air: true, pose: (t) => ({ ax: 2 * snP(t, 8) * PX, ay: 5 * snP(t, 6.3) * PX, rot: 4 * snP(t, 6.3, 0.4), sc: 1, h: 0.85 + 0.05 * snP(t, 9) }) }, // (a slow pendulum under the balloon)
+};
+function travelPose(t, ph, kind) {
+  const d = TMO[kind]; if (!d) return null;
+  if (d.pose) return d.pose(t + ph * 3.1); // (ph: each its own moment in the pace)
+  const a = (P) => (((t % P) + P) % P) / P * Math.PI * 2;
+  const one = (q, o) => q[0] * (Math.sin(a(q[1]) + ph * o) + (q[2] ? q[2] * Math.sin(a(q[1] / 2.13) + ph * o * 1.3) : 0));
+  return { rot: one(d.rot, 1), ax: one(d.ax, 1.7), ay: one(d.ay, 2.3), sc: 1 + one(d.sc, 0.7) };
+}
+const SURFACE = new Set(['water', 'current', 'rapids', 'bubbling', 'fish', 'surf', 'blood', 'acid', 'lava', 'swamp', 'ice', 'oil', 'caustics']); // (17 Dec 2026) the water's own effects: a travel asset on the water lies on them
+const SP_OUT = 600; const SP_IN = 350; // (YI17: a spell area fades away and back in, ms)
 class SceneView {
   static alive = new Set(); // (Speed 9, WI7) the views that are not closed
   constructor(host, { gm = false } = {}) {
     SceneView.alive.add(this); // (Speed 9, WI7)
     this.gm = gm;
+    // (16 Dec 2026, Glinn: hidden weather is gone on the GM screen too, no longer faint (YF8); only the weather panel shows it is set)
     this.root = div('sv');
     this.world = div('sv-world');
     this.mapA = div('sv-map');
@@ -110,6 +188,15 @@ class SceneView {
     this.mapA4 = div('sv-map sv-overmap');
     this.assetsOverEl = div('sv-assets sv-assets-over');
     this.mapA4.append(this.assetsOverEl);
+    // (17 Dec 2026, Glinn: "on the water" put the boat under the water) a travel asset on the water: above the water's
+    // own effects (cv.surf: water, current, rapids, lava …), under mist and smoke
+    this.mapAW = div('sv-map');
+    this.assetsTwEl = div('sv-assets sv-assets-tw');
+    this.mapAW.append(this.assetsTwEl);
+    // (17 Dec 2026, Glinn) a travel asset over the effects: above the mist and smoke, still under the grid and the light
+    this.mapAT = div('sv-map');
+    this.assetsTrEl = div('sv-assets sv-assets-tr');
+    this.mapAT.append(this.assetsTrEl);
     this.mapB = div('sv-map');
     this.tokensEl = div('sv-tokens');
     this.mapB.append(this.tokensEl);
@@ -119,6 +206,8 @@ class SceneView {
     this.mapT.append(this.tagsEl);
     this.cv = {
       sway: layerCanvas('sv-sway', 3840), // (Beta 3.1) the map picture moving where Sway is painted: as sharp as the map
+      sun: layerCanvas('sv-sun', 1280), // (review 14 Dec 2026) Daylight's new kinds: their light, laid on the map in 'color-dodge' mode (daylight.js)
+      surf: layerCanvas('sv-surf', 1280), // (17 Dec 2026) the water's effects, under a travel asset on the water: only while the map has one
       atmo: layerCanvas('sv-atmo', 1280),
       crit: layerCanvas('sv-crit', 2560), // Second Builder (second-ground-life): critters, sharper than the effects layer, under the grid
       fly: layerCanvas('sv-fly', 2560), // Second Builder (second-birds): birds, bats, insects: above the tree tops, under the light and the fog
@@ -171,14 +260,16 @@ class SceneView {
     this.gizmoEl = div('sv-handles sv-gizmos'); // (Beta 3.10: the frame round a picked asset)
     this.gizmoOn = false; this.gizmoId = null; this.gizmoSig = '';
     this.marks = div('sv-marks');
+    this.trArrowsEl = div('sv-tr-arrows'); // (17 Dec 2026, travel maps: arrows at the table's edge for tokens left behind)
+    this.wakeCv = document.createElement('canvas'); this.wakeCv.className = 'sv-wake'; this.wakeP = []; this.wakeAcc = new Map(); // (travel maps: a wake or dust behind a travel asset, under it)
     // GM only: the map goes on beyond the TV's edge; that part is dimmed (things there can still be reached)
     this.offEl = div('sv-off');
     this.moments = []; this.momentsLive = false; this.momentSig = '';
     // Beta 3.20: living trees: one canvas per level that has any (made when the first tree comes), see drawTrees
     this.tcv = {}; this.treeN = 0; this.treeAt = 0; this.treeWindNow = null; this.treeShadows = true;
     this.unTrees = typeof Trees === 'object' ? Trees.onChange(() => { if (this.map && !this.dead) { this.renderLayers(); this.redrawSoon(); this.updateAnimation(); } }) : null;
-    this.world.append(this.mapA, this.cv.sway.el, this.mapA2, this.cv.atmo.el, this.cv.crit.el, this.cv.grid.el, this.mapA3, this.cv.veil.el, this.cv.dv.el, this.cv.sec.el, this.mapB, this.mapA4, this.cv.fly.el, this.cv.light.el, this.cv.glow.el, this.cv.wet.el, this.cv.secg.el, this.cv.spell.el,
-      this.mapC, this.mapT, this.annoEl, this.glassEl, this.labelsEl, this.fogEl, this.offEl, this.wallsEl, this.areasEl, this.tableOv, this.cv.weather.el, this.cv.moment.el, this.inkEl, this.cv.edge.el, this.handlesEl, this.gizmoEl, this.marks);
+    this.world.append(this.mapA, this.cv.sway.el, this.mapA2, this.cv.sun.el, this.cv.surf.el, this.wakeCv, this.mapAW, this.cv.atmo.el, this.cv.crit.el, this.mapAT, this.cv.grid.el, this.mapA3, this.cv.veil.el, this.cv.dv.el, this.cv.sec.el, this.mapB, this.mapA4, this.cv.fly.el, this.cv.light.el, this.cv.glow.el, this.cv.wet.el, this.cv.secg.el, this.cv.spell.el,
+      this.mapC, this.mapT, this.annoEl, this.glassEl, this.labelsEl, this.fogEl, this.offEl, this.wallsEl, this.areasEl, this.tableOv, this.cv.weather.el, this.cv.moment.el, this.inkEl, this.cv.edge.el, this.handlesEl, this.gizmoEl, this.marks, this.trArrowsEl);
     this.root.appendChild(this.world);
     host.appendChild(this.root);
 
@@ -212,7 +303,7 @@ class SceneView {
     this.raf = 0;
     this.lastFrame = 0;
     this.stats = { frames: 0, spells: 0, emitters: 0, regions: 0, veil: 0, lights: 0, weather: 'none', sight: 0, shadowed: 0 };
-    this.handlers = { render: [], broken: [], pin: [], thunder: [] };
+    this.handlers = { render: [], broken: [], pin: [], thunder: [], trArrow: [] };
     this.strikeAt = 0;
     this.strikeSeed = 1;
     this.heardFlash = new Set();
@@ -226,6 +317,11 @@ class SceneView {
     this.animMode = gm ? 'light' : 'smooth'; // the GM screen draws them lighter (Options → Performance)
     this.fxMode = gm ? 'light' : 'smooth'; // Prototype 19: the effects, weather and flickering light on the GM screen too
     this.bakedLoop = this.bakedLoop.bind(this);
+    // (point 17) the assets that bob, their own small clock (bobLoop); none while Windows has its animations off
+    this.bobs = new Set(); this.bobRaf = 0; this.bobLast = 0; this.bobT = null;
+    this.bobLoop = this.bobLoop.bind(this);
+    this.calmMq = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
+    if (this.calmMq && this.calmMq.addEventListener) this.calmMq.addEventListener('change', () => this.updateBob());
     this.treeLoop = this.treeLoop.bind(this); this.treeRaf = 0;
     this.io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((list) => this.onSeen(list), { rootMargin: '64px' }) : null;
     this.unAnim = typeof AnimCache === 'object' ? AnimCache.on((path, what) => this.onSheet(path, what)) : null;
@@ -235,7 +331,10 @@ class SceneView {
   get ppi() { return this.view ? this.view.ppi : 50; }
   get W() { return this.view ? this.view.world.w : 1920; }
   get H() { return this.view ? this.view.world.h : 1080; }
-  get v() { return (this.map && this.map.view) || { x: 0, y: 0, zoom: 1 }; }
+  // (16 Dec 2026, travel maps) while the ground is drawn (drawFrame, drawTrees) the view is the ground's: shifted by how
+  // far the party has come, wrapped to the map picture's length (travelTick). Everything else (the grid, the pointer,
+  // the fog, labels) keeps the table's own
+  get v() { return this.gOn && this.trv ? this.trv.gv : (this.map && this.map.view) || { x: 0, y: 0, zoom: 1 }; }
   // one display pixel (on a 1080p-equivalent screen) in map inches
   get pxMap() { return (this.W / 1920) / (this.ppi * this.v.zoom); }
   mapToTable(x, y) { const v = this.v; return { x: v.x + x * v.zoom, y: v.y + y * v.zoom }; }
@@ -251,7 +350,12 @@ class SceneView {
     const k = this.ppi * v.zoom * res;
     const R = this.R; // (Prototype 5: where the effect layers lie, in table pixels; the table itself unless the view is wide)
     ctx.setTransform(k, 0, 0, k, (v.x * this.ppi - (R ? R.x : 0)) * res, (v.y * this.ppi - (R ? R.y : 0)) * res);
+    // (review 14 Dec 2026, point 14) what rises is seen from the eye over the TV's middle, in map inches: the same on
+    // the GM screen (the TV's middle, not its window's). Its height: the falling weather's, 1.1 times the TV's longer side
+    if (typeof FX === 'object' && FX.setRise) { const tw = this.W / this.ppi; const th = this.H / this.ppi; FX.setRise((tw / 2 - v.x) / v.zoom, (th / 2 - v.y) / v.zoom, (1.1 * Math.max(tw, th)) / v.zoom); }
   }
+  // the eye things rise toward, in map inches (for the self-test: the GM screen and the TV agree)
+  riseEye() { const v = this.v; const tw = this.W / this.ppi; const th = this.H / this.ppi; return { cx: (tw / 2 - v.x) / v.zoom, cy: (th / 2 - v.y) / v.zoom, eye: (1.1 * Math.max(tw, th)) / v.zoom }; }
 
   // ---------- Prototype 5: the whole map in the Build tools (GM) ----------
   // The effect layers (atmosphere, magical darkness, light, colour, spells, weather, grid) were as big as the table,
@@ -320,6 +424,857 @@ class SceneView {
     return { x: (R.x / this.ppi - v.x) / v.zoom, y: (R.y / this.ppi - v.y) / v.zoom, w: R.w / this.ppi / v.zoom, h: R.h / this.ppi / v.zoom };
   }
 
+  // ---------- travel maps (16 Dec 2026; travel.js) ----------
+  // The ground's view: the map's own, shifted by how far the party has come (pos, in squares, times the square), less
+  // whole lengths of the map picture so the piece under the table's middle is drawn (the picture lies there three times,
+  // travelBg). The map's layers (picture, assets, tokens, pen) take it as their place; a token or asset is set right in
+  // its node (travelNode): one that rides stays where it is on the table, one on the ground falls behind.
+  travelLen() {
+    const b = this.bgBox(); if (!b) return [0, 0]; // (audit TRAVEL-13: the picture as it lies, turned)
+    return [b.w > 0.5 ? b.w : 0, b.h > 0.5 ? b.h : 0];
+  }
+  travelTick(now = Date.now()) {
+    const m = this.map; const tr = m && m.travel && m.travel.on && typeof Travel === 'object' ? m.travel : null;
+    if (!tr) { if (this.trv) this.travelEnd(); return; }
+    const v = m.view; const g = (m.grid && m.grid.size) || 1;
+    const p = Travel.pos(tr, now); const P = [p[0] * g, p[1] * g]; const B = tr.base || [0, 0];
+    const L = this.travelLen(); const b = this.bgBox() || { x: 0, y: 0 };
+    const c = [(this.W / this.ppi / 2 - v.x) / v.zoom, (this.H / this.ppi / 2 - v.y) / v.zoom]; // (the table's middle, in map inches)
+    const kL = [0, 0]; // (whole lengths of the picture taken off: the copy under the table's middle. Never a big number to a CSS value)
+    for (const i of [0, 1]) if (L[i]) kL[i] = -Math.floor((c[i] + P[i] - (i ? b.y : b.x)) / L[i]) * L[i];
+    const sh = [P[0] + kL[0], P[1] + kL[1]];
+    const gv = { ...v, x: v.x - sh[0] * v.zoom, y: v.y - sh[1] * v.zoom };
+    // (17 Dec 2026) the copies of the picture the window shows, along the way it goes (0: the one under the middle);
+    // the GM's window may show far more than the table
+    const ax = tr.dir === 'n' || tr.dir === 's' ? 1 : 0; const J = [0]; let vr = null;
+    if (L[ax]) {
+      const V = this.gm ? this.windowRect() : { x: 0, y: 0, w: this.W, h: this.H };
+      const lo = ((ax ? V.y : V.x) / this.ppi - (ax ? v.y : v.x)) / v.zoom; const hi = lo + (ax ? V.h : V.w) / this.ppi / v.zoom; vr = [lo, hi];
+      const o = (ax ? b.y : b.x) - sh[ax];
+      // (17 Dec 2026, Glinn: "5 times the map size is more than plenty") the middle copy and two each side at the most
+      const j0 = Math.max(-2, Math.floor((Math.min(lo, c[ax]) - o) / L[ax])); const j1 = Math.min(2, Math.floor((Math.max(hi, c[ax]) - o) / L[ax]));
+      for (let j = j0; j <= j1; j++) if (j) J.push(j);
+    }
+    // (audit TRAVEL-4) across the way too: after a turn the picture may lie shifted the other way, so the window can show
+    // past its end there; the picture's copies (only the picture) fill it, at most two each side
+    const Jo = [0]; const oa = 1 - ax; let vo = null;
+    if (L[oa] && tr.wide) { // (Glinn, 17 Dec 2026: an option in the Travel card, off by default)
+      const V = this.gm ? this.windowRect() : { x: 0, y: 0, w: this.W, h: this.H };
+      const lo = ((oa ? V.y : V.x) / this.ppi - (oa ? v.y : v.x)) / v.zoom; const hi = lo + (oa ? V.h : V.w) / this.ppi / v.zoom;
+      const o = (oa ? b.y : b.x) - sh[oa];
+      const j0 = Math.max(-2, Math.floor((lo - o) / L[oa])); const j1 = Math.min(2, Math.floor((hi - 1e-6 - o) / L[oa]));
+      for (let j = j0; j <= j1; j++) if (j) Jo.push(j);
+      vo = [lo, hi];
+    }
+    this.trv = { tr, p, P, B, s: sh, kL, gv, L, g, c, now, ax, J, Jo, vr, vo };
+    const sig = `${gv.x.toFixed(5)},${gv.y.toFixed(5)},${v.zoom}|${L}|${this.ppi}|${J}|${Jo}|${this.cam.s}`;
+    if (sig !== this.trvSig) {
+      this.trvSig = sig;
+      const t = `translate(${gv.x * this.ppi}px, ${gv.y * this.ppi}px) scale(${gv.zoom})`;
+      for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
+      this.travelBg();
+      for (const l of [...m.layers, ...(this.holders || [])]) { if (l.role !== 'token' && l.role !== 'asset') continue; const n = this.nodes.get(l.id); if (n) this.travelNode(l, n); }
+    }
+    if (this.trClones && this.trClones.length && this.bgNode && this.bgNode.kind === 'video' && now - (this.trSyncT || 0) > 1500) { // (a video map's copies: in step with it)
+      this.trSyncT = now; const src = this.bgNode.el;
+      for (const c of this.trClones) { if (src.paused !== c.paused) { if (src.paused) c.pause(); else c.play().catch(() => {}); } if (Math.abs(c.currentTime - src.currentTime) > 0.12) { try { c.currentTime = src.currentTime; } catch {} } }
+    }
+    this.travelArrows();
+    this.drawWake(now);
+    let gh = 0; for (const n of this.nodes.values()) if (n.ghosts) gh += n.ghosts.length;
+    this.stats.travel = { p: p.map((x) => Math.round(x * 100) / 100), s: sh.map((x) => Math.round(x * 100) / 100), moving: Travel.moving(tr, now), copies: J.length, ghosts: gh };
+  }
+  travelEnd() {
+    this.trv = null; this.trvSig = '';
+    const v = this.v; const t = `translate(${v.x * this.ppi}px, ${v.y * this.ppi}px) scale(${v.zoom})`;
+    for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
+    this.travelBg();
+    this.trArrowsEl.replaceChildren(); this.trArrowSig = ''; this.trArrowList = [];
+    this.wakeP = []; this.drawWake(0);
+    for (const n of this.nodes.values()) { if (n.box) { n.box.style.rotate = ''; n.box.style.scale = ''; n.box.style.translate = ''; } this.travelGhosts(n, []); n.el.style.translate = ''; n.el.classList.remove('sv-far'); if (n.tagBox) { n.tagBox.style.translate = ''; n.tagBox.classList.remove('sv-far'); } }
+    delete this.stats.travel;
+  }
+  // the map picture once more before and after itself, along the way it travels (audit, 17 Dec 2026: a video map too,
+  // each copy a video of its own kept in step with the map's: a video map left the table black past its end)
+  travelBg() {
+    const t = this.trv; const n = this.bgNode;
+    const want = t && n && (n.kind === 'image' || n.kind === 'video') && n.nw ? t.J.flatMap((j) => (t.Jo || [0]).map((k) => (t.ax ? [k, j] : [j, k]))).filter(([i, j]) => i || j) : [];
+    const have = this.trClones || (this.trClones = []);
+    const drop = (el) => { if (el.tagName === 'VIDEO') { el.pause(); el.removeAttribute('src'); el.load(); } el.remove(); };
+    while (have.length > want.length) drop(have.pop());
+    want.forEach(([i, j], k) => {
+      let el = have[k];
+      if (!el || el.src !== n.el.src) {
+        if (el) drop(el);
+        if (n.kind === 'video') { el = makeMedia('video', n.url, !n.el.paused); el.style.cssText = n.el.style.cssText; el.className = n.el.className; try { el.currentTime = n.el.currentTime; } catch {} } else el = n.el.cloneNode();
+        have[k] = el; el.classList.add('sv-bg-copy'); el.style.visibility = ''; this.bgLayer.insertBefore(el, n.el);
+      }
+      el.style.width = n.el.style.width; el.style.height = n.el.style.height;
+      el.style.transform = `translate(${i * t.L[0] * this.ppi}px, ${j * t.L[1] * this.ppi}px) ${n.el.style.transform}`;
+    });
+    // (17 Dec 2026, Glinn) on the GM screen a thin line where one copy of the picture ends and the next begins, so he
+    // sees where the map starts and ends when he places things. Never on the TV
+    const b = t && this.gm && want.length ? this.bgBox() : null;
+    const at = b ? [...t.J, Math.max(...t.J) + 1].map((j) => (t.ax ? b.y : b.x) + j * t.L[t.ax]) : [];
+    const S = this.trSeams || (this.trSeams = []);
+    while (S.length > at.length) S.pop().remove();
+    const k1 = 1 / Math.max(0.01, (t ? t.gv.zoom : 1) * (this.cam.s || 1)); const w = 1.5 * k1; const ppi = this.ppi; // (a dot and a half wide, dashes of 7 on 5, on the GM's screen)
+    const dash = t ? `repeating-linear-gradient(${t.ax ? 90 : 0}deg, rgba(130, 210, 255, 0.85) 0 ${7 * k1}px, transparent ${7 * k1}px ${12 * k1}px)` : '';
+    at.forEach((x, k) => {
+      let el = S[k]; if (!el) { el = S[k] = document.createElement('div'); el.className = 'sv-seam'; }
+      if (el.parentNode !== this.bgLayer || el.nextSibling) this.bgLayer.append(el);
+      el.style.background = dash;
+      Object.assign(el.style, t.ax ? { left: `${b.x * ppi}px`, top: `${x * ppi - w / 2}px`, width: `${b.w * ppi}px`, height: `${w}px` } : { left: `${x * ppi - w / 2}px`, top: `${b.y * ppi}px`, width: `${w}px`, height: `${b.h * ppi}px` });
+    });
+  }
+  // a token's or asset's place on the table against where it is kept, in map inches: one that rides 0; a token on the
+  // ground minus how far the party came since it was set down; an asset on the ground (scenery) minus how far the party
+  // came, the copy nearest the table's middle
+  travelOff(l) {
+    const t = this.trv; if (!t) return [0, 0];
+    if (this.holds && this.holds.has(l.id)) return [0, 0]; // (17 Dec 2026, Glinn: a token in the hand stays under the hand, where it will land)
+    if (Travel.rides(l)) { // (17 Dec 2026: a travel asset at its own speed moves on the table, and what stands on it)
+      const a = l.role === 'asset' ? l : typeof l.ride === 'string' && this.map ? this.map.layers.find((x) => x.id === l.ride) : null;
+      if (!a || !(a.own > 0)) return [0, 0];
+      const o = Travel.ownOff(a, t.tr, t.p); return [o[0] * t.g, o[1] * t.g];
+    }
+    if (l.role === 'token') { const o = Travel.off(l, t.tr, t.now); return [-o[0] * t.g, -o[1] * t.g]; }
+    return this.travelWrap([l.x, l.y]);
+  }
+  // (17 Dec 2026) scenery (an asset on the ground, an effect on the ground) at q: it lies in the table's frame as of base,
+  // so it is moved by minus how far the party came since, to the copy of the strip nearest the table's middle
+  travelWrap(q) {
+    const t = this.trv; const d = [t.B[0] * t.g - t.P[0], t.B[1] * t.g - t.P[1]];
+    for (const i of [0, 1]) if (t.L[i]) { const x = q[i] + d[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
+    return d;
+  }
+  // the same in the ground's frame (what is drawn while gOn), exactly: base, the copy under the middle, whole lengths
+  travelWrapG(q) {
+    const t = this.trv; const d = [t.B[0] * t.g + t.kL[0], t.B[1] * t.g + t.kL[1]];
+    for (const i of [0, 1]) if (t.L[i]) { const x = q[i] + t.B[i] * t.g - t.P[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
+    return d;
+  }
+  // (17 Dec 2026, Glinn) a token left on the ground past the table's edge: an arrow at that edge, in its colour, with
+  // its picture and how far it is; two at one height stack. On the GM screen a click or right-click asks Play (trArrow)
+  travelArrows() {
+    const t = this.trv; const m = this.map; if (!t || !m) return;
+    const r = this.tableRectInMap(); const g = t.g; const a = t.ax; const U = typeof Geom === 'object' ? Geom.unit() : { cell: 5, unit: 'ft' };
+    const list = [];
+    for (const l of m.layers) {
+      if (l.role !== 'token' || Travel.rides(l) || !Number.isFinite(l.x) || (l.hidden && !this.gm)) continue;
+      const d = this.travelOff(l); const q = [l.x + d[0], l.y + d[1]];
+      const lo = a ? r.y : r.x; const hi = lo + (a ? r.h : r.w); const x = q[a];
+      const side = x < lo ? -1 : x > hi ? 1 : 0; if (!side) continue;
+      const dist = side < 0 ? lo - x : x - hi; if (dist / g > Travel.FAR_SQ) continue; // (3000 ft behind: gone)
+      const across = a ? (q[0] - r.x) / r.w : (q[1] - r.y) / r.h;
+      list.push({ id: l.id, side, ft: Math.max(U.cell, Math.round(dist / g) * U.cell), across: Math.min(1, Math.max(0, across)), url: l.url, n: this.nodes.get(l.id) });
+    }
+    this.trArrowList = list;
+    const k = 1 / Math.max(0.05, this.cam.s || 1); const H = a ? this.W : this.H; // (the arrows keep their size on the GM's screen)
+    list.sort((p, q) => p.side - q.side || p.across - q.across);
+    let last = null;
+    for (const it of list) { it.at = Math.min(H - 22 * k, Math.max(22 * k, it.across * H)); if (last && last.side === it.side && it.at - last.at < 42 * k) it.at = last.at + 42 * k; last = it; }
+    const sig = `${a}|${k.toFixed(3)}|${list.map((it) => `${it.id}:${it.side}:${it.ft}:${Math.round(it.at)}:${it.n && it.n.media && it.n.media.src ? 1 : 0}`).join(',')}`;
+    if (sig === this.trArrowSig) return; this.trArrowSig = sig;
+    const box = this.trArrowsEl; const have = new Map([...box.children].map((e) => [e.dataset.id, e]));
+    for (const it of list) {
+      let e = have.get(it.id); have.delete(it.id);
+      if (!e) {
+        e = div('sv-tr-arrow'); e.dataset.id = it.id;
+        const pic = document.createElement('img'); pic.className = 'sv-tr-pic'; pic.alt = ''; pic.draggable = false;
+        const media = it.n && it.n.media; pic.src = media && media.tagName === 'IMG' ? media.src : '';
+        const pill = div('sv-tr-pill'); pill.append(div('sv-tr-head'), div('sv-tr-space'), div('sv-tr-ft')); e.append(pill, pic);
+        e.style.setProperty('--tc', this.tokColor(it.id));
+        if (this.gm) {
+          const ask = (ev) => { ev.preventDefault(); ev.stopPropagation(); const one = (this.trArrowList || []).find((x) => x.id === e.dataset.id); if (one) this.emit('trArrow', { id: one.id, side: one.side, ft: one.ft, x: ev.clientX, y: ev.clientY }); };
+          e.style.pointerEvents = 'auto'; e.style.cursor = 'pointer';
+          e.addEventListener('contextmenu', ask); e.addEventListener('click', ask); e.addEventListener('pointerdown', (ev) => ev.stopPropagation());
+        }
+        box.append(e);
+      }
+      // (17 Dec 2026, Glinn: a token put straight off the table had no picture) the picture as soon as there is one
+      const pic = e.querySelector('.sv-tr-pic'); if (!pic.getAttribute('src')) { const md = it.n && it.n.media; const src = md && md.tagName === 'IMG' && md.src ? md.src : it.url || ''; if (src) pic.src = src; }
+      e.classList.toggle('w', it.side < 0); e.classList.toggle('v', !!a);
+      e.querySelector('.sv-tr-ft').textContent = `${it.ft} ${U.unit}`;
+      const S = `scale(${k.toFixed(4)})`;
+      if (a) Object.assign(e.style, { left: `${it.at}px`, top: it.side < 0 ? '0px' : '', bottom: it.side > 0 ? '0px' : '', right: '', transform: `translateX(-50%) ${S}`, transformOrigin: it.side < 0 ? 'top center' : 'bottom center' });
+      else Object.assign(e.style, { top: `${it.at}px`, left: it.side < 0 ? '0px' : '', right: it.side > 0 ? '0px' : '', bottom: '', transform: `translateY(-50%) ${S}`, transformOrigin: it.side < 0 ? 'center left' : 'center right' });
+    }
+    for (const e of have.values()) e.remove();
+  }
+  // (17 Dec 2026, Glinn's mock-up) the pointer on a travel asset's tile: the asset outlined on the map
+  trHover(id) {
+    if ((this.trHov || null) === (id || null)) return;
+    const o = this.trHov && this.nodes.get(this.trHov); if (o) o.el.classList.remove('sv-tr-hov');
+    this.trHov = id || null; const n = id && this.nodes.get(id); if (n) n.el.classList.add('sv-tr-hov');
+  }
+  // where a token shows on the table now (map inches, the table's frame) and the table's edges along the way
+  travelShown(id) {
+    const t = this.trv; const l = this.map && this.map.layers.find((x) => x.id === id); if (!t || !l) return null;
+    const d = this.travelOff(l); const r = this.tableRectInMap(); const a = t.ax;
+    return { x: l.x + d[0], y: l.y + d[1], lo: a ? r.y : r.x, hi: a ? r.y + r.h : r.x + r.w, ax: a, g: t.g };
+  }
+  // (17 Dec 2026, Glinn) behind a travel asset that moves: foam on the water (Drift, Row, Rapids) or dust on land (Walk,
+  // Trot, Gallop), as much as its Wake and the map's speed. Each puff lies on the ground (it falls behind as the ground
+  // slides) and grows and fades; drawn on a canvas of the table under the assets
+  drawWake(now) {
+    const cv = this.wakeCv; const t = this.trv; const m = this.map;
+    const W = Math.round(this.W); const H = Math.round(this.H);
+    if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = `${W}px`; cv.style.height = `${H}px`; }
+    const ctx = cv.getContext('2d'); const P = this.wakeP;
+    if (!m) { if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } P.length = 0; if (this.wgl) this.wgl.L.clear(); this.wglBusy = false; return; }
+    if (!t) { // (no travel: only tokens on painted water)
+      if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } P.length = 0;
+      const last = this.wakeT || now; const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); this.wakeT = now;
+      const has = (m.fx || []).some((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && this.shown(f));
+      this.wetTok = has;
+      const gpu = has && this.wakeGpu(); const boxes = gpu ? this.wakeTokens(dt) : [];
+      if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy) this.redrawSoon(); }
+      else if (this.wgl) { this.wgl.L.clear(); this.wglBusy = false; }
+      return;
+    }
+    const g = t.g; const a = t.ax; const d = Travel.DIRS[t.tr.dir] || [1, 0]; const amp = this.travelAmp();
+    const last = this.wakeT || now; const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); this.wakeT = now;
+    const wet = m.layers.some((l) => l.role === 'asset' && l.goes && WAKE_SHAPE[l.tmo] && wakeOf(l) > 0 && !l.hidden) || (m.fx || []).some((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && this.shown(f)); // (audit TRAVEL-12: no graphics-card layer without a wake to draw)
+    const fly = !!this.skyOf(); // (18 Dec 2026, Flying high: no wake and no dust far above the ground; a flyer's trail stays)
+    const gpu = wet && !fly && this.wakeGpu(); const boxes = [];
+    if (gpu) for (const l of m.layers) { // (on the water: the wave field on the graphics card, even while its motion rests: the hull still cuts the water)
+      if (l.role !== 'asset' || !l.goes || !WAKE_SHAPE[l.tmo] || !(wakeOf(l) > 0) || l.hidden || !Number.isFinite(l.x)) continue;
+      const b = this.wakeBox(l, now, d, g, dt); if (b) boxes.push(b);
+    }
+    if (gpu) boxes.push(...this.wakeTokens(dt));
+    if (dt > 0) {
+      for (const l of m.layers) {
+        if (l.role !== 'asset' || !l.goes || !TMO[l.tmo] || l.tmoOff || !(wakeOf(l) > 0) || l.hidden || !Number.isFinite(l.x)) continue;
+        if (gpu && WAKE_SHAPE[l.tmo]) continue; // (drawn on the graphics card)
+        if (fly && !TMO[l.tmo].air) continue;
+        const air = !!TMO[l.tmo].air; const ka = air && l.tmoAll ? 1 : amp; if (ka <= 0.05) continue; // (a flyer set to Always trails while the map rests too)
+        const land = Travel.LAND.has(l.tmo); const n = this.nodes.get(l.id);
+        const o = this.travelOff(l); const cx = l.x + o[0]; const cy = l.y + o[1];
+        // how far the hull reaches along the way and across it, turned as it lies
+        const H = hullOf(l, n, g); const ca = Math.abs(Math.cos(H.ang - Math.atan2(d[1], d[0]))); const sa = Math.abs(Math.sin(H.ang - Math.atan2(d[1], d[0])));
+        const half = ca * H.len + sa * H.wid; const wide = sa * H.len + ca * H.wid;
+        if (air) { this.airTrail(l, P, now, dt * ka, cx, cy, half, wide, d, g); continue; }
+        // (17 Dec 2026, Glinn: "at least twice as much", and still to be seen at the lowest setting)
+        const acc = (this.wakeAcc.get(l.id) || 0) + dt * ka * (0.3 + wakeOf(l)) * (land ? 28 : 44); let k = Math.floor(acc); this.wakeAcc.set(l.id, acc - k);
+        while (k-- > 0 && P.length < 1000) {
+          const side = Math.random() < 0.5 ? -1 : 1; const lat = (0.3 + Math.random() * 0.5) * wide * side;
+          const back = half * (0.75 + Math.random() * 0.2);
+          const x = cx - d[0] * back - d[1] * lat; const y = cy - d[1] * back + d[0] * lat;
+          P.push({ u: [x + t.P[0], y + t.P[1]], t0: now, life: land ? 1800 : 2400, r0: g * (land ? 0.25 : 0.12), r1: g * (land ? 1.1 : 0.55), al: (land ? 0.6 : 0.42) * Math.min(1, 0.45 + wakeOf(l)) * (land ? 1 : Math.min(1.6, l.wbr ?? 1)), land,
+            v: [-d[1] * side * g * (land ? 0.1 : 0.35), d[0] * side * g * (land ? 0.1 : 0.35)] });
+        }
+      }
+    }
+    if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy) this.redrawSoon(); }
+    else if (this.wgl && !gpu) this.wgl.L.clear();
+    if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } // (audit TRAVEL-21)
+    if (!P.length) return;
+    const v = this.v; const s = this.ppi;
+    let i = 0;
+    for (const p of P) {
+      const k = (now - p.t0) / p.life; if (k >= 1) continue; P[i++] = p;
+      const age = (now - p.t0) / 1000; const x = p.u[0] - t.P[0] + p.v[0] * age; const y = p.u[1] - t.P[1] + p.v[1] * age;
+      const X = (v.x + x * v.zoom) * s; const Y = (v.y + y * v.zoom) * s; const R = (p.r0 + (p.r1 - p.r0) * Math.sqrt(k)) * v.zoom * s;
+      if (X < -R || Y < -R || X > W + R || Y > H + R) continue;
+      const al = p.al * (1 - k) * (1 - k);
+      if (p.kind === 'spark' || p.kind === 'ember') { // (a flyer's trail: a twinkling point with its glow)
+        const tw = p.kind === 'spark' ? 0.55 + 0.45 * Math.sin(age * 17 + p.ph) : 1; const a2 = Math.min(1, p.al * (1 - k) * tw);
+        const gr = ctx.createRadialGradient(X, Y, 0, X, Y, R * 3); gr.addColorStop(0, `hsla(${p.hue}, 100%, 85%, ${a2.toFixed(3)})`); gr.addColorStop(0.25, `hsla(${p.hue}, 95%, 62%, ${(a2 * 0.55).toFixed(3)})`); gr.addColorStop(1, `hsla(${p.hue}, 95%, 55%, 0)`);
+        ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(X, Y, R * 3, 0, Math.PI * 2); ctx.fill(); ctx.globalCompositeOperation = 'source-over';
+      } else if (p.kind === 'mist') {
+        const gr = ctx.createRadialGradient(X, Y, 0, X, Y, R); gr.addColorStop(0, `rgba(232, 238, 244, ${al.toFixed(3)})`); gr.addColorStop(1, 'rgba(232, 238, 244, 0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(X, Y, R, 0, Math.PI * 2); ctx.fill();
+      } else if (p.land) {
+        const gr = ctx.createRadialGradient(X, Y, 0, X, Y, R); gr.addColorStop(0, `rgba(150, 122, 88, ${al.toFixed(3)})`); gr.addColorStop(1, 'rgba(150, 122, 88, 0)');
+        ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(X, Y, R, 0, Math.PI * 2); ctx.fill();
+      } else {
+        ctx.strokeStyle = `rgba(236, 246, 250, ${al.toFixed(3)})`; ctx.lineWidth = Math.max(1, R * 0.1);
+        ctx.fillStyle = `rgba(236, 246, 250, ${(al * 0.35).toFixed(3)})`;
+        ctx.beginPath(); ctx.ellipse(X, Y, R, R * 0.7, a ? Math.PI / 2 : 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+      }
+      this.wakeDrawn = true;
+    }
+    P.length = i;
+    if (P.length) this.redrawSoon(); // (the last puffs fade out after a Halt too)
+  }
+  // (18 Dec 2026, Glinn's mock-up notes/mockups/flying) Flying high: the map seen from far above (sky-gl.js). One
+  // picture of the table under the travel assets (a land drawn by the app, or only what the height adds over the map's
+  // own picture: the clouds and their shadows, haze, the far shadow of what flies) and a thin cloud over the deck above
+  // the tokens. The ground under the table's middle: the place on the map and how far the party has come, so the land
+  // slides with the map and both screens show the same. At rest it is drawn 20 times a second (the clouds only drift)
+  skyOf() { const m = this.map; return m && m.sky && m.sky.on && !this.skyDead && typeof SkyGL === 'object' && SkyGL.supported() ? m.sky : null; }
+  // (18 Dec 2026, the mock-up's second tab) a travel asset's magic glow lies in the same picture, with or without
+  // Flying high: is there one to draw
+  glowAny() { const m = this.map; return !!m && !this.skyDead && typeof SkyGL === 'object' && m.layers.some((l) => l.glow && l.role === 'asset' && l.goes && !l.hidden) && SkyGL.supported(); }
+  // what glows: every such asset shown, its picture where it lies on the table now (px, its middle; its motion moves it)
+  skyGlows(v) {
+    const out = []; const k = v.zoom * this.ppi; const C = Travel.GLOW_COLOURS;
+    for (const l of this.map.layers) {
+      if (!l.glow || l.role !== 'asset' || !l.goes || l.hidden || !Number.isFinite(l.x) || !(l.glow.s > 0)) continue;
+      const n = this.nodes.get(l.id); if (!n || !n.nw) continue; // (its picture's shape is not known yet)
+      const o = this.travelOff(l); const w = l.w || 1; const h = ((w * n.nh) / n.nw) * (l.stretch || 1);
+      const m = n.media || (n.el && n.el.querySelector && n.el.querySelector('img')) || null; const img = m && (m.tagName === 'IMG' || m.tagName === 'CANVAS') ? m : null;
+      const ps = n.pose && n.el.style.transform ? n.pose : [0, 0, 0, 1]; const g = l.glow;
+      out.push({ key: l.id, img, src: img && img.tagName === 'IMG' ? img.currentSrc || img.src : `cv:${l.id}`, x: (v.x + (l.x + o[0]) * v.zoom) * this.ppi + ps[0] * v.zoom, y: (v.y + (l.y + o[1]) * v.zoom) * this.ppi + ps[1] * v.zoom, w: w * k * ps[3], h: h * k * ps[3],
+        rot: (((l.rotation || 0) + ps[2]) * Math.PI) / 180, flip: !!l.flip, col: C[g.c] || C[0], str: g.s, reach: g.r, pulse: g.p, rings: g.k === 'rings' || g.k === 'both', shim: g.k === 'shimmer' || g.k === 'both', motes: g.m, rim: g.rim });
+      if (out.length >= 3) break;
+    }
+    return out;
+  }
+  // (18 Dec 2026, Glinn's mock-up, its third tab) terrain that spawns in: the map's list of library assets scattered
+  // over the ground (Travel.spawnAt: each cell of the ground decides from its own number, so both screens agree and a
+  // place looks the same on the way back). One picture of the table under the travel assets; the things slide with the
+  // ground and come in over the table's edge. Over a land drawn by Flying high they lie above it (there is no map to
+  // lie on), else under the clouds
+  spawnOf() { const s = this.map && this.map.spawn; return s && s.on && s.list && s.list.length ? s : null; }
+  // where the painted area lies: the map picture's box on the ground (map inches; none: no picture), which ways it
+  // repeats, how far the party has come (map inches)
+  spawnGeo() {
+    const b = this.bgBox(); const t = this.trv;
+    return { box: b && b.w > 0.5 && b.h > 0.5 ? { x: b.x, y: b.y, w: b.w, h: b.h } : null, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.tr.wide))), P: t ? t.P : [0, 0] };
+  }
+  // (18 Dec 2026, Glinn: living assets in the list) one of the list this window draws alive: a living tree it knows
+  // and can draw (no graphics card for the trees: its still picture, with the others)
+  spawnLive(a) { return !!(a && a.tree && typeof Trees === 'object' && Trees.supported() && Trees.boxOf(a.tree)); }
+  spawnLiving() { const s = this.spawnOf(); return !!(s && s.list.some((a) => this.spawnLive(a))); }
+  // what lies on the table now: the things of the scatter (still: drawn as pictures; live: handed to the trees), from
+  // the plan for this table (Travel.spawnPlan: a number a minute of each at the set speed). Both screens come to the
+  // same: the table, its view and the map are theirs alike. Kept until something it comes from changes
+  spawnScatter() {
+    const m = this.map; const s = this.spawnOf(); if (!s) return null;
+    const W = Math.round(this.W); const H = Math.round(this.H); if (!(W > 1 && H > 1)) return null;
+    const v = m.view || { x: 0, y: 0, zoom: 1 }; const g = (m.grid && m.grid.size) || 1; const geo = this.spawnGeo(); const P = geo.P;
+    const gx0 = -v.x / v.zoom + P[0]; const gy0 = -v.y / v.zoom + P[1]; const gw = W / this.ppi / v.zoom; const gh = H / this.ppi / v.zoom; // (the table on the ground, map inches)
+    const d = s.mask ? s.mask.d : null;
+    if (this.spawnBitsD !== d) { this.spawnBitsD = d; this.spawnBits = s.mask ? Travel.maskBits(s.mask) : null; this.spawnBitsV = (this.spawnBitsV || 0) + 1; }
+    const tr = m.travel || null; const ax = tr && (tr.dir === 'n' || tr.dir === 's') ? 1 : 0;
+    const big = s.list.reduce((a, x) => Math.max(a, x.w), 0) * s.size * 1.4; const rim = big * 0.75; // (squares: a thing's middle may lie this far off the table and still show)
+    const rate = Travel.spawnRate(tr, (ax ? gw : gh) / g);
+    const sig = `${gx0.toFixed(3)},${gy0.toFixed(3)}|${gw.toFixed(3)}x${gh.toFixed(3)}|${g}|${rate.toExponential(5)}|${JSON.stringify([s.list.map((a) => [a.path, a.w, a.per, this.spawnLive(a)]), s.size, s.mixed, s.turn, s.seed, s.area])}|${this.spawnBitsV || 0}|${JSON.stringify(geo.box)}|${geo.rep}`;
+    if (this.spawnSc && this.spawnSc.sig === sig) return this.spawnSc;
+    const plan = Travel.spawnPlan(s, rate, (gw / g + 2 * rim) * (gh / g + 2 * rim)); const cs = plan.cs; const room = rim + cs;
+    const x0 = gx0 / g; const y0 = gy0 / g; const still = []; const live = []; const kinds = s.list.map(() => 0);
+    for (let ix = Math.floor((x0 - room) / cs); ix <= Math.floor((x0 + gw / g + room) / cs); ix++) for (let iy = Math.floor((y0 - room) / cs); iy <= Math.floor((y0 + gh / g + room) / cs); iy++) {
+      const o = Travel.spawnAt(s, plan, ix, iy); if (!o || !Travel.spawnIn(s, this.spawnBits, geo.box, geo.rep, o.x * g, o.y * g)) continue;
+      kinds[o.i]++; (this.spawnLive(s.list[o.i]) ? live : still).push(o);
+    }
+    const by = (a, b) => b.size - a.size || a.y - b.y || a.x - b.x; still.sort(by); live.sort(by); // (the big ones below)
+    this.spawnSc = { sig, s, plan, still, live, kinds, g, P, geo, gx0, gy0, gw, gh, rate };
+    return this.spawnSc;
+  }
+  // the living ones of the scatter: a canvas of their own right over the picture of the others, drawn as the map's
+  // living trees are (drawTrees0: the same wind, the map's colours); they slide with the ground
+  drawSpawnTrees(dt, look) {
+    const sc = this.spawnLiving() ? this.spawnScatter() : null; let c = this.tcv.spawn; const st = this.stats.spawn;
+    if (!sc || !sc.live.length) { if (c) c.L.clear(); if (st) { st.live = 0; st.liveDrawn = 0; } return; }
+    if (!c) c = this.treeCanvas('spawn');
+    if (!c) return;
+    if (c.step !== this.cam.s) { c.step = this.cam.s; this.sizeTrees(c); }
+    const v = this.map.view || { x: 0, y: 0, zoom: 1 }; const g = sc.g; const rad = Math.PI / 180;
+    const trees = sc.live.map((o) => { const a = sc.s.list[o.i]; return { // (on the table: the ground less how far the party has come; small numbers for the graphics card)
+      id: `sp${sc.plan.salt[o.i]}:${o.ix}:${o.iy}`, variant: a.tree.v, base: a.tree.base, seed: 1 + Math.floor(o.n * 9998), x: o.x * g - sc.P[0], y: o.y * g - sc.P[1], size: o.size * g,
+      rotation: (o.rr - 0.5) * 2 * Trees.turnOf(a.tree.v) * rad, opacity: 1, hue: 0, bright: 1,
+    }; });
+    const k = this.ppi * v.zoom * c.res; const R = c.rect;
+    const ok = c.L.frame(trees, { dt, wind: this.treeWindNow, shadows: this.treeShadows, animate: true, look, matrix: [k, 0, 0, k, (v.x * this.ppi - R.x) * c.res, (v.y * this.ppi - R.y) * c.res] });
+    if (st) { st.live = trees.length; st.liveDrawn = ok ? c.L.ready(trees) : 0; }
+  }
+  // an asset's picture, small, and its soft shadow (made once it has loaded)
+  spawnPic(a) {
+    const C = this.spawn.pics; let e = C.get(a.url);
+    if (e) return e.ok ? e : null;
+    e = { ok: false, img: null, sh: null, w: 1, h: 1 }; C.set(a.url, e);
+    if (C.size > 64) { const k = C.keys().next().value; C.delete(k); }
+    const img = new Image();
+    img.onload = () => {
+      const k = Math.min(1, 512 / Math.max(img.naturalWidth, img.naturalHeight, 1)); const w = Math.max(1, Math.round(img.naturalWidth * k)); const h = Math.max(1, Math.round(img.naturalHeight * k));
+      const c = document.createElement('canvas'); c.width = w; c.height = h; c.getContext('2d').drawImage(img, 0, 0, w, h);
+      const pad = Math.ceil(Math.max(w, h) * 0.1); const sh = document.createElement('canvas'); sh.width = w + 2 * pad; sh.height = h + 2 * pad; const g = sh.getContext('2d');
+      g.filter = `blur(${(Math.max(w, h) * 0.03).toFixed(1)}px)`; g.drawImage(c, pad, pad); g.filter = 'none'; g.globalCompositeOperation = 'source-in'; g.fillStyle = '#000'; g.fillRect(0, 0, sh.width, sh.height);
+      Object.assign(e, { ok: true, img: c, sh, w, h, pad }); this.spawnSig = ''; if (!this.dead) this.redrawSoon();
+    };
+    img.src = a.url; return null;
+  }
+  drawSpawn(now) {
+    const m = this.map; const s = this.spawnOf(); const sp0 = m && m.spawn; const tint = !!(this.gm && this.spawnShow && sp0 && sp0.area === 'paint' && sp0.mask);
+    if (!s && !tint) { if (this.spawn && !this.spawn.el.hidden) { this.spawn.el.hidden = true; this.spawnSig = ''; } this.stats.spawn = null; return; }
+    if (!this.spawn) { const el = document.createElement('canvas'); el.className = 'sv-sky sv-spawn'; this.spawn = { el, pics: new Map(), tintV: -1, tint: null, where: '' }; }
+    const sp = this.spawn; const el = sp.el; const sky = this.skyOf();
+    // its place among the layers: under the sky's picture; over it when that is a drawn land
+    const where = `${sky && sky.ground === 'gen' ? 'over' : 'under'}|${this.sky ? 1 : 0}`;
+    if (sp.where !== where || !el.parentNode) { if (this.sky && where.startsWith('under')) this.sky.el.before(el); else this.wakeCv.before(el); sp.where = where; }
+    if (this.tcv.spawn && el.nextSibling !== this.tcv.spawn.el) el.after(this.tcv.spawn.el); // (the living ones right over it)
+    const W = Math.round(this.W); const H = Math.round(this.H); if (!(W > 1 && H > 1)) return;
+    const v = m.view || { x: 0, y: 0, zoom: 1 }; const g = (m.grid && m.grid.size) || 1; const geo = this.spawnGeo(); const P = geo.P;
+    const sc = s ? this.spawnScatter() : null;
+    const kq = Math.min(1, ({ high: 1920, medium: 1600, low: 1280 }[this.quality] || 1920) / Math.max(W, H));
+    const k = v.zoom * this.ppi * kq; // (canvas px a map inch)
+    const gx0 = -v.x / v.zoom + P[0]; const gy0 = -v.y / v.zoom + P[1]; const gw = W / this.ppi / v.zoom; const gh = H / this.ppi / v.zoom; // (the table on the ground, map inches)
+    const S = sp0; if (!sc) { const d = S.mask ? S.mask.d : null; if (this.spawnBitsD !== d) { this.spawnBitsD = d; this.spawnBits = S.mask ? Travel.maskBits(S.mask) : null; this.spawnBitsV = (this.spawnBitsV || 0) + 1; } } // (only the painted area shows)
+    const sig = `${W}x${H}|${k.toFixed(4)}|${gx0.toFixed(3)},${gy0.toFixed(3)}|${g}|${sc ? sc.sig : ''}|${S.list.map((a) => a.url)}|${S.shadow}|${this.spawnBitsV || 0}|${JSON.stringify(geo.box)}|${geo.rep}|${tint}|${this.quality}`;
+    if (sig === this.spawnSig && !el.hidden) return;
+    this.spawnSig = sig;
+    const cw = Math.max(2, Math.round(W * kq)); const ch = Math.max(2, Math.round(H * kq));
+    if (el.width !== cw || el.height !== ch) { el.width = cw; el.height = ch; }
+    if (el.style.width !== `${W}px`) el.style.width = `${W}px`; if (el.style.height !== `${H}px`) el.style.height = `${H}px`;
+    el.hidden = false;
+    const ctx = el.getContext('2d'); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cw, ch);
+    if (sp.tintV !== (this.spawnBitsV || 0)) { sp.tintV = this.spawnBitsV || 0; sp.tint = null; }
+    const X = (gx) => (gx - gx0) * k; const Y = (gy) => (gy - gy0) * k;
+    // the GM's look at the painted area: a tint over it, as often as the picture repeats
+    if (tint && geo.box) {
+      if (!sp.tint) { const c = document.createElement('canvas'); c.width = S.mask.w; c.height = S.mask.h; const q = c.getContext('2d'); const im = q.createImageData(c.width, c.height);
+        for (let i = 0; i < c.width * c.height; i++) if (this.spawnBits[i >> 3] & (1 << (i & 7))) { im.data[i * 4] = 240; im.data[i * 4 + 1] = 166; im.data[i * 4 + 2] = 64; im.data[i * 4 + 3] = 255; }
+        q.putImageData(im, 0, 0); sp.tint = c; }
+      const b = geo.box; const span = (i, lo, len, size) => (geo.rep[i] ? [Math.floor((lo - (i ? b.y : b.x)) / size), Math.floor((lo + len - (i ? b.y : b.x)) / size)] : [0, 0]);
+      const jx = span(0, gx0, gw, b.w); const jy = span(1, gy0, gh, b.h);
+      ctx.globalAlpha = 0.3; ctx.imageSmoothingEnabled = true;
+      for (let a = jx[0]; a <= jx[1]; a++) for (let c = jy[0]; c <= jy[1]; c++) ctx.drawImage(sp.tint, X(b.x + a * b.w), Y(b.y + c * b.h), b.w * k, b.h * k);
+      ctx.globalAlpha = 1;
+    }
+    let shown = 0;
+    if (s) {
+      const out = [];
+      for (const o of sc ? sc.still : []) { const pic = this.spawnPic(s.list[o.i]); if (pic) out.push({ o, pic }); }
+      const put = (e, img, dx, dy, w, h) => { ctx.setTransform(1, 0, 0, 1, X(e.o.x * g) + dx, Y(e.o.y * g) + dy); ctx.rotate(e.o.rot); if (e.o.flip) ctx.scale(-1, 1); ctx.drawImage(img, -w / 2, -h / 2, w, h); };
+      for (const e of out) {
+        const w = e.o.size * g * k; const h = (w * e.pic.h) / e.pic.w;
+        if (s.shadow) { const f = (e.pic.w + 2 * e.pic.pad) / e.pic.w; const fh = (e.pic.h + 2 * e.pic.pad) / e.pic.h; ctx.globalAlpha = 0.5; put(e, e.pic.sh, w * 0.04, w * 0.065, w * f, h * fh); ctx.globalAlpha = 1; }
+        put(e, e.pic.img, 0, 0, w, h);
+      }
+      ctx.setTransform(1, 0, 0, 1, 0, 0); shown = out.length;
+    }
+    const was = this.stats.spawn; // (kinds: how many of each of the list lie on the table; live: the living ones, see drawSpawnTrees)
+    this.stats.spawn = { shown, cell: sc ? sc.plan.cs : 0, kinds: sc ? sc.kinds : [], cap: sc ? sc.plan.cap : 1, live: was ? was.live || 0 : 0, liveDrawn: was ? was.liveDrawn || 0 : 0, over: where.startsWith('over'), tint, at: [Math.round(gx0 / g * 100) / 100, Math.round(gy0 / g * 100) / 100] };
+  }
+  // in the dark a glow lifts the dark round its hull and throws its colour: lights along its length (drawLight)
+  glowLights() {
+    const out = []; if (!this.glowAny()) return out; const C = Travel.GLOW_COLOURS;
+    for (const l of this.map.layers) {
+      if (!l.glow || l.role !== 'asset' || !l.goes || l.hidden || !Number.isFinite(l.x) || !(l.glow.s > 0)) continue;
+      const n = this.nodes.get(l.id); if (!n || !n.nw) continue;
+      const o = this.travelCorr(l); const w = l.w || 1; const h = ((w * n.nh) / n.nw) * (l.stretch || 1); // (travelCorr: the darkness is drawn in the ground's frame)
+      const long = Math.max(w, h); const short = Math.min(w, h); const unit = long / 5.2; const a = (((l.rotation || 0) + (h > w ? 90 : 0)) * Math.PI) / 180;
+      const N = Math.min(5, Math.max(1, Math.round(long / Math.max(short, 1e-6)))); const g = l.glow;
+      for (let i = 0; i < N; i++) { const d = N > 1 ? (i / (N - 1) - 0.5) * (long - short) : 0;
+        out.push({ x: l.x + o[0] + Math.cos(a) * d, y: l.y + o[1] + Math.sin(a) * d, B: short * 0.5 + unit * 0.3 * g.r, D: short * 0.5 + unit * 1.5 * g.r, color: C[g.c] || C[0], sat: 0.6, flicker: false, strength: Math.min(1, 0.75 * g.s), s: 0, poly: null }); }
+      if (out.length >= 15) break;
+    }
+    return out;
+  }
+  drawSky(now, force) {
+    const s = this.skyOf(); const m = this.map; const glowing = this.glowAny();
+    if (!s && !glowing) { if (this.sky && !this.sky.el.hidden) { this.sky.L.clear(); this.sky.el.hidden = true; this.sky.L.wispEl.hidden = true; this.skySig = ''; } this.skyFar(false); return; }
+    if (!this.sky) {
+      const el = document.createElement('canvas'); el.className = 'sv-sky';
+      const L = SkyGL.layer(el, () => { this.skyDead = true; if (this.sky) { this.sky.el.remove(); this.sky.L.wispEl.remove(); this.sky = null; } this.redrawSoon(); });
+      if (!L) { this.skyDead = true; return; }
+      this.wakeCv.before(el); this.cv.light.el.before(L.wispEl); this.sky = { el, L };
+    }
+    const { el, L } = this.sky; const W = Math.round(this.W); const H = Math.round(this.H); if (!(W > 1 && H > 1)) return;
+    const v = m.view || { x: 0, y: 0, zoom: 1 }; const g = (m.grid && m.grid.size) || 1; const t = this.trv; const P = t ? t.P : [0, 0];
+    const c = [((this.W / this.ppi / 2 - v.x) / v.zoom + P[0]) / g, ((this.H / this.ppi / 2 - v.y) / v.zoom + P[1]) / g];
+    const dark = m.light && typeof Vision === 'object' ? Vision.lightNow(m.light).darkness : 0;
+    const flyers = s && s.shadow ? this.skyFlyers(v) : []; const glows = glowing ? this.skyGlows(v) : [];
+    // a shimmer over the map's own picture: where the table's middle lies in it, and a square's step
+    let pic = null;
+    if (glows.some((x) => x.shim) && !(s && s.ground === 'gen')) {
+      const gd = this.wakeGround(); const sh = t ? t.s : [0, 0];
+      if (gd && gd.w > 0 && gd.h > 0) pic = { img: gd.img, u0: ((this.W / this.ppi / 2 - v.x) / v.zoom + sh[0] - gd.x) / gd.w, v0: ((this.H / this.ppi / 2 - v.y) / v.zoom + sh[1] - gd.y) / gd.h, du: g / gd.w, dv: g / gd.h, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.tr.wide))) };
+    }
+    // over the map's own picture the sky ends where the picture ends (beyond it the table is bare); the way it repeats: no end
+    let clip = null; const b = s && s.ground !== 'gen' ? this.bgBox() : null;
+    if (b && b.w > 0.5 && b.h > 0.5) {
+      const pps = g * v.zoom * this.ppi; const sh = t ? t.s : [0, 0];
+      const toP = (mi, i) => (((i ? v.y : v.x) + mi * v.zoom) * this.ppi - (i ? H : W) / 2) / pps;
+      const lim = (i) => (t && t.L[i] && (i === t.ax || t.tr.wide) ? [-1e6, 1e6] : [toP((i ? b.y : b.x) - sh[i], i), toP((i ? b.y + b.h : b.x + b.w) - sh[i], i)]);
+      const lx = lim(0); const ly = lim(1); clip = [lx[0], ly[0], lx[1], ly[1]];
+    }
+    const sig = `${W}x${H}|${this.ppi}|${v.x},${v.y},${v.zoom}|${g}|${JSON.stringify(s)}|${dark.toFixed(3)}|${this.quality}|${clip ? clip.map((x) => x.toFixed(3)) : ''}|${flyers.map((f) => `${f.key}:${f.x.toFixed(1)},${f.y.toFixed(1)},${f.w.toFixed(1)},${f.rot.toFixed(2)},${f.flip}`).join(';')}`;
+    const still = !(t && Travel.moving(t.tr, now)) && !glows.length; // (a glow breathes: every picture)
+    if (!force && still && sig === this.skySig && now - (this.skyT || 0) < 50 && !el.hidden) return;
+    this.skySig = sig; this.skyT = now;
+    el.hidden = false; L.wispEl.hidden = !(s && s.wisps) && !glows.some((x) => x.rim); this.skyFar(!!(s && s.shadow));
+    for (const cv of [el, L.wispEl]) { if (cv.style.width !== `${W}px`) cv.style.width = `${W}px`; if (cv.style.height !== `${H}px`) cv.style.height = `${H}px`; }
+    L.frame({ W, H, pps: g * v.zoom * this.ppi, c, t: (this.freezeAt || now) / 1000 - T0, sky: s, dark, flyers, clip, glows, pic, long: { high: 1600, medium: 1280, low: 960 }[this.quality] || 1600 });
+    this.stats.sky = { w: el.width, h: el.height, on: !!s, flyers: flyers.length, glows: L.glowN || 0, c: c.map((x) => Math.round(x * 100) / 100) };
+  }
+  // the far shadow comes or goes: a flyer's own near shadow gives way to it (airShadow), also while its motion rests
+  skyFar(on) { if (on === !!this.skyFarOn) return; this.skyFarOn = on; if (this.bobs && this.bobs.size) { const t = (this.freezeAt || Date.now()) / 1000 - T0; for (const n of this.bobs) if (n.bob && n.bob.air) this.bobDraw(n, t); } }
+  // what flies, for its far shadow: every travel asset shown, its picture where it lies on the table (px, its middle)
+  skyFlyers(v) {
+    const out = []; const k = v.zoom * this.ppi;
+    for (const l of this.map.layers) {
+      if (l.role !== 'asset' || !l.goes || l.hidden || !Number.isFinite(l.x)) continue;
+      const n = this.nodes.get(l.id); if (!n) continue;
+      const o = this.travelOff(l); const w = l.w || 1; const h = n.nw ? ((w * n.nh) / n.nw) * (l.stretch || 1) : w / 2;
+      const img = n.media || (n.el && n.el.querySelector && n.el.querySelector('img')) || null;
+      out.push({ key: l.id, img: img && img.tagName === 'IMG' ? img : null, x: (v.x + (l.x + o[0]) * v.zoom) * this.ppi, y: (v.y + (l.y + o[1]) * v.zoom) * this.ppi, w: w * k, h: h * k, rot: ((l.rotation || 0) * Math.PI) / 180, flip: !!l.flip });
+    }
+    return out;
+  }
+  // (17 Dec 2026, Glinn: "consider using shaders") the wake on the graphics card where it can (wake-gl.js): not on a
+  // view set to Low, not on a GM screen standing still, not where the card cannot or has lost its context (then the
+  // puffs of foam as before)
+  wakeGpu() {
+    if (this.wglDead || this.quality === 'low' || (this.gm && this.fxMode === 'still') || typeof WakeGL !== 'object' || !WakeGL.supported()) return false;
+    if (!this.wgl) {
+      const el = document.createElement('canvas'); el.className = 'sv-wake sv-wakegl';
+      const L = WakeGL.layer(el, () => { this.wglDead = true; if (this.wgl) { this.wgl.el.remove(); this.wgl.L.bendEl.remove(); this.wgl = null; } this.redrawSoon(); });
+      if (!L) { this.wglDead = true; return false; }
+      this.wakeCv.after(L.bendEl, el); this.wgl = { el, L }; // (the bent map under the waves' light and foam)
+    }
+    return true;
+  }
+  // one travel asset's box for the wave field (17 Dec 2026, Glinn's wake mock-up 3): its texel (a 14th of a square; for
+  // a big asset more, so its hull is 125 texels long at most, as the mock-up's), turned to the way, its picture's
+  // outline where its picture is now (its own motion moves it: the bob stirs the water too), its Size, Height, Foam,
+  // Width and X / Y (where the outline sits on the picture)
+  wakeBox(l, now, d, g, dt) {
+    const t = this.trv; const n = this.nodes.get(l.id); const S = WAKE_SHAPE[l.tmo]; const SW = WakeGL.SW; const SH = WakeGL.SH;
+    const o = this.travelOff(l); const cx = l.x + o[0]; const cy = l.y + o[1];
+    const H = hullOf(l, n, g); const wsz = Number.isFinite(l.wsz) ? l.wsz : 1;
+    const ang = Math.atan2(d[1], d[0]); const ca = Math.abs(Math.cos(H.ang - ang)); const sa = Math.abs(Math.sin(H.ang - ang));
+    const half = (ca * H.len + sa * H.wid) * wsz; const wide = (sa * H.len + ca * H.wid) * wsz; // (along the way and across it)
+    const tex = Math.max(g / 14, (2 * half) / 125, (2 * wide) * 3.4 / SH);
+    // its own motion, as the picture moves (bobDraw): along its length and across, turned as it is
+    const amp = l.tmoOff ? 0 : (l.tmoAll ? 1 : this.travelAmp()) * (Number.isFinite(l.tamp) ? l.tamp : 1);
+    const ts = now / 1000 - T0; const ph = n && n.bobPh != null ? n.bobPh : 0;
+    const q = amp > 0.002 ? travelPose(ts, ph, l.tmo) : null;
+    const base = ((l.rotation || 0) * Math.PI) / 180; const w = l.w || g; const tall = !!(n && n.nw && n.nh > n.nw * 1.02);
+    const pw = w; const ph2 = n && n.nw ? (w * n.nh) / n.nw * (l.stretch || 1) : w / 2; // (the picture's own width and height)
+    const bl = tall ? ph2 : pw; const ax = q ? q.ax * amp : 0; const ay = q ? q.ay * amp : 0;
+    let bx = tall ? ay * bl : ax * bl; let by = tall ? -ax * bl : ay * bl;
+    // X / Y: the outline moved along the hull (to the bow) and across it, in the picture's frame
+    const bow = tall ? [0, -1] : [l.flip ? -1 : 1, 0]; const side = [-bow[1], bow[0]]; const len = 2 * H.len;
+    const oy = Number.isFinite(l.woy) ? l.woy : 0; const ox = Number.isFinite(l.wox) ? l.wox : 0;
+    bx += bow[0] * oy * len + side[0] * ox * len * 0.5; by += bow[1] * oy * len + side[1] * ox * len * 0.5;
+    const wx = bx * Math.cos(base) - by * Math.sin(base); const wy = bx * Math.sin(base) + by * Math.cos(base);
+    // (where the water has run since: the thing goes through the water, not the ground. While the map goes, the way it
+    // goes makes the wake, whatever the current: a boat going down a fast river would else leave no wake, or one ahead
+    // of it; the current takes over as the map halts)
+    const fo = this.wakeFlow(l.id, cx, cy, dt, 1 - this.travelAmp());
+    const gx = cx + wx + (t ? t.P[0] : 0) - fo[0]; const gy = cy + wy + (t ? t.P[1] : 0) - fo[1]; // (on the water)
+    const pp = [-d[1], d[0]];
+    const at = [(gx * d[0] + gy * d[1]) / tex, (gx * pp[0] + gy * pp[1]) / tex];
+    const q0 = q ? [(tall ? ay * bl : ax * bl), (tall ? -ax * bl : ay * bl)] : [0, 0]; // (the bob alone: not a way through the water)
+    const ux = gx - (q0[0] * Math.cos(base) - q0[1] * Math.sin(base)); const uy = gy - (q0[0] * Math.sin(base) + q0[1] * Math.cos(base));
+    const way = [(ux * d[0] + uy * d[1]) / tex, (ux * pp[0] + uy * pp[1]) / tex];
+    const sc = q ? 1 + (q.sc - 1) * amp : 1;
+    const rot = base + (q ? (q.rot * amp * Math.PI) / 180 : 0) - ang;
+    const room = [half / tex + Math.max(18, (half / tex) * 0.45), wide / tex + 30]; // (how near the box's ends it may sit)
+    const img = n && (n.media || (n.el && n.el.querySelector && n.el.querySelector('img'))) || null;
+    // (Height at 100 %: the mock-up's 0.28, for Sail; Drift presses a little less deep: 0.83 of it)
+    const look = { height: 0.28 * 2 * wakeOf(l) * (0.6 + 0.5 * S.depth), foam: (Number.isFinite(l.wfo) ? l.wfo : 1) * (S.foam / 0.8), width: Number.isFinite(l.wwd) ? l.wwd : 1 };
+    return Object.assign(this.wakeOut(l.id, `${tex.toFixed(5)}|${d}`, at, room, rot, [pw / 2 / tex * wsz * sc, ph2 / 2 / tex * wsz * sc], img && img.tagName === 'IMG' ? img : undefined, !!l.flip, d, tex, g, look, dt, [cx + wx, cy + wy], !!(q && amp > 0.05), way), { fo, clip: this.wakeClip(l.id, this.wakeWet(cx, cy), dt) });
+  }
+  // (17 Dec 2026, Glinn: "also tokens on water") a token on painted water (Water, River current, Rapids): its disc, as
+  // big as the token shows; the water's own Wake set (Height, Foam, Width). Where it is: where its picture is now (it
+  // glides to a new square, it is dragged)
+  wakeTokens(dt) {
+    const m = this.map; const out = [];
+    const wet = (m.fx || []).filter((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && f.strokes && f.strokes.length && this.shown(f));
+    this.wetTok = wet.length > 0; if (!wet.length) return out;
+    const cvr = this.wakeCv.getBoundingClientRect(); if (!cvr.width) return out;
+    const kx = this.W / cvr.width; const v = this.v; const s = this.ppi; const t = this.trv; const g = (m.grid && m.grid.size) || 1;
+    for (const l of m.layers) {
+      if (l.role !== 'token' || (l.hidden && !this.gm)) continue;
+      const n = this.nodes.get(l.id); if (!n || !n.el || !n.el.isConnected) continue;
+      const r = n.el.getBoundingClientRect(); if (!r.width) continue;
+      const X = (r.left + r.width / 2 - cvr.left) * kx; const Y = (r.top + r.height / 2 - cvr.top) * kx;
+      const far = (WakeGL.SW / 2) * (g / 20) * v.zoom * s; if (X < -far || Y < -far || X > this.W + far || Y > this.H + far) continue; // (far off the table, a token left behind on a travel map: none of its waves would be seen)
+      const mx = (X / s - v.x) / v.zoom; const my = (Y / s - v.y) / v.zoom; // (map inches, as the table shows)
+      const f = this.wakeAreaAt(mx, my);
+      if (!f || (f.wkh === 0 && f.wkf === 0) || this.wakeOnDeck(l, mx, my)) continue;
+      // (its texel: the token's disc 11 texels' radius, as the mock-up's token; in whole steps, so it does not change by a hair)
+      const tex = g / Math.min(30, Math.max(8, Math.round((11 * g) / Math.max(1e-3, ((r.width * kx) / s / v.zoom) * 0.45)))); const rad = ((r.width * kx) / s / v.zoom) * 0.45; const fo = this.wakeFlow(`tok:${l.id}`, mx, my, dt, t && Travel.rides(l) ? 1 - this.travelAmp() : 1); const gx = mx + (t ? t.P[0] : 0) - fo[0]; const gy = my + (t ? t.P[1] : 0) - fo[1];
+      const look = { height: 0.28 * 0.8 * (Number.isFinite(f.wkh) ? f.wkh : 1), foam: (Number.isFinite(f.wkf) ? f.wkf : 1) * 0.8, width: Number.isFinite(f.wkw) ? f.wkw : 1 }; // (the mock-up's token: 0.8 of the boat's)
+      out.push(Object.assign(this.wakeOut(`tok:${l.id}`, `${tex.toFixed(5)}`, [gx / tex, gy / tex], [rad / tex + 40, rad / tex + 40], 0, [rad / tex, rad / tex], null, false, [1, 0], tex, g, look, dt, [mx, my], false), { fo, clip: 1 })); // (its waves stay on the painted water)
+    }
+    return out;
+  }
+  // a box as WakeGL takes it: how fast it goes through the water (texels a second, smoothed), its water's pace and its
+  // waves' speed (WakeGL.pace: any speed leaves the mock-up's V, wider as Width grows; a crawl a small one, down to
+  // rings), where it is on the screen. room: [along, across] how near the box's ends the thing may sit (texels). It
+  // sits in the middle at rest and toward the end it goes to when it moves through the water, so its waves have the
+  // room behind it, whichever way that is (a boat halted on a river: downstream); eased: the box slides over the
+  // ground, the water in it stays where it is
+  wakeOut(id, key, at, room, rot, half, img, flip, d, tex, g, look, dt, shown, stir, way = at) {
+    const V = this.wakeV || (this.wakeV = new Map()); let was = V.get(id); if (was && was.key !== key) was = null;
+    let vel = [0, 0];
+    if (was && dt > 0) { const raw = [(way[0] - was.way[0]) / dt, (way[1] - was.way[1]) / dt]; const k = Math.min(1, dt * 8); vel = [was.vel[0] + (raw[0] - was.vel[0]) * k, was.vel[1] + (raw[1] - was.vel[1]) * k]; }
+    else if (was) vel = was.vel;
+    const sp = Math.hypot(vel[0], vel[1]); const K = WakeGL.K; const SW = WakeGL.SW; const SH = WakeGL.SH;
+    const P = WakeGL.pace(sp, look.width, was, dt);
+    const go = Math.min(1, sp / (0.5 * K.K0 * K.V0)); // (from a crawl on it sits all the way to its end)
+    const want = [SW / 2 + (sp > 1e-3 ? vel[0] / sp : 0) * go * Math.max(0, SW / 2 - room[0]), SH / 2 + (sp > 1e-3 ? vel[1] / sp : 0) * go * Math.max(0, SH / 2 - room[1])];
+    const ks = was && was.sit ? Math.min(1, dt * 0.9) : 0; const sit = was && was.sit ? [was.sit[0] + (want[0] - was.sit[0]) * ks, was.sit[1] + (want[1] - was.sit[1]) * ks] : [SW / 2, SH / 2];
+    V.set(id, { at, way, vel, key, sit, clock: P.clock, cq: P.cq, seen: performance.now() });
+    const v = this.v; const s = this.ppi;
+    const sq = Math.min(4, sp / (g / tex)); // (squares a second; a jump is not a speed)
+    // the wake thins out to the box's edges: far to the ends that are far from the thing, hardly to one it sits at
+    const far = (x) => 0.04 + 0.21 * Math.min(1, Math.max(0, (x - 0.3) / 0.4)); const side = (x) => 0.04 + 0.16 * Math.min(1, Math.max(0, (x - 0.2) / 0.3));
+    const edge = [far(sit[0] / SW), far(1 - sit[0] / SW), side(sit[1] / SH), side(1 - sit[1] / SH)];
+    // (the foam: as much as it is fast through the water, half of it at a crawl; a thing that only rocks pushes harder)
+    return { id, key, at, sit, rot, half, img, flip, vel, clock: P.clock, cw: P.cw, rest: P.rest, boost: 1 + (K.REST - 1) * P.rest, tex, gd: d, height: look.height, foam: look.foam * (0.5 + 0.5 * Math.min(1, sq / 2.5)), stir, edge,
+      S: [(v.x + shown[0] * v.zoom) * s, (v.y + shown[1] * v.zoom) * s], tp: tex * v.zoom * s, ang: Math.atan2(d[1], d[0]), a: 1 };
+  }
+  // (17 Dec 2026, Glinn: "like the demo"; its waves are high enough to be seen running up the banks) the painted water
+  // (Water, River current, Rapids) as one picture for the wave field: a thing that lies on painted water makes waves
+  // only where water is painted. In the ground's own frame, where the table's point x lies at x + how far the party
+  // came; on a travel map each length of the strip alike (rep), the picture's own water as it is painted, the scenery
+  // (River current, Rapids) as of the travel's base. Made anew only when the painting changes. null: no painted water
+  wakeWater() {
+    const m = this.map; const t = this.trv;
+    const Wt = ((m && m.fx) || []).filter((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && f.strokes && f.strokes.length && this.shown(f));
+    if (!Wt.length || typeof FX !== 'object' || !FX.drawStrokes) return null;
+    const a = t ? t.ax : 0; const b = t ? this.bgBox() : null; const L = t && b ? t.L[a] : 0;
+    const off = (f) => (t && !Travel.inBox(f) ? [t.B[0] * t.g, t.B[1] * t.g] : [0, 0]);
+    const sig = `${Wt.map((f) => `${f.id}:${FX.strokeSig(f)}:${off(f)}`).join('|')}|${a}|${L}|${L ? (a ? b.y : b.x) : ''}`;
+    let c = this.wakeWt;
+    if (c && c.sig === sig) return c.cv ? c : null;
+    const ver = ((c && c.ver) || 0) + 1; const old = c && c.cv;
+    c = this.wakeWt = { sig, ver, cv: null };
+    const box = (f) => { const o = off(f); let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+      for (const st of f.strokes) { if (st.cut || st.nm || !st.pts) continue; const rr = st.r || 0; for (let i = 0; i + 1 < st.pts.length; i += 2) { const x = st.pts[i] + o[0]; const y = st.pts[i + 1] + o[1]; if (x - rr < x0) x0 = x - rr; if (x + rr > x1) x1 = x + rr; if (y - rr < y0) y0 = y - rr; if (y + rr > y1) y1 = y + rr; } }
+      return x1 > x0 && y1 > y0 ? [x0, y0, x1, y1] : null; };
+    const B = Wt.map(box); const have = B.filter(Boolean); if (!have.length) return null;
+    // the picture's box: round all of it with room for the soft edge (beyond it there is no water); along a travel
+    // map's way exactly one length of the strip
+    let x0 = Math.min(...have.map((q) => q[0])) - 1; let y0 = Math.min(...have.map((q) => q[1])) - 1; let x1 = Math.max(...have.map((q) => q[2])) + 1; let y1 = Math.max(...have.map((q) => q[3])) + 1;
+    if (L) { if (a) { y0 = b.y; y1 = b.y + L; } else { x0 = b.x; x1 = b.x + L; } }
+    const k = Math.min(24, 640 / Math.max(x1 - x0, y1 - y0)); // (px a map inch)
+    const cw = Math.max(8, Math.round((x1 - x0) * k)); const ch = Math.max(8, Math.round((y1 - y0) * k));
+    const cv = old || document.createElement('canvas'); cv.width = cw; cv.height = ch; const g2 = cv.getContext('2d', { willReadFrequently: true });
+    const sc = document.createElement('canvas'); sc.width = cw; sc.height = ch; const g1 = sc.getContext('2d');
+    Wt.forEach((f, i) => {
+      const q = B[i]; if (!q) return; const o = off(f);
+      // each length of the strip its strokes reach, on a sheet of its own (what was erased takes only its own away)
+      const lo = L ? Math.ceil(((a ? y0 : x0) - (a ? q[3] : q[2])) / L) : 0; const hi = L ? Math.floor(((a ? y1 : x1) - (a ? q[1] : q[0])) / L) : 0;
+      for (let n = lo; n <= hi; n++) {
+        g1.setTransform(1, 0, 0, 1, 0, 0); g1.globalCompositeOperation = 'source-over'; g1.clearRect(0, 0, cw, ch);
+        g1.setTransform(cw / (x1 - x0), 0, 0, ch / (y1 - y0), (o[0] + (a ? 0 : n * L) - x0) * (cw / (x1 - x0)), (o[1] + (a ? n * L : 0) - y0) * (ch / (y1 - y0)));
+        g1.fillStyle = '#fff'; g1.strokeStyle = '#fff'; g1.lineCap = 'round'; g1.lineJoin = 'round';
+        FX.drawStrokes(g1, f.strokes, 0);
+        g2.drawImage(sc, 0, 0);
+      }
+    });
+    try { c.data = g2.getImageData(0, 0, cw, ch).data; } catch { c.data = null; }
+    Object.assign(c, { cv, W: cw, H: ch, x: x0, y: y0, w: x1 - x0, h: y1 - y0, rep: [!!L && a === 0, !!L && a === 1] });
+    return c;
+  }
+  // is this point on the table (map inches) on painted water, as the wave field sees it?
+  wakeWet(x, y) {
+    const c = this.wakeWater(); if (!c || !c.data) return false; const t = this.trv;
+    let u = (x + (t ? t.P[0] : 0) - c.x) / c.w; let v = (y + (t ? t.P[1] : 0) - c.y) / c.h;
+    if (c.rep[0]) u -= Math.floor(u); if (c.rep[1]) v -= Math.floor(v);
+    if (!(u >= 0 && u < 1 && v >= 0 && v < 1)) return false;
+    return c.data[(Math.floor(v * c.H) * c.W + Math.floor(u * c.W)) * 4 + 3] > 127;
+  }
+  // which painted water lies under a point on the table (map inches), where it is drawn now: the picture's own (Water)
+  // in the ground's frame, the scenery (River current, Rapids) in each length of the strip. test: only such
+  wakeAreaAt(x, y, test) {
+    if (!this.wakeWet(x, y)) return null;
+    const m = this.map; const t = this.trv;
+    const Wt = m.fx.filter((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && f.strokes && f.strokes.length && this.shown(f));
+    if (Wt.length === 1) return !test || test(Wt[0]) ? Wt[0] : null;
+    for (const f of Wt) {
+      if (test && !test(f)) continue;
+      if (!t) { if (FX.hits(f, x, y)) return f; continue; }
+      // (the picture's own water lies with the picture; the scenery as of the travel's base; both in each length of the strip)
+      const box = Travel.inBox(f); const X = x + (box ? t.s[0] : t.P[0] - t.B[0] * t.g); const Y = y + (box ? t.s[1] : t.P[1] - t.B[1] * t.g); const a = t.ax; const L = t.L[a];
+      if (!L) { if (FX.hits(f, X, Y)) return f; continue; }
+      let lo = Infinity; let hi = -Infinity; // (how far its strokes reach along the way: it lies in every length of the strip they touch)
+      for (const st of f.strokes) { if (st.cut || st.nm || !st.pts) continue; const rr = st.r || 0; for (let i = a; i < st.pts.length; i += 2) { if (st.pts[i] - rr < lo) lo = st.pts[i] - rr; if (st.pts[i] + rr > hi) hi = st.pts[i] + rr; } }
+      const p = a ? Y : X;
+      for (let n = Math.ceil((lo - p) / L); n <= Math.floor((hi - p) / L); n++) if (a ? FX.hits(f, X, Y + n * L) : FX.hits(f, X + n * L, Y)) return f;
+    }
+    return null;
+  }
+  // does a token stand on something that lies on the water (a boat's deck, a bridge, a rock: any asset's picture under
+  // its middle)? Then it makes no waves of its own
+  wakeOnDeck(l, x, y) {
+    if (l.ride) return true;
+    for (const a of this.map.layers) {
+      if (a.role !== 'asset' || a.hidden || !Number.isFinite(a.x) || !Number.isFinite(a.w)) continue;
+      const n = this.nodes.get(a.id); if (!n || !n.nw) continue;
+      const o = this.trv ? this.travelOff(a) : [0, 0]; const hw = a.w / 2; const hh = (hw * n.nh) / n.nw * (a.stretch || 1);
+      const rr = (-(a.rotation || 0) * Math.PI) / 180; const dx = x - (a.x + o[0]); const dy = y - (a.y + o[1]);
+      const lx = dx * Math.cos(rr) - dy * Math.sin(rr); const ly = dx * Math.sin(rr) + dy * Math.cos(rr);
+      if (Math.abs(lx) <= hw * 0.85 && Math.abs(ly) <= hh * 0.85) return true;
+    }
+    return false;
+  }
+  // how much the painted water holds a thing's waves (0..1): all of them while it lies on painted water, none while it
+  // lies elsewhere (a river that is only a picture: its waves run as far as they run); eased, so nothing jumps
+  wakeClip(id, wet, dt) {
+    const C = this.wakeCl || (this.wakeCl = new Map()); const was = C.get(id);
+    const v = was == null ? (wet ? 1 : 0) : was + ((wet ? 1 : 0) - was) * Math.min(1, dt * 2.5);
+    C.set(id, v); return v;
+  }
+  // the map picture on the ground, for the bent map under the waves (a still picture, not turned): where it lies (map
+  // inches; on a travel map it lies on the ground and repeats along the way)
+  wakeGround() {
+    const n = this.bgNode; const bg = this.map && this.map.bg; const p = n && n.el && n.el.tagName === 'IMG' && bg && !((bg.rotation || 0) % 360) ? this.bgPlacement() : null;
+    if (!p) return null;
+    const t = this.trv; return { img: n.el, x: p.x, y: p.y, w: p.w, h: p.h, rep: [!!t && t.ax === 0, !!t && t.ax === 1] };
+  }
+  // (17 Dec 2026, Glinn: "with no movement nothing happens; in the demo the river slides under it") the water's own
+  // flow where a thing is: River current and Rapids run the way they were painted (there, as the line bends), other
+  // water stands. Gives how far the water has run past the thing since it came (map inches), eased in and out
+  wakeFlow(id, x, y, dt, share = 1) {
+    const W = this.wakeFl || (this.wakeFl = new Map()); let e = W.get(id); if (!e) { e = { off: [0, 0], v: [0, 0] }; W.set(id, e); }
+    let want = [0, 0];
+    const f = this.wakeAreaAt(x, y, (r) => WAKE_FLOW[r.preset]);
+    if (f && FX.flowLines) {
+      // (a travel map: River current and Rapids are scenery on the strip, as of the travel's base, in each of its lengths)
+      const t = this.trv; const px = x + (t ? t.P[0] - t.B[0] * t.g : 0); const py = y + (t ? t.P[1] - t.B[1] * t.g : 0); const L = t ? t.L : [0, 0];
+      const nr = (dv, len) => (len > 0 ? dv - Math.round(dv / len) * len : dv);
+      let best = Infinity; let dir = null;
+      for (const ln of FX.flowLines(f)) {
+        if (!ln || !ln.P) continue;
+        for (let i = 0; i < ln.P.length; i++) { const q = ln.P[i]; const dd = nr(q[0] - px, t && !t.ax ? L[0] : 0) ** 2 + nr(q[1] - py, t && t.ax ? L[1] : 0) ** 2; if (dd < best) { best = dd; dir = ln.T && ln.T[i]; } }
+      }
+      const l = dir ? Math.hypot(dir[0], dir[1]) : 0;
+      if (l > 0) { const sp = WAKE_FLOW[f.preset] * (Number.isFinite(f.speed) ? f.speed : 1); want = [(dir[0] / l) * sp * share, (dir[1] / l) * sp * share]; }
+    }
+    const k = Math.min(1, dt * 1.5); e.v = [e.v[0] + (want[0] - e.v[0]) * k, e.v[1] + (want[1] - e.v[1]) * k];
+    e.off = [e.off[0] + e.v[0] * dt, e.off[1] + e.v[1] * dt];
+    return e.off;
+  }
+  // the light on the waves: the map's own (Glinn, 17 Dec 2026): white by day, warm as it darkens, dim and cool at night
+  wakeLight() {
+    const dk = this.map && this.map.light && typeof Vision === 'object' ? Vision.lightNow(this.map.light).darkness : 0;
+    const mix = (a, b, k) => a.map((x, i) => x + (b[i] - x) * k);
+    const warm = smE(0.1, 0.45, dk); const night = smE(0.5, 0.85, dk);
+    return { sun: mix(mix([0.92, 0.96, 1], [1, 0.8, 0.58], warm), [0.55, 0.65, 0.85], night).map((x) => x * (1 - 0.5 * night)), dark: dk };
+  }
+  // (17 Dec 2026, Glinn's motions page 2) a flyer leaves sparkles, embers or mist instead of a wake: from where its
+  // Trail from says (the back .. the front), as much as its Trail (0: none at all)
+  airTrail(l, P, now, dt, cx, cy, half, wide, d, g) {
+    const t = this.trv; const kind = Travel.TRAILS.includes(l.ttrail) ? l.ttrail : l.tmo === 'hover' ? 'sparkles' : 'mist';
+    const acc = (this.wakeAcc.get(l.id) || 0) + dt * wakeOf(l) * (kind === 'mist' ? 20 : 68); let k = Math.floor(acc); this.wakeAcc.set(l.id, acc - k);
+    const from = Number.isFinite(l.tfrom) ? l.tfrom : -0.6; const bx = cx + d[0] * from * half; const by = cy + d[1] * from * half;
+    const rnd = (a, b) => a + Math.random() * (b - a);
+    while (k-- > 0 && P.length < 1000) {
+      const along = kind === 'sparkles' ? rnd(-0.45, 0.45) * half : -rnd(0, 0.4) * half; const lat = rnd(-1, 1) * wide * (kind === 'mist' ? 1.1 : 0.9);
+      const x = bx + d[0] * along - d[1] * lat; const y = by + d[1] * along + d[0] * lat;
+      const side = Math.sign(lat) || 1;
+      if (kind === 'mist') P.push({ kind, u: [x + t.P[0], y + t.P[1]], t0: now, life: rnd(2600, 3800), r0: g * 0.25, r1: g * rnd(0.7, 1.2), al: 0.32, v: [-d[1] * side * g * 0.12, d[0] * side * g * 0.12] });
+      else if (kind === 'embers') P.push({ kind: 'ember', u: [x + t.P[0], y + t.P[1]], t0: now, life: rnd(900, 1800), r0: g * 0.05, r1: g * 0.07, al: 1, hue: rnd(18, 38), ph: 0, v: [-d[0] * g * 0.2, -g * rnd(0.2, 0.6)] });
+      else P.push({ kind: 'spark', u: [x + t.P[0], y + t.P[1]], t0: now, life: rnd(900, 1700), r0: g * 0.06, r1: g * 0.035, al: 1, hue: Math.random() < 0.6 ? 48 : 195, ph: rnd(0, 6.28), v: [0, g * rnd(0.15, 0.4)] });
+    }
+  }
+  // (17 Dec 2026, Glinn: "the default grey, so it doesn't look that extreme"; a player's token in the colour set for that
+  // player) the colour of a token's arrow at the table's edge
+  setTokCols(c) { const sig = JSON.stringify(c || {}); if (sig === this.tokColSig) return; this.tokColSig = sig; this.tokCols = c || {}; if (this.trArrowsEl) for (const e of this.trArrowsEl.children) e.style.setProperty('--tc', this.tokColor(e.dataset.id)); }
+  tokColor(id) { return (this.tokCols && this.tokCols[id]) || '#5a5d63'; }
+  // (17 Dec 2026, Glinn: a fireplace popped out on the left and in on the right, its light all at once) the scenery
+  // repeats with the picture: besides the copy nearest the table's middle, one on every other copy of the strip that
+  // lies in sight or within reach of it (15 squares and its own size: a fire's light comes in before the fire does).
+  // x: where the nearest copy lies on the table (map inches, along the way); gives the other copies, in whole lengths
+  // (Glinn, 17 Dec 2026: with Repeat sideways a light dragged to the bottom flickered: its copies were only along the
+  // way) p: where the nearest copy lies on the table (map inches); gives the other copies as offsets, across too
+  travelKs(p, ext = 0) {
+    const t = this.trv; const out = []; if (!t || !t.vr || !t.L[t.ax]) return out;
+    const a = t.ax; const o = 1 - a; const R = 15 * t.g + ext;
+    const along = []; for (let k = -2; k <= 2; k++) { const y = p[a] + k * t.L[a]; if (!k || (y > t.vr[0] - R && y < t.vr[1] + R)) along.push(k); } // (Glinn: no further than the picture's own copies, two each side)
+    const across = [0]; if (t.vo && t.L[o]) for (let k = -2; k <= 2; k++) { if (!k) continue; const y = p[o] + k * t.L[o]; if (y > t.vo[0] - R && y < t.vo[1] + R) across.push(k); }
+    for (const k of along) for (const ko of across) { if (!k && !ko) continue; const v = [0, 0]; v[a] = k * t.L[a]; v[o] = ko * t.L[o]; out.push(v); }
+    return out;
+  }
+  // an asset's copies on the table: a picture of it, nothing to click, that follows it (its frames drawn as well)
+  travelGhosts(n, offs) {
+    const G = n.ghosts || (offs.length ? (n.ghosts = []) : null); if (!G) return;
+    while (G.length > offs.length) G.pop().remove();
+    offs.forEach((o, i) => {
+      let g = G[i];
+      if (!g || g.parentNode !== n.el.parentNode) {
+        if (g) g.remove();
+        g = G[i] = n.el.cloneNode(true); g.classList.remove('sv-tr-hov', 'is-selected'); g.classList.add('sv-tr-copy'); delete g.dataset.id; // (audit TRAVEL-1: not sv-ghost, the phone's move ghost: the copy looks exactly like the original)
+        const a = n.el.querySelectorAll('canvas'); g.querySelectorAll('canvas').forEach((c, j) => { try { c.getContext('2d').drawImage(a[j], 0, 0); } catch {} });
+        for (const v of g.querySelectorAll('video')) { v.muted = true; v.play().catch(() => {}); }
+        n.el.after(g);
+      }
+      const val = `${(o[0] * this.ppi).toFixed(2)}px ${(o[1] * this.ppi).toFixed(2)}px`;
+      if (g.style.translate !== val) g.style.translate = val;
+    });
+    if (!G.length) n.ghosts = null;
+  }
+  // the map as the ground's pass draws it: each effect on the ground moved to its copy (travelWrapG), the party's marker
+  // and an eye kept on the table; the picture's own painted effects and those on a token as they are (fxPos sets these).
+  // The same objects while nothing changes, so what the layers keep of an effect stays
+  travelMap() {
+    const t = this.trv; const m = this.map; if (!t || !m) return m;
+    const C = this.trFxC || (this.trFxC = new WeakMap()); const Q = this.trRefC || (this.trRefC = new WeakMap());
+    const out = []; const a = t.ax;
+    for (const f of m.fx) {
+      let d = null; let ks = null;
+      if (Travel.fxGround(f)) { let q = Q.get(f); if (q === undefined) { q = Travel.refOf(f); Q.set(f, q); } if (q) { d = this.travelWrapG(q); ks = this.travelKs([q[0] + d[0] - t.s[0], q[1] + d[1] - t.s[1]]); } }
+      else if (!f.attachTo && !Travel.inBox(f)) d = t.s;
+      let e = C.get(f);
+      if (!d || (!d[0] && !d[1])) out.push(f);
+      else {
+        const k = `${d[0].toFixed(4)},${d[1].toFixed(4)}`;
+        if (!e || e.k !== k) { e = { k, f: Travel.shiftFx(f, d[0], d[1]), x: e ? e.x : null }; C.set(f, e); }
+        out.push(e.f);
+      }
+      // its copies further along the strip (an id of their own: what the layers keep of each stays its own)
+      if (ks && ks.length) {
+        if (!e) { e = { k: '', f, x: null }; C.set(f, e); } const X = e.x || (e.x = new Map());
+        for (const kv of ks) {
+          const kk = `${Math.round(kv[0] * 1000)},${Math.round(kv[1] * 1000)}`; const dd = [d[0] + kv[0], d[1] + kv[1]];
+          const key = `${dd[0].toFixed(4)},${dd[1].toFixed(4)}`; let c = X.get(kk);
+          if (!c || c.k !== key) { const cf = Travel.shiftFx(f, dd[0], dd[1]); cf.id = `${f.id}~${kk}`; c = { k: key, f: cf }; X.set(kk, c); }
+          out.push(c.f);
+        }
+      }
+    }
+    const T = this.trMap;
+    if (T && T.src === m && T.fx.length === out.length && T.fx.every((x, i) => x === out[i])) return T.map;
+    const mm = { ...m, fx: out }; this.trMap = { src: m, fx: out, map: mm };
+    return mm;
+  }
+  // the ground's pass (drawFrame, drawTrees): its view and its map; once, however deep
+  groundPass(fn) {
+    if (this.gOn) return fn();
+    const m0 = this.map; if (this.trv) this.map = this.travelMap();
+    this.gOn = true; try { return fn(); } finally { this.gOn = false; this.map = m0; }
+  }
+  // inside it, what lies on the table (spell areas)
+  tablePass(fn) { const g = this.gOn; this.gOn = false; try { return fn(); } finally { this.gOn = g; } }
+  // for the GM screen: the ground's shift as drawn now (map inches; painting the picture's own effects), and the picture's
+  // length and the table's middle (main sets the scenery down with them at a Halt)
+  groundShift() { return this.trv ? this.trv.s.slice() : null; }
+  travelGeo() {
+    const m = this.map; if (!m || !m.view) return null; const v = m.view;
+    return { L: this.travelLen(), c: [(this.W / this.ppi / 2 - v.x) / v.zoom, (this.H / this.ppi / 2 - v.y) / v.zoom] };
+  }
+  // where an effect shows on the table (map inches): its place, else the middle of what is painted (the self-test)
+  fxShown(id) {
+    const t = this.trv; const f = (t ? this.travelMap() : this.map).fx.find((x) => x.id === id); if (!f) return null;
+    const q = Travel.refOf(f); if (!q) return null;
+    return t ? { x: q[0] - t.s[0], y: q[1] - t.s[1] } : { x: q[0], y: q[1] };
+  }
+  // the same in the frame things are drawn in now: the ground's while gOn, else the table's
+  travelCorr(l) {
+    const t = this.trv; if (!t) return [0, 0];
+    const d = this.travelOff(l); return this.gOn ? [d[0] + t.s[0], d[1] + t.s[1]] : d;
+  }
+  travelNode(l, n) {
+    const t = this.trv; if (!t && !n.el.style.translate) return;
+    const d = t ? this.travelOff(l) : [0, 0]; const ppi = this.ppi;
+    const x = t ? (d[0] + t.s[0]) * ppi : 0; const y = t ? (d[1] + t.s[1]) * ppi : 0;
+    const val = Math.abs(x) > 0.004 || Math.abs(y) > 0.004 ? `${x.toFixed(2)}px ${y.toFixed(2)}px` : '';
+    // (3000 ft behind, a token on the ground goes from the table)
+    const far = !!t && l.role === 'token' && Math.hypot(d[0], d[1]) / t.g > Travel.FAR_SQ;
+    for (const el of [n.el, n.tagBox]) { if (!el) continue; if (el.style.translate !== val) el.style.translate = val; el.classList.toggle('sv-far', far); }
+    // an asset on the ground: its copies along the strip (a living tree is drawn on its canvas, drawTrees)
+    const ks = t && l.role === 'asset' && !n.tree && !Travel.rides(l) ? this.travelKs([l.x + d[0], l.y + d[1]], l.holder ? 0 : Math.max(l.w || 0, l.h || 0) / 2) : [];
+    this.travelGhosts(n, ks.map((k) => [d[0] + t.s[0] + k[0], d[1] + t.s[1] + k[1]]));
+  }
+
   // ---------- state ----------
   setView(view) {
     this.view = view;
@@ -340,6 +1295,7 @@ class SceneView {
 
   setMap(map) {
     if (!map) { this.clear(); return; }
+    if (this.wglDead && this.map && this.map.id !== map.id) this.wglDead = false; // (audit TRAVEL-20: a lost wake layer is tried again on the next map)
     this.mapRev = (this.mapRev || 0) + 1;
     if (!map.fog) {
       if (!FogCache.has(map.id)) SceneView.needResync();
@@ -371,6 +1327,7 @@ class SceneView {
     this.renderGround();
     this.renderLook();
     this.renderLayers();
+    this.trvSig = ''; this.travelTick();
     this.renderRest();
   }
   // everything a state sets up after the picture and the layers; each part knows by itself whether its own changed
@@ -474,7 +1431,7 @@ class SceneView {
       this.live = { base: { ...this.v }, fogBase: { ...this.v } };
       // 4.5.1: the moving layers stay layers of their own on the graphics card for the whole move, also while the
       // hand rests (without this the browser may flatten them at rest and has to lift them out again: a stutter)
-      for (const el of [this.mapA, this.mapA2, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT, this.fogEl, ...this.liveEls()]) el.style.willChange = 'transform';
+      for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT, this.fogEl, ...this.liveEls()]) el.style.willChange = 'transform';
       // the fog with a wide margin, so it still covers the table while it slides (4.8: already there when the Map tool
       // prepared it, so the first step does not stutter)
       if (this.map.fog && this.map.fog.enabled && (this.fogM !== this.wideM() || this.fogSig !== this.fogSignature())) { this.fogM = this.wideM(); this.fogSig = ''; this.renderFog(true); }
@@ -482,8 +1439,10 @@ class SceneView {
     this.map.view = { ...this.map.view, ...view };
     const v = this.v; const ppi = this.ppi;
     const t = `translate(${v.x * ppi}px, ${v.y * ppi}px) scale(${v.zoom})`;
-    for (const el of [this.mapA, this.mapA2, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
+    for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
+    this.trvSig = ''; this.travelTick(); // (travel maps: the ground's place on the moved table)
     this.tagSize();
+    for (const l of this.map.layers || []) if (l.cond && l.cond.length) { const n = this.nodes.get(l.id); if (n) this.condAim(n, l); } // (point 14: the TV's middle moved over the map)
     const delta = (b) => { const k = v.zoom / b.zoom; return { k, x: ppi * (v.x - b.x * k), y: ppi * (v.y - b.y * k) }; };
     const a = delta(this.live.base);
     const tf = `translate(${a.x}px, ${a.y}px) scale(${a.k})`;
@@ -504,7 +1463,7 @@ class SceneView {
   }
   endLive() {
     for (const el of this.liveEls()) el.style.transform = '';
-    for (const el of [this.mapA, this.mapA2, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT, this.fogEl, ...this.liveEls()]) el.style.willChange = '';
+    for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT, this.fogEl, ...this.liveEls()]) el.style.willChange = '';
     this.fogEl.style.transform = '';
     this.live = null;
     if (this.fogM && this.fogM !== FOG_M && !this.keepWide) { this.fogM = FOG_M; this.fogSig = ''; }
@@ -533,6 +1492,8 @@ class SceneView {
   clear() {
     this.live = null;
     this.map = null;
+    if (this.trClones) { for (const c of this.trClones) c.remove(); this.trClones = []; }
+    if (this.trSeams) { for (const c of this.trSeams) c.remove(); this.trSeams = []; } this.trv = null; this.trvSig = ''; // (travel maps)
     if (this.bgNode) { freeBg(this.bgNode); this.bgNode = null; }
     this.dropOldBg();
     this.dropSharp();
@@ -577,6 +1538,9 @@ class SceneView {
     for (const c of Object.values(this.tcv)) { c.L.free(); c.el.remove(); }
     this.tcv = {};
     if (this.lcv) { this.lcv.L.destroy(); this.lcv.el.remove(); this.lcv = null; } // (Beta 3.42: the living tiles)
+    if (this.wgl) { this.wgl.L.destroy(); this.wgl.el.remove(); this.wgl = null; } // (travel maps: the wake on the graphics card)
+    if (this.sky) { this.sky.L.destroy(); this.sky.el.remove(); this.sky.L.wispEl.remove(); this.sky = null; } // (Flying high)
+    if (this.spawn) { this.spawn.el.remove(); this.spawn = null; } // (terrain that spawns in)
     this.dropGlow(null); // (9 Dec 2026: and Drop's lit windows with them)
     cancelAnimationFrame(this.bakedRaf); this.bakedRaf = 0;
     for (const n of this.nodes.values()) { this.dropSheet(n); if (n.media) { n.media.removeAttribute('src'); n.media.load?.(); } }
@@ -769,13 +1733,17 @@ class SceneView {
       // Beta 3.22: a picture that follows a picture stays until the new one is there (a drawn map gets a new one with
       // every change: no blink in between)
       const old = this.bgNode;
+      // (YC14) on the table, a new picture for the same map (Replace, a day/night variant) fades in over the old one;
+      // a drawn map keeps changing without a fade, and another map has its own sweep or fade
+      const fade = !this.gm && !!old && old.kind === 'image' && !!old.nw && bg.kind === 'image' && old.mapId === this.map.id && !bg.os && !this.map.os
+        && !(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
       if (old && !old.nw && this.bgOld && bg.kind === 'image') freeBg(old); // (one that never showed: the one on screen stays)
       else {
         this.dropOldBg();
         if (old && old.kind === 'image' && bg.kind === 'image' && old.nw) this.bgOld = old; else if (old) freeBg(old);
       }
       const el = makeMedia(bg.kind, bg.url, bg.kind === 'video' ? this.videoOn() : this.playing);
-      const node = { el, url: bg.url, kind: bg.kind, nw: 0, nh: 0 };
+      const node = { el, url: bg.url, kind: bg.kind, nw: 0, nh: 0, mapId: this.map.id };
       if (bg.kind !== 'video') el.style.visibility = 'hidden'; // (until it is decoded and in its place)
       this.bgNode = node;
       this.pinned = null; // a new background is fitted (and fixed) again
@@ -788,10 +1756,12 @@ class SceneView {
         node.nh = bg.kind === 'video' ? el.videoHeight : el.naturalHeight;
         this.broken.delete('bg');
         this.layoutBg();
+        const fadeIn = fade && !!this.bgOld && this.bgNode === node && !!el.animate;
         el.style.visibility = '';
         if (this.bgNode === node) {
           const old = this.bgOld;
-          if (old) requestAnimationFrame(() => requestAnimationFrame(() => { if (this.bgOld === old) this.dropOldBg(); }));
+          if (fadeIn) { el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 600, easing: 'ease' }); setTimeout(() => { if (this.bgOld === old) this.dropOldBg(); }, 650); } // (YC14)
+          else if (old) requestAnimationFrame(() => requestAnimationFrame(() => { if (this.bgOld === old) this.dropOldBg(); }));
           this.osInkPictured();
         }
         this.layoutOverlays();
@@ -1142,6 +2112,7 @@ class SceneView {
       this.pinned = `${this.map.id}|size`;
       this.emit('pin', { nw: p.nw, nh: p.nh });
     }
+    if (this.trv || (this.map && this.map.travel && this.map.travel.on)) { this.trvSig = ''; this.travelTick(); } // (travel maps: the picture's copies, and its length)
   }
 
   // ---------- Beta 3.23: an Oldschool map inks onto the table (TV) ----------
@@ -1376,19 +2347,20 @@ class SceneView {
   layerOf(id) { return this.map ? this.map.layers.find((x) => x.id === id) || (this.holders || []).find((x) => x.id === id) || null : null; }
   renderLayers() {
     const seen = new Set();
+    if (this.trv) { for (const n of this.nodes.values()) this.travelGhosts(n, []); this.trvSig = ''; } // (travel maps: its copies are made afresh from it as it now is)
     const hs = this.holderLayers(); this.holders = hs;
     const all = hs.length ? [...this.map.layers, ...hs] : this.map.layers;
     for (const l of all) {
       seen.add(l.id);
       let n = this.nodes.get(l.id);
       const parent = l.role === 'overlay' ? (l.anchor === 'table' ? this.tableOv : this.overlaysEl) : l.role === 'asset' ? this.assetParent(l) : null; // (Prototype 18: in front of the effects; 23: above the tokens)
-      if (n && l.role === 'token' && n.role === 'token' && n.url !== l.url && !!n.fightLook !== !!l.fightLook && n.media && n.media.tagName === 'IMG' && l.kind !== 'video') this.flipTok(n, l); // (11 Dec 2026)
+      if (n && l.role === 'token' && n.role === 'token' && n.url !== l.url && !!n.fightLook !== !!l.fightLook && n.media && n.box) this.flipTok(n, l); // (11 Dec 2026; YD35: a video token flips too)
       if (n && (n.url !== l.url || n.role !== l.role || (parent && n.el.parentNode !== parent) || (l.role === 'asset' && !!n.tree !== this.liveTree(l)))) { this.dropNode(n); this.nodes.delete(l.id); n = null; }
       if (!n) n = this.createNode(l);
       if (n) this.updateNode(l, n);
     }
     for (const [id, n] of this.nodes) {
-      if (!seen.has(id)) { this.dropNode(n); this.nodes.delete(id); this.broken.delete(id); }
+      if (!seen.has(id)) { if (n.role === 'token' && !this.gm && !this.noTokFade && n.el.style.display !== 'none') this.tokFadeOut(n); else this.dropNode(n); this.nodes.delete(id); this.broken.delete(id); } // (YD17: a token taken off fades on the TV)
     }
     // Prototype 3: put them in layer order only where the order is off. (Re-attaching every element on every state
     // cancelled CSS transitions (a phone step never slid), restarted the turn glow, and cost a DOM move per layer.)
@@ -1412,7 +2384,7 @@ class SceneView {
     if (trees !== this.treeN) { this.treeN = trees; this.updateAnimation(); }
     if (trees || Object.keys(this.tcv).length) this.redrawSoon();
   }
-  assetParent(l) { return l.over ? this.assetsOverEl : l.front ? this.assetsFrontEl : this.assetsEl; }
+  assetParent(l) { return l.goes ? (l.tlayer === 'over' ? this.assetsTrEl : this.assetsTwEl) : l.over ? this.assetsOverEl : l.front ? this.assetsFrontEl : this.assetsEl; } // (17 Dec 2026: a travel asset is always under the tokens)
   // Prototype 23: an asset above the tokens opens where a token stands under it (a soft round window). Second Builder:
   // on your screen too (it used to be half see-through there instead); there tokens hidden from the table open it as well
   canopiesSoon() { if (this.canopyRaf) return; this.canopyRaf = requestAnimationFrame(() => { this.canopyRaf = 0; this.canopies(); }); }
@@ -1497,8 +2469,11 @@ class SceneView {
       this.tokensEl.appendChild(wrap);
       const tagBox = div('sv-tagbox'); // (Prototype 14: in the tag layer, over the token's picture)
       tagBox.dataset.id = l.id;
-      const conds = div('sv-conds'); // D3: the token's conditions as small animations (drawConds), above the darkness as the name
-      tagBox.append(conds, tag);
+      // D3: the token's conditions as small animations (drawConds). (17 Dec 2026, Glinn: they shone in the dark) on the
+      // token itself, under the light as its picture; only the name stays above the darkness, in the tag box
+      const conds = div('sv-conds');
+      wrap.append(conds);
+      tagBox.append(tag);
       this.tagsEl.appendChild(tagBox);
       n = { el: wrap, box, media: m, url: l.url, role: l.role, badge, tag, tagBox, conds, fightLook: !!l.fightLook };
       // 4.10: (GM) how far the picture's visible part reaches, so the selection ring goes round the creature, not its margin
@@ -1516,27 +2491,38 @@ class SceneView {
   // (its ring, name tag, conditions and place are the same token's)
   flipTok(n, l) {
     n.url = l.url; n.fightLook = !!l.fightLook;
-    const m = n.media; const box = n.box;
+    const box = n.box;
     if (n.flip) { n.flip.cancel(); n.flip = null; }
-    if (!box.animate) { m.src = l.url; return; }
+    // (YD35) the other picture at half-way: the same element when both are pictures or both videos, else a new one in its place
+    let swap = () => {
+      const m = n.media; const vid = l.kind === 'video';
+      if (m && (m.tagName === 'VIDEO') === vid) { if (m.getAttribute('src') !== l.url) m.src = l.url; return; }
+      const nm = makeMedia(l.kind, l.url, vid ? this.videoOn() : this.playing);
+      if (m) { if (m.tagName === 'VIDEO') { m.pause(); m.removeAttribute('src'); m.load(); } m.replaceWith(nm); } else box.prepend(nm);
+      n.media = nm;
+    };
+    const swapped = swap; const ringNow = () => { const cur = this.map && this.map.layers.find((x) => x.id === l.id); this.ringMedia(n, cur || l); };
+    n.flipPre = true; swap = () => { n.flipPre = false; swapped(); ringNow(); }; // (point 21: the other picture has its own ring, from half-way)
+    if (!box.animate) { swap(); return; }
     const a = box.animate([{ scale: '1 1' }, { scale: '0.04 1' }], { duration: 210, easing: 'ease-in' });
     n.flip = a;
     a.onfinish = () => {
-      m.src = l.url;
+      swap();
       const g = document.createElement('i'); g.className = 'sv-flip-glint'; n.el.appendChild(g);
       g.animate([{ opacity: 0, scale: '0.6' }, { opacity: 1, scale: '1', offset: 0.35 }, { opacity: 0, scale: '1.25' }], { duration: 520, easing: 'ease-out' }).onfinish = () => g.remove();
       const b = box.animate([{ scale: '0.04 1' }, { scale: '1 1' }], { duration: 260, easing: 'ease-out' });
       n.flip = b;
       b.onfinish = () => { if (n.flip === b) n.flip = null; };
     };
-    a.oncancel = () => { m.src = n.url; };
+    // (cancelled: a newer flip took over, and its own swap comes at its half-way)
   }
 
   updateNode(l, n) {
     if (l.role === 'audio') return;
     const held = this.holds && this.holds.get(l.id); // (Prototype 23: a token you are dragging stays under the mouse)
     if (held) { l.x = held.x; l.y = held.y; }
-    n.el.style.display = l.hidden && !this.gm ? 'none' : '';
+    if (l.role === 'token' && this.wetTok) this.redrawSoon(); // (17 Dec 2026: a token on painted water may stir it)
+    if (l.role === 'token' && !this.gm) this.tokFade(n, !!l.hidden); else n.el.style.display = l.hidden && !this.gm ? 'none' : '';
     n.el.classList.toggle('is-hidden', !!l.hidden);
     const ppi = this.ppi;
     if (l.role === 'overlay') {
@@ -1586,15 +2572,18 @@ class SceneView {
       if (l.hue) filter.push(`hue-rotate(${l.hue}deg)`); // (Beta 3.10: its colours turned; before the shadow, which stays black)
       if (l.dark > 0) filter.push(`brightness(${round3(1 - l.dark)})`);
       if (l.shadow && !baked) filter.push(`drop-shadow(${round3(w * 0.05)}px ${round3(w * 0.08)}px ${round3(w * 0.06)}px rgba(0, 0, 0, 0.7))`);
+      n.baseFilter = filter.join(' '); // (a flyer's shadow goes on top of it, airShadow)
       Object.assign(n.el.style, {
         width: `${w}px`, height: `${hgt}px`, left: `${l.x * ppi - w / 2}px`, top: `${l.y * ppi - hgt / 2}px`,
-        opacity: l.opacity ?? 1, filter: filter.join(' '),
+        opacity: l.opacity ?? 1, filter: n.baseFilter,
       });
       if (n.media) n.media.style.transform = turn;
+      this.bobOf(n, l, w);
       n.el.classList.toggle('is-selected', this.selAssets.has(l.id));
       n.el.classList.toggle('is-locked', !!l.locked);
       if (this.gizmoId === l.id) this.renderGizmo();
       if (n.anim && this.animTier(l) > (n.asked || 0)) this.wantSheet(n, l); // made bigger: a sharper sheet
+      this.travelNode(l, n);
       return;
     }
     const size = (l.size || 1) * this.map.grid.size * ppi;
@@ -1605,7 +2594,15 @@ class SceneView {
     e.style.top = `${l.y * ppi - size / 2}px`;
     e.style.opacity = l.opacity ?? 1;
     if (n.media) n.media.style.transform = l.rotation ? `rotate(${l.rotation}deg)` : '';
-    e.classList.toggle('is-selected', l.id === this.selected);
+    { // (audit YM29) a quarter turn (the phone's Turn) glides over 0.25 s, the short way round (180 to -90 goes on by 90)
+      const rot = l.rotation || 0; const was = n.rotWas; n.rotWas = rot;
+      const d = was == null ? 0 : ((((rot - was) % 360) + 540) % 360) - 180;
+      if (n.media && n.rotMedia === n.media && Math.abs(Math.abs(d) - 90) < 0.01 && n.media.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+        n.media.animate([{ transform: `rotate(${rot - d}deg)` }, { transform: `rotate(${rot}deg)` }], { duration: 250, easing: 'ease-out', id: 'sv-turn' });
+      }
+      n.rotMedia = n.media;
+    }
+    e.classList.toggle('is-selected', l.id === this.selected || !!(this.selToks && this.selToks.has(l.id)));
     e.classList.toggle('is-turn', this.turnIds.has(l.id));
     if (this.onShow) { const on = this.onShow.has(l.id); e.classList.toggle('on-show', on); if (n.tagBox) n.tagBox.classList.toggle('on-show', on); } // (Beta 3.2)
     // 4.10: the picture's own size around its squares, and (Options → Tokens) a shadow under it
@@ -1614,8 +2611,10 @@ class SceneView {
     if (n.box) {
       const inset = `${round3(-(k - 1) * 50)}%`;
       if (n.box.style.inset !== inset) n.box.style.inset = inset;
+      if (n.conds && n.conds.style.inset !== inset) n.conds.style.inset = inset; // (as big as the picture)
+      this.ringMedia(n, l);
       // the selection ring: round what shows of the picture, never inside the token's squares
-      const ringK = String(round3(Math.max(1, (n.art ?? 1) * k)));
+      const ringK = String(round3(Math.max(1, (n.ringed ? 1 : n.art ?? 1) * k)));
       if (e.style.getPropertyValue('--ring-k') !== ringK) e.style.setProperty('--ring-k', ringK);
       const sh = this.tokLook.shadow ? `drop-shadow(${round3(pic * 0.03)}px ${round3(pic * 0.06)}px ${round3(pic * 0.045)}px rgba(0, 0, 0, 0.7))` : '';
       if (n.media && n.media.style.filter !== sh) n.media.style.filter = sh;
@@ -1632,32 +2631,60 @@ class SceneView {
     // the name tag: on the GM screen for 'gm' and 'all', on the TV only for 'all' and never for a hidden token
     if (n.tag) { n.tagGeo = { pic, size }; this.drawTag(n, l); }
     if (n.conds) this.drawConds(n, l, pic);
+    this.travelNode(l, n);
     this.canopiesSoon();
+  }
+  // (review 14 Dec 2026, point 21) a token's own middle and ring (l.ring from the Library: fractions of the square its
+  // picture sits in): the picture is drawn bigger and shifted in its box so that the ring fills the box, its middle on the
+  // token's middle; what lies outside hangs out over the neighbouring squares (not clipped, not clickable). No ring: as always.
+  ringMedia(n, l) {
+    if (n.flipPre && n.flip) return; // (turning over: the old picture keeps its ring until half-way)
+    const m = n.media; const R = ringOk(l.ring);
+    n.ringed = !!R;
+    if (!m) return;
+    const sig = R ? `${R.cx},${R.cy},${R.r}` : '';
+    if ((m.dataset.ring || '') === sig) return;
+    m.dataset.ring = sig;
+    if (!R) { for (const k of ['position', 'left', 'top', 'width', 'height', 'maxWidth', 'maxHeight', 'transformOrigin', 'pointerEvents']) m.style[k] = ''; return; }
+    const S = 100 / (2 * R.r);
+    Object.assign(m.style, { position: 'absolute', width: `${round3(S)}%`, height: `${round3(S)}%`, left: `${round3(50 - R.cx * S)}%`, top: `${round3(50 - R.cy * S)}%`, maxWidth: 'none', maxHeight: 'none', transformOrigin: `${round3(R.cx * 100)}% ${round3(R.cy * 100)}%`, pointerEvents: 'none' });
   }
   // D3 (open point): a token's conditions as small looping animations on it (CSS, styles.css .cd-*), on both screens.
   // They are built to sit together; some change the picture itself (grey, lying down, shaking, see-through)
   drawConds(n, l, pic) {
     // (5 Dec 2026: Pathfinder's valued conditions come as "Clumsy 2": the name's drawing, the value as a badge in its colour)
-    const list = this.tokLook.conds ? (l.cond || []).map((c) => ({ c, ...FXDATA.condParts(c) })).filter((x) => COND_FX[x.name]) : [];
+    const list = this.tokLook.conds ? (l.cond || []).map((c) => ({ c, ...FXDATA.condParts(c) })).filter((x) => condFx(x.name)) : [];
     if (list.length && !document.getElementById('cd-defs')) document.body.insertAdjacentHTML('beforeend', COND_DEFS);
     const fs = `${Math.round(pic * 0.2 * 10) / 10}px`;
     if (n.conds.style.fontSize !== fs) n.conds.style.fontSize = fs;
-    const sig = list.map((x) => x.c).join('|');
+    const sig = `${document.body.dataset.rules || ''}:${list.map((x) => x.c).join('|')}`; // (the game on: a look may differ by it, COND_RULES)
     // (12 Dec 2026) a condition may draw UNDER the token's picture (Rage's fire): a box of its own in the token, as big as
     // the picture's box, its drawing shrunk to where the picture really reaches
-    const under = list.map((x) => COND_FX[x.name].under || '').join('');
+    const under = list.map((x) => condFx(x.name).under || '').join('');
     if (under && !n.under && n.box) { n.under = div('sv-conds sv-conds-under'); n.el.prepend(n.under); }
     if (n.under) {
       if (n.under.style.inset !== n.box.style.inset) n.under.style.inset = n.box.style.inset;
-      const art = String(round3(Math.min(1, Math.max(0.5, n.art ?? 1))));
+      const art = String(round3(Math.min(1, Math.max(0.5, n.ringed ? 1 : n.art ?? 1))));
       if (n.under.style.getPropertyValue('--cd-art') !== art) n.under.style.setProperty('--cd-art', art);
     }
+    this.condAim(n, l);
     if (n.conds.dataset.sig === sig) return;
     n.conds.dataset.sig = sig;
-    if (n.under) n.under.innerHTML = under;
+    const fresh = n.condRules !== (document.body.dataset.rules || ''); n.condRules = document.body.dataset.rules || '';
+    if (n.under) condMarks(n.under, list.map((x) => [x.c, condFx(x.name).under || '']), fresh);
     for (const k of COND_CLASSES) n.el.classList.remove(k);
-    for (const x of list) for (const k of COND_FX[x.name].on || []) n.el.classList.add(k);
-    n.conds.innerHTML = list.map((x) => (COND_FX[x.name].html || '') + (x.value ? COND_BADGE(x.value, COND_FX[x.name].badge || '#5a5a62') : '')).join('');
+    for (const x of list) for (const k of condFx(x.name).on || []) n.el.classList.add(k);
+    condMarks(n.conds, list.map((x) => { const L = condFx(x.name); return [x.c, (L.html || '') + (x.value ? COND_BADGE(x.value, L.badge || '#5a5a62') : '')]; }), fresh);
+  }
+  // (review 14 Dec 2026, point 14) what rises from a token's conditions (flames, hearts, smoke, Z's) rises outward from
+  // the TV's middle, its drops fall inward (styles.css cd-rise, cd-zz, cd-fall): their way as --ox, --oy, a unit away
+  // from the middle, shorter within a tenth of the eye's height of it (none right at it), the same on both screens
+  condAim(n, l) {
+    if (!n.conds || !(l.cond && l.cond.length)) return;
+    const E = this.riseEye(); const dx = l.x - E.cx; const dy = l.y - E.cy; const k = 1 / Math.max(Math.hypot(dx, dy), E.eye * 0.1);
+    const ox = String(round3(dx * k)); const oy = String(round3(dy * k)); const st = n.conds.style;
+    if (st.getPropertyValue('--ox') !== ox) st.setProperty('--ox', ox);
+    if (st.getPropertyValue('--oy') !== oy) st.setProperty('--oy', oy);
   }
   // Prototype 15: the name written along the token's rim on a thin band, centred under it. The TV writes it twice:
   // along the bottom for the near long side and upside down along the top for the far side (one side only: once).
@@ -1673,7 +2700,7 @@ class SceneView {
     const gmOnly = this.gm && tag === 'gm';
     const edge = this.gm ? (this.tagPx1 || 1) : fs * 0.07;
     const c = G.pic / 2;
-    const R = Math.max(G.size * 0.42, c * Math.min(1, n.art ?? 0.95));
+    const R = Math.max(G.size * 0.42, c * Math.min(1, n.ringed ? 1 : n.art ?? 0.95));
     const r2 = (v) => Math.round(v * 100) / 100;
     const sig = [text, r2(R), r2(c), Math.round(fs * 20) / 20, both, gmOnly, r2(edge * 20)].join('|');
     svg.dataset.name = text; svg.dataset.both = both ? '1' : '';
@@ -1765,11 +2792,41 @@ class SceneView {
     const n = this.nodes.get(id);
     return n && n.role === 'asset' ? n.el.getBoundingClientRect() : null;
   }
+  // (17 Dec 2026, Glinn: a token rode by the boat's whole box, its clear corners too) is the asset's picture solid at
+  // this point of the screen: the point taken back through its turn and flip into its picture, read in a small copy of
+  // what is see-through. A picture it cannot read: its box
+  assetSolidAt(id, sx, sy) {
+    const n = this.nodes.get(id); const l = this.layerOf(id); if (!n || !l || n.role !== 'asset') return false;
+    const r = n.el.getBoundingClientRect(); if (!r.width || !r.height) return false;
+    const th = (-(l.rotation || 0) * Math.PI) / 180; const dx = sx - (r.left + r.width / 2); const dy = sy - (r.top + r.height / 2);
+    let u = (dx * Math.cos(th) - dy * Math.sin(th)) / r.width + 0.5; const v = (dx * Math.sin(th) + dy * Math.cos(th)) / r.height + 0.5;
+    if (l.flip) u = 1 - u;
+    if (u < 0 || u > 1 || v < 0 || v > 1) return false;
+    const a = this.alphaMask(n); if (!a) return true;
+    return a.d[Math.min(a.h - 1, Math.floor(v * a.h)) * a.w + Math.min(a.w - 1, Math.floor(u * a.w))] > 40;
+  }
+  alphaMask(n) {
+    const src = n.media && n.media.tagName === 'IMG' && n.media.naturalWidth ? n.media : n.frameCv && n.frameCv.width ? n.frameCv : null;
+    if (!src) return null;
+    const key = src.tagName === 'IMG' ? src.src : `cv:${n.sheet && n.sheet.meta ? n.sheet.meta.fw : 0}`;
+    if (n.amask && n.amask.key === key) return n.amask;
+    const sw = src.naturalWidth || src.width; const sh = src.naturalHeight || src.height; const k = Math.min(1, 96 / Math.max(sw, sh));
+    const w = Math.max(1, Math.round(sw * k)); const h = Math.max(1, Math.round(sh * k));
+    try {
+      const c = document.createElement('canvas'); c.width = w; c.height = h; const x = c.getContext('2d', { willReadFrequently: true });
+      x.drawImage(src, 0, 0, w, h); const px = x.getImageData(0, 0, w, h).data; const d = new Uint8Array(w * h);
+      for (let i = 0; i < d.length; i++) d[i] = px[i * 4 + 3];
+      n.amask = { key, w, h, d }; return n.amask;
+    } catch { return null; }
+  }
 
   setSelected(id) {
+    if (this.selToks && this.selToks.size && !this.selToks.has(id)) this.selToks = new Set(); // (D5: picking outside the group lets it go)
     this.selected = id;
-    for (const [lid, n] of this.nodes) if (n.el.classList) n.el.classList.toggle('is-selected', lid === id);
+    for (const [lid, n] of this.nodes) if (n.el.classList) n.el.classList.toggle('is-selected', lid === id || !!(this.selToks && this.selToks.has(lid)));
   }
+  // (D5, Glinn 17 Dec 2026) several tokens picked at once (Shift-click): they move together
+  setTokenGroup(ids) { this.selToks = new Set(ids || []); for (const [lid, n] of this.nodes) if (n.el.classList) n.el.classList.toggle('is-selected', lid === this.selected || this.selToks.has(lid)); }
 
   tokenRect(id) {
     const n = this.nodes.get(id);
@@ -1790,7 +2847,37 @@ class SceneView {
   }
   token(id) { return this.map ? this.map.layers.find((l) => l.id === id && l.role === 'token') : null; }
   // on the TV: an effect, light or spell that isn't hidden and isn't carried by a hidden token (the GM sees all)
-  shown(x) { return this.gm || !(x.hidden || (x.attachTo && (this.token(x.attachTo) || {}).hidden)); }
+  // (16 Dec 2026, Glinn: hidden means gone on the GM screen too, for every effect and light (x.kind); a spell (no kind) stays
+  // faint there, and an effect on a hidden token still shows there. Its outline in the Effects tool stays, to pick it)
+  shown(x) { if (x.hidden && (!this.gm || x.kind)) return false; return this.gm || !(x.attachTo && (this.token(x.attachTo) || {}).hidden); }
+  // (YF6) on the TV a fire, smoke or painted area fades over 0.6 s when it is shown, hidden, placed or removed: how far
+  // each is in (0 – 1), from the time its state last changed (wall-clock ms, no rate times the time). cands: the
+  // effects that could be drawn, hidden or not. Returns [[f, k]] with k > 0 (one removed is drawn as it last was)
+  atmoCand(f, eng) { return f.kind !== 'light' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon' || FLY_AREAS.has(f.preset))); }
+  fxFade(cands, now) {
+    const FADE = 600; const mid = this.map ? this.map.id : null;
+    if (this._fadeMap !== mid) { this._fadeMap = mid; this._vis = new Map(); this._fadeSeed = true; }
+    const vis = this._vis; const cur = (s) => s.from + (s.want - s.from) * Math.min(1, Math.max(0, (now - s.at) / FADE));
+    const here = new Set(); const out = []; this._fadeBusy = 0;
+    for (const f of cands) {
+      here.add(f.id);
+      const want = !(f.hidden || (f.attachTo && (this.token(f.attachTo) || {}).hidden)) ? 1 : 0;
+      let s = vis.get(f.id);
+      if (!s) { s = { want, from: this._fadeSeed ? want : 0, at: now }; vis.set(f.id, s); } else if (s.want !== want || s.gone) { s.from = cur(s); s.want = want; s.at = now; s.gone = false; }
+      s.f = f;
+      const k = cur(s); if (k > 0.002) out.push([f, k]);
+      if (now - s.at < FADE + 200) this._fadeBusy = s.at + FADE + 200;
+    }
+    for (const [id, s] of vis) {
+      if (here.has(id)) continue;
+      if (!s.gone) { s.from = cur(s); s.want = 0; s.at = now; s.gone = true; }
+      const k = cur(s);
+      if (k > 0.002 && this.map.fx.every((g) => g.id !== id)) out.push([s.f, k]); else if (now - s.at > FADE + 200) vis.delete(id);
+      if (now - s.at < FADE + 200) this._fadeBusy = Math.max(this._fadeBusy, s.at + FADE + 200);
+    }
+    this._fadeSeed = false;
+    return out;
+  }
 
   // ---------- fog (map space, drawn on a table-sized canvas) ----------
   // Two steps: the fog itself (what was revealed or covered, kept in fogOps) and on top of it,
@@ -1811,7 +2898,12 @@ class SceneView {
   renderFog(force) {
     const sig = this.fogSignature();
     // a fog object fresh from main always means new content (main only resends fog when it changed)
-    if (this.map.fog !== this.fogObj) { this.fogObj = this.map.fog; force = true; }
+    if (this.map.fog !== this.fogObj) {
+      const was = this.fogObj; const f = this.map.fog;
+      // (YE10: Reveal all and Cover all fade on the TV instead of popping)
+      if (!this.gm && was && this.fogObjMap === this.map.id && this.fogOnNow && f.enabled && !f.ops.length && (was.ops.length || was.base !== f.base)) this.fogCrossfade();
+      this.fogObj = f; this.fogObjMap = this.map.id; force = true;
+    }
     if (force || sig !== this.fogSig) {
       this.fogSig = sig;
       const c = this.fogEl;
@@ -1846,11 +2938,32 @@ class SceneView {
     return o.getContext('2d').getImageData(x, y, 1, 1).data[3] > 127;
   }
   fogShown() {
-    const on = !!(this.map && this.map.fog && this.map.fog.enabled);
+    const on = !!(this.map && this.map.fog && this.map.fog.enabled && !(this.map.travel && this.map.travel.on)); // (travel maps: no fog once the ground has moved)
     if (this.fogOnNow === on) return;
+    const first = this.fogOnNow === undefined;
     this.fogOnNow = on;
-    this.fogEl.style.display = on ? '' : 'none';
+    const el = this.fogEl;
+    if (this.fogSwitchAnim) { this.fogSwitchAnim.cancel(); this.fogSwitchAnim = null; }
+    if (this.gm || first || !el.animate) el.style.display = on ? '' : 'none';
+    else { // (YE10: the fog switch fades the fog in or out on the TV over 0.6 s)
+      el.style.display = '';
+      const a = this.fogSwitchAnim = el.animate(on ? [{ opacity: 0 }, { opacity: 1 }] : [{ opacity: 1 }, { opacity: 0 }], { duration: FOG_FADE, easing: 'ease-in-out' });
+      a.onfinish = () => { if (this.fogSwitchAnim !== a) return; this.fogSwitchAnim = null; if (!on) el.style.display = 'none'; };
+    }
     this.sightSig = '';
+  }
+  // (YE10) the fog as it was fades out over the new one, which fades in: Reveal all and Cover all on the TV
+  fogCrossfade() {
+    const el = this.fogEl;
+    if (!el.width || !el.height || !el.parentNode || !el.animate) return;
+    const c = document.createElement('canvas');
+    c.width = el.width; c.height = el.height;
+    c.className = 'sv-fog sv-fog-old';
+    c.style.cssText = el.style.cssText;
+    c.getContext('2d').drawImage(el, 0, 0);
+    el.after(c);
+    c.animate([{ opacity: 1 }, { opacity: 0 }], { duration: FOG_FADE, easing: 'ease-in-out' }).onfinish = () => c.remove();
+    el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: FOG_FADE, easing: 'ease-in-out' });
   }
   fogCtx(mode, canvas = this.fogOps) {
     const ctx = canvas.getContext('2d');
@@ -1949,21 +3062,26 @@ class SceneView {
     return { x: r(x0), y: r(y0), w: r(c.width / k), h: r(c.height / k), png: c.toDataURL('image/png') };
   }
   // a room or an area opens up from where it was clicked, over most of a second
+  // (YE10: a Box and a circle grow from their middle on the TV)
   animateReveal(op) {
-    const a = op.anim;
+    const a = op.anim || (op.shape === 'rect' ? { x: op.x + op.w / 2, y: op.y + op.h / 2 } : { x: op.x, y: op.y });
     let R = 0.1;
-    for (const r of op.rings) for (let i = 0; i < r.length; i += 2) R = Math.max(R, Math.hypot(r[i] - a.x, r[i + 1] - a.y));
+    if (op.shape === 'rect') R = Math.max(R, Math.hypot(op.w, op.h) / 2);
+    else if (op.shape === 'circle') R = Math.max(R, op.r);
+    else for (const r of op.rings) for (let i = 0; i < r.length; i += 2) R = Math.max(R, Math.hypot(r[i] - a.x, r[i + 1] - a.y));
     const mapId = this.map.id;
     const t0 = performance.now(); const D = 900;
     this.stats.reveals = (this.stats.reveals || 0) + 1;
     const step = () => {
       if (!this.map || this.map.id !== mapId || !this.fogOps || !this.map.fog.ops.includes(op)) return;
+      const ops = this.map.fog.ops;
+      if (ops[ops.length - 1] !== op) { this.renderFog(true); return; } // (a newer step came: all drawn at once, in order)
       const u = Math.min(1, (performance.now() - t0) / D);
       const e = 1 - (1 - u) ** 3;
       const ctx = this.fogCtx(op.mode);
       ctx.save();
       ctx.beginPath(); ctx.arc(a.x, a.y, Math.max(0.01, R * e * 1.02), 0, Math.PI * 2); ctx.clip();
-      fillRings(ctx, op.rings);
+      this.paintFogOp(ctx, op);
       ctx.restore();
       this.sightSig = '';
       this.composeFog();
@@ -1974,7 +3092,8 @@ class SceneView {
   drawFogDelta(d) {
     if (!this.map || !this.fogOps || this.live) { if (this.map) this.renderFog(true); return; }
     this.fogShown();
-    if (d.op) { if (d.op.shape === 'poly' && d.op.anim) this.animateReveal(d.op); else this.drawFogOp(d.op); }
+    if (d.op && d.op.shape === 'sight' && this.glides && this.glides.size) { this.glideFogLate = true; d = { ...d, op: null }; } // (YE11: drawn when the token has arrived)
+    if (d.op) { if ((d.op.shape === 'poly' && d.op.anim) || (!this.gm && (d.op.shape === 'rect' || d.op.shape === 'circle') && Number.isFinite(d.op.x))) this.animateReveal(d.op); else this.drawFogOp(d.op); }
     if (d.stroke) this.drawStroke(this.fogCtx(d.stroke.mode), d.stroke.r, d.stroke.pts, d.stroke.prev);
     this.fogSig = this.fogSignature();
     this.sightSig = '';
@@ -1988,7 +3107,8 @@ class SceneView {
   liveSights() {
     const m = this.map;
     if (!m || !m.fog.enabled) return null;
-    const list = Vision.sights(m); // with walls: line of sight; without: a circle around each party light
+    const at = this.glidingAt();
+    const list = Vision.sights(at ? { ...m, layers: m.layers.map((l) => (at.has(l.id) ? { ...l, ...at.get(l.id) } : l)) } : m); // with walls: line of sight; without: a circle around each party light
     return list.length ? list : null;
   }
   composeFog() {
@@ -1996,8 +3116,8 @@ class SceneView {
     const f = this.map && this.map.fog;
     if (!f || !f.enabled || !this.fogOps) { this.stats.sight = 0; return; }
     const sights = this.liveSights();
-    const dim = (this.map.vision && this.map.vision.dim) ?? 0.5;
-    const sig = `${this.fogSig}|${dim}|${sights ? sights.map((x) => `${x.eye.x.toFixed(3)},${x.eye.y.toFixed(3)},${x.pts.length},${x.lit ? x.lit.map((q) => q.length).join('.') : '-'}`).join(';') : 'none'}|${this.map.walls.length}`;
+    const dim = f.base === 'clear' ? 0 : (this.map.vision && this.map.vision.dim) ?? 0.5; // (YE3: after Reveal all the whole map is bright, also with a party on it)
+    const sig = `${this.fogSig}|${f.base}|${dim}|${sights ? sights.map((x) => `${x.eye.x.toFixed(3)},${x.eye.y.toFixed(3)},${x.pts.length},${x.lit ? x.lit.map((q) => q.length).join('.') : '-'}`).join(';') : 'none'}|${this.map.walls.length}`;
     if (sig === this.sightSig) return;
     this.sightSig = sig;
     // 4.4: put together off screen, then copied with the soft edge drawn into the picture (it used to be a CSS blur,
@@ -2018,6 +3138,7 @@ class SceneView {
     ctx.setTransform(1, 0, 0, 1, 0, 0);
     ctx.globalCompositeOperation = 'copy';
     ctx.drawImage(this.fogOps, 0, 0);
+    if (this.gm) { ctx.globalCompositeOperation = 'source-atop'; ctx.fillStyle = GM_FOG_TINT; ctx.fillRect(0, 0, c.width, c.height); } // (YE13: on the GM screen covered ground is cool blue, explored ground stays grey)
     ctx.globalCompositeOperation = 'source-over';
     this.stats.sight = sights ? sights.length : 0;
     if (!sights) return;
@@ -2065,7 +3186,7 @@ class SceneView {
     const f = FogCache.get(d.mapId);
     const wasOn = !!(f && f.enabled);
     if (f) {
-      if (d.op) { f.enabled = true; f.ops.push(d.op); }
+      if (d.op) { if (!d.off) f.enabled = true; f.ops.push(d.op); } // (YE2: off, a reveal kept while the fog stays off)
       if (d.stroke) {
         let op = f.ops.find((o) => o.id === d.stroke.id);
         if (!op) { op = { id: d.stroke.id, mode: d.stroke.mode, shape: 'brush', r: d.stroke.r, pts: [] }; f.ops.push(op); }
@@ -2080,7 +3201,7 @@ class SceneView {
   // Effects, lights, spells and weather (canvas, animated)
   // =====================================================================
   fxPos(f) {
-    if (f.attachTo) { const t = this.token(f.attachTo); if (t) return { x: t.x, y: t.y }; }
+    if (f.attachTo) { const t = this.token(f.attachTo); if (t) { const c = this.travelCorr(t); return { x: t.x + c[0], y: t.y + c[1] }; } }
     return { x: f.x, y: f.y };
   }
   // which way an effect faces (degrees); carried by a token, it turns with the token
@@ -2132,10 +3253,22 @@ class SceneView {
   // test for the areas to outline; hover: the area a click would pick
   setAreas(which) { this.areasOf = which || null; this.edgeSig = ''; this.drawEdges(); }
   hoverFx(id) { if ((this.hoverArea || null) === (id || null)) return; this.hoverArea = id || null; this.drawEdges(); }
+  // (YE30) a light pointed at in Layers: a ring round its reach on the GM's map, gone when the mouse leaves the row
+  peekLight(id) {
+    if (this.peekEl) { this.peekEl.remove(); this.peekEl = null; }
+    const f = id && this.map ? this.map.fx.find((x) => x.id === id) : null;
+    if (!f || !this.gm) return;
+    const p = this.fxPos(f); const at = this.mapToPx(p.x, p.y);
+    const d = Math.max(24, 2 * Geom.ftToIn(this.map.grid, Math.max(f.dim || 0, f.bright || 0)) * this.ppi * this.v.zoom);
+    this.peekEl = div('sv-light-ring on sv-peek');
+    Object.assign(this.peekEl.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
+    this.handlesEl.after(this.peekEl);
+  }
   // the painted areas under a point (map units), the smallest first
   areasAt(x, y, test) {
     if (!this.map) return [];
-    return this.map.fx.filter((f) => f.kind === 'region' && (!test || test(f)) && FX.hits(f, x, y)).map((f) => [f, FX.areaOf(f, 'pick')]).sort((a, b) => a[1] - b[1]).map((e) => e[0]);
+    const s = this.trv ? this.trv.s : null; // (travel maps: the picture's own painted effects lie in the ground's frame)
+    return this.map.fx.filter((f) => f.kind === 'region' && (!test || test(f)) && (s && Travel.inBox(f) ? FX.hits(f, x + s[0], y + s[1]) : FX.hits(f, x, y))).map((f) => [f, FX.areaOf(f, 'pick')]).sort((a, b) => a[1] - b[1]).map((e) => e[0]);
   }
   drawEdges() {
     const c = this.cv.edge;
@@ -2251,15 +3384,144 @@ class SceneView {
     if (n.sframe < 0) this.drawBakedNode(n, this.freezeAt || Date.now(), true);
     return true;
   }
+  // ---------- (review 14 Dec 2026, point 17) Bob ----------
+  // The whole asset element moves (its picture, the CSS drop-shadow on it, a baked asset's shadow canvas inside it), so
+  // the graphics card moves what was drawn once: the shadow is not worked out again. At a degree or two the shadow
+  // turning along with the picture is not to be seen. The drift goes along the asset's own length and across it.
+  bobOf(n, l, w) {
+    const tmo = l.goes && TMO[l.tmo] && !l.tmoOff ? l.tmo : null; // (17 Dec 2026: a travel asset's motion, on top of its idle bob; ‖ on its tile pauses it)
+    if (!tmo && n.bob && n.bob.tmo) this.riderRock(n.bob.id, 0, 1); // (its riders stand still again)
+    if (l.motion === 'bob' || tmo) {
+      if (n.bobPh == null) { let hs = 0; for (const ch of String(l.id)) hs = (hs * 31 + ch.charCodeAt(0)) | 0; n.bobPh = (Math.abs(hs) % 1000) / 1000 * Math.PI * 2; }
+      const k = Number(l.motionK); n.bob = { k: Number.isFinite(k) ? Math.min(1, Math.max(0.1, k)) : 0.5, w, tall: !!(n.nw && n.nh > n.nw * 1.02), rot: ((l.rotation || 0) * Math.PI) / 180, idle: l.motion === 'bob', tmo, all: !!l.tmoAll, amp: Number.isFinite(l.tamp) ? l.tamp : 1, air: !!(tmo && TMO[tmo].air), sh: Number.isFinite(l.tsh) ? l.tsh : 0.5, id: l.id };
+      this.bobs.add(n);
+      this.updateBob(n);
+    } else if (n.bob) { n.bob = null; this.bobs.delete(n); n.el.style.transform = ''; n.el.style.willChange = ''; this.updateBob(); }
+  }
+  bobCalm() { return !!(this.calmMq && this.calmMq.matches); }
+  // how much a travel asset's motion shows: the map's speed now against its set speed (it eases with Go and Halt); a
+  // round of a fight sliding the ground: all of it
+  travelAmp() {
+    const t = this.trv; if (!t) return 0; const tr = t.tr;
+    if (tr.slide) return Travel.moving(tr) ? 1 : 0;
+    const sp = (tr.sq || 0) / Travel.ROUND_S; if (!(sp > 0)) return 0;
+    const v = Travel.vel(tr); return Math.min(1, Math.hypot(v[0], v[1]) / sp);
+  }
+  // (17 Dec 2026, Glinn: the tokens must go with the boat's bobbing) the tokens standing on a travel asset go with its
+  // whole movement (its sway, its surge, its turn about its middle, its size), so they stay on the deck; they lean a
+  // third as much themselves. bounce: how far they hop up now (Lumber)
+  riderMove(id, tx, ty, rot, sc, bounce = 0) {
+    const m = this.map; if (!m) return;
+    const a = m.layers.find((x) => x.id === id); if (!a) return;
+    const oa = this.trv ? this.travelOff(a) : [0, 0]; const ppi = this.ppi;
+    const ax = (a.x + oa[0]) * ppi; const ay = (a.y + oa[1]) * ppi;
+    const r = (rot * Math.PI) / 180; const c = Math.cos(r) * sc; const s = Math.sin(r) * sc;
+    const tilt = Math.abs(rot) > 0.01 ? `${(rot * 0.33).toFixed(3)}deg` : '';
+    for (const l of m.layers) {
+      if (l.role !== 'token' || l.ride !== id || !Travel.rides(l)) continue;
+      const n = this.nodes.get(l.id); if (!n || !n.box) continue;
+      let val = ''; let tl = tilt;
+      if (!(this.holds && this.holds.has(l.id))) { // (one in the hand goes with the hand)
+        const ot = this.trv ? this.travelOff(l) : [0, 0];
+        const rx = (l.x + ot[0]) * ppi - ax; const ry = (l.y + ot[1]) * ppi - ay;
+        const dx = tx + (rx * c - ry * s) - rx; const dy = ty + (rx * s + ry * c) - ry - bounce;
+        if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) val = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
+      } else tl = '';
+      if (n.box.style.translate !== val) n.box.style.translate = val;
+      if (n.box.style.rotate !== tl) n.box.style.rotate = tl;
+      if (n.box.style.scale) n.box.style.scale = '';
+    }
+  }
+  riderRock(id) { this.riderMove(id, 0, 0, 0, 1); } // (still again)
+  // (17 Dec 2026, Glinn: "a slider for how deep down the shadow is") a flyer's shadow on the ground below it: further
+  // off and softer the higher it is, as deep as its Shadow depth
+  airShadow(n, b, h) {
+    const w = b.w; const d = this.skyFarOn ? 0 : b.sh; // (18 Dec 2026, Flying high: its shadow lies far below, drawn there)
+    const off = Math.round(w * (0.03 + 0.25 * h) * d); const blur = Math.round(w * (0.012 + 0.028 * h));
+    const al = ((0.82 - 0.3 * h) * Math.min(1, 0.4 + d)).toFixed(2);
+    const f = d > 0 ? `${n.baseFilter || ''} drop-shadow(${Math.round(off * 0.55)}px ${off}px ${blur}px rgba(0, 0, 0, ${al}))`.trim() : n.baseFilter || '';
+    if (n.el.style.filter !== f) n.el.style.filter = f;
+  }
+
+  // its loop runs while this view plays and something bobs; otherwise they stand at the moment's pose, or (Windows
+  // animations off) at rest
+  updateBob(one) {
+    const calm = this.bobCalm();
+    const on = this.bobs.size > 0 && !this.dead && this.playing && !this.freezeAt && !this.bakedStill() && !calm;
+    if (on && !this.bobRaf) this.bobRaf = requestAnimationFrame(this.bobLoop);
+    if (!on && this.bobRaf) { cancelAnimationFrame(this.bobRaf); this.bobRaf = 0; }
+    if (calm) { for (const n of this.bobs) if (n.el.style.transform) { n.el.style.transform = ''; n.el.style.willChange = ''; if (n.bob && n.bob.tmo) this.riderRock(n.bob.id); } return; }
+    const t = (this.freezeAt || Date.now()) / 1000 - T0;
+    if (one) this.bobDraw(one, t); else if (!on) for (const n of this.bobs) this.bobDraw(n, t);
+  }
+  bobDraw(n, t) {
+    const b = n.bob; if (!b) return;
+    const p = b.idle ? bobPose(t, n.bobPh, b.k) : { rot: 0, ax: 0, ay: 0, sc: 1 };
+    let hq = 0.5; let bounce = 0;
+    if (b.tmo) { // (17 Dec 2026) a travel asset's motion: as strong as the map is fast (it comes and goes with Go and Halt), or always
+      const k = (b.all ? 1 : this.travelAmp()) * b.amp; const q = k > 0.002 ? travelPose(t, n.bobPh, b.tmo) : null; // (amp: its Strength)
+      if (q) { p.rot += q.rot * k; p.ax += q.ax * k; p.ay += q.ay * k; p.sc *= 1 + (q.sc - 1) * k; if (q.h != null) hq = 0.5 + (q.h - 0.5) * Math.min(1, k); if (q.bounce) bounce = q.bounce * k; }
+    }
+    // (17 Dec 2026, Glinn's upright boat turned to the way) the surge goes along the hull: an upright picture's length is
+    // its height, its bow its top
+    const bl = b.tall ? (b.w * n.nh) / n.nw : b.w; const dx = b.tall ? p.ay * bl : p.ax * bl; const dy = b.tall ? -p.ax * bl : p.ay * bl; const c = Math.cos(b.rot); const s = Math.sin(b.rot);
+    const tx = dx * c - dy * s; const ty = dx * s + dy * c;
+    n.el.style.willChange = 'transform';
+    n.el.style.transform = `translate(${tx.toFixed(2)}px, ${ty.toFixed(2)}px) rotate(${p.rot.toFixed(3)}deg) scale(${p.sc.toFixed(4)})`;
+    n.pose = [tx, ty, p.rot, p.sc]; // (its glow goes with it, skyGlows)
+    if (b.air) this.airShadow(n, b, hq);
+    if (b.tmo) this.riderMove(b.id, tx, ty, p.rot, p.sc, bounce * b.w * 0.015); // (Glinn: the riders go with all of it, they stay on the deck)
+    this.bobT = t;
+  }
+  bobLoop(ms) {
+    this.bobRaf = 0;
+    if (this.dead || !this.bobs.size || !this.playing || this.freezeAt || this.bakedStill() || this.bobCalm()) return;
+    this.bobRaf = requestAnimationFrame(this.bobLoop);
+    const gap = this.gm && this.fxMode !== 'smooth' ? 80 : BOB_GAP; // (the GM screen: as its effects, about 12 a second on Lighter)
+    if (ms - this.bobLast < gap) return;
+    this.bobLast = ms;
+    const t = Date.now() / 1000 - T0;
+    for (const n of this.bobs) if (n.el.style.display !== 'none') this.bobDraw(n, t);
+    this.stats.bobs = this.bobs.size;
+  }
+  static bobPose(t, ph, k) { return bobPose(t, ph, k); } // (for the self-test)
   dropSheet(n) {
     clearTimeout(n.wait); n.wait = 0;
     if (n.sheet && typeof AnimCache === 'object') AnimCache.drop(n.sheet);
     n.sheet = null;
     this.baked.delete(n);
   }
+  // (YD17) on the TV a token shown or hidden fades (with a slight scale) instead of blinking; one put there with the
+  // map, or there from the start, just stands. The first state of a node only sets it.
+  // (14 Dec 2026) its name tag and condition marks (the tag box) fade with it, and go with it once hidden
+  tokFade(n, hide) {
+    const el = n.el; const was = n.fadeHid;
+    n.fadeHid = hide;
+    const tb = n.tagBox;
+    const stop = () => { if (n.fade) { n.fade.cancel(); n.fade = null; } if (n.fadeTag) { n.fadeTag.cancel(); n.fadeTag = null; } };
+    // (15 Dec 2026, Floors: noTokFade, a view that is only copied from. A token fading there was copied at full strength)
+    if (was === undefined || was === hide || this.noTokFade || !el.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { if (was !== hide) stop(); if (!n.fade) el.style.display = hide ? 'none' : ''; return; }
+    stop();
+    el.style.display = '';
+    const k = { duration: 280, easing: hide ? 'ease-in' : 'ease-out' };
+    const a = el.animate(hide ? [{ opacity: 1, scale: '1' }, { opacity: 0, scale: '0.85' }] : [{ opacity: 0, scale: '0.85' }, { opacity: 1, scale: '1' }], k);
+    n.fade = a;
+    if (tb) n.fadeTag = tb.animate(hide ? [{ opacity: 1 }, { opacity: 0 }] : [{ opacity: 0 }, { opacity: 1 }], k);
+    a.onfinish = () => { if (n.fade !== a) return; n.fade = null; n.fadeTag = null; if (n.fadeHid) { el.style.display = 'none'; if (tb) tb.style.display = 'none'; } };
+  }
+  tokFadeOut(n) {
+    if (n.fade) { n.fade.cancel(); n.fade = null; }
+    if (n.fadeTag) { n.fadeTag.cancel(); n.fadeTag = null; }
+    if (!n.el.animate || matchMedia('(prefers-reduced-motion: reduce)').matches) { this.dropNode(n); return; }
+    n.el.style.pointerEvents = 'none';
+    const k = { duration: 280, easing: 'ease-in' };
+    if (n.tagBox) n.tagBox.animate([{ opacity: 1 }, { opacity: 0 }], k);
+    n.el.animate([{ opacity: 1, scale: '1' }, { opacity: 0, scale: '0.85' }], k).onfinish = () => this.dropNode(n);
+  }
   dropNode(n) {
-    n.dead = true;
+    n.dead = true; this.travelGhosts(n, []);
     this.dropSheet(n);
+    this.bobs.delete(n);
     if (this.io && n.anim) this.io.unobserve(n.el);
     if (n.media && n.media.tagName === 'VIDEO') { n.media.pause(); n.media.removeAttribute('src'); n.media.load(); }
     n.el.remove();
@@ -2378,6 +3640,7 @@ class SceneView {
         n.frame = i;
         const ctx = n.fctx || (n.fctx = this.ctxOf(n.frameCv));
         this.blit(ctx, img, m.cols, m.fw, m.fh, j);
+        if (n.ghosts) for (const g of n.ghosts) { const c = g.querySelector('canvas.sv-aframe'); const x = c && (c._x || (c._x = c.getContext('2d'))); if (x) { x.clearRect(0, 0, c.width, c.height); x.drawImage(n.frameCv, 0, 0); } }
         this.stats.bakedDraws = (this.stats.bakedDraws || 0) + 1;
         if (this.am) this.amTick(n);
       }
@@ -2400,6 +3663,7 @@ class SceneView {
     if (on && !this.bakedRaf) this.bakedRaf = requestAnimationFrame(this.bakedLoop);
     if (!on && this.bakedRaf) { cancelAnimationFrame(this.bakedRaf); this.bakedRaf = 0; }
     if (!on) { const now = this.freezeAt || Date.now(); for (const n of this.baked) if (!n.off) this.drawBakedNode(n, now); }
+    this.updateBob(); // (point 17: the bobbing assets rest and go on with the sheets)
   }
   bakedLoop(ms) {
     this.bakedRaf = 0;
@@ -2494,17 +3758,21 @@ class SceneView {
   hasAnimation() {
     const m = this.map;
     if (!m || !this.playing || this.dark) return false;
+    if (m.travel && m.travel.on && Travel.moving(m.travel)) return true; // (16 Dec 2026: the ground slides, also on a GM screen that stands still)
     if (this.gm && this.fxMode === 'still') return false; // (Prototype 19: standing still on the GM screen)
+    if (this.skyOf() || this.glowAny()) return true; // (18 Dec 2026: Flying high, the clouds drift; a magic glow breathes)
     if (this.momentsOn()) return true;
     if (this.net && this.net.moving()) return true; // (6 Dec 2026: a runner jacked in, netrun-view.js)
     if (typeof Security === 'object' && Security.moving(m.marks || [], Date.now())) return true; // (8 Dec 2026: a turret's shot)
     if (FX.weatherOn(m.weather)) return true;
     if (this.strikeAt && Date.now() - this.strikeAt < 1200) return true;
     if (m.spells.some((s) => this.shown(s)) || this.ghost) return true;
+    if (this.spellFades().gone.size) return true; // (YI17: an area fading away)
     const eng = this.engineTest();
+    if (!this.gm && (this._fadeBusy > Date.now() || (this._vis && m.fx.some((f) => { const s = this._vis.get(f.id); return s ? s.want !== (this.shown(f) ? 1 : 0) : this.atmoCand(f, eng); })))) return true; // (YF6: an effect fading in or out on the TV, or one whose state just changed)
     if (m.fx.some((f) => f.kind !== 'light' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f))) return true; // (Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
     if (m.light.from && Date.now() - m.light.from.t0 < m.light.from.s * 1000 + 400) return true; // the light is changing
-    if (m.light.moths && Vision.lightNow(m.light).darkness >= 0.4 && this.mothLights().length) return true; // (bug hunt MP5, 30 Nov 2026: moths round steady lights move too; as the only thing that moved they stood still and jumped)
+    if (m.light.darkness > 0 && this.softL && this.softL.fire) return true; // (15 Dec 2026: Firelight's soft light flickers)
     return m.light.darkness > 0 && m.fx.some((f) => f.kind === 'light' && f.lit !== false && (f.flicker || f.wave));
   }
   updateAnimation() {
@@ -2518,7 +3786,7 @@ class SceneView {
   wetWhole() { if (this.map && !this.dead && this.wetRot && this.wetRot.part) this.redrawSoon(); }
   loop(ms) {
     this.raf = 0;
-    if (!this.hasAnimation()) { this.drawMoments(Date.now()); this.wetWhole(); return; } // a moment that just ended lets go of the picture
+    if (!this.hasAnimation()) { if (this.stats.travel && this.stats.travel.moving) this.drawFrame(); /* (travel maps: the ground's last place, at rest) */ this.drawMoments(Date.now()); this.wetWhole(); return; } // a moment that just ended lets go of the picture
     this.raf = requestAnimationFrame(this.loop);
     const base = this.gm ? (this.fxMode === 'smooth' ? 0 : 80) : 0; // (Prototype 19: Full speed, or about 12 a second on the GM screen)
     // (Speed 6, WF1: on the TV at most about 60 a second. It drew as often as the screen shows a picture: 144 times a
@@ -2535,6 +3803,13 @@ class SceneView {
 
   drawFrame() {
     if (!this.map || this.dead) return;
+    this.travelTick();
+    this.drawSky(Date.now());
+    this.drawSpawn(Date.now());
+    if (!this.trv && (this.wglBusy || (this.map.fx || []).some((f) => f.kind === 'region' && WAKE_WATER.has(f.preset)))) this.drawWake(Date.now()); // (17 Dec 2026: tokens on painted water, no travel)
+    this.groundPass(() => this.drawFrame0());
+  }
+  drawFrame0() {
     const real = Date.now();
     // Time stop: every effect stands still where it was
     const ms = this.freezeAt || real;
@@ -2545,7 +3820,7 @@ class SceneView {
     this.drawFly(t); // (second-birds)
     this.drawLight(t);
     this.drawSec(t, real); // (8 Dec 2026: CPRED security pieces and cover)
-    this.drawSpells(ms);
+    this.tablePass(() => this.drawSpells(ms)); // (travel maps: spell areas lie on the table)
     this.drawWeather(t);
     this.drawMoments(real);
     if (this.net && this.net.moving()) this.net.draw(t); // (6 Dec 2026)
@@ -2577,7 +3852,7 @@ class SceneView {
     const mps = Geom.metresPerCell(m.grid); // (8 Dec 2026: real sizes by the metres of one square)
     const n = Security.drawBodies(b.ctx, list, { k, gm: this.gm, cb, px, mps });
     const segs = (m.walls || []).length ? Vision.blockers(m) : null;
-    const s2 = Security.drawGlow(gl.ctx, list, { k, gm: this.gm, t, now, segs, wsig: segs ? Vision.wallSig(m) : '', px, mps });
+    const s2 = Security.drawGlow(gl.ctx, list, { k, gm: this.gm, t, now, segs, wsig: segs ? Vision.wallSig(m) : '', px, mps, emps: this.empAreas(), empNow: this.freezeAt || now }); // (YJ5: an EMP puts them out)
     this.stats.sec = { n, ...s2 };
     this.blinkSoon(list, t);
   }
@@ -2601,7 +3876,7 @@ class SceneView {
   // Living trees never stand still, but they must not make the rest draw: a map with trees and nothing else that moves
   // (its light, its mist, its weather all still) would otherwise draw every layer sixty times a second. So the trees
   // have a loop of their own that draws only them; the other layers keep drawing only when something of theirs moves.
-  treesMove() { return (this.treeN > 0 || this.livingOn()) && this.playing && !this.dark && !!this.map && !(this.gm && this.fxMode === 'still'); }
+  treesMove() { return (this.treeN > 0 || this.livingOn() || this.spawnLiving()) && this.playing && !this.dark && !!this.map && !(this.gm && this.fxMode === 'still'); }
   updateTreeLoop() {
     const on = this.treesMove();
     if (on && !this.treeRaf) this.treeRaf = requestAnimationFrame(this.treeLoop);
@@ -2613,7 +3888,8 @@ class SceneView {
     if (this.dead) return;
     if (!this.treesMove()) { if (this.lcv && !this.livingOn()) this.drawLiving(0); return; }
     this.treeRaf = requestAnimationFrame(this.treeLoop);
-    const gap = this.gm ? (this.fxMode === 'smooth' ? 0 : 80) : this.frameGap || TV_GAP; // (as the effects: about 12 a second on your screen unless set to full speed; 30 on the TV on Low, about 60 otherwise)
+    const sliding = !!(this.trv && this.stats.travel && this.stats.travel.moving); // (18 Dec 2026: while the ground slides they keep up with it on your screen too)
+    const gap = this.gm ? (this.fxMode === 'smooth' || sliding ? 0 : 80) : this.frameGap || TV_GAP; // (as the effects: about 12 a second on your screen unless set to full speed; 30 on the TV on Low, about 60 otherwise)
     if (ms - (this.treeFrame || 0) < gap) return;
     this.treeFrame = ms;
     this.drawTrees();
@@ -2701,7 +3977,8 @@ class SceneView {
       const gone = () => { const c0 = this.lcv; if (this.dead || !c0 || c0.L !== L) return; this.stats.livingLost = (this.stats.livingLost || 0) + 1; c0.L.destroy(); c0.el.remove(); this.lcv = null; this.dropGlow(null); this.redrawSoon(); this.updateAnimation(); };
       const L = Living.layer(el, () => { if (!this.dead) { this.redrawSoon(); this.updateAnimation(); } }, gone);
       if (!L) { this.livingDead = true; this.redrawSoon(); return; } // (Beta 3.58: no living layer after all: painted grass shows its waves)
-      L.onDropGlow = (src, r) => this.dropGlow(src, r); // (9 Dec 2026: Drop's lit windows and neon, over the night's darkness)
+      L.onDropGlow = (src, r) => this.dropGlow(src, src ? r : 'drop'); // (9 Dec 2026: Drop's lit windows and neon, over the night's darkness)
+      L.onLitGlow = (src, r) => this.dropGlow(src, r, 'lgl'); // (15 Dec 2026: Firelight, Wisps, Neon flicker, Live wires: their light, the same way)
       this.world.insertBefore(el, this.cv.sway.el.nextSibling);
       this.lcv = { el, L, res: 1 }; this.sizeTrees(this.lcv);
     }
@@ -2736,8 +4013,13 @@ class SceneView {
     // middle of the TV for Drop and Rise alike: the ground stays on its squares, Drop's pits sink below it, Rise's tops
     // stand up toward the eye (living.js). (For a day Rise looked from over the map's middle: "nothing moves anymore")
     const rOnly = this.hasRise(m); const both = this.bothDrop(m);
-    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: M, set: m.live || {}, few: (this.qres || 1) < 0.75, sharp: rOnly || both ? this.sharpFor(m, c) : null, whirls, look: this.lookM || null, grainOn: this.stats.wetGL ? this.stats.wetGrain || 0 : 0, force: !!this.livingProbe, drop: { x: vc.x, y: vc.y, span: tr.w, ground: gd, rise: rOnly, both, walls: this.hasDrop(m) ? this.dropWalls(m, false, both) : rOnly ? this.dropWalls(m, true) : [], sun: dsun, dark: Math.round((Number(lt.darkness) || 0) * 20) / 20, mood: lt.mood || '', cyber: document.body.dataset.rules === 'cpred' } }); // (10 Dec 2026: the Ground's streets at night: neon in a Cyberpunk RED game)
-    if (!(ok && c.L.kinds && (c.L.kinds.drop || c.L.groundOn))) this.dropGlow(null);
+    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: M, copies: this.trv && this.trv.J.length * (this.trv.Jo || [0]).length > 1 ? this.trv.J.flatMap((j) => (this.trv.Jo || [0]).map((k) => (this.trv.ax ? [k * this.trv.L[0], j * this.trv.L[1]] : [j * this.trv.L[0], k * this.trv.L[1]]))) : null, set: m.live || {}, few: (this.qres || 1) < 0.75, sharp: rOnly || both ? this.sharpFor(m, c) : null, whirls, look: this.lookM || null, grainOn: this.stats.wetGL ? this.stats.wetGrain || 0 : 0, force: !!this.livingProbe || !!this.glForce, dark: this.map && this.map.light ? Vision.lightNow(this.map.light).darkness : 0, drop: { x: vc.x, y: vc.y, span: tr.w, eye: 1.1 * Math.max(tr.w, tr.h), ground: gd, rise: rOnly, both, walls: this.hasDrop(m) ? this.dropWalls(m, false, both) : rOnly ? this.dropWalls(m, true) : [], sun: dsun, dark: Math.round((Number(lt.darkness) || 0) * 20) / 20, mood: lt.mood || '', cyber: document.body.dataset.rules === 'cpred' } }); // (10 Dec 2026: the Ground's streets at night: neon in a Cyberpunk RED game)
+    if (!(ok && c.L.kinds && (c.L.kinds.drop || c.L.groundOn))) this.dropGlow(null, 'drop'); // (Drop's alone: the new lights' stays)
+    // (15 Dec 2026, Glinn: "Brighter softer light need so to be possible") the glows' soft light: the engine makes its
+    // picture (living.js softLight), drawLight lays it into the darkness as a placed light's. Another one: the light is drawn again
+    const sf = ok && c.L.softLight ? c.L.softLight(m.live || {}, m.light ? Vision.lightNow(m.light).darkness : 0) : null;
+    if ((sf ? sf.n : 0) !== (this.softN || 0)) { this.softN = sf ? sf.n : 0; this.softL = sf ? { layers: sf.layers, fire: sf.layers.some((l) => l.fire) } : null; this.stats.soft = (this.stats.soft || 0) + 1; this.redrawSoon(); this.updateAnimation(); }
+    if (this.softL) Object.assign(this.softL, { x: p.x, y: p.y, w: p.w, h: p.h, th });
     st.drop = c.L.kinds && c.L.kinds.drop ? c.L.dropInfo || null : null;
     st.ground = ok && c.L.groundOn ? c.L.groundInfo || null : null;
     if (gd && gd.kind === 'scene') this.stats.ground = this.hasDrop(m) ? null : { kind: 'scene', scene: gd.scene, shown: !!st.ground };
@@ -2749,14 +4031,16 @@ class SceneView {
   // drawn alone) once for each drawing of them; it is kept here in a canvas over the darkness, blended in 'screen' mode,
   // as strong as the night is (dropGlowLevel). null: none (by day, the view moved, no Drop). r: { w, h }, only that much of
   // its lower left corner (9 Dec 2026: what moves, a glowing fog, drawn each frame at half the size; stretched to fit)
-  dropGlow(src, r) {
-    let c = this.dgl;
-    if (!src) { if (c && c.on) { c.on = false; c.el.style.display = 'none'; } return; }
+  // (15 Dec 2026) slot 'lgl': the light of Firelight, Wisps, Neon flicker and Live wires, each frame, in a canvas of its own
+  // beside Drop's, made and shown the same way. dropGlow(null) takes both away (the living layer is gone or off)
+  dropGlow(src, r, slot = 'dgl') {
+    let c = this[slot];
+    if (!src) { if (c && c.on) { c.on = false; c.el.style.display = 'none'; } if (slot === 'dgl' && r !== 'drop') { this.dropGlow(null, null, 'lgl'); if (this.softL) { this.softL = null; this.softN = 0; this.redrawSoon(); } } return; } // (15 Dec 2026: and the glows' soft light)
     const L = this.lcv; if (!L) return;
     if (!c) {
       const el = document.createElement('canvas'); el.className = 'sv-canvas sv-dropglow';
       this.cv.glow.el.after(el);
-      c = this.dgl = { el, ctx: el.getContext('2d'), on: false };
+      c = this[slot] = { el, ctx: el.getContext('2d'), on: false };
     }
     const el = c.el; const w = r ? r.w : src.width; const h = r ? r.h : src.height;
     if (el.width !== w || el.height !== h) { el.width = w; el.height = h; }
@@ -2764,13 +4048,16 @@ class SceneView {
     el.style.display = '';
     c.ctx.clearRect(0, 0, w, h); c.ctx.drawImage(src, 0, src.height - h, w, h, 0, 0, w, h);
     c.on = true; c.lvl = -1; this.dropGlowLevel();
-    this.stats.dropGlow = (this.stats.dropGlow || 0) + 1;
+    if (slot === 'dgl') this.stats.dropGlow = (this.stats.dropGlow || 0) + 1; else this.stats.litGlow = (this.stats.litGlow || 0) + 1;
   }
   dropGlowLevel(level) {
-    const c = this.dgl; if (!c || !c.on || !this.map) return;
-    const v = level ?? Vision.lightNow(this.map.light).darkness;
-    const k = Math.round(Math.min(1, Math.max(0, (v - 0.08) / 0.5)) * (this.gm ? 0.6 : 1) * 100) / 100;
-    if (k !== c.lvl) { c.lvl = k; c.el.style.opacity = String(k); }
+    if (!this.map) return;
+    for (const c of [this.dgl, this.lgl]) {
+      if (!c || !c.on) continue;
+      const v = level ?? Vision.lightNow(this.map.light).darkness;
+      const k = Math.round(Math.min(1, Math.max(0, (v - 0.08) / 0.5)) * (this.gm ? 0.6 : 1) * 100) / 100;
+      if (k !== c.lvl) { c.lvl = k; c.el.style.opacity = String(k); }
+    }
   }
   treeCanvas(lev) {
     if (this.tcv[lev]) return this.tcv[lev];
@@ -2779,7 +4066,8 @@ class SceneView {
     const L = Trees.level(el, () => { if (!this.dead) { this.redrawSoon(); this.updateAnimation(); } });
     if (!L) return null; // (no graphics card after all: trees.js tells every view, the still pictures show)
     const below = lev === 'over' ? this.mapA4 : lev === 'front' ? this.mapA3 : this.mapA2;
-    this.world.insertBefore(el, below.nextSibling);
+    if (lev === 'spawn') { if (this.spawn && this.spawn.el.parentNode) this.spawn.el.after(el); else this.wakeCv.before(el); } // (living assets that spawn in: over the picture of the others, drawSpawn)
+    else this.world.insertBefore(el, below.nextSibling);
     const c = { el, L, lev, res: 1, mask: '' };
     this.tcv[lev] = c;
     this.sizeTrees(c);
@@ -2796,7 +4084,8 @@ class SceneView {
     c.res = w / r.w; c.rect = r;
     Object.assign(c.el.style, { width: `${r.w}px`, height: `${r.h}px`, left: `${r.x}px`, top: `${r.y}px` });
   }
-  drawTrees() {
+  drawTrees() { this.groundPass(() => this.drawTrees0()); }
+  drawTrees0() {
     const m = this.map;
     const now = performance.now();
     const moving = this.playing && !this.freezeAt && !(this.gm && this.fxMode === 'still');
@@ -2812,6 +4101,7 @@ class SceneView {
     this.treeWindNow = moving && this.treeWindMap === m.id ? Trees.ease(this.treeWindNow, to, dt) : Trees.ease(null, to, 0);
     this.treeWindMap = m.id;
     this.drawLiving(dt); // (Beta 3.42: living tiles, in the same wind)
+    this.drawSpawnTrees(dt, this.peek ? null : SceneView.lookOf(m.look)); // (18 Dec 2026: living assets that spawn in)
     if (!list.length && !Object.keys(this.tcv).length) return;
     { const k = this.ppi * this.v.zoom; const all = this.W * this.H; const T = this.tableRectInMap();
       for (const l of list) {
@@ -2829,10 +4119,10 @@ class SceneView {
       if (!c) c = this.treeCanvas(lev);
       if (!c) return;
       if (c.step !== this.cam.s) { c.step = this.cam.s; this.sizeTrees(c); } // (zoomed in on your screen: sharper)
-      const trees = mine.map((l) => ({
-        id: l.id, variant: l.tree.v, base: l.tree.base, seed: l.tree.seed, x: l.x, y: l.y, size: l.w || 1, rotation: (l.rotation || 0) * rad,
+      const trees = mine.map((l) => { const tc = this.travelCorr(l); return { // (travel maps: a tree on the ground or riding, where its asset is)
+        id: l.id, variant: l.tree.v, base: l.tree.base, seed: l.tree.seed, x: l.x + tc[0], y: l.y + tc[1], size: l.w || 1, rotation: (l.rotation || 0) * rad,
         opacity: (l.opacity ?? 1) * (l.hidden ? 0.4 : 1), hue: (l.hue || 0) * rad, bright: 1 - (l.dark || 0),
-      }));
+      }; });
       const k = this.ppi * v.zoom * c.res;
       const R = c.rect;
       const t0 = performance.now();
@@ -2883,7 +4173,7 @@ class SceneView {
     const list = this.myMoments(now);
     this.stats.moments = list.map((m) => m.id);
     // the whole picture: shake, colour and stillness (on the TV; the GM's view stays calm)
-    const sc = list.length ? Moments.screen(list, now) : { x: 0, y: 0, filter: '', freeze: null };
+    const sc = list.length ? Moments.screen(list, now) : { x: 0, y: 0, shake: 0, filter: '', freeze: null };
     if (!this.gm) {
       const k = this.ppi * this.cam.s;
       // (7 Dec 2026) a grenade, a charge or a blast that goes off jolts the picture for a moment (Grenades.shake); its zoom
@@ -2891,8 +4181,8 @@ class SceneView {
       const gs = typeof Grenades === 'object' && Grenades.shake && this.map ? Grenades.shake(this.map.spells.filter((s) => this.shown(s)), now) : null;
       if (gs && gs.k > 0) { sc.x += gs.x; sc.y += gs.y; }
       this.stats.jolt = gs ? gs.k : 0;
-      const zoom = Math.max(list.length && Math.abs(sc.x - (gs ? gs.x : 0)) + Math.abs(sc.y - (gs ? gs.y : 0)) > 0.002 ? 1.04 : 1, gs && gs.k > 0 ? 1 + (2.6 * gs.k * k) / Math.max(200, Math.min(this.W, this.H)) : 1);
-      const shaking = Math.abs(sc.x) + Math.abs(sc.y) > 0.002;
+      const zoom = Math.max(1 + 0.04 * (sc.shake || 0), gs && gs.k > 0 ? 1 + (2.6 * gs.k * k) / Math.max(200, Math.min(this.W, this.H)) : 1); // (YG14: no jump at the start, no flicker at the end)
+      const shaking = (sc.shake || 0) > 0.0005 || (gs && gs.k > 0) || Math.abs(sc.x) + Math.abs(sc.y) > 0.002;
       const tf = shaking ? `translate(${round3(sc.x * k)}px, ${round3(sc.y * k)}px) scale(${round3(zoom)})` : '';
       if (this.root.style.transform !== tf) this.root.style.transform = tf;
       if (this.root.style.filter !== sc.filter) this.root.style.filter = sc.filter;
@@ -2932,6 +4222,19 @@ class SceneView {
     this.applyCamera();
   }
 
+  // YE9: a light put out gutters away over about 0.6 s, one lit catches and rises (it popped in one frame). The time
+  // runs from the change (not t × a rate, CLAUDE.md animation rule 1); a light seen for the first time does not fade.
+  litK(f) {
+    const on = f.lit !== false;
+    const W = this._litWas || (this._litWas = new Map());
+    const now = Date.now();
+    let e = W.get(f.id);
+    if (!e) { if (W.size > 600) W.clear(); e = { on, t0: 0, from: on ? 1 : 0 }; W.set(f.id, e); }
+    const ease = (x) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
+    const kAt = (q) => { const u = (now - q.t0) / 600; if (u >= 1) return q.on ? 1 : 0; const age = (now - q.t0) / 1000; return q.on ? q.from + (1 - q.from) * ease(u) : q.from * (1 - ease(u)) * (0.7 + 0.3 * Math.abs(Math.sin(age * 37 + FX.seedOf(f.id || 'l')))); };
+    if (e.on !== on) { const k = kAt(e); e.on = on; e.t0 = now; e.from = k; }
+    return kAt(e);
+  }
   // Beta 2: Lights out (a moment): every light and flame gutters and dies, one after another; when the moment is
   // stopped they catch again. 1 = burning as usual, 0 = out.
   outK(f) {
@@ -2982,9 +4285,7 @@ class SceneView {
     const items = this.map.fx.filter((f) => f.kind === 'emitter' && FLY.has(f.preset) && this.shown(f));
     const over = this.map.fx.filter((f) => f.kind === 'region' && FLY_AREAS.has(f.preset) && f.strokes && f.strokes.length && this.shown(f)); // (Beta 3.66: Bats painted over an area)
     const dark = Vision.lightNow(this.map.light).darkness;
-    // Second Builder (second-bats-insects): Moths round the lights, as dark as Dusk or darker, round every lit light
-    const lamps = this.map.light.moths && dark >= 0.4 ? this.mothLights() : [];
-    if (!sky && !items.length && !lamps.length && !over.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); this.stats.fly = 0; this.stats.moths = 0; return; }
+    if (!sky && !items.length && !over.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); this.stats.fly = 0; return; } // (review 14 Dec, second walkthrough: Moths round the lights went)
     showLayer(c, true);
     const ctx = startCanvas(c);
     let n = 0;
@@ -3007,8 +4308,6 @@ class SceneView {
       for (const f of over) { FX.region(ctx, f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f, t, this.cellK()); n++; }
       Creatures.scene(null);
     }
-    this.stats.moths = 0;
-    if (lamps.length) { this.mapXform(ctx, c.res); this.stats.moths = Creatures.moths(ctx, lamps, t, { cell: this.cellK(), dark }); } // (second-bats-insects)
     this.stats.fly = n;
   }
   // Second Builder (second-ground-life): Critters on their own sharp layer (painted areas, in squares like the effects)
@@ -3027,13 +4326,13 @@ class SceneView {
       const g = this.map.grid.size || 1;
       // (6 Dec 2026) and how much it rains here (a Rain layer in the weather, as it fades in and out): more umbrellas
       const w = this.map.weather; const wnow = this.freezeAt || Date.now(); let rain = 0;
-      for (const L of (w && Array.isArray(w.layers) && w.layers) || []) if (L.type === 'rain' && !L.hidden) rain = Math.max(rain, FX.layerAlpha({ ...L, opacity: 1 }, wnow, ((w && w.fade) || 0) * 1000)); // (8 Dec 2026: how far it has faded in, not how see-through it is drawn: Rain starts at 50 % opacity since 7 Dec)
+      for (const L of (w && Array.isArray(w.layers) && w.layers) || []) if (L.type === 'rain' && !L.hidden) rain = Math.max(rain, FX.layerAlpha({ ...L, opacity: 1 }, wnow, FXDATA.CHANGE_S * 1000)); // (8 Dec 2026: how far it has faded in, not how see-through it is drawn: Rain starts at 50 % opacity since 7 Dec)
       this.stats.crowdRain = rain;
-      Crowd.scene({ rain, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && (!l.hidden || this.gm)).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) });
+      Crowd.scene({ rain, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
     }
     if (this.stats.traffic && typeof Traffic === 'object') { // (Traffic: a token on the road stops the cars; in squares)
       const g = this.map.grid.size || 1;
-      Traffic.scene({ dark: Vision.lightNow(this.map.light).darkness, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && (!l.hidden || this.gm)).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) });
+      Traffic.scene({ dark: Vision.lightNow(this.map.light).darkness, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
     }
     const order = (f) => (f.preset === 'neon' ? 3 : f.preset === 'crowd' ? 2 : f.preset === 'traffic' ? 1 : 0);
     items.sort((a, b) => order(a) - order(b)); // (critters under the cars, the cars under the people, signs over them)
@@ -3046,16 +4345,14 @@ class SceneView {
     if (this.stats.traffic && typeof Traffic === 'object') { this.stats.trafficCars = Traffic.stats.cars; this.stats.trafficWaiting = Traffic.stats.waiting; this.stats.trafficLanes = Traffic.stats.lanes; }
     if (this.stats.crowd && typeof Crowd === 'object') { this.stats.crowdPeople = Crowd.stats.people; this.stats.crowdGroups = Crowd.stats.groups; this.stats.crowdFaded = Crowd.stats.faded; this.stats.crowdUmbrellas = Crowd.stats.umbrellas; }
   }
-  // Second Builder (second-bats-insects): the lit lights moths circle (not a token's own sight, not a resting marker)
-  mothLights() {
-    const idle = Vision.markersIdle(this.map);
-    return this.map.fx.filter((f) => FXDATA.givesLight(f) && !f.eye && this.shown(f) && !Vision.idleMarker(f, idle) && this.outK(f) > 0.05).map((f) => { const p = this.fxPos(f); return { x: p.x, y: p.y, id: f.id }; });
-  }
   drawAtmo(t) {
     this._lo = this.myMoments(Date.now()).find((m) => m.id === 'lightsout') || null;
+    if (typeof Daylight === 'object') Daylight.wind(Trees.windOf(this.map)); // (review 14 Dec 2026: Sun through leaves bends and waves along the map's wind)
     if (typeof Creatures === 'object') Creatures.wind(Trees.windOf(this.map)); // Second Builder (second-water-works): steam and gas drift with the map's wind
     const eng = this.engineTest(); // (Beta 3.58: painted grass grows blades on the living layer instead; Beta 3.65: Water and the map's light effects are drawn there too)
-    const all = this.map.fx.filter((f) => f.kind !== 'light' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon' || FLY_AREAS.has(f.preset)))); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
+    const cand = (f) => this.atmoCand(f, eng);
+    // (YF6: on the TV what is shown, hidden, placed or removed fades; drawn at a part of its strength meanwhile)
+    const all = this.gm ? this.map.fx.filter((f) => this.shown(f) && cand(f)) : this.fxFade(this.map.fx.filter(cand), Date.now()).map(([f, k]) => (k < 0.998 ? { ...f, intensity: (f.intensity ?? 1) * k } : f)); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
     all.sort((a, b) => (b.preset === 'fish') - (a.preset === 'fish')); // (second-ground-life: fish first, under any water painted here today. Fish look submerged by themselves; once Water is on the living layer this has no effect) // (Sway has a layer of its own; Roof only cuts the weather; Beta 3.54: a light put out has no flame)
     this.stats.emitters = all.filter((f) => f.kind === 'emitter').length;
     this.stats.regions = all.filter((f) => f.kind === 'region').length;
@@ -3086,10 +4383,15 @@ class SceneView {
       }
     }
     this.stats.offTable = all.length - seen.length;
-    const layers = [[this.cv.atmo, seen.filter((f) => !veil.includes(f))], [this.cv.veil, seen.filter((f) => veil.includes(f))]];
+    this.drawSun(seen, t);
+    // (17 Dec 2026, Glinn: the wake did not show on painted water) the water goes under the wake whenever something on it
+    // makes one: a travel asset (also one set Over) or a token on painted water
+    const onWater = !this.wideOn && this.map && (this.wetTok || this.map.layers.some((l) => l.role === 'asset' && l.goes));
+    const surf = (f) => onWater && f.kind === 'region' && SURFACE.has(f.preset);
+    const layers = [[this.cv.surf, seen.filter((f) => surf(f))], [this.cv.atmo, seen.filter((f) => !veil.includes(f) && !surf(f))], [this.cv.veil, seen.filter((f) => veil.includes(f))]];
     const one = (ctx, f) => {
       let fx = f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f;
-      if (this._lo && f.kind === 'emitter' && (f.bright > 0 || f.preset === 'shaft' || f.preset === 'window')) fx = { ...fx, outK: this.outK(f) }; // a flame (a beam) goes out with the lights
+      if (this._lo && f.kind === 'emitter' && (f.bright > 0 || f.preset === 'shaft' || f.preset === 'window' || (typeof Daylight === 'object' && Daylight.isSun(f)))) fx = { ...fx, outK: this.outK(f) }; // a flame (a beam) goes out with the lights
       if (f.kind === 'region') FX.region(ctx, fx, t, this.cellK());
       else { const p = this.fxPos(f); FX.emitter(ctx, fx, p.x, p.y, t); }
     };
@@ -3100,6 +4402,25 @@ class SceneView {
       this.mapXform(ctx, c.res);
       for (const f of items) one(ctx, f);
     }
+  }
+  // (review 14 Dec 2026) Daylight's new kinds brighten the map itself: their light on a layer of its own, laid over the
+  // map picture in 'color-dodge' mode (styles.css .sv-sun), so the floor's own colour is multiplied up; the layer is
+  // out of the picture while none is on the map. What lies on top of them (a flare's sparks, dust, the leaves' shade)
+  // is drawn with the other effects
+  drawSun(items, t) {
+    const c = this.cv.sun;
+    const list = typeof Daylight === 'object' ? items.filter((f) => Daylight.isSun(f)) : [];
+    this.stats.sun = list.length;
+    if (!list.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); return; }
+    showLayer(c, true);
+    const ctx = startCanvas(c); this.mapXform(ctx, c.res);
+    const k = this.cellK();
+    for (const f of list) {
+      let fx = f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f;
+      if (this._lo) fx = { ...fx, outK: this.outK(f) }; // (it goes out with the lights, as a light shaft)
+      Daylight.light(ctx, fx, t, k, f.kind === 'region' ? null : this.fxPos(f));
+    }
+    ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'source-over';
   }
   // Prototype 5: wide. Effects on the table (and the selected one) are drawn every frame as always. The ones off the
   // table are kept as one picture, drawn again when something changed and otherwise now and then: about 15 times a
@@ -3161,14 +4482,14 @@ class SceneView {
     const g = this.map.grid;
     // lights, plus flames (torches, campfires, candles) that carry their own light, in their own colour
     const idle = Vision.markersIdle(this.map); // (Prototype 17: the party marker rests while player tokens see for themselves)
-    const lights = this.map.fx.filter((f) => FXDATA.givesLight(f) && this.shown(f) && !Vision.idleMarker(f, idle)).map((f) => { // (Beta 3.54: not one that is put out)
+    const lights = this.map.fx.filter((f) => FXDATA.givesLight({ ...f, lit: true }) && this.litK(f) > 0.004 && this.shown(f) && !Vision.idleMarker(f, idle)).map((f) => { // (Beta 3.54: not one that is put out; YE9: one just put out while it gutters)
       const p = this.fxPos(f);
       const D = Math.max(0.05, Geom.ftToIn(g, Math.max(f.dim || 0, f.bright || 0)));
       const color = f.color || (f.kind === 'light' ? '#ffcf8a' : '#ffb45a');
       // with line of sight the light stops at walls and closed doors
       const poly = Vision.lightPoly(this.map, p.x, p.y, D * 1.04, f); // (Beta 3.68: one on a wall lights only its own side)
       // (Beta 3.51: own: a colour picked away from the light's own. A light in its own colour throws no colour by day)
-      const L = { x: p.x, y: p.y, B: Geom.ftToIn(g, f.bright || 0), D, color, sat: f.eye ? 0 : lightSat(f), own: ownColour(f, this.map), flicker: f.flicker, strength: (f.intensity ?? 1) * FX.waveOf(f, t) * this.outK(f), s: FX.seedOf(f.id), poly };
+      const L = { x: p.x, y: p.y, B: Geom.ftToIn(g, f.bright || 0), D, color, sat: f.eye ? 0 : lightSat(f), own: ownColour(f, this.map), flicker: f.flicker, strength: (f.intensity ?? 1) * FX.waveOf(f, t) * this.outK(f) * this.litK(f), s: FX.seedOf(f.id), poly };
       // Beta 2: a bullseye lantern lights a cone, the way it faces (carried: the way the token faces)
       if (f.kind === 'light' && f.cone) { const a = this.facing(f); L.shapes = [[-14, 1], [-6, 0.55], [0, 0.4], [7, 0.25], [15, 0.15]].map(([dw, k]) => ({ poly: conePoly(p.x, p.y, a, Math.max(6, f.cone + dw), D * 1.05), k })); }
       return L;
@@ -3181,45 +4502,65 @@ class SceneView {
         const mask = FX.lightMask(f, f.r || 1);
         const sun = f.preset === 'window';
         lights.push({ x: p.x, y: p.y, B: mask.reach * 0.55, D: mask.reach, color: f.color || (sun ? '#ffe2ae' : '#fff1c9'), sat: f.color ? 0.6 : sun ? 0.3 : 0.25, flicker: false, strength: (f.intensity ?? 1) * this.outK(f), s: FX.seedOf(f.id), poly: null, mask });
+      } else if (typeof Daylight === 'object' && Daylight.isSun(f)) { // (review 14 Dec 2026: Daylight's new kinds, as a window light: they lift the dark where they fall; no sight)
+        for (const L of Daylight.lights(f, this.cellK(), p.x, p.y)) lights.push({ ...L, strength: L.strength * this.outK(f) });
       } else if (GLOWS[f.preset]) { // magic that glows: it shows in the dark
         const G = GLOWS[f.preset]; const r = f.r || 1;
         lights.push({ x: p.x, y: p.y, B: r * G.b, D: r * G.d, color: f.color || G.color, sat: 0.6, flicker: !!G.flicker, strength: G.k * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null, twin: FXDATA.givesLight(f) }); // (twin: it is in the list as a light already; the wet floor mirrors it once, neon.js)
       } else if (f.preset === 'vent' && f.variant === 'fire') {
         const v = FX.ventLevel(f, t);
         if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 1.6 * v, D: r * 3.2 * v + 0.3, color: f.color || '#ff8a2a', sat: 0.5, flicker: true, strength: v * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
+      } else if (f.preset === 'wire') { // (15 Dec 2026) Live wires: a flash of light while it discharges
+        const v = FX.wireLevel(f, t);
+        if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.7, D: r * 2.2 + 0.3, color: f.color || '#9fc8ff', sat: 0.6, flicker: true, strength: 0.75 * v * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
+        const e = FX.wireEmbers(f, t); // (its sparks lying on the floor: a faint warm light that goes with them)
+        if (e > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.35, D: r * 1.5 + 0.2, color: '#ff9a3c', sat: 0.6, flicker: false, strength: 0.42 * e * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
       }
     }
     // Beta 2: lava and burning ground light up a dark map along where they are painted
     for (const f of this.map.fx) if (f.kind === 'region' && (f.preset === 'lava' || f.preset === 'burning' || f.preset === 'glow') && this.shown(f)) lights.push(...FX.regionLights(f, this.cellK()));
+    if (typeof Daylight === 'object') for (const f of this.map.fx) if (f.kind === 'region' && Daylight.isSun(f) && this.shown(f)) for (const L of Daylight.lights(f, this.cellK())) lights.push({ ...L, strength: L.strength * this.outK(f) }); // (review 14 Dec 2026: Sun through leaves, God rays)
+    if (level > 0) for (const L of this.glowLights()) lights.push(L); // (18 Dec 2026: a travel asset's magic glow shows in the dark)
     // (6 Dec 2026) a neon sign lights the map along its tubes, as bright as they are now (neon.js)
     if (typeof Neon === 'object') for (const f of this.map.fx) if (f.kind === 'region' && f.preset === 'neon' && this.shown(f)) lights.push(...this.neonPolys(f, Neon.lights(f, t, this.cellK())));
     // darkvision: around the party the dark lifts to a cool, colourless dim light
-    for (const f of this.map.fx) {
+    // (YE19: only where sight needs light, from just under 50 %: Dawn and Dusk look like day round an elf, as the fog has it)
+    const dvK = Math.max(0, Math.min(1, (level - (Vision.DARK - 0.05)) / 0.1));
+    for (const f of dvK > 0 ? this.map.fx : []) {
       if (f.kind !== 'light' || f.preset !== 'party' || !(f.darkvision > 0) || !this.shown(f) || Vision.idleMarker(f, idle)) continue;
       const p = this.fxPos(f);
       const D = Geom.ftToIn(g, f.darkvision);
       // (Prototype 14: brighter than before, colourless (the grey layer below) and fading dark towards its edge)
-      lights.push({ x: p.x, y: p.y, B: D * 0.55, D, color: '#9aa3b0', sat: 0, flicker: false, strength: 0.72, s: 0, poly: Vision.lightPoly(this.map, p.x, p.y, D * 1.02), dv: true });
+      lights.push({ x: p.x, y: p.y, B: D * 0.55, D, color: '#9aa3b0', sat: 0, flicker: false, strength: 0.72 * dvK, s: 0, poly: Vision.lightPoly(this.map, p.x, p.y, D * 1.02), dv: true });
+    }
+    // (15 Dec 2026) the glows' soft light: a picture of where it falls, over the whole map picture (turned as it is); the
+    // fire's layer flickers. soft: no place of its own, so an EMP, the darkvision and the wet floor's mirror leave it be
+    const sf = this.softL;
+    if (sf && sf.w > 0) for (const ly of sf.layers) {
+      const fl = ly.fire ? 0.93 + 0.045 * Math.sin(t * 9.1) + 0.025 * Math.sin(t * 23.3 + 1.7) * Math.sin(t * 3.7) : 1;
+      lights.push({ x: sf.x + sf.w / 2, y: sf.y + sf.h / 2, B: 0, D: Math.hypot(sf.w, sf.h) / 2, color: '#ffffff', sat: 0.55, own: false, flicker: false, strength: fl, s: 0, poly: null, soft: true,
+        mask: { img: ly.img, tint: ly.tint, ang: sf.th || 0, u0: -sf.w / 2, v0: -sf.h / 2, len: sf.w, wid: sf.h, reach: Math.hypot(sf.w, sf.h) / 2 } });
     }
     // (6 Dec 2026) an EMP's ring puts out the lights it passes for a moment (grenades.js)
     const emps = this.empAreas();
-    if (emps.length) { const now = this.freezeAt || Date.now(); for (const L of lights) if (!L.dv) { const f = Grenades.empK(emps, L.x, L.y, now, L.s); if (f !== 1) L.strength = (L.strength ?? 1) * f; } }
+    if (emps.length) { const now = this.freezeAt || Date.now(); for (const L of lights) if (!L.dv && !L.soft) { const f = Grenades.empK(emps, L.x, L.y, now, L.s); if (f !== 1) L.strength = (L.strength ?? 1) * f; } }
     this.stats.empCut = emps.length ? lights.filter((L) => !L.dv && L.strength < 0.05).length : 0;
-    this.drawDarkvision(lights, level);
+    this.drawDarkvision(sf ? lights.filter((L) => !L.soft) : lights, level);
     // the colour the lights throw on the map (also in daylight, more gently)
     const gc = this.cv.glow;
     const coloured = lights.filter((L) => L.sat > 0.02);
     this.stats.glows = coloured.length;
     if (coloured.length) FX.glow(startCanvas(gc), gc.el.width, gc.el.height, level, coloured, t, () => this.mapXform(gc.ctx, gc.res));
     else clearCanvas(gc);
-    this._wetLights = lights; // (the rain near a light takes its colour, drawWeather)
-    this.drawWet(lights, level, t);
+    const hard = sf ? lights.filter((L) => !L.soft) : lights;
+    this._wetLights = hard; // (the rain near a light takes its colour, drawWeather)
+    this.drawWet(hard, level, t);
     // Lights out: the whole scene sinks a little darker too
     const lo = this._lo ? Moments.level(this._lo, Date.now()) : 0;
     if (lo > 0) level = Math.min(1, level + (1 - level) * 0.28 * lo);
     this.stats.lightsOut = lo > 0 ? Math.round(lights.reduce((a, L) => a + (L.strength < 0.05 ? 1 : 0), 0)) : null;
     if (level <= 0) { clearCanvas(c); this.stats.lights = 0; return; }
-    this.stats.lights = lights.length;
+    this.stats.lights = hard.length; // (15 Dec 2026: the glows' soft light is not counted)
     this.stats.shadowed = lights.filter((L) => L.poly).length;
     const ctx = startCanvas(c);
     const L = this.map.light;
@@ -3255,7 +4596,7 @@ class SceneView {
   fogLayer() { const w = this.map.weather; return w && Array.isArray(w.layers) ? w.layers.find((l) => l.type === 'neon' && !l.hidden) || null : null; }
   drawWet(lights, level, t) {
     const c = this.cv.wet; const L = this.fogLayer(); const w = this.map.weather; const neon = typeof Neon === 'object';
-    const A = L && neon && lights.length ? FX.layerAlpha(L, Date.now(), (w.fade || 0) * 1000) : 0;
+    const A = L && neon && lights.length ? FX.layerAlpha(L, Date.now(), FXDATA.CHANGE_S * 1000) : 0;
     this.stats.fog = 0; this.stats.wetFloor = 0; this.stats.wetCut = 0; this.stats.wetCutSec = 0; this.stats.wetCutCars = 0; this.stats.wetCutPeople = 0;
     const floor = neon && (lights.length || this.mapGlowGrain()) && this.drawWetFloor(lights, level, t);
     if (A <= 0.003) { if (!floor) { if (!c.empty) clearCanvas(c); showLayer(c, false); } if (this.fogPic && this.fogPic.sig) { this.fogPic.el.width = this.fogPic.el.height = 1; this.fogPic.sig = ''; this.fogPic.n = 0; } return; } // (no fog: its kept picture is let go)
@@ -3301,8 +4642,10 @@ class SceneView {
       const nd = this.nodes.get(l.id); const im = nd && nd.media && nd.media.tagName === 'IMG' && nd.media.complete && nd.media.naturalWidth ? nd.media : null;
       const cut = im ? tokenCut(im) : null;
       if (cut) {
-        const f = im.naturalWidth / im.naturalHeight; const w = f >= 1 ? d : d * f; const hh = f >= 1 ? d / f : d; // (object-fit: contain)
+        const R = ringOk(l.ring); const D = R ? d / (2 * R.r) : d; // (point 21: with its own ring the picture is bigger and shifted)
+        const f = im.naturalWidth / im.naturalHeight; const w = f >= 1 ? D : D * f; const hh = f >= 1 ? D / f : D; // (object-fit: contain)
         ctx.globalAlpha = 1; ctx.save(); ctx.translate(l.x, l.y); if (l.rotation) ctx.rotate((l.rotation * Math.PI) / 180);
+        if (R) ctx.translate((0.5 - R.cx) * D, (0.5 - R.cy) * D);
         ctx.drawImage(cut.c, -w / 2 - cut.px * w, -hh / 2 - cut.py * hh, w * (1 + 2 * cut.px), hh * (1 + 2 * cut.py));
         ctx.restore(); shaped++;
       } else for (const [k, a] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { ctx.globalAlpha = a; ctx.beginPath(); ctx.roundRect(l.x - (d * k) / 2, l.y - (d * k) / 2, d * k, d * k, d * k * 0.3); ctx.fill(); }
@@ -3537,17 +4880,17 @@ class SceneView {
   // Drawn only when something in it changes.
   drawDarkvision(lights, level) {
     const c = this.cv.dv;
-    const dv = level > 0.05 ? lights.filter((L) => L.dv) : [];
+    const dv = lights.filter((L) => L.dv); // (YE19: only there from near 50 %, see above)
     if (!dv.length) { if (!c.empty) clearCanvas(c); this._dvSig = ''; return; }
     const lit = lights.filter((L) => !L.dv && L.strength > 0.15 && L.D > 0.05);
     const r = (v) => Math.round(v * 20);
-    const sig = `${this.rectSig}|${this.v.x},${this.v.y},${this.v.zoom}|${Math.round(level * 10)}|${dv.map((L) => [r(L.x), r(L.y), r(L.D), L.poly ? L.poly.length : 0].join(',')).join(';')}|${lit.map((L) => [r(L.x), r(L.y), r(L.D), Math.round(L.strength * 3)].join(',')).join(';')}`;
+    const sig = `${this.rectSig}|${this.v.x},${this.v.y},${this.v.zoom}|${Math.round(level * 40)}|${dv.map((L) => [r(L.x), r(L.y), r(L.D), L.poly ? L.poly.length : 0].join(',')).join(';')}|${lit.map((L) => [r(L.x), r(L.y), r(L.D), Math.round(L.strength * 3)].join(',')).join(';')}`;
     if (sig === this._dvSig && !c.empty) return;
     this._dvSig = sig;
     const ctx = startCanvas(c);
     this.mapXform(ctx, c.res);
     const path = (L) => { ctx.beginPath(); if (L.poly && L.poly.length >= 6) { ctx.moveTo(L.poly[0], L.poly[1]); for (let i = 2; i < L.poly.length; i += 2) ctx.lineTo(L.poly[i], L.poly[i + 1]); ctx.closePath(); } else ctx.arc(L.x, L.y, L.D, 0, Math.PI * 2); };
-    const k = Math.min(1, (level - 0.05) / 0.3); // in daylight there is nothing to see in grey
+    const k = Math.max(0, Math.min(1, (level - (Vision.DARK - 0.05)) / 0.1)); // in daylight there is nothing to see in grey (YE19: it fades in over 45-55 %, with sight)
     for (const L of dv) {
       const g = ctx.createRadialGradient(L.x, L.y, 0, L.x, L.y, L.D);
       g.addColorStop(0, `rgba(128,128,128,${k})`); g.addColorStop(0.7, `rgba(128,128,128,${k})`); g.addColorStop(1, 'rgba(128,128,128,0)');
@@ -3595,20 +4938,43 @@ class SceneView {
     return el;
   }
 
+  // (YI17) a lasting area that is removed, hidden or runs out with the rounds fades away (SP_OUT ms) instead of going in
+  // one frame; one shown again fades in (SP_IN ms). What was drawn is kept by id; a new map starts afresh
+  spellFades() {
+    const now = Date.now(); const m = this.map;
+    const F = this.spF && this.spF.map === (m && m.id) ? this.spF : (this.spF = { map: m && m.id, last: null, gone: new Map(), back: new Map() });
+    const list = m ? m.spells.filter((s) => this.shown(s)) : [];
+    const ids = new Set(list.map((s) => s.id));
+    if (F.last) {
+      for (const [id, e] of F.last) if (!ids.has(id) && !F.gone.has(id) && !(e.sp.expires && e.sp.expires <= now + 200)) F.gone.set(id, { ...e, at: now }); // (one that ran out by its own time has faded already)
+      for (const sp of list) if (!F.last.has(sp.id) && now - sp.t0 > 1000) { F.back.set(sp.id, now); F.gone.delete(sp.id); } // (shown again; a new cast has its own way in)
+    }
+    for (const [id, e] of F.gone) if (now - e.at >= SP_OUT || ids.has(id)) { F.gone.delete(id); if (!F.gone.size) this.redrawSoon(); }
+    for (const [id, at] of F.back) if (now - at >= SP_IN) F.back.delete(id);
+    F.last = new Map(list.map((sp) => [sp.id, { sp, geo: this.spellGeom(sp), alpha: sp.hidden ? 0.4 : 1 }]));
+    return F;
+  }
   drawSpells(ms) {
     const c = this.cv.spell;
     if (!this.map) return;
+    const F = this.spellFades(); const now = Date.now();
     const list = this.map.spells.filter((s) => this.shown(s));
     this.stats.spells = list.length;
-    if (!list.length && !this.ghost) { clearCanvas(c); return; }
+    if (!list.length && !this.ghost && !F.gone.size) { clearCanvas(c); return; }
     const ctx = startCanvas(c);
     this.mapXform(ctx, c.res);
     const px = this.pxMap;
+    const ease = (k) => k * k * (3 - 2 * k);
+    for (const [, e] of F.gone) {
+      const k = 1 - ease(Math.min(1, (now - e.at) / SP_OUT));
+      FX.spell(ctx, e.sp, e.geo.tpl, e.geo.cells, ms, { squares: e.sp.squares, px, alpha: e.alpha * k, cell: this.cellK(), dark: this.stats.darkness || 0, gm: this.gm });
+    }
     for (const sp of list) {
       const geo = this.spellGeom(sp);
+      const back = F.back.has(sp.id) ? ease(Math.min(1, (now - F.back.get(sp.id)) / SP_IN)) : 1;
       FX.spell(ctx, sp, geo.tpl, geo.cells, ms, {
-        squares: sp.squares, px, selected: this.gm && sp.id === this.selectedSpell, alpha: sp.hidden ? 0.4 : 1, cell: this.cellK(), // (Second Builder: the shader's patterns are sized in squares)
-        dark: this.stats.darkness || 0, // (6 Dec 2026: smoke is darker on a dark map, grenades.js)
+        squares: sp.squares, px, selected: this.gm && sp.id === this.selectedSpell, alpha: (sp.hidden ? 0.4 : 1) * back, cell: this.cellK(), // (Second Builder: the shader's patterns are sized in squares)
+        dark: this.stats.darkness || 0, gm: this.gm, // (6 Dec 2026: smoke is darker on a dark map, grenades.js; audit YJ18: a Flashbang whites out the TV only)
       });
     }
     if (this.ghost) FX.ghost(ctx, this.ghost.sp, this.ghost.geo.tpl, this.ghost.geo.cells, px);
@@ -3632,7 +4998,7 @@ class SceneView {
     const wetL = this.fogLayer(); // (6 Dec 2026: with Neon fog the weather's drops near a light take on its colour)
     if (wetL && this._wetLights && this._wetLights.length && typeof Neon === 'object') {
       this.mapXform(ctx, c.res);
-      this.stats.wetTint = Neon.tint(ctx, this._wetLights, FX.layerAlpha(wetL, now, ((w && w.fade) || 0) * 1000));
+      this.stats.wetTint = Neon.tint(ctx, this._wetLights, FX.layerAlpha(wetL, now, FXDATA.CHANGE_S * 1000));
       ctx.setTransform(k, 0, 0, k, 0, 0);
     }
     if (roofs.length) {
@@ -3723,6 +5089,9 @@ class SceneView {
     };
     for (const el of this.bgLayer.querySelectorAll('img, video, canvas')) draw(el);
     for (const el of this.overlaysEl.querySelectorAll('img, video, canvas')) draw(el, getComputedStyle(el).mixBlendMode === 'screen' ? 'screen' : 'source-over');
+    draw(this.cv.sun.el, 'color-dodge'); // (review 14 Dec 2026: Daylight's light)
+    draw(this.cv.surf.el);
+    if (this.sky && this.skyOf()) { this.drawSky(Date.now(), true); draw(this.sky.el); } // (Flying high: drawn afresh, a picture of the graphics card is gone once shown)
     for (const k of ['atmo', 'veil', 'light']) draw(this.cv[k].el);
     draw(this.cv.glow.el, 'color');
     draw(this.cv.wet.el, 'screen');
@@ -3735,7 +5104,7 @@ class SceneView {
     g.globalAlpha = 1;
   }
   // 4.10: Options → Tokens: picture size per 5e size, numbers, turn glow and name tag size on the TV, shadows
-  picOf(l) { return Geom.tokenPic(l.size || 1, this.tokLook.pic, l.pic); }
+  picOf(l) { return ringOk(l.ring) ? (Number(l.pic) > 0 ? Number(l.pic) : 1) : Geom.tokenPic(l.size || 1, this.tokLook.pic, l.pic); } // (point 21: a token with its own ring: the ring fills its squares)
   setTokenLook(look) {
     if (!look) return;
     const L = { pic: { ...Geom.PIC_DEFAULT, ...(look.pic || {}) }, numbers: look.numbers !== false, turnGlow: look.turnGlow !== false, shadow: !!look.shadow, tagSize: Number(look.tagSize) || 1, conds: look.conds !== false };
@@ -3780,7 +5149,12 @@ class SceneView {
   }
   setTurn(ids, ribbon) {
     this.turnIds = new Set(ids || []);
-    for (const [id, n] of this.nodes) if (n.role === 'token') n.el.classList.toggle('is-turn', this.turnIds.has(id));
+    for (const [id, n] of this.nodes) {
+      if (n.role !== 'token') continue;
+      const on = this.turnIds.has(id); const was = n.el.classList.contains('is-turn');
+      n.el.classList.toggle('is-turn', on);
+      if (was && !on) { const el = n.el; el.classList.add('turn-off'); clearTimeout(el._turnOff); el._turnOff = setTimeout(() => el.classList.remove('turn-off'), 260); } // (YI20.3: its glow fades out)
+    }
     if (!!ribbon !== !!this.ribbon) { this.ribbon = !!ribbon; this.renderRound(); }
   }
 
@@ -3800,7 +5174,7 @@ class SceneView {
       el.style.left = `${top.x}px`;
       el.style.top = `${top.y}px`;
       if (this.gm) { const n = document.createElement('span'); n.textContent = sp.name; el.append(n); }
-      if (sp.rounds != null) { const r = document.createElement('b'); r.textContent = sp.duration ? `${sp.rounds}/${sp.duration}` : String(sp.rounds); r.title = 'Rounds'; el.append(r); }
+      if (sp.rounds != null) { const r = document.createElement('b'); r.textContent = sp.duration ? `${sp.rounds}/${sp.duration}` : String(sp.rounds); r.dataset.tip = 'Rounds'; el.append(r); }
       if (!this.gm) el.classList.add('badge-only');
       this.labelsEl.append(el);
     }
@@ -3814,7 +5188,7 @@ class SceneView {
     const g = this.map.grid;
     const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.map.fx;
     const idle = Vision.markersIdle(this.map); // (Prototype 17)
-    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle]);
+    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle, this.map.vision && this.map.vision.on ? Vision.wallSig(this.map) : 0]); // (YE12: the rings follow the walls)
     if (sig === this.handleSig) return;
     this.handleSig = sig;
     this.handlesEl.innerHTML = '';
@@ -3846,6 +5220,20 @@ class SceneView {
         for (const [ft, cls] of [[f.dim, 'dim'], [f.bright, 'bright']]) {
           const d = 2 * Geom.ftToIn(g, ft || 0) * scale;
           if (d <= 0) continue;
+          // (YE12: with line of sight on, the ring stops at the walls as the light does)
+          const shape = Vision.lightPoly(this.map, p.x, p.y, Geom.ftToIn(g, ft || 0), f);
+          if (shape && shape.length >= 6) {
+            const NS = 'http://www.w3.org/2000/svg';
+            const svg = document.createElementNS(NS, 'svg');
+            svg.setAttribute('class', `sv-light-poly ${cls} ${this.fxPicked(f.id) ? 'on' : ''}`);
+            const path = document.createElementNS(NS, 'path');
+            let dd = '';
+            for (let i = 0; i + 1 < shape.length; i += 2) { const q = this.mapToPx(shape[i], shape[i + 1]); dd += `${i ? 'L' : 'M'}${q.x.toFixed(1)} ${q.y.toFixed(1)}`; }
+            path.setAttribute('d', `${dd}Z`);
+            svg.append(path);
+            this.handlesEl.append(svg);
+            continue;
+          }
           const ring = div(`sv-light-ring ${cls} ${this.fxPicked(f.id) ? 'on' : ''}`);
           Object.assign(ring.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
           this.handlesEl.append(ring);
@@ -3916,7 +5304,7 @@ class SceneView {
     if (!this.gm) { if (this.glassEl.firstChild) this.glassEl.innerHTML = ''; return; } // (Beta 3.1: windows don't show on the TV)
     const m = this.map;
     const mode = this.wallMode;
-    if (!m || !mode || !m.walls.length && !this.wallPreview) { if (this.wallsEl.firstChild) this.wallsEl.innerHTML = ''; this.wallSig = ''; return; }
+    if (!m || !mode || (m.travel && m.travel.on) || !m.walls.length && !this.wallPreview) { if (this.wallsEl.firstChild) this.wallsEl.innerHTML = ''; this.wallSig = ''; return; } // (audit TRAVEL-25: off while travelling, the door markers too)
     const sig = `${mode}|${Vision.wallSig(m)}|${this.wallSel}|${this.v.x},${this.v.y},${this.v.zoom}|${this.ppi}|${this.W}`;
     if (!force && sig === this.wallSig) return;
     this.wallSig = sig;
@@ -3991,11 +5379,16 @@ class SceneView {
   aimIn(msg) {
     if (!this.aims) this.aims = new Map();
     const old = this.aims.get(msg.id);
-    if (old) { clearTimeout(old.t); old.el.remove(); this.aims.delete(msg.id); }
+    if (old) {
+      clearTimeout(old.t); this.aims.delete(msg.id);
+      // (audit YM29) let go: the arrow and the square fade out over 150 ms instead of blinking off
+      if (!msg.to && old.el.animate && !matchMedia('(prefers-reduced-motion: reduce)').matches) old.el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 150, easing: 'ease-out', fill: 'forwards' }).onfinish = () => old.el.remove();
+      else old.el.remove();
+    }
     if (!msg.to) return;
     const g = (this.map && this.map.grid && this.map.grid.size) || 1;
     const a = this.mapToPx(msg.x, msg.y); const b = this.mapToPx(msg.to.x, msg.to.y);
-    const cell = (msg.cells || 1) * g * this.ppi;
+    const cell = (msg.cells || 1) * g * this.ppi * this.v.zoom; // (audit YM5: as big as the token at any zoom)
     const el = div(`sv-aim ${msg.ok ? 'ok' : 'no'}`);
     if (msg.color) el.style.setProperty('--pcc', msg.color);
     const sq = div('sv-aim-cell');
@@ -4004,7 +5397,7 @@ class SceneView {
     const ang = Math.atan2(b.y - a.y, b.x - a.x) * 180 / Math.PI;
     const ar = div('sv-aim-arrow');
     Object.assign(ar.style, { left: `${a.x}px`, top: `${a.y}px`, width: `${Math.max(0, len - cell * 0.32)}px`, transform: `rotate(${ang}deg)` });
-    ar.style.setProperty('--w', `${Math.max(2, this.ppi * 0.18)}px`);
+    ar.style.setProperty('--w', `${Math.max(2, this.ppi * this.v.zoom * 0.18)}px`);
     el.append(sq, ar);
     this.marks.appendChild(el);
     this.aims.set(msg.id, { el, t: setTimeout(() => { el.remove(); this.aims.delete(msg.id); }, 4500) });
@@ -4021,7 +5414,12 @@ class SceneView {
     if (sig === this.trailSig) return;
     this.trailSig = sig;
     if (!this.trailBox) { this.trailBox = div('sv-trails'); this.marks.prepend(this.trailBox); }
-    this.trailBox.innerHTML = '';
+    // (audit YM13) a ghost stays the same element from step to step and glides to its new square (its ring keeps breathing);
+    // only when the view stayed (a zoom or a pan puts it there at once)
+    const view = JSON.stringify([this.v, this.ppi]); const sameView = view === this.trailView; this.trailView = view;
+    const ghosts = new Map([...this.trailBox.querySelectorAll('.sv-ghost[data-id]')].map((x) => [x.dataset.id, x]));
+    for (const x of [...this.trailBox.children]) if (!x.matches('.sv-ghost[data-id]')) x.remove();
+    const under = this.trailBox.firstChild; const low = (x) => this.trailBox.insertBefore(x, under); // (dots and lines under the ghosts kept)
     const g = (this.map && this.map.grid && this.map.grid.size) || 1;
     for (const t of mine) {
       const cell = g * this.ppi * this.v.zoom;
@@ -4039,7 +5437,7 @@ class SceneView {
         const dot = div(`sv-trail-dot ${i === 0 ? 'start' : ''}`);
         if (t.color) dot.style.setProperty('--pcc', t.color);
         Object.assign(dot.style, { left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
-        this.trailBox.append(dot);
+        low(dot);
       });
       const tokAt = l ? { x: l.x, y: l.y } : lastPt;
       if (!tokAt) continue;
@@ -4055,25 +5453,34 @@ class SceneView {
         line.setAttribute('stroke-dasharray', `${(cell * 0.02).toFixed(1)} ${(cell * 0.18).toFixed(1)}`);
         svg.append(line);
         if (t.color) svg.style.setProperty('--pcc', t.color);
-        this.trailBox.append(svg);
+        low(svg);
         const end = t.ghost.pts[t.ghost.pts.length - 1]; const e = way[way.length - 1];
         const size = half * 1.84; // (the token's squares, a little inside them, like its ring)
-        const gh = div(`sv-ghost ${t.ghost.stop ? 'stop' : ''}`);
+        let gh = ghosts.get(t.id); ghosts.delete(t.id);
+        const was = gh && sameView ? { x: parseFloat(gh.style.left), y: parseFloat(gh.style.top) } : null;
+        if (!gh) { gh = div('sv-ghost'); this.trailBox.append(gh); }
+        gh.className = `sv-ghost ${t.ghost.stop ? 'stop' : ''}`;
         Object.assign(gh.dataset, { id: t.id, x: String(end.x), y: String(end.y) });
-        if (t.color) gh.style.setProperty('--pcc', t.color);
+        if (t.color) gh.style.setProperty('--pcc', t.color); else gh.style.removeProperty('--pcc');
         const pic = n && (n.el.querySelector('.sv-token-pic img') || n.el.querySelector('img'));
-        if (pic && pic.src) { const im = document.createElement('img'); im.src = pic.src; im.alt = ''; im.draggable = false; gh.append(im); } else gh.classList.add('blank');
+        const had = gh.querySelector('img');
+        if (pic && pic.src) { if (!had || had.src !== pic.src) { const im = document.createElement('img'); im.src = pic.src; im.alt = ''; im.draggable = false; if (had) had.replaceWith(im); else gh.append(im); } } else { if (had) had.remove(); gh.classList.add('blank'); }
         Object.assign(gh.style, { left: `${e.x}px`, top: `${e.y}px`, width: `${size}px`, height: `${size}px` });
-        this.trailBox.append(gh);
+        if (was && Number.isFinite(was.x) && (Math.abs(was.x - e.x) > 0.5 || Math.abs(was.y - e.y) > 0.5) && !matchMedia('(prefers-reduced-motion: reduce)').matches) {
+          if (gh.svBump) { gh.svBump.cancel(); gh.svBump = null; }
+          if (gh.svGlide) gh.svGlide.cancel();
+          gh.svGlide = gh.animate([{ translate: `${(was.x - e.x).toFixed(1)}px ${(was.y - e.y).toFixed(1)}px` }, { translate: '0px 0px' }], { duration: 150, easing: 'ease-out', id: 'sv-ghost-glide' });
+        }
         tagAt = e;
       }
       const state = t.ghost && t.ghost.stop ? 'stop' : t.speed && t.total > 2 * t.speed ? 'over' : t.speed && t.total > t.speed ? 'past' : '';
       const tag = div(`sv-trail-total ${state}`);
       if (t.color) tag.style.setProperty('--pcc', t.color);
       tag.textContent = t.speed ? `${t.total} / ${t.speed} ${t.unit || 'ft'}` : `${t.total} ${t.unit || 'ft'}`;
-      Object.assign(tag.style, { left: `${tagAt.x + half * 0.8}px`, top: `${tagAt.y - half * 0.95}px`, fontSize: `${Math.max(11, cell * 0.3)}px` });
+      Object.assign(tag.style, { left: `${tagAt.x}px`, top: `${tagAt.y - half * 1.05}px`, fontSize: `${Math.max(11, cell * 0.3)}px` }); // (audit YM29: centred above the ghost, off the token beside it)
       this.trailBox.append(tag);
     }
+    for (const x of ghosts.values()) x.remove(); // (a ghost walked, undone or dropped)
   }
   // (Glinn, 12 Dec 2026) a phone's cursor: a ring on the square under it in the player's colour (red: no way there) and the
   // pins the player tapped; with Aim a thin straight line from the token to it, its length beside it. They come by ping
@@ -4144,12 +5551,13 @@ class SceneView {
   // (the next full state, when it is let go, brings the light, the sight and everything else)
   // (Prototype 23: on your screen, glide false: the token sticks to the mouse, and a state that arrives meanwhile
   // doesn't pull it back until you let go: hold(id, null))
-  dragLive(id, x, y, glide = true) {
+  dragLive(id, x, y, glide = true, at) {
     if (!this.map) return;
     const l = this.map.layers.find((q) => q.id === id);
     const n = this.nodes.get(id);
     if (!l || !n) return;
     l.x = x; l.y = y;
+    if (at !== undefined) { if (at) l.at = at; else delete l.at; } // (audit TOKEN-1: a travel map that goes: where main anchored it)
     if (!glide) { this.hold(id, { x, y }); this.updateNode(l, n); this.canopiesSoon(); return; }
     const els = [n.el, n.tagBox].filter(Boolean);
     for (const el of els) el.classList.add('sv-drag');
@@ -4168,6 +5576,38 @@ class SceneView {
     for (const el of els) { el.classList.remove('sv-slide', 'sv-walk'); el.classList.add(cls); if (msg.walk) el.style.setProperty('--walk', `${msg.walk}ms`); }
     clearTimeout(n.slideT);
     n.slideT = setTimeout(() => { for (const el of els) el.classList.remove('sv-slide', 'sv-walk'); }, msg.walk ? msg.walk + 400 : 700);
+    this.glideFog(msg.id, msg.walk || 300);
+  }
+  // (YE11) a token gliding on the TV: the party's live sight follows where the token is shown, not where it is going;
+  // the sight recorded into the fog meanwhile is drawn once it has arrived
+  glideFog(id, ms) {
+    if (this.gm) return;
+    (this.glides || (this.glides = new Map())).set(id, performance.now() + ms + 60);
+    if (this.glideRaf) return;
+    const step = () => {
+      this.glideRaf = 0;
+      if (!this.map) { this.glides.clear(); this.glideFogLate = false; return; }
+      const now = performance.now();
+      for (const [k, t] of this.glides) if (t < now) this.glides.delete(k);
+      if (!this.glides.size && this.glideFogLate) { this.glideFogLate = false; this.renderFog(true); return; }
+      this.sightSig = '';
+      this.composeFog();
+      if (this.glides.size) this.glideRaf = requestAnimationFrame(step);
+    };
+    this.glideRaf = requestAnimationFrame(step);
+  }
+  // (YE11) where gliding tokens are shown right now, in map inches
+  glidingAt() {
+    if (!this.glides || !this.glides.size) return null;
+    const out = new Map();
+    for (const id of this.glides.keys()) {
+      const n = this.nodes.get(id);
+      if (!n || !n.el || !n.el.isConnected) continue;
+      const cs = getComputedStyle(n.el);
+      const x = (parseFloat(cs.left) + parseFloat(cs.width) / 2) / this.ppi; const y = (parseFloat(cs.top) + parseFloat(cs.height) / 2) / this.ppi;
+      if (Number.isFinite(x) && Number.isFinite(y)) out.set(id, { x, y });
+    }
+    return out.size ? out : null;
   }
   // (Glinn, 11 Dec 2026) a phone's step that a wall, a door, another token or the map's edge stops: the token runs a
   // fifth of a square at it, squashes a little against it and springs back (with its name tag); a new bump starts over
@@ -4176,23 +5616,27 @@ class SceneView {
     const n = this.nodes.get(msg.id);
     const l = this.map && this.map.layers.find((q) => q.id === msg.id);
     if (!n || !l || !msg.to) return;
-    const dx = msg.to.x - l.x; const dy = msg.to.y - l.y; const len = Math.hypot(dx, dy);
+    // (Glinn, 17 Dec 2026: on a travel map the bump went off somewhere else) the phones go by where the token shows, so
+    // the way is from there; the run is added onto the travel's own shift (composite add), not put in its place
+    const s = this.trv ? this.travelShown(msg.id) : null; const fx = s ? s.x : l.x; const fy = s ? s.y : l.y;
+    const dx = msg.to.x - fx; const dy = msg.to.y - fy; const len = Math.hypot(dx, dy);
     if (!(len > 0)) return;
     const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
-    const d = (calm ? 0.1 : 0.2) * ((this.map.grid && this.map.grid.size) || 1) * this.ppi;
+    const d = (calm ? 0.1 : 0.2) * ((this.map.grid && this.map.grid.size) || 1) * this.ppi; // (the token sits in the zoomed map layer: no zoom here)
     const at = (k) => `${((dx / len) * d * k).toFixed(1)}px ${((dy / len) * d * k).toFixed(1)}px`;
     // squashed along the way it ran: across a side when straight, a little both ways on a diagonal
     const sx = Math.abs(dx / len); const sy = Math.abs(dy / len);
     const squash = calm ? '1 1' : `${(1 - 0.12 * sx + 0.05 * sy).toFixed(3)} ${(1 - 0.12 * sy + 0.05 * sx).toFixed(3)}`;
     for (const el of [n.el, n.tagBox].filter(Boolean)) {
-      if (el.svBump) el.svBump.cancel();
+      if (el.svBump) el.svBump.cancel(); if (el.svSquash) el.svSquash.cancel();
       const pic = el === n.el;
       el.svBump = el.animate([
-        { translate: '0px 0px', ...(pic ? { scale: '1 1' } : {}), easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' },
-        { translate: at(1), ...(pic ? { scale: squash } : {}), offset: 0.3, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
-        { translate: at(-0.12), ...(pic ? { scale: '1 1' } : {}), offset: 0.68, easing: 'ease-in-out' },
-        { translate: '0px 0px', ...(pic ? { scale: '1 1' } : {}) },
-      ], { duration: 360, id: 'sv-bump' });
+        { translate: '0px 0px', easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' },
+        { translate: at(1), offset: 0.3, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' },
+        { translate: at(-0.12), offset: 0.68, easing: 'ease-in-out' },
+        { translate: '0px 0px' },
+      ], { duration: 360, id: 'sv-bump', composite: 'add' });
+      if (pic) el.svSquash = el.animate([{ scale: '1 1', easing: 'cubic-bezier(0.5, 0, 0.9, 0.6)' }, { scale: squash, offset: 0.3, easing: 'cubic-bezier(0.2, 0.7, 0.3, 1)' }, { scale: '1 1', offset: 0.68 }, { scale: '1 1' }], { duration: 360, id: 'sv-bump' });
     }
   }
   bumpGhost(msg) {
@@ -4271,8 +5715,9 @@ class SceneView {
   renderAnno() {
     if (!this.map) return;
     const texts = this.map.draw.filter((d) => d.kind === 'text' && (this.gm || !d.hidden));
-    const marks = this.map.marks.filter((m) => m.kind !== 'note' && (this.gm || !m.hidden) && (this.gm || m.kind !== 'sec')); // (8 Dec 2026: a security piece is drawn on the map layers; the TV has nothing to click)
-    const sig = JSON.stringify([texts, marks, this.v, this.ppi, this.W, this.selectedMark, marks.some((m) => m.kind === 'route' || m.kind === 'sec') ? this.map.grid : 0]);
+    const red = document.body.dataset.rules === 'cpred'; // (audit YJ33: jack-in points rest outside Cyberpunk RED and come back with it)
+    const marks = this.map.marks.filter((m) => m.kind !== 'note' && (this.gm || !m.hidden) && (this.gm || m.kind !== 'sec') && (red || m.kind !== 'jack')); // (8 Dec 2026: a security piece is drawn on the map layers; the TV has nothing to click)
+    const sig = JSON.stringify([texts, marks, red, this.v, this.ppi, this.W, this.selectedMark, marks.some((m) => m.kind === 'route' || m.kind === 'sec') ? this.map.grid : 0]);
     if (sig === this.annoSig) return;
     this.annoSig = sig;
     this.annoEl.innerHTML = '';
@@ -4317,7 +5762,7 @@ class SceneView {
           const btn = (d, t) => { const b = document.createElement('button'); b.className = 'sv-counter-btn'; b.dataset.d = String(d); b.textContent = t; b.setAttribute('aria-label', d > 0 ? 'Count up' : 'Count down'); return b; };
           el.append(label, btn(-1, '−'), val, btn(1, '+'));
         } else el.append(label, val);
-        if (m.auto) { const a = document.createElement('i'); a.className = 'sv-counter-auto'; a.textContent = m.auto === 'up' ? '▲' : '▼'; a.title = 'Follows the rounds'; el.append(a); }
+        if (m.auto) { const a = document.createElement('i'); a.className = 'sv-counter-auto'; a.textContent = m.auto === 'up' ? '▲' : '▼'; a.dataset.tip = 'Follows the rounds'; el.append(a); }
         if (m.auto === 'down' && m.value === 0) el.classList.add('zero');
       } else if (m.kind === 'place') { // (Beta 3.11) a place on a world map: its name, a line under it, a pointer
         const t = document.createElement('b'); t.className = 'sv-place-title'; t.textContent = m.title || '';
@@ -4365,7 +5810,7 @@ class SceneView {
     const L = this.roundLook;
     if (!this.gm) {
       const seen = this.roundSeen;
-      if (r.n != null && r.show && seen && seen.mapId === this.map.id && seen.n != null && r.n !== seen.n && L.banner !== false && L.mode !== 'off') this.announceRound(r.n);
+      if (r.n != null && r.show && seen && seen.mapId === this.map.id && (seen.n == null ? r.n === 1 : r.n > seen.n) && L.banner !== false && L.mode !== 'off') this.announceRound(r.n); // (YI20.4: when the round goes up, also to 1 at Start; none on a step back)
       this.roundSeen = { mapId: this.map.id, n: r.show ? r.n : null };
     }
     // 4.6.3: the badge as Options → Looks says: beside the turn order too (badge, both), only there (order) or never (off)
@@ -4376,9 +5821,19 @@ class SceneView {
     this.roundSig = sig;
     const fs = round3(this.ppi * 0.55 * this.hud * (L.size || 1));
     for (const [el, show, far] of [[this.roundEl, on, false], [this.roundEl2, on && this.hudBoth, true]]) {
+      // (YI20.5) the badge fades in (300 ms) and out (400 ms) like the ribbon, instead of popping
+      const was = el.style.display !== 'none' && !!el.firstChild;
+      if (el._out) { el._out.cancel(); el._out = null; }
+      if (!show) {
+        if (!was || matchMedia('(prefers-reduced-motion: reduce)').matches) { el.innerHTML = ''; el.style.display = 'none'; continue; }
+        const a = el.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 400, easing: 'ease-in', fill: 'forwards' });
+        el._out = a;
+        a.onfinish = () => { if (el._out !== a) return; el._out = null; el.innerHTML = ''; el.style.display = 'none'; a.cancel(); };
+        continue;
+      }
       el.innerHTML = '';
-      el.style.display = show ? '' : 'none';
-      if (!show) continue;
+      el.style.display = '';
+      if (!was) el.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 300, easing: 'ease-out' });
       el.style.fontSize = `${fs}px`;
       el.innerHTML = `<span>Round</span><b>${r.n}</b>`;
       // keep the whole badge on the table
@@ -4494,10 +5949,13 @@ class SceneView {
       + `<line x1="${round3(a.x)}" y1="${round3(a.y)}" x2="${round3(b.x)}" y2="${round3(b.y)}" class="under" stroke-width="${round3(7 * k)}"/>`
       + `<line x1="${round3(a.x)}" y1="${round3(a.y)}" x2="${round3(b.x)}" y2="${round3(b.y)}" class="line" stroke-width="${round3(3 * k)}" stroke-dasharray="${round3(10 * k)} ${round3(6 * k)}"/>`
       + `<circle cx="${round3(a.x)}" cy="${round3(a.y)}" r="${round3(5 * k)}" class="end"/><circle cx="${round3(b.x)}" cy="${round3(b.y)}" r="${round3(5 * k)}" class="end"/>`;
-    g.style.opacity = m.done ? '0.85' : '1';
+    g.style.transition = m.fading ? 'opacity .35s ease-out' : ''; // (YI37.2: a ruler let go fades out, not gone in one frame)
+    g.style.opacity = m.fading ? '0' : m.done ? '0.85' : '1';
     const el = this.measureEl;
     el.style.display = 'block';
     el.textContent = m.label || `${m.ft} ${m.unit || 'ft'}`;
+    if (this.gm && m.shared != null && typeof UI !== 'undefined') { const i = UI.iconEl(m.shared ? 'eye' : 'eye-off'); i.classList.add('sv-measure-eye'); el.prepend(i); } // (YI37.3: on the GM's screen: do the players see it)
+    el.classList.toggle('fading', !!m.fading);
     el.style.left = `${round3(b.x)}px`;
     el.style.top = `${round3(b.y)}px`;
     el.style.fontSize = this.gm ? '' : `${round3(this.ppi * 0.42)}px`;
@@ -4520,7 +5978,9 @@ class SceneView {
         c.g.style.opacity = String(round3(fade));
         if (fade <= 0) { c.g.remove(); this.chalk.delete(id); }
       }
-      if (this.measureState && this.measureState.done && now - this.measureState.t > 2600) { this.measureState = null; this.renderMeasure(); }
+      if (this.measureState && this.measureState.done && now - this.measureState.t > 2600) { // (YI37.2: then it fades for .35 s)
+        if (!this.measureState.fading) { this.measureState.fading = true; this.renderMeasure(); } else if (now - this.measureState.t > 3000) { this.measureState = null; this.renderMeasure(); }
+      }
       if (this.spot && now - this.spot.t > 3200) { this.spot = null; this.renderSpot(); }
       if (!this.chalk.size && !this.measureState && !this.spot) { clearInterval(this.inkTimer); this.inkTimer = 0; }
     }, 120);
@@ -4528,7 +5988,10 @@ class SceneView {
 
   // ---------- camera (GM window only moves this; the table is always fitted) ----------
   fit() {
-    const r = this.root.getBoundingClientRect();
+    // (Floors, 14 Dec 2026, Glinn: after going down the map lay small in the top left of the TV.) The size on the
+    // screen is not the view's own size while something above it is scaled (the zoom between floors): its own size counts
+    const r0 = this.root.getBoundingClientRect(); const cw = this.root.clientWidth; const ch = this.root.clientHeight;
+    const r = cw && ch && (Math.abs(r0.width - cw) > 1 || Math.abs(r0.height - ch) > 1) ? { width: cw, height: ch } : r0;
     if (!r.width || !r.height) return;
     const p = this.gm ? { t: 64, r: 24, b: 18, l: 24 } : { t: 0, r: 0, b: 0, l: 0 };
     const aw = r.width - p.l - p.r;
@@ -4644,47 +6107,58 @@ function fillRings(ctx, rings) {
   ctx.fill('evenodd');
 }
 const SVGNS = 'http://www.w3.org/2000/svg';
+// (YD35, 14 Dec 2026) a token's condition marks by condition: one that comes is made (and fades in, styles.css cd-in),
+// one that stays keeps its elements (no new fade, its loops go on), one that goes is taken out. items: [key, html]
+function condMarks(box, items, fresh) {
+  const old = (!fresh && box.cdMarks) || new Map(); if (fresh) box.textContent = '';
+  const next = new Map(); const seen = new Map(); let after = null;
+  for (const [c, html] of items) {
+    const k = `${c}#${seen.set(c, (seen.get(c) || 0) + 1).get(c)}`;
+    let els = old.get(k);
+    if (els && els.html !== html) { for (const e of els) e.remove(); els = null; }
+    if (!els) {
+      const t = document.createElement('template'); t.innerHTML = html;
+      els = [...t.content.childNodes]; els.html = html;
+      const ref = after ? after.nextSibling : box.firstChild;
+      for (const e of els) box.insertBefore(e, ref);
+    }
+    old.delete(k); next.set(k, els);
+    if (els.length) after = els[els.length - 1];
+  }
+  for (const els of old.values()) for (const e of els) e.remove();
+  box.cdMarks = next;
+}
 // Prototype 15: measuring a name for its band along the rim
 // D3: what each condition adds to a token (styles.css .cd-*): elements over it (html) and classes on it (on)
-const COND_DEFS = '<svg id="cd-defs" width="0" height="0" style="position:absolute"><defs><filter id="cd-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="0.9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="cd-blur"><feGaussianBlur stdDeviation="0.8"/></filter><filter id="cd-stone"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="3"/><feColorMatrix type="matrix" values="0 0 0 0 0.56  0 0 0 0 0.53  0 0 0 0 0.48  0 0 0 1 0"/><feComposite in2="SourceGraphic" operator="in"/></filter><filter id="cd-flame" x="-30%" y="-30%" width="160%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.16 0.3" numOctaves="2" seed="2" result="n"><animate attributeName="seed" dur="0.9s" values="1;2;3;4;5;6" calcMode="discrete" repeatCount="indefinite"/></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="1.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="d"/></feMerge></filter><linearGradient id="cd-fire" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff0a8"/><stop offset="0.3" stop-color="#ffb02e"/><stop offset="0.68" stop-color="#ff4a14"/><stop offset="1" stop-color="#c0140c" stop-opacity="0"/></linearGradient><linearGradient id="cd-fcore" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fffbe6"/><stop offset="0.5" stop-color="#ffe07a"/><stop offset="1" stop-color="#ffb030" stop-opacity="0"/></linearGradient><radialGradient id="cd-fury" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="0.66" stop-color="#ff3a10" stop-opacity="0"/><stop offset="0.74" stop-color="#ff3a10" stop-opacity="0.55"/><stop offset="0.86" stop-color="#ff6a1a" stop-opacity="0.22"/><stop offset="1" stop-color="#ff6a1a" stop-opacity="0"/></radialGradient></defs></svg>';
+const COND_DEFS = '<svg id="cd-defs" width="0" height="0" style="position:absolute"><defs><filter id="cd-glow" x="-30%" y="-30%" width="160%" height="160%"><feGaussianBlur stdDeviation="0.9" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge></filter><filter id="cd-blur"><feGaussianBlur stdDeviation="0.8"/></filter><filter id="cd-stone"><feTurbulence type="fractalNoise" baseFrequency="0.9" numOctaves="3" seed="3"/><feColorMatrix type="matrix" values="0 0 0 0 0.56  0 0 0 0 0.53  0 0 0 0 0.48  0 0 0 1 0"/><feComposite in2="SourceGraphic" operator="in"/></filter><filter id="cd-flame" x="-30%" y="-30%" width="160%" height="160%"><feTurbulence type="fractalNoise" baseFrequency="0.16 0.3" numOctaves="2" seed="2" result="n"><animate attributeName="seed" dur="0.9s" values="1;2;3;4;5;6" calcMode="discrete" repeatCount="indefinite"/></feTurbulence><feDisplacementMap in="SourceGraphic" in2="n" scale="3.2" xChannelSelector="R" yChannelSelector="G" result="d"/><feGaussianBlur in="d" stdDeviation="1.1" result="b"/><feMerge><feMergeNode in="b"/><feMergeNode in="d"/></feMerge></filter><linearGradient id="cd-fire" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fff0a8"/><stop offset="0.3" stop-color="#ffb02e"/><stop offset="0.68" stop-color="#ff4a14"/><stop offset="1" stop-color="#c0140c" stop-opacity="0"/></linearGradient><linearGradient id="cd-fcore" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#fffbe6"/><stop offset="0.5" stop-color="#ffe07a"/><stop offset="1" stop-color="#ffb030" stop-opacity="0"/></linearGradient><radialGradient id="cd-lick" cx="0.5" cy="0.78" r="0.62" fx="0.5" fy="0.9"><stop offset="0" stop-color="#fff6d0" stop-opacity="0.95"/><stop offset="0.28" stop-color="#ffd060" stop-opacity="0.85"/><stop offset="0.58" stop-color="#ff7a1a" stop-opacity="0.5"/><stop offset="1" stop-color="#c8200a" stop-opacity="0"/></radialGradient><linearGradient id="cd-ftongue" gradientUnits="userSpaceOnUse" x1="0" y1="88" x2="0" y2="34"><stop offset="0" stop-color="#ffe08a" stop-opacity="0.9"/><stop offset="0.22" stop-color="#ffaa30" stop-opacity="0.88"/><stop offset="0.55" stop-color="#ff5010" stop-opacity="0.68"/><stop offset="1" stop-color="#c01a08" stop-opacity="0"/></linearGradient><linearGradient id="cd-fheart" gradientUnits="userSpaceOnUse" x1="0" y1="88" x2="0" y2="54"><stop offset="0" stop-color="#fff6d0" stop-opacity="0.85"/><stop offset="0.4" stop-color="#ffe07a" stop-opacity="0.6"/><stop offset="1" stop-color="#ffb030" stop-opacity="0"/></linearGradient><clipPath id="cd-tokclip"><circle cx="50" cy="50" r="36.5"/></clipPath><radialGradient id="cd-fa"><stop offset="0" stop-color="#ff9a2e"/><stop offset="1" stop-color="#ff9a2e" stop-opacity="0"/></radialGradient><radialGradient id="cd-fb"><stop offset="0" stop-color="#ffd36b"/><stop offset="1" stop-color="#ffd36b" stop-opacity="0"/></radialGradient><radialGradient id="cd-fglow"><stop offset="0" stop-color="#ff8a2a"/><stop offset="1" stop-color="#ff8a2a" stop-opacity="0"/></radialGradient><radialGradient id="cd-fhot"><stop offset="0" stop-color="#ffd27a"/><stop offset="0.2" stop-color="#ffd27a" stop-opacity="0.9"/><stop offset="1" stop-color="#ffd27a" stop-opacity="0"/></radialGradient><radialGradient id="cd-smoke"><stop offset="0" stop-color="#8a8a8e" stop-opacity="0.8"/><stop offset="1" stop-color="#8a8a8e" stop-opacity="0"/></radialGradient><radialGradient id="cd-ember"><stop offset="0" stop-color="#fffbe0"/><stop offset="0.35" stop-color="#ffc040" stop-opacity="0.9"/><stop offset="1" stop-color="#ff6010" stop-opacity="0"/></radialGradient><radialGradient id="cd-shade" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="0.7" stop-color="#000" stop-opacity="0.55"/><stop offset="0.94" stop-color="#000" stop-opacity="0"/></radialGradient><radialGradient id="cd-fury" cx="50" cy="50" r="50" gradientUnits="userSpaceOnUse"><stop offset="0.66" stop-color="#ff3a10" stop-opacity="0"/><stop offset="0.74" stop-color="#ff3a10" stop-opacity="0.55"/><stop offset="0.86" stop-color="#ff6a1a" stop-opacity="0.22"/><stop offset="1" stop-color="#ff6a1a" stop-opacity="0"/></radialGradient><radialGradient id="cd-venom" cx="0.45" cy="0.4" r="0.65"><stop offset="0" stop-color="#c8ff8a" stop-opacity="0.95"/><stop offset="0.45" stop-color="#7fd84a" stop-opacity="0.85"/><stop offset="1" stop-color="#2f7a1a" stop-opacity="0.75"/></radialGradient><radialGradient id="cd-bubble" fx="0.36" fy="0.34"><stop offset="0" stop-color="#f4ffe8" stop-opacity="0.95"/><stop offset="0.22" stop-color="#b8f58a" stop-opacity="0.35"/><stop offset="0.72" stop-color="#78d44a" stop-opacity="0.3"/><stop offset="0.92" stop-color="#d4ffb0" stop-opacity="0.85"/><stop offset="1" stop-color="#d4ffb0" stop-opacity="0"/></radialGradient><radialGradient id="cd-gore" cx="0.45" cy="0.42" r="0.6"><stop offset="0" stop-color="#3a0306" stop-opacity="0.95"/><stop offset="0.6" stop-color="#5a080c" stop-opacity="0.85"/><stop offset="1" stop-color="#7a1014" stop-opacity="0.55"/></radialGradient><radialGradient id="cd-blood" cx="0.5" cy="0.62" r="0.55" fx="0.4" fy="0.55"><stop offset="0" stop-color="#ff6a5a"/><stop offset="0.35" stop-color="#c0141c"/><stop offset="1" stop-color="#5a0408"/></radialGradient><linearGradient id="cd-bleed" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#7a0a10" stop-opacity="0.95"/><stop offset="0.7" stop-color="#b0141c" stop-opacity="0.85"/><stop offset="1" stop-color="#d02028" stop-opacity="0.6"/></linearGradient><linearGradient id="cd-pdmg" x1="0" y1="1" x2="0" y2="0"><stop offset="0" stop-color="#e0180e" stop-opacity="0.62"/><stop offset="0.35" stop-color="#e0281a" stop-opacity="0.3"/><stop offset="0.72" stop-color="#e0281a" stop-opacity="0"/></linearGradient><radialGradient id="cd-fog"><stop offset="0" stop-color="#e2e8ec" stop-opacity="0.7"/><stop offset="0.5" stop-color="#cdd5dc" stop-opacity="0.38"/><stop offset="1" stop-color="#c3ccd3" stop-opacity="0"/></radialGradient><linearGradient id="cd-trace" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#ff9a2a" stop-opacity="0"/><stop offset="0.7" stop-color="#ffc35a" stop-opacity="0.55"/><stop offset="1" stop-color="#fff4c8"/></linearGradient><radialGradient id="cd-muzz"><stop offset="0" stop-color="#fff6d8" stop-opacity="0.9"/><stop offset="0.4" stop-color="#ffc040" stop-opacity="0.45"/><stop offset="1" stop-color="#ff8a20" stop-opacity="0"/></radialGradient><linearGradient id="cd-glass" x1="0" y1="0" x2="0.3" y2="1"><stop offset="0" stop-color="#f4fbff" stop-opacity="0.95"/><stop offset="0.45" stop-color="#a9c4d4" stop-opacity="0.6"/><stop offset="0.55" stop-color="#7e98a8" stop-opacity="0.55"/><stop offset="1" stop-color="#dcefff" stop-opacity="0.85"/></linearGradient><linearGradient id="cd-bone" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#fbf5e6"/><stop offset="0.55" stop-color="#e2d6bc"/><stop offset="1" stop-color="#a8987a"/></linearGradient><radialGradient id="cd-hurt"><stop offset="0" stop-color="#ffd0b0" stop-opacity="0.95"/><stop offset="0.25" stop-color="#ff3a20" stop-opacity="0.85"/><stop offset="0.6" stop-color="#c0100c" stop-opacity="0.45"/><stop offset="1" stop-color="#8a0606" stop-opacity="0"/></radialGradient><linearGradient id="cd-iron" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#d8d4cc"/><stop offset="0.45" stop-color="#8a867e"/><stop offset="1" stop-color="#3a3834"/></linearGradient><radialGradient id="cd-pit"><stop offset="0" stop-color="#000" stop-opacity="0.75"/><stop offset="0.6" stop-color="#1a1612" stop-opacity="0.45"/><stop offset="1" stop-color="#1a1612" stop-opacity="0"/></radialGradient><radialGradient id="cd-glint"><stop offset="0" stop-color="#fffdf0"/><stop offset="0.4" stop-color="#ffe08a" stop-opacity="0.9"/><stop offset="1" stop-color="#ffb347" stop-opacity="0"/></radialGradient><radialGradient id="cd-hexrim" cx="50" cy="50" r="42" gradientUnits="userSpaceOnUse"><stop offset="0.6" stop-color="#8fd0ff" stop-opacity="0"/><stop offset="0.92" stop-color="#8fd0ff" stop-opacity="0.22"/><stop offset="1" stop-color="#cfeaff" stop-opacity="0.45"/></radialGradient><radialGradient id="cd-hexfade" cx="50" cy="50" r="41" gradientUnits="userSpaceOnUse"><stop offset="0" stop-color="#bfe6ff" stop-opacity="0.03"/><stop offset="0.5" stop-color="#bfe6ff" stop-opacity="0.05"/><stop offset="0.8" stop-color="#bfe6ff" stop-opacity="0.3"/><stop offset="1" stop-color="#d8f0ff" stop-opacity="0.6"/></radialGradient><radialGradient id="cd-venomwash" cx="50" cy="50" r="36.5" gradientUnits="userSpaceOnUse"><stop offset="0.35" stop-color="#5ad23c" stop-opacity="0"/><stop offset="0.75" stop-color="#5ad23c" stop-opacity="0.12"/><stop offset="1" stop-color="#4cc032" stop-opacity="0.38"/></radialGradient><linearGradient id="cd-slowdn" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e4edf7" stop-opacity="0.5"/><stop offset="0.55" stop-color="#c4d6ec"/><stop offset="1" stop-color="#8aa8cc"/></linearGradient><radialGradient id="cd-eyewhite" cx="0.5" cy="0.45" r="0.6"><stop offset="0" stop-color="#fbf6ee"/><stop offset="0.7" stop-color="#e6dccd"/><stop offset="1" stop-color="#b8a690"/></radialGradient><radialGradient id="cd-iris" fx="0.4" fy="0.35"><stop offset="0" stop-color="#6a4a2a"/><stop offset="0.7" stop-color="#3a2414"/><stop offset="1" stop-color="#1a0e06"/></radialGradient><linearGradient id="cd-xslash" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#e0303a"/><stop offset="0.5" stop-color="#b8101a"/><stop offset="1" stop-color="#7a0610"/></linearGradient><clipPath id="cd-hexclip"><circle cx="50" cy="50" r="41"/></clipPath><linearGradient id="cd-streak" x1="0" y1="0" x2="1" y2="0"><stop offset="0" stop-color="#fff4e0" stop-opacity="0"/><stop offset="1" stop-color="#fff4e0" stop-opacity="0.75"/></linearGradient><radialGradient id="cd-dust"><stop offset="0" stop-color="#cbbd9e" stop-opacity="0.55"/><stop offset="1" stop-color="#cbbd9e" stop-opacity="0"/></radialGradient><radialGradient id="cd-dread"><stop offset="0" stop-color="#ff2a3a" stop-opacity="0.55"/><stop offset="0.5" stop-color="#8a0a1c" stop-opacity="0.35"/><stop offset="1" stop-color="#3a0008" stop-opacity="0"/></radialGradient><filter id="cd-skull" color-interpolation-filters="sRGB"><feColorMatrix type="matrix" values="0.4 0.8 0.13 0 0  0.29 0.58 0.1 0 0  0.27 0.54 0.09 0 0  0.9 1.8 0.3 0 -0.04"/></filter><radialGradient id="cd-mute"><stop offset="0" stop-color="#0a0b10" stop-opacity="0.7"/><stop offset="0.7" stop-color="#0a0b10" stop-opacity="0.45"/><stop offset="1" stop-color="#0a0b10" stop-opacity="0"/></radialGradient></defs></svg>';
 const COND_SVG = (inner) => `<svg class="cd-ov" viewBox="0 0 100 100">${inner}</svg>`;
 const COND_FX = { // (5 Dec 2026, Glinn: "most of the ones used are pretty basic"; the mock-up in notes/mockups/conditions) each a drawing in a
   // 100 x 100 box over the token (the token a circle of r 36 at 50 50), on: classes on the token that change its picture
-  Blinded: { on: ['cd-dim'], html: COND_SVG('<path d="M15 41 Q50 33 85 41 L84 52 Q50 46 16 52 Z" fill="#17130f" stroke="#4a3f33" stroke-width="0.8"/><path class="cd-tail" d="M84 44 q9 -5 13 3 q-6 0 -7 9 q-1 -6 -6 -7z" fill="#1d1813" stroke="#4a3f33" stroke-width="0.6"/><path d="M16 50 q-4 3 -2 6" stroke="#4a3f33" stroke-width="0.8" fill="none"/>') },
-  Charmed: { on: ['cd-rose'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,120,190,0.4)"/><circle cx="50" cy="50" r="37.5" fill="none" stroke="#ff8fc0" stroke-width="1.6" opacity="0.85" filter="url(#cd-glow)"/><g transform="translate(30 24) scale(1.1)"><path class="cd-rise" style="--d:0s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(52 16) scale(1.4)"><path class="cd-rise" style="--d:0.8s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(73 26) scale(0.9)"><path class="cd-rise" style="--d:1.6s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g>') },
+  Blinded: { on: ['cd-dim'], html: COND_SVG('<image href="looks/conds/blinded.webp" x="30.2" y="31.8" width="39.6" height="18.4"/>') }, // (review 14 Dec 2026, Glinn: "two eyes that have like a scar over them … a bit more brutal": a painted picture over the eye line, looks/conds; second pass: "just make them smaller", about 1.1 r wide, soft edges)
+  Charmed: { on: ['cd-rose'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,120,190,0.1)"/><circle cx="50" cy="50" r="37.5" fill="none" stroke="#ff8fc0" stroke-width="1.6" opacity="0.85" filter="url(#cd-glow)"/><g transform="translate(30 24) scale(1.1)"><path class="cd-rise" style="--d:0s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(52 16) scale(1.4)"><path class="cd-rise" style="--d:0.8s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g><g transform="translate(73 26) scale(0.9)"><path class="cd-rise" style="--d:1.6s" d="M0 3 C-4 -2 -9 1 -4 6 L0 10 L4 6 C9 1 4 -2 0 3Z" fill="#ff8fc0" stroke="#5a1030" stroke-width="0.7"/></g>') },
   Concentrating: { on: [], html: COND_SVG('<circle class="cd-rune" cx="50" cy="50" r="39.5" fill="none" stroke="#9fc3ff" stroke-width="1.5" stroke-dasharray="7 2.5 2 2.5 11 2.5 3 2.5" opacity="0.9" filter="url(#cd-glow)"/><g class="cd-rune"><line x1="89.6" y1="62.3" x2="92.5" y2="63.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="72.5" y1="84.9" x2="74.1" y2="87.4" stroke="#cfe4ff" stroke-width="1.1"/><line x1="44.8" y1="91.2" x2="44.4" y2="94.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="19.6" y1="78.2" x2="17.4" y2="80.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="8.5" y1="52.0" x2="5.6" y2="52.2" stroke="#cfe4ff" stroke-width="1.1"/><line x1="16.9" y1="24.9" x2="14.5" y2="23.1" stroke="#cfe4ff" stroke-width="1.1"/><line x1="40.8" y1="9.5" x2="40.1" y2="6.6" stroke="#cfe4ff" stroke-width="1.1"/><line x1="69.0" y1="13.1" x2="70.3" y2="10.4" stroke="#cfe4ff" stroke-width="1.1"/><line x1="88.3" y1="33.9" x2="91.0" y2="32.7" stroke="#cfe4ff" stroke-width="1.1"/></g><path d="M50 3 l4.5 6 -4.5 6 -4.5 -6z" fill="#e8f2ff" stroke="#6ea0ff" stroke-width="0.8" filter="url(#cd-glow)"/><g class="cd-orbit"><circle cx="83" cy="24" r="1.4" fill="#e8f2ff"/><circle cx="14" cy="60" r="1.1" fill="#e8f2ff"/></g>') },
-  Deafened: { on: [], html: COND_SVG('<path class="cd-arc" style="--d:0s" d="M12 40 q7 10 0 20 M7 36 q11 14 0 28" fill="none" stroke="#efe6d4" stroke-width="1.7" stroke-linecap="round"/><path d="M22 34 L4 66" stroke="#e24a3a" stroke-width="2.6" stroke-linecap="round"/><path class="cd-arc" style="--d:1s" d="M88 40 q-7 10 0 20 M93 36 q-11 14 0 28" fill="none" stroke="#efe6d4" stroke-width="1.7" stroke-linecap="round"/><path d="M78 34 L96 66" stroke="#e24a3a" stroke-width="2.6" stroke-linecap="round"/>') },
   Exhausted: { on: ['cd-tired'], html: COND_SVG('<path d="M14 22 Q50 8 86 22 L86 44 Q74 50 62 44 Q50 50 38 44 Q26 50 14 44 Z" fill="rgba(16,18,30,0.55)"/><g transform="translate(76 30)"><path class="cd-drop" style="--d:0s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#9fd0ff" stroke="#2a4a70" stroke-width="0.5"/></g><g transform="translate(24 38)"><path class="cd-drop" style="--d:1.3s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#9fd0ff" stroke="#2a4a70" stroke-width="0.5"/></g>') },
-  Frightened: { on: ['cd-shake'], html: COND_SVG('<polygon class="cd-aura" points="87.0,50.0 91.4,57.3 84.8,62.7 86.4,71.0 78.3,73.8 77.0,82.2 68.5,82.0 64.4,89.5 56.4,86.4 50.0,92.0 43.6,86.4 35.6,89.5 31.5,82.0 23.0,82.2 21.7,73.8 13.6,71.0 15.2,62.7 8.6,57.3 13.0,50.0 8.6,42.7 15.2,37.3 13.6,29.0 21.7,26.2 23.0,17.8 31.5,18.0 35.6,10.5 43.6,13.6 50.0,8.0 56.4,13.6 64.4,10.5 68.5,18.0 77.0,17.8 78.3,26.2 86.4,29.0 84.8,37.3 91.4,42.7" fill="none" stroke="#b48cff" stroke-width="1.6" stroke-linejoin="round" opacity="0.9" filter="url(#cd-glow)"/><ellipse class="cd-rise" style="--d:0s" cx="20" cy="28" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:0.9s" cx="82" cy="34" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:1.6s" cx="70" cy="14" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/>') },
-  Grappled: { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#e08a3c" stroke-width="1.2" opacity="0.6"/><g transform="translate(23 66) rotate(-28)"><g class="cd-hand"><rect x="-9" y="-2" width="18" height="15" rx="6"/><rect x="-8.5" y="-13" width="3.7" height="14" rx="1.8"/><rect x="-4.1" y="-13" width="3.7" height="14" rx="1.8"/><rect x="0.3000000000000007" y="-13" width="3.7" height="14" rx="1.8"/><rect x="4.700000000000001" y="-13" width="3.7" height="14" rx="1.8"/><rect x="8" y="-4" width="3.7" height="11" rx="1.8" transform="rotate(-35 8 -4)"/></g></g><g transform="translate(77 66) rotate(28)"><g class="cd-hand"><rect x="-9" y="-2" width="18" height="15" rx="6"/><rect x="-8.5" y="-13" width="3.7" height="14" rx="1.8"/><rect x="-4.1" y="-13" width="3.7" height="14" rx="1.8"/><rect x="0.3000000000000007" y="-13" width="3.7" height="14" rx="1.8"/><rect x="4.700000000000001" y="-13" width="3.7" height="14" rx="1.8"/><rect x="8" y="-4" width="3.7" height="11" rx="1.8" transform="rotate(-35 8 -4)"/></g></g>') },
+  Frightened: { on: ['cd-shake'], html: COND_SVG('<ellipse class="cd-rise" style="--d:0s" cx="20" cy="28" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:0.9s" cx="82" cy="34" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/><ellipse class="cd-rise" style="--d:1.6s" cx="70" cy="14" rx="2.2" ry="5" fill="rgba(150,112,228,0.85)" filter="url(#cd-blur)"/>') },
+  Grappled: { on: [], html: COND_SVG('<g class="cd-grip"><image href="looks/conds/grappled.webp" x="-7.7" y="37.2" width="115.7" height="25.7"/></g>') }, // (review 14 Dec 2026: "we need better quality hands": a painted picture, the hands over the rim from both sides, squeezing; second pass: "way too big. Turn the hands 180 degrees and make them blur out way cleaner": smaller, the forearms down from above, fading softly)
   Incapacitated: { on: ['cd-grey'], html: COND_SVG('<path class="cd-spiral" d="M50.0 12.0 L50.1 12.0 L50.3 12.1 L50.3 12.3 L50.4 12.5 L50.3 12.7 L50.2 12.9 L50.0 13.0 L49.7 13.2 L49.3 13.2 L49.0 13.1 L48.6 12.9 L48.3 12.7 L48.1 12.3 L47.9 11.8 L47.9 11.3 L47.9 10.8 L48.2 10.2 L48.6 9.7 L49.1 9.3 L49.7 9.0 L50.4 8.9 L51.2 8.9 L51.9 9.1 L52.6 9.5 L53.2 10.1 L53.7 10.9 L54.0 11.7 L54.1 12.7 L54.0 13.7 L53.6 14.6 L53.0 15.5 L52.2 16.3 L51.2 16.8 L50.1 17.1 L48.9 17.1 L47.7 16.9 L46.6 16.3 L45.5 15.5 L44.7 14.5 L44.1 13.2 L43.9 11.9 L43.9 10.4 L44.3 9.0 L45.0 7.7 L46.0 6.5 L47.3 5.6 L48.8 5.0 L50.5 4.8 L52.1 5.0 L53.8 5.5 L55.2 6.4 L56.5 7.7 L57.5 9.2 L58.0 11.0 L58.2 12.9 L57.9 14.8 L57.2 16.6 L56.1 18.2 L54.6 19.6 L52.8 20.6" fill="none" stroke="#efe6d4" stroke-width="1.8" stroke-linecap="round" filter="url(#cd-glow)"/><path d="M28 14 l-3 -5 M72 14 l3 -5" stroke="#efe6d4" stroke-width="1.4" stroke-linecap="round"/>') },
   Invisible: { on: ['cd-invis'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#bfe3ff" stroke-width="1.3" stroke-dasharray="3 3" opacity="0.75"/><polygon class="cd-wink" style="--d:0s" points="30.0,18.8 30.7,21.3 33.2,22.0 30.7,22.7 30.0,25.2 29.3,22.7 26.8,22.0 29.3,21.3" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:0.5s" points="78.0,33.6 78.5,35.5 80.4,36.0 78.5,36.5 78.0,38.4 77.5,36.5 75.6,36.0 77.5,35.5" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:1.1s" points="64.0,77.2 64.6,79.4 66.8,80.0 64.6,80.6 64.0,82.8 63.4,80.6 61.2,80.0 63.4,79.4" fill="#e8f6ff"/><polygon class="cd-wink" style="--d:1.6s" points="18.0,60.0 18.4,61.6 20.0,62.0 18.4,62.4 18.0,64.0 17.6,62.4 16.0,62.0 17.6,61.6" fill="#e8f6ff"/>') },
-  Paralyzed: { on: ['cd-frost'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(120,190,255,0.16)"/><polygon points="86.0,50.0 77.9,51.7 85.4,56.4" class="cd-ice"/><polygon points="84.5,60.1 76.3,59.5 82.2,66.2" class="cd-ice"/><polygon points="80.3,69.5 72.6,66.5 76.3,74.6" class="cd-ice"/><polygon points="73.6,77.2 67.0,72.2 68.3,81.0" class="cd-ice"/><polygon points="65.0,82.7 60.1,76.1 58.9,84.9" class="cd-ice"/><polygon points="55.1,85.6 52.3,77.9 48.7,86.0" class="cd-ice"/><polygon points="44.9,85.6 44.4,77.4 38.6,84.1" class="cd-ice"/><polygon points="35.0,82.7 36.9,74.7 29.4,79.5" class="cd-ice"/><polygon points="26.4,77.2 30.4,70.0 21.9,72.5" class="cd-ice"/><polygon points="19.7,69.5 25.6,63.7 16.7,63.7" class="cd-ice"/><polygon points="15.5,60.1 22.7,56.3 14.2,53.8" class="cd-ice"/><polygon points="14.0,50.0 22.1,48.3 14.6,43.6" class="cd-ice"/><polygon points="15.5,39.9 23.7,40.5 17.8,33.8" class="cd-ice"/><polygon points="19.7,30.5 27.4,33.5 23.7,25.4" class="cd-ice"/><polygon points="26.4,22.8 33.0,27.8 31.7,19.0" class="cd-ice"/><polygon points="35.0,17.3 39.9,23.9 41.1,15.1" class="cd-ice"/><polygon points="44.9,14.4 47.7,22.1 51.3,14.0" class="cd-ice"/><polygon points="55.1,14.4 55.6,22.6 61.4,15.9" class="cd-ice"/><polygon points="65.0,17.3 63.1,25.3 70.6,20.5" class="cd-ice"/><polygon points="73.6,22.8 69.6,30.0 78.1,27.5" class="cd-ice"/><polygon points="80.3,30.5 74.4,36.3 83.3,36.3" class="cd-ice"/><polygon points="84.5,39.9 77.3,43.7 85.8,46.2" class="cd-ice"/><g transform="translate(60 2)"><path class="cd-bolt" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8" filter="url(#cd-glow)"/></g><g transform="translate(26 62) scale(0.7)"><path class="cd-bolt" style="--d:0.5s" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8"/></g>') },
-  Petrified: { on: ['cd-stone'], html: COND_SVG('<circle cx="50" cy="50" r="36.3" fill="#8e877b" filter="url(#cd-stone)" opacity="0.38"/><circle cx="50" cy="50" r="36.5" fill="none" stroke="#5e584f" stroke-width="2.2"/><circle cx="50" cy="50" r="35" fill="none" stroke="#b5aea2" stroke-width="0.7" opacity="0.7"/><path d="M31 15 L43 40 L36 60 M68 22 L59 46 L72 74 M43 40 L55 45 M59 46 L50 56" fill="none" stroke="#17140f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 15.5 L44 40.5 L37 60.5 M69 22.5 L60 46.5 L73 74.5" fill="none" stroke="#c3bcae" stroke-width="0.8" opacity="0.8"/><polygon points="22,82 28,86 20,88" fill="#7d766a" stroke="#3b362f" stroke-width="0.5"/><polygon points="72,84 79,83 76,89" fill="#7d766a" stroke="#3b362f" stroke-width="0.5"/><circle cx="36" cy="72" r="1.2" fill="#6f9a3a"/><circle cx="62" cy="31" r="0.9" fill="#6f9a3a"/>') },
-  Poisoned: { on: ['cd-sick'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.2)"/><path class="cd-drip" style="--d:0s" d="M34 15 q0 11 -3 13 q-3 -2 -3 -13z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="30.4" cy="22.4" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><path class="cd-drip" style="--d:1s" d="M47 15 q0 17 -3 19 q-3 -2 -3 -19z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="43.4" cy="24.8" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><path class="cd-drip" style="--d:2s" d="M62 15 q0 9 -3 11 q-3 -2 -3 -11z" fill="#72d64a" stroke="#2f6d1f" stroke-width="0.6"/><ellipse cx="58.4" cy="21.6" rx="0.7" ry="2" fill="#dfffd0" opacity="0.8"/><g class="cd-bub cd-rise" style="--d:0s"><circle cx="28" cy="38" r="2.6" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="27.09" cy="37.09" r="0.78" fill="#dfffd0"/></g><g class="cd-bub cd-rise" style="--d:0.65s"><circle cx="78" cy="48" r="3.4" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="76.81" cy="46.81" r="1.02" fill="#dfffd0"/></g><g class="cd-bub cd-rise" style="--d:1.3s"><circle cx="70" cy="26" r="2" fill="#8fe063" stroke="#2f6d1f" stroke-width="0.5"/><circle cx="69.3" cy="25.3" r="0.6" fill="#dfffd0"/></g>') },
-  Prone: { on: ['cd-prone'], html: COND_SVG('<ellipse cx="50" cy="80" rx="35" ry="6.5" fill="rgba(0,0,0,0.5)" filter="url(#cd-blur)"/><path d="M42 6 l8 7 8 -7 M42 15 l8 7 8 -7" fill="none" stroke="#f0c060" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/><circle cx="12" cy="74" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="8" cy="70" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="88" cy="76" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="92" cy="71" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/>') },
-  Restrained: { on: [], html: COND_SVG('<g class="cd-chain cd-chainring"><ellipse cx="89.0" cy="50.0" rx="4.6" ry="1.4" transform="rotate(180 89.0 50.0)" class="cd-lk"/><ellipse cx="87.9" cy="59.3" rx="4.6" ry="2.4" transform="rotate(104 87.9 59.3)" class="cd-lk"/><ellipse cx="84.5" cy="68.1" rx="4.6" ry="1.4" transform="rotate(208 84.5 68.1)" class="cd-lk"/><ellipse cx="79.2" cy="75.9" rx="4.6" ry="2.4" transform="rotate(132 79.2 75.9)" class="cd-lk"/><ellipse cx="72.2" cy="82.1" rx="4.6" ry="1.4" transform="rotate(235 72.2 82.1)" class="cd-lk"/><ellipse cx="63.8" cy="86.5" rx="4.6" ry="2.4" transform="rotate(159 63.8 86.5)" class="cd-lk"/><ellipse cx="54.7" cy="88.7" rx="4.6" ry="1.4" transform="rotate(263 54.7 88.7)" class="cd-lk"/><ellipse cx="45.3" cy="88.7" rx="4.6" ry="2.4" transform="rotate(187 45.3 88.7)" class="cd-lk"/><ellipse cx="36.2" cy="86.5" rx="4.6" ry="1.4" transform="rotate(291 36.2 86.5)" class="cd-lk"/><ellipse cx="27.8" cy="82.1" rx="4.6" ry="2.4" transform="rotate(215 27.8 82.1)" class="cd-lk"/><ellipse cx="20.8" cy="75.9" rx="4.6" ry="1.4" transform="rotate(318 20.8 75.9)" class="cd-lk"/><ellipse cx="15.5" cy="68.1" rx="4.6" ry="2.4" transform="rotate(242 15.5 68.1)" class="cd-lk"/><ellipse cx="12.1" cy="59.3" rx="4.6" ry="1.4" transform="rotate(346 12.1 59.3)" class="cd-lk"/><ellipse cx="11.0" cy="50.0" rx="4.6" ry="2.4" transform="rotate(270 11.0 50.0)" class="cd-lk"/><ellipse cx="12.1" cy="40.7" rx="4.6" ry="1.4" transform="rotate(374 12.1 40.7)" class="cd-lk"/><ellipse cx="15.5" cy="31.9" rx="4.6" ry="2.4" transform="rotate(298 15.5 31.9)" class="cd-lk"/><ellipse cx="20.8" cy="24.1" rx="4.6" ry="1.4" transform="rotate(402 20.8 24.1)" class="cd-lk"/><ellipse cx="27.8" cy="17.9" rx="4.6" ry="2.4" transform="rotate(325 27.8 17.9)" class="cd-lk"/><ellipse cx="36.2" cy="13.5" rx="4.6" ry="1.4" transform="rotate(429 36.2 13.5)" class="cd-lk"/><ellipse cx="45.3" cy="11.3" rx="4.6" ry="2.4" transform="rotate(353 45.3 11.3)" class="cd-lk"/><ellipse cx="54.7" cy="11.3" rx="4.6" ry="1.4" transform="rotate(457 54.7 11.3)" class="cd-lk"/><ellipse cx="63.8" cy="13.5" rx="4.6" ry="2.4" transform="rotate(381 63.8 13.5)" class="cd-lk"/><ellipse cx="72.2" cy="17.9" rx="4.6" ry="1.4" transform="rotate(485 72.2 17.9)" class="cd-lk"/><ellipse cx="79.2" cy="24.1" rx="4.6" ry="2.4" transform="rotate(408 79.2 24.1)" class="cd-lk"/><ellipse cx="84.5" cy="31.9" rx="4.6" ry="1.4" transform="rotate(512 84.5 31.9)" class="cd-lk"/><ellipse cx="87.9" cy="40.7" rx="4.6" ry="2.4" transform="rotate(436 87.9 40.7)" class="cd-lk"/></g><g class="cd-chain"><ellipse cx="24.3" cy="26.2" rx="4.4" ry="1.4" transform="rotate(43 24.3 26.2)" class="cd-lk"/><ellipse cx="29.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(43 29.0 30.5)" class="cd-lk"/><ellipse cx="33.7" cy="34.8" rx="4.4" ry="1.4" transform="rotate(43 33.7 34.8)" class="cd-lk"/><ellipse cx="38.3" cy="39.2" rx="4.4" ry="2.4" transform="rotate(43 38.3 39.2)" class="cd-lk"/><ellipse cx="43.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(43 43.0 43.5)" class="cd-lk"/><ellipse cx="47.7" cy="47.8" rx="4.4" ry="2.4" transform="rotate(43 47.7 47.8)" class="cd-lk"/><ellipse cx="52.3" cy="52.2" rx="4.4" ry="1.4" transform="rotate(43 52.3 52.2)" class="cd-lk"/><ellipse cx="57.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(43 57.0 56.5)" class="cd-lk"/><ellipse cx="61.7" cy="60.8" rx="4.4" ry="1.4" transform="rotate(43 61.7 60.8)" class="cd-lk"/><ellipse cx="66.3" cy="65.2" rx="4.4" ry="2.4" transform="rotate(43 66.3 65.2)" class="cd-lk"/><ellipse cx="71.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(43 71.0 69.5)" class="cd-lk"/><ellipse cx="75.7" cy="73.8" rx="4.4" ry="2.4" transform="rotate(43 75.7 73.8)" class="cd-lk"/><ellipse cx="75.7" cy="26.2" rx="4.4" ry="1.4" transform="rotate(137 75.7 26.2)" class="cd-lk"/><ellipse cx="71.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(137 71.0 30.5)" class="cd-lk"/><ellipse cx="66.3" cy="34.8" rx="4.4" ry="1.4" transform="rotate(137 66.3 34.8)" class="cd-lk"/><ellipse cx="61.7" cy="39.2" rx="4.4" ry="2.4" transform="rotate(137 61.7 39.2)" class="cd-lk"/><ellipse cx="57.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(137 57.0 43.5)" class="cd-lk"/><ellipse cx="52.3" cy="47.8" rx="4.4" ry="2.4" transform="rotate(137 52.3 47.8)" class="cd-lk"/><ellipse cx="47.7" cy="52.2" rx="4.4" ry="1.4" transform="rotate(137 47.7 52.2)" class="cd-lk"/><ellipse cx="43.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(137 43.0 56.5)" class="cd-lk"/><ellipse cx="38.3" cy="60.8" rx="4.4" ry="1.4" transform="rotate(137 38.3 60.8)" class="cd-lk"/><ellipse cx="33.7" cy="65.2" rx="4.4" ry="2.4" transform="rotate(137 33.7 65.2)" class="cd-lk"/><ellipse cx="29.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(137 29.0 69.5)" class="cd-lk"/><ellipse cx="24.3" cy="73.8" rx="4.4" ry="2.4" transform="rotate(137 24.3 73.8)" class="cd-lk"/></g>') },
+  Petrified: { on: ['cd-stone'], html: COND_SVG('<circle cx="50" cy="50" r="36.3" fill="#8e877b" filter="url(#cd-stone)" opacity="0.38"/><circle cx="50" cy="50" r="36.5" fill="none" stroke="#5e584f" stroke-width="2.2"/><circle cx="50" cy="50" r="35" fill="none" stroke="#b5aea2" stroke-width="0.7" opacity="0.7"/><path d="M31 15 L43 40 L36 60 M68 22 L59 46 L72 74 M43 40 L55 45 M59 46 L50 56" fill="none" stroke="#17140f" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/><path d="M32 15.5 L44 40.5 L37 60.5 M69 22.5 L60 46.5 L73 74.5" fill="none" stroke="#c3bcae" stroke-width="0.8" opacity="0.8"/><circle cx="36" cy="72" r="1.2" fill="#6f9a3a"/><circle cx="62" cy="31" r="0.9" fill="#6f9a3a"/>') },
+  Prone: { on: [], html: COND_SVG('<ellipse cx="50" cy="80" rx="35" ry="6.5" fill="rgba(0,0,0,0.5)" filter="url(#cd-blur)"/><path class="cd-down" d="M42 6 l8 7 8 -7 M42 15 l8 7 8 -7" fill="none" stroke="#f0c060" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/><circle cx="12" cy="74" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="8" cy="70" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="88" cy="76" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="92" cy="71" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/>') },
+  Restrained: { on: [], html: COND_SVG('<g class="cd-chain"><ellipse cx="24.3" cy="26.2" rx="4.4" ry="1.4" transform="rotate(43 24.3 26.2)" class="cd-lk"/><ellipse cx="29.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(43 29.0 30.5)" class="cd-lk"/><ellipse cx="33.7" cy="34.8" rx="4.4" ry="1.4" transform="rotate(43 33.7 34.8)" class="cd-lk"/><ellipse cx="38.3" cy="39.2" rx="4.4" ry="2.4" transform="rotate(43 38.3 39.2)" class="cd-lk"/><ellipse cx="43.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(43 43.0 43.5)" class="cd-lk"/><ellipse cx="47.7" cy="47.8" rx="4.4" ry="2.4" transform="rotate(43 47.7 47.8)" class="cd-lk"/><ellipse cx="52.3" cy="52.2" rx="4.4" ry="1.4" transform="rotate(43 52.3 52.2)" class="cd-lk"/><ellipse cx="57.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(43 57.0 56.5)" class="cd-lk"/><ellipse cx="61.7" cy="60.8" rx="4.4" ry="1.4" transform="rotate(43 61.7 60.8)" class="cd-lk"/><ellipse cx="66.3" cy="65.2" rx="4.4" ry="2.4" transform="rotate(43 66.3 65.2)" class="cd-lk"/><ellipse cx="71.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(43 71.0 69.5)" class="cd-lk"/><ellipse cx="75.7" cy="73.8" rx="4.4" ry="2.4" transform="rotate(43 75.7 73.8)" class="cd-lk"/><ellipse cx="75.7" cy="26.2" rx="4.4" ry="1.4" transform="rotate(137 75.7 26.2)" class="cd-lk"/><ellipse cx="71.0" cy="30.5" rx="4.4" ry="2.4" transform="rotate(137 71.0 30.5)" class="cd-lk"/><ellipse cx="66.3" cy="34.8" rx="4.4" ry="1.4" transform="rotate(137 66.3 34.8)" class="cd-lk"/><ellipse cx="61.7" cy="39.2" rx="4.4" ry="2.4" transform="rotate(137 61.7 39.2)" class="cd-lk"/><ellipse cx="57.0" cy="43.5" rx="4.4" ry="1.4" transform="rotate(137 57.0 43.5)" class="cd-lk"/><ellipse cx="52.3" cy="47.8" rx="4.4" ry="2.4" transform="rotate(137 52.3 47.8)" class="cd-lk"/><ellipse cx="47.7" cy="52.2" rx="4.4" ry="1.4" transform="rotate(137 47.7 52.2)" class="cd-lk"/><ellipse cx="43.0" cy="56.5" rx="4.4" ry="2.4" transform="rotate(137 43.0 56.5)" class="cd-lk"/><ellipse cx="38.3" cy="60.8" rx="4.4" ry="1.4" transform="rotate(137 38.3 60.8)" class="cd-lk"/><ellipse cx="33.7" cy="65.2" rx="4.4" ry="2.4" transform="rotate(137 33.7 65.2)" class="cd-lk"/><ellipse cx="29.0" cy="69.5" rx="4.4" ry="1.4" transform="rotate(137 29.0 69.5)" class="cd-lk"/><ellipse cx="24.3" cy="73.8" rx="4.4" ry="2.4" transform="rotate(137 24.3 73.8)" class="cd-lk"/></g>') },
   Stunned: { on: [], html: COND_SVG('<ellipse cx="50" cy="14" rx="22" ry="6" fill="none" stroke="#ffd75e" stroke-width="0.9" stroke-dasharray="2 2.5" opacity="0.6"/><polygon class="cd-star" style="--d:0s" points="0.0,-5.5 1.5,-2.0 5.2,-1.7 2.4,0.8 3.2,4.4 0.0,2.5 -3.2,4.4 -2.4,0.8 -5.2,-1.7 -1.5,-2.0" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-0.7s" points="0.0,-4.0 1.1,-1.5 3.8,-1.2 1.7,0.6 2.4,3.2 0.0,1.8 -2.4,3.2 -1.7,0.6 -3.8,-1.2 -1.1,-1.5" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-1.4s" points="0.0,-6.0 1.6,-2.2 5.7,-1.9 2.6,0.8 3.5,4.9 0.0,2.7 -3.5,4.9 -2.6,0.8 -5.7,-1.9 -1.6,-2.2" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/><polygon class="cd-star" style="--d:-2.1s" points="0.0,-3.2 0.8,-1.2 3.0,-1.0 1.4,0.4 1.9,2.6 0.0,1.4 -1.9,2.6 -1.4,0.4 -3.0,-1.0 -0.8,-1.2" fill="#ffd75e" stroke="#8a5a00" stroke-width="0.6" filter="url(#cd-glow)"/>') },
-  Unconscious: { on: ['cd-out'], html: COND_SVG('<text class="cd-z" style="--d:0s" x="66" y="32" font-size="9">Z</text><text class="cd-z" style="--d:0.9s" x="74" y="22" font-size="12">Z</text><text class="cd-z" style="--d:1.8s" x="84" y="12" font-size="15">Z</text><path d="M36 52 q5 -3 10 0 M54 52 q5 -3 10 0" fill="none" stroke="#17130f" stroke-width="1.6" stroke-linecap="round" opacity="0.75"/>') },
+  Sleeping: { on: ['cd-out'], html: COND_SVG('<text class="cd-z" style="--d:0s" x="66" y="32" font-size="9">Z</text><text class="cd-z" style="--d:0.9s" x="74" y="22" font-size="12">Z</text><text class="cd-z" style="--d:1.8s" x="84" y="12" font-size="15">Z</text><path d="M36 52 q5 -3 10 0 M54 52 q5 -3 10 0" fill="none" stroke="#17130f" stroke-width="1.6" stroke-linecap="round" opacity="0.75"/>') },
   // 5 Dec 2026: Pathfinder 2e (fx-data.js CONDS_PF2; the mock-up in notes/mockups/conditions-pf2). badge: the colour of the value
   Clumsy: { on: ['cd-tilt'], badge: '#c8641e', html: COND_SVG('<path d="M14 66 q4 6 10 7 M10 75 q6 7 14 8" stroke="#f0a050" fill="none" stroke-width="1.7" stroke-linecap="round"/><polygon points="24,88 26,84 28,88 32,86 29,90 32,94 28,92 26,96 24,92 20,94 23,90 20,86" fill="#f0a050" stroke="#5a2e08" stroke-width="0.6"/>') },
-  Drained: { on: ['cd-pale'], badge: '#8a1a2a', html: COND_SVG('<g transform="translate(40 84)"><path class="cd-drop" style="--d:0s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(52 88)"><path class="cd-drop" style="--d:0.9s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(64 84)"><path class="cd-drop" style="--d:1.7s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g>') },
+  Drained: { on: ['cd-pale'], badge: '#8a1a2a', html: COND_SVG('<g transform="translate(40 68)"><path class="cd-drop" style="--d:0s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(52 73)"><path class="cd-drop" style="--d:0.9s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g><g transform="translate(64 68)"><path class="cd-drop" style="--d:1.7s" d="M0 -3 q3 4 3 6 a3 3 0 0 1 -6 0 q0 -2 3 -6z" fill="#b8243a" stroke="#4a0c14" stroke-width="0.5"/></g>') },
   Enfeebled: { on: ['cd-squash'], badge: '#4a4a52', html: COND_SVG('<path d="M44 76 q6 -9 12 0" fill="none" stroke="#8a8a90" stroke-width="2.2" stroke-linecap="round"/><rect x="36" y="76" width="28" height="15" rx="3.5" fill="#26262b" stroke="#8a8a90" stroke-width="0.9"/><path d="M50 79 v8 m-3.5 -3.5 l3.5 3.5 3.5 -3.5" fill="none" stroke="#c0c0c6" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"/>') },
   Stupefied: { on: [], badge: '#6a3fb0', html: COND_SVG('<path class="cd-spiral" d="M50.0 12.0 L50.1 12.0 L50.3 12.1 L50.3 12.3 L50.4 12.5 L50.3 12.7 L50.2 12.9 L50.0 13.0 L49.7 13.2 L49.3 13.2 L49.0 13.1 L48.6 12.9 L48.3 12.7 L48.1 12.3 L47.9 11.8 L47.9 11.3 L47.9 10.8 L48.2 10.2 L48.6 9.7 L49.1 9.3 L49.7 9.0 L50.4 8.9 L51.2 8.9 L51.9 9.1 L52.6 9.5 L53.2 10.1 L53.7 10.9 L54.0 11.7 L54.1 12.7 L54.0 13.7 L53.6 14.6 L53.0 15.5 L52.2 16.3 L51.2 16.8 L50.1 17.1 L48.9 17.1 L47.7 16.9 L46.6 16.3 L45.5 15.5 L44.7 14.5 L44.1 13.2 L43.9 11.9 L43.9 10.4 L44.3 9.0 L45.0 7.7 L46.0 6.5 L47.3 5.6 L48.8 5.0 L50.5 4.8 L52.1 5.0 L53.8 5.5 L55.2 6.4 L56.5 7.7 L57.5 9.2 L58.0 11.0 L58.2 12.9 L57.9 14.8 L57.2 16.6 L56.1 18.2 L54.6 19.6 L52.8 20.6" fill="none" stroke="#c89cff" stroke-width="1.8" stroke-linecap="round" filter="url(#cd-glow)"/><circle class="cd-rise" style="--d:0s" cx="26" cy="30" r="2" fill="#c89cff" opacity="0.8"/><circle class="cd-rise" style="--d:1.2s" cx="76" cy="26" r="1.6" fill="#c89cff" opacity="0.8"/>') },
-  Slowed: { on: [], badge: '#3d5f8a', html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#7a9ac0" stroke-width="1.3" stroke-dasharray="8 4" opacity="0.65"/><g transform="translate(50 12)"><path d="M-6 -10 h12 M-6 10 h12" stroke="#8aa0c0" stroke-width="1.8" stroke-linecap="round"/><path d="M-5.5 -9 h11 l-5 8.5 l5 8.5 h-11 l5 -8.5z" fill="#e4edf7" stroke="#4a6a90" stroke-width="0.8"/><path d="M-3 -7.5 h6 l-3 4.5z" fill="#d9a441"/><path d="M-4 7 h8 l-4 -3.5z" fill="#d9a441"/></g>') },
-  Doomed: { on: [], badge: '#6a0d1c', html: COND_SVG('<circle cx="50" cy="50" r="37" fill="none" stroke="#7a0f22" stroke-width="2.2" opacity="0.85"/><g transform="translate(50 12)" filter="url(#cd-glow)"><circle r="7.5" fill="#15090c" stroke="#c0203a" stroke-width="0.9"/><circle cx="-2.7" cy="-1.2" r="1.8" fill="#ff3d5a"/><circle cx="2.7" cy="-1.2" r="1.8" fill="#ff3d5a"/><path d="M-3.2 4 h6.4 v3.2 h-6.4z" fill="#15090c" stroke="#c0203a" stroke-width="0.6"/><path d="M-1.1 4 v3.2 M1.1 4 v3.2" stroke="#c0203a" stroke-width="0.5"/></g>') },
-  Dying: { on: ['cd-dim'], badge: '#b0142c', html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(180,20,40,0.22)"/><g transform="translate(28 10)"><path class="cd-thump" d="M0 3 C-5 -3 -12 1 -5 8 L0 13 L5 8 C12 1 5 -3 0 3Z" fill="#e0304a" stroke="#4a0a14" stroke-width="0.8"/></g><path d="M40 16 h8 l3 -7 l4 14 l3 -7 h26" fill="none" stroke="#ffd0d8" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/>') },
+  Slowed: { on: [], badge: '#3d5f8a', html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#7a9ac0" stroke-width="1.3" stroke-dasharray="8 4" opacity="0.65"/><g transform="translate(43.5 12)"><g class="cd-sink"><path d="M-1.2 -8.5 h2.4 v8.6 h3.2 l-4.4 6.6 l-4.4 -6.6 h3.2z" fill="url(#cd-slowdn)" stroke="rgba(30,46,70,0.55)" stroke-width="0.5" stroke-linejoin="round"/></g></g><g transform="translate(57 12)"><path d="M-6 -10 h12 M-6 10 h12" stroke="#8aa0c0" stroke-width="1.8" stroke-linecap="round"/><path d="M-5.5 -9 h11 l-5 8.5 l5 8.5 h-11 l5 -8.5z" fill="#e4edf7" stroke="#4a6a90" stroke-width="0.8"/><path d="M-3 -7.5 h6 l-3 4.5z" fill="#d9a441"/><path d="M-4 7 h8 l-4 -3.5z" fill="#d9a441"/></g>') },
   Wounded: { on: [], badge: '#a0202a', html: COND_SVG('<g transform="translate(70 24) rotate(-35)"><rect x="-14" y="-4" width="28" height="8" rx="2" fill="#efe3c8" stroke="#8a7a5a" stroke-width="0.7"/><rect x="-4" y="-14" width="8" height="28" rx="2" fill="#efe3c8" stroke="#8a7a5a" stroke-width="0.7"/><circle r="2.4" fill="#c0203a" opacity="0.85"/></g>') },
-  Concealed: { on: ['cd-dim'], html: COND_SVG('<g class="cd-drift" opacity="0.72" filter="url(#cd-blur)"><ellipse cx="38" cy="40" rx="21" ry="9" fill="#cfd6dc"/><ellipse cx="62" cy="56" rx="23" ry="10" fill="#c3ccd3"/><ellipse cx="44" cy="70" rx="19" ry="8" fill="#cfd6dc"/></g>') },
   Hidden: { on: ['cd-silhouette'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#9fb3c8" stroke-width="1.4" stroke-dasharray="2 4" opacity="0.8"/><text x="50" y="19" font-size="17" font-weight="700" fill="#dfe8f2" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text>') },
   Confused: { on: [], html: COND_SVG('<g class="cd-orbit"><text x="50" y="16" font-size="14" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text><text x="83" y="70" font-size="12" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text><text x="17" y="70" font-size="12" font-weight="700" fill="#ffb347" stroke="#000" stroke-width="0.9" paint-order="stroke" text-anchor="middle" font-family="Georgia, serif">?</text></g>') },
-  Controlled: { on: ['cd-dim'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#a070ff" stroke-width="1.4" opacity="0.7"/><path d="M32 3 h36 M50 -3 v12" stroke="#c9b48a" stroke-width="2.2" stroke-linecap="round"/><path d="M36 3 L38 48 M50 7 L50 50 M64 3 L62 48" stroke="#e8dcc0" stroke-width="0.8" opacity="0.9"/>') },
   Dazzled: { on: ['cd-bright'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#fff6d0" stroke-width="1.6" opacity="0.7" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:0s" points="36.0,35.0 37.8,40.3 43.0,42.0 37.8,43.8 36.0,49.0 34.3,43.8 29.0,42.0 34.3,40.3" fill="#ffffff" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:0.6s" points="64.0,35.0 65.8,40.3 71.0,42.0 65.8,43.8 64.0,49.0 62.3,43.8 57.0,42.0 62.3,40.3" fill="#ffffff" filter="url(#cd-glow)"/><polygon class="cd-wink" style="--d:1.1s" points="52.0,16.0 53.0,19.0 56.0,20.0 53.0,21.0 52.0,24.0 51.0,21.0 48.0,20.0 51.0,19.0" fill="#ffffff" filter="url(#cd-glow)"/>') },
   Fascinated: { on: [], html: COND_SVG('<g transform="translate(50 12)" class="cd-pulse"><circle r="9.5" fill="none" stroke="#e070ff" stroke-width="1.2" opacity="0.5"/><circle r="5.8" fill="none" stroke="#e070ff" stroke-width="1.2" opacity="0.75"/><circle r="2.2" fill="#e070ff"/></g>') },
-  Fleeing: { on: ['cd-run'], html: COND_SVG('<path d="M-2 40 h18 M-6 50 h22 M-2 60 h18" stroke="#ffd36a" stroke-width="2.3" stroke-linecap="round" opacity="0.9"/><circle cx="8" cy="76" r="3" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/><circle cx="3" cy="71" r="2" fill="rgba(200,190,170,0.5)" filter="url(#cd-blur)"/>') },
-  Immobilized: { on: [], html: COND_SVG('<path d="M21.5 72 A36 36 0 0 0 78.5 72 Z" fill="#4e4a44" stroke="#2a2824" stroke-width="1"/><path d="M30 76.5 h40 M27 81 h28 M44 86 h20" stroke="#2a2824" stroke-width="0.9" stroke-linecap="round"/><path d="M34 72 v-6 M50 72 v-8 M66 72 v-6" stroke="#8a847a" stroke-width="2" stroke-linecap="round"/>') },
   'Off-Guard': { on: [], html: COND_SVG('<g transform="translate(76 22)"><path d="M0 -10 L9 -6 V2 Q9 9 0 13 Q-9 9 -9 2 V-6 Z" fill="#3b4a6a" stroke="#c9d3e8" stroke-width="1"/><path d="M-2 -9.5 L1.5 -3 L-2 2 L2 9.5" fill="none" stroke="#ffcf5a" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/></g>') },
-  'Persistent Damage': { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(255,110,30,0.16)"/><g transform="translate(34 88) scale(0.9)"><path class="cd-rise" style="--d:0s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(50 92) scale(1.15)"><path class="cd-rise" style="--d:0.8s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ffb03a" stroke="#7a2a00" stroke-width="0.7"/></g><g transform="translate(66 88) scale(0.85)"><path class="cd-rise" style="--d:1.6s" d="M0 0 q-5 -8 0 -16 q1 6 4 8 q3 -4 2 -9 q5 7 -1 15 q-3 3 -5 2z" fill="#ff8a2a" stroke="#7a2a00" stroke-width="0.7"/></g>') },
   Quickened: { on: [], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#ffd75e" stroke-width="1.2" opacity="0.6"/><path d="M76 38 l8 12 -8 12 M85 38 l8 12 -8 12" fill="none" stroke="#ffd75e" stroke-width="2.6" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/>') },
 };
 // (Glinn, 11 Dec 2026) Rage, "Red fury" (the mock-up in notes/mockups/rage): a pulsing red glow round the token, a band of
@@ -4706,11 +6180,182 @@ COND_FX.Rage = { on: ['cd-rage'], under: COND_SVG((() => {
     + `<g filter="url(#cd-flame)" style="mix-blend-mode:screen">${fire}</g><g filter="url(#cd-glow)">${sparks}</g>`;
 })()) };
 COND_FX.Grabbed = COND_FX.Grappled; COND_FX.Fatigued = COND_FX.Exhausted; // (the same drawings under their Pathfinder names)
-COND_FX.Sickened = { on: ['cd-sick'], badge: '#3f8a24', html: COND_SVG(`<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.2)"/>${COND_FX.Poisoned.html.match(/<g class="cd-bub[\s\S]*(?=<\/svg>)/)[0]}`) }; // (Poisoned's green and bubbles, without the drips)
+// (review 14 Dec 2026, the mock-up in notes/mockups/review-2026-12-14/small/26-buffs-debuffs) D&D's new debuffs and buffs
+COND_FX.Cursed = { on: ['cd-dim'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="rgba(40,0,50,0.28)"/><circle cx="50" cy="50" r="38" fill="none" stroke="#6a2a80" stroke-width="2" opacity="0.9" filter="url(#cd-glow)"/><g class="cd-slowspin">'
+  + [[50, 9], [85.5, 70.5], [14.5, 70.5]].map(([x, y]) => `<g transform="translate(${x} ${y})"><circle r="5" fill="#1a0a20" stroke="#b070d0" stroke-width="0.9"/><path d="M-3 -1.8 H3 L0 3.4 Z" fill="none" stroke="#d9a8ff" stroke-width="0.8"/></g>`).join('') + '</g>') };
+COND_FX.Hexed = { on: [], html: COND_SVG('<circle class="cd-rune" cx="50" cy="50" r="38.5" fill="none" stroke="#7fbf4a" stroke-width="1.2" stroke-dasharray="4 3" opacity="0.8"/><g transform="translate(50 11)"><g class="cd-pulse"><circle r="11" fill="none" stroke="#9be060" stroke-width="1"/></g><polygon points="6.9,4.0 0.0,8.0 -6.9,4.0 -6.9,-4.0 -0.0,-8.0 6.9,-4.0" fill="#15200d" stroke="#9be060" stroke-width="1.1" filter="url(#cd-glow)"/><ellipse rx="4.6" ry="2.6" fill="#d8ffb0"/><circle r="1.6" fill="#2a1040"/></g>') };
+COND_FX.Marked = { on: [], html: COND_SVG('<g class="cd-rune"><circle cx="50" cy="50" r="40" fill="none" stroke="#ff4a3a" stroke-width="1.3" stroke-dasharray="14 7" opacity="0.9" filter="url(#cd-glow)"/><path d="M50 4 V14 M96 50 H86 M50 96 V86 M4 50 H14" stroke="#ff6a5a" stroke-width="2.2" stroke-linecap="round"/></g>') };
+COND_FX.Blessed = { on: [], html: COND_SVG('<circle cx="50" cy="50" r="37.5" fill="none" stroke="#ffd96a" stroke-width="1.5" opacity="0.9" filter="url(#cd-glow)"/><ellipse cx="50" cy="8" rx="11" ry="3.2" fill="none" stroke="#ffe9a0" stroke-width="1.6" filter="url(#cd-glow)"/>'
+  + [[26, 30, 1.4, 0], [72, 26, 1.7, 0.7], [80, 60, 1.2, 1.4], [22, 64, 1.5, 1.9]].map(([x, y, r, d]) => `<circle class="cd-rise" style="--d:${d}s" cx="${x}" cy="${y}" r="${r}" fill="#fff1b0" filter="url(#cd-glow)"/>`).join('')) };
+COND_FX.Dodging = { on: [], html: COND_SVG('<circle class="cd-dodge" cx="50" cy="50" r="36" fill="none" stroke="#a8f0c0" stroke-width="1.3" opacity="0.55"/><circle class="cd-dodge" style="animation-delay:-0.6s" cx="50" cy="50" r="36" fill="none" stroke="#a8f0c0" stroke-width="1" opacity="0.35"/><path d="M4 42 h7 M2 50 h9 M4 58 h7 M96 42 h-7 M98 50 h-9 M96 58 h-7" stroke="#c8ffd8" stroke-width="1.8" stroke-linecap="round" opacity="0.85"/>') };
+COND_FX.Enlarged = { on: [], html: COND_SVG('<circle cx="50" cy="50" r="42" fill="none" stroke="#ffb347" stroke-width="1" stroke-dasharray="3 4" opacity="0.6"/>'
+  + [45, 135, 225, 315].map((a) => `<g transform="rotate(${a} 50 50)"><g class="cd-grow"><path d="M86 44 L92 50 L86 56" fill="none" stroke="#ffb347" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" filter="url(#cd-glow)"/></g></g>`).join('')) };
+COND_FX.Flying = { on: ['cd-fly'], under: COND_SVG('<circle cx="50" cy="50" r="48" fill="url(#cd-shade)"/>'), // (the mock-up's blurred shadow as a soft gradient: no filter)
+  html: COND_SVG('<g class="cd-orbit" style="animation-duration:6s"><path d="M90 44 q4 6 0 12" fill="none" stroke="#dff2ff" stroke-width="1.5" stroke-linecap="round" opacity="0.8"/><path d="M10 56 q-4 -6 0 -12" fill="none" stroke="#dff2ff" stroke-width="1.5" stroke-linecap="round" opacity="0.8"/><path transform="translate(50 6) rotate(30)" d="M0 -6 C4 -3 4 3 0 7 C-4 3 -4 -3 0 -6 M0 -6 V9" fill="#eaf6ff" stroke="#6fa8d8" stroke-width="0.6"/></g>') };
+COND_FX.Hasted = COND_FX.Quickened; // (Pathfinder's Quickened look)
+COND_FX.Heroic = { on: [], html: COND_SVG('<circle class="cd-breathe" cx="50" cy="50" r="37.5" fill="none" stroke="#ffb347" stroke-width="2" filter="url(#cd-glow)"/><path d="M38 12 q-4 -6 1 -12 M62 12 q4 -6 -1 -12" fill="none" stroke="#9ccf6a" stroke-width="1.6" stroke-linecap="round"/><polygon points="50.0,0.0 51.9,4.5 56.7,4.8 53.0,8.0 54.1,12.7 50.0,10.2 45.9,12.7 47.0,8.0 43.3,4.8 48.1,4.5" fill="#ffd36a" stroke="#7a4a00" stroke-width="0.7"/>'
+  // (review 14 Dec 2026, Glinn: "a bit more sparkly") soft four-point glints coming and going round the ring
+  + [[14, 34, 1, 0], [87, 30, 0.85, -0.7], [22, 80, 0.7, -1.3], [81, 77, 0.95, -0.4], [68, 7, 0.6, -1.8], [30, 9, 0.7, -1], [93, 56, 0.55, -1.5], [8, 58, 0.6, -0.2]]
+    .map(([x, y, s, d]) => `<g transform="translate(${x} ${y}) scale(${s})"><path class="cd-twinkle" style="--d:${d}s" d="M0 -6 Q0.8 -0.8 6 0 Q0.8 0.8 0 6 Q-0.8 0.8 -6 0 Q-0.8 -0.8 0 -6Z" fill="url(#cd-glint)"/></g>`).join('')) };
+COND_FX.Inspired = { on: [], html: COND_SVG('<path d="M20 22 A40 40 0 0 1 80 22" fill="none" stroke="#ffd36a" stroke-width="1" opacity="0.5"/>'
+  + [[28, 26, 13, 0, '\u266A'], [58, 14, 15, 0.8, '\u266B'], [76, 34, 12, 1.6, '\u266A']].map(([x, y, fs, d, t]) => `<text class="cd-rise" style="--d:${d}s" x="${x}" y="${y}" font-size="${fs}" font-weight="700" fill="#ffd36a" stroke="#3a2600" stroke-width="0.8" paint-order="stroke" font-family="Georgia, serif">${t}</text>`).join('')) };
+COND_FX.Protected = { on: [], html: COND_SVG('<g opacity="0.45"><circle class="cd-breathe" cx="50" cy="50" r="40" fill="rgba(255,240,200,0.12)" stroke="#fff0c0" stroke-width="1.4" filter="url(#cd-glow)"/></g><g class="cd-rune">'
+  + Array.from({ length: 12 }, (_, i) => { const a = (i * 30 * Math.PI) / 180; return `<circle cx="${(50 + 44 * Math.cos(a)).toFixed(1)}" cy="${(50 + 44 * Math.sin(a)).toFixed(1)}" r="1.3" fill="#ffe6a0"/>`; }).join('') + '</g>') };
+// (review 14 Dec 2026, second pass, Glinn on the ring of tongues: "looks too fancy. It doesn't look like burning, looks
+// like he has an aura") Burning: a fire burning up the token from its bottom, matched to the map's Fire (fx.js emitter
+// 'fire'): soft shapes that fade to nothing (no outlines, no filter), added up in light (screen, as its 'lighter'), a warm
+// glow and a hot core at the foot, licks rising from the flames, shrinking and fading (its two colours fA / fB), embers
+// going higher and drifting, a little grey smoke above. On a bright picture loose dots read as a haze, so the flames
+// themselves are three soft sheets standing on the bottom rim (and a hot heart), each a row of tongues, tallest in the
+// middle, uneven, bent at the tips, flickering and fading in turn so the tongues shift. Kept inside the token; no ring.
+// Its up is away from the TV's middle (cd-burnup turns by --ox, --oy, as everything rising since point 14). The picture
+// a little warmer. Drawn once with a fixed seed; CSS moves it (no clock). About 25 moving parts. Cyberpunk RED's On fire too
+COND_FX.Burning = { on: ['cd-heat'], html: COND_SVG((() => {
+  let sd = 11; const R = () => (sd = (sd * 16807) % 2147483647) / 2147483647; const f = (v) => v.toFixed(2); // (condRnd comes later in the file)
+  const foot = (x) => 50 + Math.sqrt(Math.max(0, 34 * 34 - (x - 50) ** 2)); // (the bottom rim under x)
+  // a sheet of flame: one soft shape across the bottom whose top edge is a row of tongues (tallest in the middle, uneven,
+  // tips bent), bright at its foot and fading upward (cd-fsheet); three sheets flicker and fade in turn, so the tongues change
+  const sheet = (n, tall, cls, fill, st) => {
+    const pts = []; for (let i = 0; i <= n; i++) { const u = (i / n) * 2 - 1; const x = 50 + u * 36 + (i && i < n ? (R() - 0.5) * 4 : 0); pts.push([x, 1 - u * u]); }
+    let d = `M${f(pts[0][0])} 92 L${f(pts[0][0])} ${f(foot(pts[0][0]) - 4)}`; let px = pts[0][0]; let py = foot(px) - 4;
+    for (let i = 0; i < n; i++) {
+      const x = (pts[i][0] + pts[i + 1][0]) / 2 + (R() - 0.5) * 3; const k = (pts[i][1] + pts[i + 1][1]) / 2; const top = foot(x) - (5 + tall * k ** 1.6 * (0.45 + R() * 0.8));
+      const bx = x + (R() - 0.5) * 9; const vx = pts[i + 1][0]; const vy = foot(vx) - (3 + 9 * pts[i + 1][1] * (0.5 + R() * 0.6)); const w = (vx - px) / 2;
+      d += ` C${f(px + w * 0.7)} ${f(py - 3)} ${f(x - w * 0.9)} ${f(top + (py - top) * 0.5)} ${f(bx - w * 0.12)} ${f(top + 1.2)} Q${f(bx)} ${f(top - 0.8)} ${f(bx + w * 0.12)} ${f(top + 1.2)} C${f(x + w * 0.7)} ${f(top + (vy - top) * 0.45)} ${f(vx - w * 0.7)} ${f(vy - 3)} ${f(vx)} ${f(vy)}`;
+      px = vx; py = vy;
+    }
+    return `<path class="${cls}" d="${d} L${f(px)} 92Z" fill="${fill}" style="${st}"/>`;
+  };
+  const tongues = sheet(5, 46, 'cd-fsheet', 'url(#cd-ftongue)', '--t:0.9s;--d:0s') + sheet(6, 40, 'cd-fsheet', 'url(#cd-ftongue)', '--t:0.9s;--d:-0.3s')
+    + sheet(5, 50, 'cd-fsheet', 'url(#cd-ftongue)', '--t:0.9s;--d:-0.6s'); const heart = sheet(4, 26, 'cd-fheart', 'url(#cd-fheart)', '--t:0.47s;--d:-0.2s');
+  let licks = '';
+  for (let i = 0; i < 10; i++) { // the map Fire's licks: from the tongues up, shrinking and fading (fx.js: 1.5 r high)
+    const u = (R() * 2 - 1) * 0.7; const x = 50 + u * 30; const mid = 1 - u * u; const r = 2.6 + 2.6 * mid * (0.7 + R() * 0.5);
+    licks += `<ellipse class="cd-lick" cx="${f(x)}" cy="${f(foot(x) - 10 - 22 * mid)}" rx="${f(r)}" ry="${f(r * 1.4)}" fill="url(#cd-f${i % 2 ? 'a' : 'b'})" style="--t:${f(0.6 + R() * 0.3)}s;--d:${f(-R() * 1)}s;--h:${f(10 + 18 * mid * (0.7 + R() * 0.5))}px;--x:${f((R() - 0.5) * 5)}px"/>`;
+  }
+  let embers = '';
+  for (let i = 0; i < 6; i++) embers += `<circle class="cd-ember" cx="${f(34 + R() * 32)}" cy="${f(56 + R() * 14)}" r="${f(0.9 + R() * 0.5)}" fill="url(#cd-ember)" style="--t:${f(1.9 + R() * 0.9)}s;--d:${f(-R() * 2.8)}s;--x:${f((R() - 0.5) * 16)}px;--h:${f(48 + R() * 20)}px"/>`;
+  let smoke = '';
+  for (let i = 0; i < 3; i++) smoke += `<circle class="cd-smoke" cx="${f(42 + R() * 16)}" cy="${f(30 + R() * 6)}" r="${f(6 + R() * 2)}" fill="url(#cd-smoke)" style="--t:${f(2.8 + R() * 0.8)}s;--d:${f(-i * 1.1 - R() * 0.4)}s;--x:${f((R() - 0.5) * 12)}px"/>`;
+  return `<g class="cd-burnup">${smoke}<g class="cd-fire"><ellipse class="cd-burnglow" cx="50" cy="80" rx="40" ry="24" fill="url(#cd-fglow)"/><g clip-path="url(#cd-tokclip)">${tongues}<ellipse class="cd-burnglow" style="animation-delay:-0.7s" cx="50" cy="84" rx="20" ry="8" fill="url(#cd-fhot)"/>${heart}${licks}</g></g>${embers}</g>`;
+})()) };
+// (review 14 Dec 2026, Glinn going through every look on a token, page 27: the weak ones "low quality", "comicish") the looks he
+// named, redrawn soft: gradients (COND_DEFS) in place of outlined cartoon shapes, no blur filter, each drawn once with a fixed seed
+const condRnd = (seed) => { let sd = seed; return () => (sd = (sd * 16807) % 2147483647) / 2147483647; };
+const cf = (v) => v.toFixed(2);
+// a splatter: an uneven soft blob round (x, y) and a few droplets thrown off it
+const condSplat = (R, x, y, r, fill, drops = 4) => {
+  const n = 9; const p = Array.from({ length: n }, (_, i) => { const a = (i / n + R() * 0.05) * Math.PI * 2; const k = r * (0.7 + R() * 0.5); return [x + k * Math.cos(a), y + k * Math.sin(a)]; });
+  const mid = (a, b) => `${cf((a[0] + b[0]) / 2)} ${cf((a[1] + b[1]) / 2)}`;
+  let d = `M${mid(p[n - 1], p[0])}`; for (let i = 0; i < n; i++) d += ` Q${cf(p[i][0])} ${cf(p[i][1])} ${mid(p[i], p[(i + 1) % n])}`;
+  let out = `<path d="${d}Z" fill="${fill}"/>`;
+  for (let i = 0; i < drops; i++) {
+    const a = R() * Math.PI * 2; const k = r * (1.25 + R() * 0.75); const s = r * (0.09 + R() * 0.13); const cx = cf(x + k * Math.cos(a)); const cy = cf(y + k * Math.sin(a));
+    out += `<ellipse cx="${cx}" cy="${cy}" rx="${cf(s * 1.5)}" ry="${cf(s)}" transform="rotate(${cf((a * 180) / Math.PI)} ${cx} ${cy})" fill="${fill}"/>`;
+  }
+  return out;
+};
+// Deafened ("just make a volume gone, like on Spotify"): a muted speaker over the token's top, on a soft dark patch; (second
+// pass, Glinn: "a little wave that comes out to the top of the character … sound waves coming out from the sides and the
+// top") thin arcs spread slowly out from the token's sides and from over the speaker, fading as they go
+const DEAF_WAVES = [[180, 50, 50, 40, 24], [0, 50, 50, 40, 24], [-90, 50, 11, 9.5, 36]].map(([c, x, y, r, sp]) => {
+  const at = (a) => `${cf(x + r * Math.cos((a * Math.PI) / 180))} ${cf(y + r * Math.sin((a * Math.PI) / 180))}`;
+  return [0, 1].map((k) => `<path class="cd-wave" style="--o:${x}px ${y}px;--d:${cf(-k * 1.6 - (c === 0 ? 0.5 : 0))}s" d="M${at(c - sp)} A${r} ${r} 0 0 1 ${at(c + sp)}"/>`).join('');
+}).join('');
+COND_FX.Deafened = { on: [], html: COND_SVG(`<g fill="none" stroke="#efe4cc" stroke-width="1.1" stroke-linecap="round">${DEAF_WAVES}</g>` + '<circle cx="50" cy="11" r="14" fill="url(#cd-mute)"/><g class="cd-breathe"><g transform="translate(39.65 0.2) scale(0.9)"><path d="M6 15h-2a1 1 0 0 1 -1 -1v-4a1 1 0 0 1 1 -1h2l3.5 -4.5a.8 .8 0 0 1 1.5 .5v14a.8 .8 0 0 1 -1.5 .5z" fill="url(#cd-bone)"/><path d="M16 10l4 4m0 -4l-4 4" stroke="#ff5a4a" stroke-width="2.2" stroke-linecap="round"/></g></g>') };
+// Paralyzed (second pass, Glinn: "a little bit too intrusive. The triangles on the outside of the ring are too heavy.
+// Replace them with something else"): the ice spikes gone; a few thin, faint electric arcs flicker along the rim, each a
+// jagged line with a faint wider glow under it (no filter); the blue wash lighter; the two bolts stay
+COND_FX.Paralyzed = { on: ['cd-frost'], html: COND_SVG((() => {
+  const R = condRnd(29); let arcs = '';
+  for (let i = 0; i < 5; i++) {
+    const a0 = i * 72 + R() * 30; const span = 24 + R() * 22; const n = 9; let d = '';
+    for (let j = 0; j <= n; j++) { const a = ((a0 + (span * j) / n) * Math.PI) / 180; const r = 37.6 + (j && j < n ? (R() - 0.5) * 3.4 : 0); d += `${j ? 'L' : 'M'}${cf(50 + r * Math.cos(a))} ${cf(50 + r * Math.sin(a))}`; }
+    arcs += `<g class="cd-bolt" style="--d:${cf(-R() * 1.1)}s"><path d="${d}" stroke="#7cc4f0" stroke-width="1.9" opacity="0.22"/><path d="${d}" stroke="#e8f8ff" stroke-width="0.5"/></g>`;
+  }
+  return `<circle cx="50" cy="50" r="36.5" fill="rgba(120,190,255,0.08)"/><g fill="none" stroke-linejoin="round" stroke-linecap="round" opacity="0.8">${arcs}</g><g transform="translate(60 2)"><path class="cd-bolt" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8" filter="url(#cd-glow)"/></g><g transform="translate(26 62) scale(0.7)"><path class="cd-bolt" style="--d:0.5s" d="M0 0 l-6 14 h7 l-5 14 l14 -18 h-7 l5 -10z" fill="#d8f4ff" stroke="#3f8fc0" stroke-width="0.8"/></g>`;
+})()) };
+// Poisoned ("bubbling splatters"): green splatters on the token whose bubbles swell and pop, a few drifting off; Sickened
+// (Pathfinder) the same drifting bubbles and a lighter green
+const POISON_BUB = [[28, 38, 2.6, 0], [78, 48, 3.2, 0.65], [70, 22, 2, 1.3], [22, 60, 1.8, 1.9]].map(([x, y, r, d]) => `<circle class="cd-bub cd-rise" style="--d:${d}s" cx="${x}" cy="${y}" r="${r}" fill="url(#cd-bubble)"/>`).join('');
+COND_FX.Poisoned = { on: [], html: COND_SVG((() => { // (second pass, Glinn: "do the same thing with the poison": no green tint on the whole picture, the wash strong at the rim and clear in the middle, the splatters out toward the rim)
+  const R = condRnd(5); let s = ''; let boil = '';
+  for (const [x, y, r] of [[25.5, 67.5, 6.5], [71, 26.5, 5.6], [70, 74.5, 5.2], [28.5, 28.5, 4]]) {
+    s += condSplat(R, x, y, r, 'url(#cd-venom)');
+    for (let i = 0; i < 3; i++) { const a = R() * Math.PI * 2; const k = r * R() * 0.5; boil += `<circle class="cd-boil" cx="${cf(x + k * Math.cos(a))}" cy="${cf(y + k * Math.sin(a))}" r="${cf(r * (0.22 + R() * 0.18))}" fill="url(#cd-bubble)" style="--t:${cf(1.3 + R() * 1.2)}s;--d:${cf(-R() * 2.5)}s"/>`; }
+  }
+  return `<circle cx="50" cy="50" r="36.5" fill="url(#cd-venomwash)"/><g opacity="0.85">${s}</g>${boil}${POISON_BUB}`;
+})()) };
+COND_FX.Sickened = { on: ['cd-queasy'], badge: '#3f8a24', html: COND_SVG(`<circle cx="50" cy="50" r="36.5" fill="rgba(90,210,60,0.1)"/>${POISON_BUB}`) };
+// Shielded ("a hexagon field flicker that goes over the token"): a honeycomb over the token, faint, its cells lighting up;
+// (second pass, Glinn: "fades off so we can see the token a bit more clear") strong at the rim, fading toward the middle
+COND_FX.Shielded = { on: [], html: COND_SVG((() => {
+  const R = condRnd(17); const s = 5.4; const hex = (x, y) => Array.from({ length: 6 }, (_, i) => { const a = ((60 * i - 30) * Math.PI) / 180; return `${cf(x + s * Math.cos(a))},${cf(y + s * Math.sin(a))}`; }).join(' ');
+  let grid = ''; let cells = '';
+  for (let j = -9; j <= 9; j++) for (let i = -6; i <= 6; i++) {
+    const x = 50 + (i + (j & 1 ? 0.5 : 0)) * Math.sqrt(3) * s; const y = 50 + j * 1.5 * s; const d = Math.hypot(x - 50, y - 50);
+    if (d > 41 + s) continue;
+    grid += `M${hex(x, y).replace(/ /g, ' L')}Z`;
+    if (d < 39 && R() < 0.4) { const k = Math.min(1, Math.max(0, (d - 14) / 24)); const t = cf(1.8 + R() * 2.2); const dl = cf(-R() * 4); if (k > 0.12) cells += `<g opacity="${cf(k)}"><polygon class="cd-hexfl" points="${hex(x, y)}" style="--t:${t}s;--d:${dl}s"/></g>`; } // (second pass: fainter toward the middle)
+  }
+  return `<circle cx="50" cy="50" r="42" fill="url(#cd-hexrim)"/><g clip-path="url(#cd-hexclip)"><path d="${grid}" fill="none" stroke="url(#cd-hexfade)" stroke-width="0.6"/>${cells}</g><circle cx="50" cy="50" r="41" fill="none" stroke="#d8f0ff" stroke-width="1.1" opacity="0.75"/>`;
+})()) };
+// Concealed ("the fog a little bit more realistic"): soft banks of mist, each drifting and swelling slowly on its own
+COND_FX.Concealed = { on: ['cd-dim'], html: COND_SVG((() => {
+  const R = condRnd(31); let s = '<circle cx="50" cy="50" r="37" fill="rgba(205,213,220,0.16)"/>';
+  for (let i = 0; i < 8; i++) {
+    const a = (i / 8) * Math.PI * 2 + R(); const k = 8 + R() * 22; const rx = 14 + R() * 12;
+    s += `<ellipse class="cd-mist" cx="${cf(50 + k * Math.cos(a))}" cy="${cf(50 + k * Math.sin(a) * 0.9)}" rx="${cf(rx)}" ry="${cf(rx * (0.45 + R() * 0.2))}" fill="url(#cd-fog)" style="--t:${cf(7 + R() * 6)}s;--d:${cf(-R() * 12)}s;--x:${cf((R() - 0.5) * 12)}px;--y:${cf((R() - 0.5) * 5)}px"/>`;
+  }
+  return s;
+})()) };
+// Controlled ("make the strings go to the left and right a bit"): a puppeteer's cross over the token, its strings to the
+// token's sides, the middle clear; it sways a little
+COND_FX.Controlled = { on: ['cd-dim'], html: COND_SVG('<circle cx="50" cy="50" r="36.5" fill="none" stroke="#a070ff" stroke-width="1.4" opacity="0.7"/><g class="cd-sway">'
+  + '<path d="M19 4 Q17 28 15.5 51 M28 4 Q29 18 27.5 29 M81 4 Q83 28 84.5 51 M72 4 Q71 18 72.5 29" fill="none" stroke="#efe4c8" stroke-width="0.7" opacity="0.85"/>'
+  + '<circle cx="15.5" cy="51" r="1.1" fill="#efe4c8"/><circle cx="27.5" cy="29" r="1" fill="#efe4c8"/><circle cx="84.5" cy="51" r="1.1" fill="#efe4c8"/><circle cx="72.5" cy="29" r="1" fill="#efe4c8"/>'
+  + '<path d="M16 4 H84 M50 -3 V11" stroke="#5a4020" stroke-width="3" stroke-linecap="round"/><path d="M16 4 H84 M50 -3 V11" stroke="#b8925a" stroke-width="1.6" stroke-linecap="round"/><path d="M17 3.4 H83" stroke="#e8cf9a" stroke-width="0.5" opacity="0.8"/></g>') };
+// Fleeing ("some animation and a little bit less comicish"): the picture runs (a quick stride bob, leaning forward), soft
+// streaks of speed slide off behind it and dust puffs up at its heels
+COND_FX.Fleeing = { on: ['cd-run'], html: COND_SVG([[2, 38, 18, 0], [-4, 47, 22, 0.18], [0, 56, 20, 0.36], [4, 64, 14, 0.09]].map(([x, y, w, d]) => `<rect class="cd-streak" x="${x}" y="${y}" width="${w}" height="1.3" rx="0.65" fill="url(#cd-streak)" style="--d:${-d}s"/>`).join('')
+  + [[16, 84, 4, 0], [9, 80, 3, 0.35], [22, 88, 3.4, 0.7]].map(([x, y, r, d]) => `<circle class="cd-puff" cx="${x}" cy="${y}" r="${r}" fill="url(#cd-dust)" style="--d:${-d}s"/>`).join('')) };
+// Immobilized ("the anchors in the floor with some chains"): two iron ring-bolts set in the ground beside the token,
+// taut chains from them to it
+COND_FX.Immobilized = { on: [], html: COND_SVG((() => {
+  const chain = (x1, y1, x2, y2) => {
+    const n = Math.max(3, Math.round(Math.hypot(x2 - x1, y2 - y1) / 3.2)); const a = cf((Math.atan2(y2 - y1, x2 - x1) * 180) / Math.PI); let s = '';
+    for (let i = 0; i < n; i++) {
+      const t = (i + 0.5) / n; const x = cf(x1 + (x2 - x1) * t); const y = cf(y1 + (y2 - y1) * t); const ry = i % 2 ? 0.7 : 1.5; const e = `cx="${x}" cy="${y}" rx="2.2" ry="${ry}" transform="rotate(${a} ${x} ${y})" fill="none"`;
+      s += `<ellipse ${e} stroke="#1c1a17" stroke-width="1.7"/><ellipse ${e} stroke="#c9c2b4" stroke-width="0.8"/>`;
+    }
+    return s;
+  };
+  const bolt = (x, y) => `<ellipse cx="${x}" cy="${y + 1}" rx="8" ry="3" fill="url(#cd-pit)"/><path d="M${x - 5} ${y + 1.5} l-2.5 1.2 M${x + 4} ${y + 2} l3 0.8 M${x + 1} ${y + 2.6} l0.6 2" stroke="#120f0c" stroke-width="0.6" stroke-linecap="round" opacity="0.8"/>`
+    + `<ellipse cx="${x}" cy="${y}" rx="4.4" ry="1.7" fill="url(#cd-iron)"/><ellipse cx="${x}" cy="${y - 3.4}" rx="2.4" ry="2.9" fill="none" stroke="#1c1a17" stroke-width="2"/><ellipse cx="${x}" cy="${y - 3.4}" rx="2.4" ry="2.9" fill="none" stroke="url(#cd-iron)" stroke-width="1.1"/>`;
+  const cuff = (x, y) => `<circle cx="${x}" cy="${y}" r="1.7" fill="url(#cd-iron)" stroke="#1c1a17" stroke-width="0.5"/>`;
+  return bolt(11, 90) + bolt(89, 90) + `<g class="cd-tug">${chain(12.4, 84.6, 26, 75)}${chain(87.6, 84.6, 74, 75)}</g>${cuff(26, 75)}${cuff(74, 75)}`;
+})()) };
+// Persistent Damage ("a red hue on the lower part of the token, zero opacity towards the top, pulses every second")
+COND_FX['Persistent Damage'] = { on: [], html: COND_SVG('<circle class="cd-throb" cx="50" cy="50" r="36.5" fill="url(#cd-pdmg)"/>') };
+// Doomed ("make it a skull, something a bit more scary"): the skull of the NET's Black ICE (net/skull_front.webp), bone pale,
+// looming over the token's top in a slow dark red glow
+COND_FX.Doomed = { on: [], badge: '#6a0d1c', html: COND_SVG('<circle cx="50" cy="50" r="37" fill="none" stroke="#7a0f22" stroke-width="2.2" opacity="0.85"/><circle class="cd-throb" style="animation-duration:2.6s" cx="50" cy="14" r="20" fill="url(#cd-dread)"/><g class="cd-loom"><image href="net/skull_front.webp" x="37" y="-4" width="26" height="36.7" filter="url(#cd-skull)"/></g>') };
+// Unconscious under Cyberpunk RED and Pathfinder ("a grayed out look, but with like dark blood splatters; not too much"):
+// see COND_RULES below
+const COND_KO = { on: ['cd-grey'], html: COND_SVG((() => { const R = condRnd(23); return `<g opacity="0.85">${condSplat(R, 33, 40, 5, 'url(#cd-gore)', 3)}${condSplat(R, 65, 63, 6.5, 'url(#cd-gore)', 4)}${condSplat(R, 60, 28, 3, 'url(#cd-gore)', 2)}</g>`; })()) };
 const COND_BADGE = (v, fill) => COND_SVG(`<g class="cd-val"><circle cx="80" cy="80" r="9.5" fill="${fill}" stroke="#000" stroke-width="0.9"/><text x="80" y="84" font-size="12" font-weight="700" text-anchor="middle" fill="#fff">${v}</text></g>`);
 // (5 Dec 2026) the Cyberpunk RED ruleset's own markers (rules-cpred.js condFx), drawn the same way
 if (typeof RULES_CPRED !== 'undefined' && RULES_CPRED.condFx) for (const [k, v] of Object.entries(RULES_CPRED.condFx)) COND_FX[k] = { on: v.on, html: COND_SVG(v.inner) };
-const COND_CLASSES = ['cd-rage', 'cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone', 'cd-dim', 'cd-rose', 'cd-tired', 'cd-frost', 'cd-sick', 'cd-out', 'cd-tilt', 'cd-pale', 'cd-squash', 'cd-silhouette', 'cd-bright', 'cd-run', 'cd-warm', 'cd-dark', 'cd-wobble'];
+COND_FX['On fire'] = COND_FX.Burning; // (review 14 Dec 2026: its flames were the ones Glinn called comic; now D&D's Burning)
+// (review 14 Dec 2026, Glinn: "Unconscious in D&D is kind of like you get knocked out … usually bloodied. We can take the
+// mortally wounded from Cyberpunk Red"; "use the mortally wounded for dying") D&D's Unconscious and Pathfinder's Dying wear
+// Mortally wounded's look; the old Unconscious (Z's, closed eyes) is D&D's new Sleeping
+if (COND_FX['Mortally wounded']) { COND_FX.Unconscious = COND_FX['Mortally wounded']; COND_FX.Dying = { ...COND_FX['Mortally wounded'], badge: '#b0142c' }; }
+// a look by the game on (body[data-rules], on both screens): one name, another drawing under another ruleset. Unconscious
+// under Cyberpunk RED and Pathfinder: greyed, a few dark blood splatters (Glinn: "let's do that for now" for Pathfinder)
+const COND_RULES = { cpred: { Unconscious: COND_KO }, pf2: { Unconscious: COND_KO } };
+const condFx = (name) => (COND_RULES[document.body.dataset.rules] || {})[name] || COND_FX[name];
+const COND_CLASSES = ['cd-rage', 'cd-shake', 'cd-grey', 'cd-invis', 'cd-stone', 'cd-prone', 'cd-dim', 'cd-rose', 'cd-tired', 'cd-frost', 'cd-sick', 'cd-out', 'cd-tilt', 'cd-pale', 'cd-squash', 'cd-silhouette', 'cd-bright', 'cd-run', 'cd-warm', 'cd-dark', 'cd-wobble', 'cd-heat', 'cd-fly', 'cd-queasy'];
 const TAG_M = document.createElement('canvas').getContext('2d');
 let TAG_UID = 0; let TAG_FONT = null;
 function tagFont(el) { if (!TAG_FONT) TAG_FONT = (getComputedStyle(el).getPropertyValue('--display') || '').trim() || 'serif'; return TAG_FONT; }
@@ -4737,6 +6382,8 @@ function smoothPath(pts, kx, ky) {
 const PIN_SVG = '<svg viewBox="0 0 24 32" class="pin"><path d="M12 31c-1-4-9-11-9-18a9 9 0 0 1 18 0c0 7-8 14-9 18z" fill="var(--c)" stroke="rgba(0,0,0,0.6)" stroke-width="1.5"/><circle cx="12" cy="12.5" r="3.6" fill="rgba(255,255,255,0.92)"/></svg>';
 const X_SVG = '<svg viewBox="0 0 24 24" class="xmark"><path d="M5 5l14 14M19 5L5 19" stroke="rgba(0,0,0,0.6)" stroke-width="7" stroke-linecap="round"/><path d="M5 5l14 14M19 5L5 19" stroke="var(--c)" stroke-width="4" stroke-linecap="round"/></svg>';
 function clamp(v, a, b) { return Math.min(b, Math.max(a, v)); }
+// (review 14 Dec 2026, point 21) a token's own ring as main.js sends it ({ cx, cy, r }), or null
+function ringOk(v) { return v && Number(v.r) > 0.02 && Number.isFinite(Number(v.cx)) && Number.isFinite(Number(v.cy)) ? { cx: Number(v.cx), cy: Number(v.cy), r: Number(v.r) } : null; }
 // Second Builder (second-birds): the effects that fly (fx-data.js fly: true): drawn on the fly layer, not the effects layer
 const FLY = new Set(FXDATA.EMITTERS.filter((d) => d.fly).map((d) => d.id));
 // Beta 3.65: painted areas the engine draws (living.js), and as what. They have no drawing in fx.js
@@ -4837,7 +6484,7 @@ function gridOp(m, op, k, cell) {
   }
   m.filter = 'none'; m.globalCompositeOperation = 'source-over';
 }
-const LIVE_FX = { water: 'water', ember: 'lava', shimmer: 'shimmer', pulse: 'pulse', ripple: 'ripple', wet: 'wet', drop: 'drop', rise: 'rise' }; // (7 Dec 2026: Wet floor; 9 Dec 2026: Drop; 10 Dec 2026: Rise)
+const LIVE_FX = { water: 'water', ember: 'lava', shimmer: 'shimmer', pulse: 'pulse', ripple: 'ripple', wet: 'wet', drop: 'drop', rise: 'rise', gsmoke: 'gsmoke', wisps: 'wisps', firelight: 'firelight', flicker: 'flicker', void: 'void' }; // (15 Dec 2026: Glow smoke, Wisps, Firelight, Neon flicker, Live wires, Void tendrils) // (7 Dec 2026: Wet floor; 9 Dec 2026: Drop; 10 Dec 2026: Rise)
 // (7 Dec 2026, a wet street at night) what of a Wet floor's settings (map.live.wet) its mirror of the lights needs: geo,
 // the options Neon.wet takes for the streak's length, width, way and bars (none at their defaults: drawn as before);
 // gl, whether its own small program draws it (Grain, a Damp film or a Glow other than 100 %)
@@ -4853,7 +6500,7 @@ function wetLookOf(Wf) {
   return L;
 }
 const FLY_AREAS = new Set(['batflight', 'birdflight']); // (Beta 3.66) painted areas drawn on the fly layer
-const LIVE_ONLY = new Set(['ember', 'shimmer', 'pulse', 'ripple', 'wet', 'drop', 'rise']); // (these light up the map picture itself: without the engine there is nothing to draw; 7 Dec 2026: nor for a wet floor)
+const LIVE_ONLY = new Set(['ember', 'shimmer', 'pulse', 'ripple', 'wet', 'drop', 'rise', 'gsmoke', 'wisps', 'firelight', 'flicker', 'void']); // (these light up the map picture itself: without the engine there is nothing to draw; 7 Dec 2026: nor for a wet floor)
 function layerCanvas(cls, maxW) {
   const el = document.createElement('canvas');
   el.className = `sv-canvas ${cls}`;

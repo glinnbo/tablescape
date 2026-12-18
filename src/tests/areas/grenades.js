@@ -20,6 +20,29 @@ module.exports = (area) => {
     t.ok(await t.g(`['frag', 'flashbang', 'smoke', 'emp'].every((k) => Grenades.has(k))`), 'grenades.js draws them');
   });
 
+  // (audit YS29) the darkness effect is not called Blackout under Cyberpunk RED: that word is the table's B
+  area.quick('Cyberpunk RED: the darkness effect is called Power cut, no effect is called Blackout', async (t) => {
+    const L = await t.g(`FXDATA.rulesOf('cpred').elements.labels`);
+    t.eq(L['r:darkness'], 'Power cut', 'its name');
+    t.ok(!Object.values(L).includes('Blackout'), 'no effect named Blackout', L);
+  });
+
+  // (audit YJ4) a switch of the game keeps every placed area's squares: a 20 ft Fireball reads 8 m, and 20 ft again
+  area.quick('Switching the game keeps a placed area\'s squares: 20 ft becomes 8 m under Cyberpunk RED and 20 ft again', async (t) => {
+    const game = (id) => t.g(`window.ts.settings({ rules: '${id}' })`).then(() => sleep(400));
+    const was = t.settings.rules || 'dnd2014';
+    await game('dnd2014');
+    t.handle('spell.clear', { mapId: own });
+    t.handle('spell.add', { mapId: own, name: 'Fireball', shape: 'sphere', size: 20, width: 5, x: 500, y: 500, mode: 'stay' });
+    const sp = () => t.store.map(own).spells[0];
+    try {
+      await game('cpred');
+      t.eq([sp().size, sp().width], [8, 2], 'under Cyberpunk RED: 8 m, the same 4 squares');
+      await game('dnd2014');
+      t.eq([sp().size, sp().width], [20, 5], 'back: 20 ft');
+    } finally { t.handle('spell.clear', { mapId: own }); await game(was); }
+  });
+
   area.quick('The flashbang whites out the table once, softly (at most 70 %), gone after 2 s; an EMP cuts a light for about 2 s, it flickers back (never more than 3 flashes a second)', async (t) => {
     const fl = await t.g(`(() => { const xs = []; for (let u = 0; u <= 3; u += 0.01) xs.push(Grenades.whiteAt(u)); const top = Math.max(...xs); const at = xs.indexOf(top);
       let rises = 0; for (let i = at + 1; i < xs.length; i++) if (xs[i] > xs[i - 1] + 1e-6) rises++; return { top, rises, end: xs[xs.length - 1], at2: Grenades.whiteAt(2.05) }; })()`);
@@ -34,6 +57,21 @@ module.exports = (area) => {
     t.eq(emp.at5, 1, 'back after 5 s');
     t.ok(emp.worst <= 6, 'never more than 3 flashes a second', emp);
     t.eq(emp.far, 1, 'a light outside the EMP keeps burning');
+  });
+
+  // (audit YJ5) an EMP puts a turret's cone and a laser grid's beam out too, for about two seconds, then they come back
+  area.quick('An EMP puts out the turret\'s cone and the laser grid\'s beams it reaches for about two seconds; outside it they shine on', async (t) => {
+    const r = await t.g(`(() => {
+      const c = document.createElement('canvas'); c.width = 400; c.height = 400; const g = c.getContext('2d');
+      const marks = [{ id: 'tu', kind: 'sec', sec: 'turret', x: 120, y: 200, a: 0 }, { id: 'la', kind: 'sec', sec: 'laser', x: 140, y: 120, a: 0 }];
+      const emps = [{ id: 'e1', skin: 'emp', t0: 0, _O: { x: 120, y: 180 }, _R: 150 }];
+      const lit = (now, list) => { g.clearRect(0, 0, 400, 400); const s = Security.drawGlow(g, list || marks, { k: 50, gm: true, t: 1, now, emps, px: 0.02, mps: 2 }); const d = g.getImageData(0, 0, 400, 400).data; let a = 0; for (let i = 3; i < d.length; i += 4) a += d[i]; return { a, cut: s.cut }; };
+      const off = lit(1000); const back = lit(6500); const far = Security.drawGlow(g, [{ id: 'f', kind: 'sec', sec: 'turret', x: 390, y: 390, a: 0 }], { k: 50, gm: true, t: 1, now: 1000, emps: [{ ...emps[0], _O: { x: 0, y: 0 }, _R: 100 }], px: 0.02, mps: 2 });
+      return { off: off.a, cut: off.cut, back: back.a, backCut: back.cut, farCut: far.cut };
+    })()`);
+    t.eq(r.cut, 2, 'both pieces cut 1 s in', r);
+    t.ok(r.off < r.back * 0.2, 'their glow is out', r);
+    t.eq([r.backCut, r.farCut], [0, 0], 'back after 6 s; one outside the EMP is not touched', r);
   });
 
   area.quick('Every grenade lands with a flash and a shock ring on the spot (about a quarter of a second, small), then its own look goes on', async (t) => {
@@ -286,7 +324,7 @@ module.exports = (area) => {
     await t.g('SpellGL.allowSoft(true)'); const gl = await t.g('SpellGL.warmCP()');
     t.eq(gl.cp, 'ready', 'their fields are drawn by the graphics card', gl);
     const r = await t.g(`(() => {
-      const k = 12; const cell = 2 * k; const W = 520; const H = 360; const out = {};
+      const k = 12; const cell = 2 * k; const W = 520; const H = 360; const out = {}; const eye = FX.riseEye(); FX.setRise(0, 0, 0); // (point 14: a picture with no table: no table's eye, as a tile)
       const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
       const m = document.createElement('canvas'); m.width = W; m.height = H; const mg = m.getContext('2d', { willReadFrequently: true });
       const presets = Object.fromEntries(FXDATA.spellsFor('cpred').map((p) => [p.skin, p]));
@@ -306,7 +344,7 @@ module.exports = (area) => {
         const stay = p.mode === 'stay'; const peak = Grenades.PEAK[id];
         out[id] = { stay, peak: at(peak), late: at(stay ? 30 : 10), later: at(stay ? 31.3 : 12), spentLate: Grenades.spent(sp, sp.t0 + 10000), spentPeak: Grenades.spent(sp, sp.t0 + peak * 1000) };
       }
-      return out;
+      FX.riseSet(eye); return out;
     })()`);
     for (const [id, o] of Object.entries(r)) {
       t.ok(o.peak.all > 50 && o.peak.out < 0.04 && o.late.out < 0.04, `${id}: drawn inside its area (less than 4 % of it outside, half a square round it)`, o);
@@ -324,9 +362,9 @@ module.exports = (area) => {
     await t.g('SpellGL.allowSoft(true)'); await t.g('SpellGL.warmCP()');
     const r = await t.g(`(() => {
       const h = (c) => { const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; let x = 2166136261; for (let i = 0; i < d.length; i += 7) { x ^= d[i] >> 3; x = Math.imul(x, 16777619) >>> 0; } return x.toString(16); };
-      const shot = (skin, off) => { SpellGL.setOff(off); try { const c = document.createElement('canvas'); c.width = 240; c.height = 240; const g = c.getContext('2d', { willReadFrequently: true });
+      const shot = (skin, off) => { SpellGL.setOff(off); const eye = FX.riseEye(); FX.setRise(0, 0, 0); /* (point 14: a picture with no table: no table eye, as a tile) */ try { const c = document.createElement('canvas'); c.width = 240; c.height = 240; const g = c.getContext('2d', { willReadFrequently: true });
         const sp = { id: 'zh-' + skin, skin, shape: 'sphere', size: 4 * Geom.unit().cell, x: 120, y: 120, t0: 1e6, mode: 'stay' }; const tpl = Geom.template({ type: 'square', size: 24, angle: 0, ox: 0, oy: 0 }, sp);
-        const n0 = Grenades.stats.cp; FX.spell(g, sp, tpl, null, 1e6 + 4000, { cell: 24, px: 1, alpha: 1 }); return h(c) + (Grenades.stats.cp - n0 ? '+cp' : ''); } finally { SpellGL.setOff(false); } };
+        const n0 = Grenades.stats.cp; FX.spell(g, sp, tpl, null, 1e6 + 4000, { cell: 24, px: 1, alpha: 1 }); return h(c) + (Grenades.stats.cp - n0 ? '+cp' : ''); } finally { SpellGL.setOff(false); FX.riseSet(eye); } };
       // the same area played for 3 s at 60 frames: the canvases on the page before and after (none made per frame)
       const live = () => document.querySelectorAll('canvas').length;
       const c = document.createElement('canvas'); c.width = 600; c.height = 400; const g = c.getContext('2d'); const made = {};

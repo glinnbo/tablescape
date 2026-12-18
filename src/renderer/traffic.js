@@ -27,7 +27,7 @@ const Traffic = (() => {
   function seedOf(id) { let s = 11; for (const ch of String(id || 'traffic')) s = (Math.imul(s, 31) + ch.charCodeAt(0)) | 0; return s; }
   // the cars and how often each comes (the security pieces' vehicles, at their real length: security-data.js m).
   // (8 Dec 2026, Glinn: "Rules + Grid = Scale") everything here is in squares as tuned for 2 m a square (Size 1);
-  // on another grid (Geom.metresPerCell: scene-view.js hands it in) the cars, lanes, gaps and speeds scale by 2 / mps.
+  // under another game's square (Geom.metresPerCell: scene-view.js hands it in) the cars, lanes, gaps and speeds scale by 2 / mps.
   const CARS = [['hatch', 3], ['taxi', 3], ['car', 3], ['coupe', 2], ['muscle', 2], ['pickup', 2], ['van', 2], ['bike', 1.5], ['patrol', 1], ['exec', 1], ['apc', 0.3]];
   const WSUM = CARS.reduce((a, c) => a + c[1], 0);
   const V0 = 4.5; // squares a second at Speed 1 (about 25 km/h on a 5 ft grid)

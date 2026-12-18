@@ -181,10 +181,11 @@ module.exports = (area) => {
     const gs = mapNow(t).grid.size;
     // (Beta 3.60) Effects → Scene shows the wind in one line with Storm; setting it by hand is in its fold. The box
     // with its heading stays here in Living
-    await t.g(`Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.openPop('fx')`);
+    await t.g(`Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxFly = false; Play.ui.wxOpen = null; Play.ui.folds = { fx: 'fxMoreWind' }; Play.openPop('fx')`); // (review 14 Dec, point 8: Advanced wind's card open)
     await t.until(() => t.count('#pop .wx-presets'), 4000, 'the Scene group');
     t.eq(await t.count('#pop .wind-box'), 0, 'no Wind box in Scene');
-    t.ok(await t.count('#pop .fx-wind input') === 1 && await t.findText('#pop .fx-fold[data-v="fxMoreWind"] button', 'Storm'), 'Scene: one Wind slider; Storm under Advanced wind (Beta 3.66)');
+    t.ok(await t.count('#pop .fx-wind input') === 1 && await t.findText('#pop .fold-fly button', 'Storm'), 'Scene: one Wind slider; Storm on the Advanced wind card (Beta 3.66)');
+    await t.g(`Play.ui.folds = {}`);
     // the library: no Living trees folder (the Cartographer still finds them there)
     await t.g(`Play.Drawer.open({ cat: 'assets' })`);
     await t.until(() => t.findText('#drawer span', 'Nature'), 6000, 'the library\'s Assets');
@@ -329,7 +330,7 @@ module.exports = (area) => {
     await t.g(`(() => { Play.setTool('fx'); Play.ui.fxMode = 'paint'; Play.ui.region = 'grass'; Play.ui.fxFly = true; Play.openPop('fx'); })()`); // (Beta 3.60: Elements → Grass, its settings card)
     await t.sleep(400);
     const labels = await t.g(`[...document.querySelectorAll('#pop .ctl-label')].filter((e) => e.offsetParent).map((e) => e.textContent.trim())`);
-    for (const l of ['Amount', 'Length', 'Thickness', 'Between gusts', 'Colour variety', 'Grows on']) t.has(labels, l, 'the grass card');
+    for (const l of ['Amount', 'Length', 'Thickness', 'Calm', 'Colour variety', 'Grows on']) t.has(labels, l, 'the grass card');
     t.ok(!labels.includes('Strength') && !labels.includes('Speed'), 'no Strength or Speed for blades', labels);
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
     await t.cmd('live.set', { mapId: own, fx: 'grass', set: { thick: 3 } });
@@ -384,9 +385,9 @@ module.exports = (area) => {
     t.eq(M().live.water.clear, 0.8, 'Transparency 80 %');
     // the tiles
     const tiles = await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.dataset.v)`);
-    t.ok(tiles.length === 50 && tiles.indexOf('r:ember') === tiles.indexOf('r:lava') + 1 && ['r:shimmer', 'r:pulse', 'r:ripple'].every((x) => tiles.includes(x)), 'Ember glow beside Lava; Shimmer, Pulse, Ripple in Magic: 50 tiles (Beta 3.66: and Bats, painted; Dec 2026: Crowd and Neon sign; 7 Dec 2026: Wet floor; 8 Dec 2026: Traffic; 9 Dec 2026: Drop; 10 Dec 2026: Rise)', tiles.length);
+    t.ok(tiles.length === 56 && tiles.indexOf('r:ember') === tiles.indexOf('r:lava') + 1 && ['r:shimmer', 'r:pulse', 'r:ripple', 'r:gsmoke', 'r:wisps', 'r:firelight', 'r:flicker', 'e:wire', 'r:void'].every((x) => tiles.includes(x)), 'Ember glow beside Lava; Shimmer, Pulse, Ripple in Magic: 56 tiles (Beta 3.66: and Bats, painted; Dec 2026: Crowd and Neon sign; 7 Dec 2026: Wet floor; 8 Dec 2026: Traffic; 9 Dec 2026: Drop; 10 Dec 2026: Rise; 15 Dec 2026: Glow smoke, Wisps, Firelight, Neon flicker, Live wires, Void tendrils)', tiles.length);
     await t.g(`document.querySelector('#pop .fx-gal .fx-t[data-v="r:ember"]').click()`); await t.sleep(400);
-    t.eq(await t.g(`[[...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim()), !!document.querySelector('#pop .swatches'), document.querySelector('#pop .fx-ban .cap').textContent]`), [['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Pick-up range'], false, 'Ember glowa box · lights up the map picture'], 'Ember glow: its card, no colour of its own, what it does on the banner');
+    t.eq(await t.g(`[[...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim()), !!document.querySelector('#pop .swatches'), document.querySelector('#pop .fx-ban .cap').textContent]`), [['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Picks up', 'Light', 'Reach'], false, 'Ember glowa box · lights up the map picture'], 'Ember glow: its card, no colour of its own, what it does on the banner');
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
     // the areas
     t.handle('fx.shape', { mapId: own, id: 'e1', sid: 'a', preset: 'ember', shape: 'round', x: 12 * k, y: 4 * k, w: 4 * k, h: 4 * k });
@@ -408,8 +409,8 @@ module.exports = (area) => {
     await noCard(t, true); await t.settle();
     await t.until(async () => (await t.g('Play.view().stats.regions')) === 1, 6000, 'the net of light without a graphics card');
     await t.g(`(() => { Play.setTool('fx'); Play.ui.fxFam = 'all'; Play.ui.fxMode = 'paint'; Play.ui.region = 'water'; Play.ui.fxFly = true; Play.openPop('fx'); })()`); await t.sleep(500);
-    const plain = await t.g(`[document.querySelectorAll('#pop .fx-gal .fx-t').length, [...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim())]`);
-    t.ok(plain[0] === 43 && plain[1].includes('Strength') && !plain[1].includes('Transparency'), 'no graphics card: 43 tiles (Dec 2026: with Crowd and Neon sign; 8 Dec 2026: Traffic), Water has Strength, Amount and Speed again', plain);
+    const plain = await t.g(`[document.querySelectorAll('#pop .fx-gal .fx-t').length, [...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim()), document.querySelectorAll('#pop .fx-gal .fx-t.off').length]`);
+    t.ok(plain[0] === 56 && plain[2] === 12 && plain[1].includes('Strength') && !plain[1].includes('Transparency'), 'no graphics card: 56 tiles, the twelve of the engine greyed (YF20: were left out; 15 Dec 2026: Live wires are placed now, not of the engine), Water has Strength, Amount and Speed again', plain);
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
     await noCard(t, false);
     for (const id of ['w1', 'e1', 'g1', 'g2', 'g3']) t.handle('fx.remove', { mapId: own, id });
@@ -564,6 +565,284 @@ module.exports = (area) => {
       try { fs.unlinkSync(file); } catch { /* */ }
     }
   }, { ms: 90000 });
+
+  // 15 Dec 2026 (Glinn: more of the kind of Ember glow): Glow smoke, Wisps, Firelight, Neon flicker, Live wires and Void
+  // tendrils, the engine's like Ember glow; Shimmer's Glints and Ripple's Floor light, 0 as before
+  area.deep('The new glows: each lights a picture with glowing spots, a fire and a neon bar; on a plain grey one the first four show nothing; their clocks wrap; Glints 0 and Floor light 0 draw as before', async (t) => {
+    const was = t.state.editMapId;
+    const own = await t.newMap('Glows (test)', { tv: true });
+    t.handle('fog.enabled', { mapId: own, enabled: false });
+    const M = () => t.store.map(own);
+    await t.g('Trees.allowSoft(true)'); await t.t('Trees.allowSoft(true)');
+    // the picture: dark stone, three magenta crystals, a fire, a cyan neon bar; and one plain grey all over
+    const url = await t.g(`((W, H) => {
+      const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d');
+      let seed = 11; const rnd = () => { seed = (seed * 16807) % 2147483647; return seed / 2147483647; };
+      g.fillStyle = 'rgb(44,40,48)'; g.fillRect(0, 0, W, H);
+      for (let i = 0; i < 3000; i++) { const v = Math.round(34 + rnd() * 22); g.fillStyle = 'rgb(' + v + ',' + (v - 3) + ',' + (v + 4) + ')'; g.fillRect(rnd() * W, rnd() * H, 6 + rnd() * 14, 6 + rnd() * 14); }
+      const blob = (x, y, r, a, b) => { const q = g.createRadialGradient(x * W, y * H, 0, x * W, y * H, r); q.addColorStop(0, a); q.addColorStop(0.45, b); q.addColorStop(1, 'rgba(0,0,0,0)'); g.fillStyle = q; g.fillRect(x * W - r, y * H - r, 2 * r, 2 * r); };
+      for (const [x, y] of [[0.2, 0.3], [0.45, 0.6], [0.25, 0.75]]) blob(x, y, 70, 'rgb(255,190,255)', 'rgb(220,40,230)');
+      blob(0.75, 0.3, 60, 'rgb(255,240,190)', 'rgb(255,120,20)');
+      g.fillStyle = 'rgb(20,240,255)'; g.fillRect(W * 0.62, H * 0.72, W * 0.26, 14); g.fillStyle = 'rgb(220,255,255)'; g.fillRect(W * 0.62, H * 0.72 + 5, W * 0.26, 4);
+      g.fillStyle = 'rgb(255,40,200)'; for (let i = 0; i < 10; i++) g.fillRect(W * (0.55 + 0.035 * i), H * 0.885, W * 0.022, 10); // (15 Dec 2026: a sign of dashes)
+      return c.toDataURL('image/png');
+    })(1600, 1200)`);
+    const grey = await t.g(`(() => { const c = document.createElement('canvas'); c.width = 800; c.height = 600; const g = c.getContext('2d'); g.fillStyle = 'rgb(118,118,116)'; g.fillRect(0, 0, 800, 600); return c.toDataURL('image/png'); })()`);
+    const file = path.join(L.root, 'Maps', 'Glows (test).png'); const fileG = path.join(L.root, 'Maps', 'Grey (test).png');
+    fs.writeFileSync(file, Buffer.from(url.split(',')[1], 'base64')); fs.writeFileSync(fileG, Buffer.from(grey.split(',')[1], 'base64'));
+    const place = async (f) => {
+      t.handle('bg.set', { mapId: own, path: f });
+      await t.until(() => { const m = M(); return m.bg && JSON.stringify(m.bg).includes(path.basename(f)) && (m.bg.scale != null || m.bg.span); }, 8000, 'the map picture to be placed');
+      await t.settle();
+      return t.until(() => t.g('(() => { const b = Play.view().bgBox(); return b && b.w > 0 && [b.x, b.y, b.w, b.h]; })()'), 8000, 'where the picture lies');
+    };
+    // the most each spot showed over some frames (r + g + b + a of the engine's layer there)
+    const most = async (spots, n = 6, ms = 500) => {
+      const best = spots.map(() => 0);
+      for (let i = 0; i < n; i++) {
+        const px = await t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(spots)}; await new Promise((r) => setTimeout(r, ${ms})); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+        px.forEach((p, j) => { if (p) best[j] = Math.max(best[j], p[0] + p[1] + p[2] + p[3]); });
+      }
+      return best;
+    };
+    const NEW = ['gsmoke', 'wisps', 'firelight', 'flicker', 'void']; // (Live wires are placed now, not painted: their own check below)
+    try {
+      let [bx, by, bw, bh] = await place(file);
+      // their cards: few sliders; a colour (Auto first) on four of them
+      await t.g(`(() => { Play.setTool('fx'); Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxMode = 'paint'; Play.ui.region = 'water'; Play.ui.paintShape = 'box'; Play.ui.fxFly = true; Play.openPop('fx'); })()`); await t.sleep(500);
+      const cards = {};
+      for (const fx of ['gsmoke', 'wisps', 'firelight', 'flicker', 'void', 'shimmer', 'ripple', 'pulse', 'ember']) {
+        await t.g(`document.querySelector('#pop .fx-gal .fx-t[data-v="r:${fx}"]').click()`); await t.sleep(300);
+        cards[fx] = await t.g(`[[...document.querySelectorAll('.fx-fly .ctl-label')].map((e) => e.textContent.trim()).join(', '), !!document.querySelector('.fx-fly .live-auto.on'), !!document.querySelector('#pop .fx-ban-tip, #pop .fx-t[data-v="r:${fx}"][data-tip]')]`);
+      }
+      await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select')`);
+      t.eq(cards, {
+        gsmoke: ['Strength, Speed, Picks up, Wind, Light, Reach, Colour', true, true], wisps: ['Strength, Amount, Speed, Picks up, Light, Reach, Colour', true, true], firelight: ['Strength, Speed, Picks up, Light, Reach', false, true], flicker: ['Strength, Speed, Picks up, Light, Reach', false, true],
+        void: ['Reach, Amount, Eyes, Speed, Picks up, Colour', true, true], shimmer: ['Intensity, Glints, Speed, Picks up, Light, Reach', false, true], ripple: ['Intensity, Floor light, Speed, Picks up, Light, Reach', false, true],
+        pulse: ['Intensity, Speed, Picks up, Light, Reach', false, true], ember: ['Glow, Embers, Heat shimmer, Speed, Picks up, Light, Reach', false, true],
+      }, 'their cards: the sliders (Glow smoke with Wind; Void tendrils with Amount); Light and Reach on the eight that throw light (not Void tendrils); Colour (Auto) on Glow smoke, Wisps and Void tendrils; Shimmer with Glints, Ripple with Floor light; each tile with its tip');
+      const P = (x, y) => ({ x: bx + bw * x, y: by + bh * y });
+      const spots = { gsmoke: [P(0.2, 0.3), P(0.45, 0.6), P(0.2, 0.22), P(0.45, 0.52)], wisps: [P(0.2, 0.3), P(0.45, 0.6), P(0.25, 0.75), P(0.3, 0.45)], firelight: [P(0.75, 0.3), P(0.75, 0.38), P(0.68, 0.3)], flicker: [P(0.7, 0.705), P(0.8, 0.755), P(0.75, 0.78), P(0.66, 0.76)] /* (16 Dec 2026: beside the bar, where its halo lies: a tube at full brightness is not brightened, only round it) */, void: [] };
+      for (const [cx, cy] of [[0.2, 0.3], [0.45, 0.6], [0.25, 0.75]]) for (let i = 0; i < 16; i++) { const r = 0.015 + 0.012 * (i % 4); const an = i * 2.4; spots.void.push(P(cx + r * Math.cos(an), cy + r * 1.33 * Math.sin(an))); } // (15 Dec 2026: small tufts round what glows)
+      const lit = {};
+      for (const fx of NEW) {
+        t.handle('fx.shape', { mapId: own, id: 'nw', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+        const st = await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.glow && x.kinds[fx] && x; }, 20000, `${fx} on the engine`);
+        if (fx === 'gsmoke') {
+          t.eq(await t.g('Play.view().stats.regions'), 0, 'none of them is drawn by the effects layer');
+          await t.until(async () => { const d = (await t.tvDebug()).living; return d && d.on && d.kinds && d.kinds.gsmoke; }, 30000, 'the same on the TV');
+        }
+        lit[fx] = Math.max(...(await most(spots[fx], 6, 500)));
+        t.handle('fx.remove', { mapId: own, id: 'nw' }); await t.settle();
+        if (!st) break;
+      }
+      t.ok(NEW.every((fx) => lit[fx] > (fx === 'flicker' ? 8 : 20)), 'each lights the picture with glowing spots (the most at its spots, r + g + b + a)', lit);
+      // (15 Dec 2026, Glinn: "on the DM screen most of the effects don't seem to move") on the GM screen at Lighter (about
+      // 12 a second) each moves: another frame two seconds later; at Still the same
+      {
+        const rdG = (sp) => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(sp)}; await new Promise((r) => setTimeout(r, 300)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+        const nd = (x, y) => x.filter((p, i) => p && y[i] && Math.max(...p.map((v, j) => Math.abs(v - y[i][j]))) > 2).length;
+        const was = await t.g('Play.view().fxMode'); const gmMoves = {};
+        await t.g('Living.stats.still = (Living.stats.still || 0) + 3'); // (16 Dec 2026: as after frames not drawn on a map where nothing moved: that count once stopped every clock)
+        for (const fx of NEW) {
+          t.handle('fx.shape', { mapId: own, id: 'gm', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+          await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds[fx] && x; }, 20000, `${fx} on the engine`);
+          await t.g(`Play.view().setFxMode('light')`); await t.sleep(600);
+          const sp = fx === 'flicker' ? [...spots.flicker, ...[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((i) => P(0.561 + 0.035 * i, 0.8875))] : spots[fx]; // (a sign is quiet between its bursts: look at both)
+          let moved = 0; for (let k = 0; k < (fx === 'flicker' ? 8 : 2) && !moved; k++) { const a1 = await rdG(sp); await t.sleep(2000); moved = nd(a1, await rdG(sp)); }
+          await t.g(`Play.view().setFxMode('still')`); await t.sleep(600);
+          const s1 = await rdG(sp); await t.sleep(2000); const stood = nd(s1, await rdG(sp));
+          gmMoves[fx] = [moved, stood];
+          t.handle('fx.remove', { mapId: own, id: 'gm' }); await t.settle();
+        }
+        await t.g(`Play.view().setFxMode(${JSON.stringify(was)})`);
+        t.ok(NEW.every((fx) => gmMoves[fx][0] > 0 && gmMoves[fx][1] === 0), 'on the GM screen each moves at Lighter and stands at Still ([changed spots, at Still])', gmMoves);
+      }
+      // (15 Dec 2026, Glinn: "the neon flickers are broken", blocks) a sign of dashes stutters as one piece: at every moment
+      // each dash is as far on as the others (against its own brightest)
+      {
+        const dash = []; for (let i = 0; i < 10; i++) dash.push(P(0.561 + 0.035 * i, 0.8875));
+        t.handle('fx.shape', { mapId: own, id: 'nf', sid: 'a', preset: 'flicker', shape: 'rect', x: bx, y: by, w: bw, h: bh });
+        await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.flicker && x; }, 20000, 'Neon flicker on the engine');
+        await t.sleep(800);
+        const reads = []; for (let i = 0; i < 40; i++) reads.push((await t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(dash)}; await new Promise((r) => setTimeout(r, 120)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`)).map((p) => (p ? p[3] : 0)));
+        t.handle('fx.remove', { mapId: own, id: 'nf' }); await t.settle();
+        // (how far each dash is out: the layer darkens it, its alpha)
+        const apart = Math.max(...reads.map((r) => (Math.max(...r) - Math.min(...r)) / 255)); const outs = reads.filter((r) => Math.max(...r) > 60).length;
+        t.ok(apart < 0.3, 'Neon flicker: a sign of dashes stutters as one piece (each dash as far out as the others)', { apart: Math.round(apart * 100) / 100, outs });
+      }
+      const keys = await t.g('JSON.stringify(Living.stats.keys || null)');
+      t.ok(/"auto":0\.(8|9)/.test(keys), 'the colour found by itself: the crystals\' magenta (a hue of 0.8 to 1)', keys);
+      // the clocks, after a day and a half of play: below the wrap
+      const clocks = await t.g(`(() => { const L = Play.view().lcv.L; const was = L.clock && { ...L.clock }; for (const k of ${JSON.stringify(NEW)}) L.clock[k] = Living.CLOCK_MAX - 0.01; return [${JSON.stringify(NEW)}.map((k) => L.clock[k]), Living.CLOCK_MAX]; })()`);
+      t.handle('fx.shape', { mapId: own, id: 'nw', sid: 'a', preset: 'void', shape: 'rect', x: bx, y: by, w: bw, h: bh });
+      for (const fx of NEW.slice(0, 4)) t.handle('fx.shape', { mapId: own, id: `n-${fx}`, sid: 'a', preset: fx, shape: 'rect', x: bx + bw * 0.1, y: by + bh * 0.1, w: bw * 0.1, h: bh * 0.1 });
+      await t.sleep(2500);
+      const after = await t.g(`(() => { const L = Play.view().lcv.L; return ${JSON.stringify(NEW)}.map((k) => L.clock[k]); })()`);
+      t.ok(after.every((v) => v >= 0 && v < clocks[1]), 'their clocks wrap: each below Living.CLOCK_MAX after it', [clocks[0], after, clocks[1]]);
+      for (const fx of NEW.slice(0, 4)) t.handle('fx.remove', { mapId: own, id: `n-${fx}` });
+      t.handle('fx.remove', { mapId: own, id: 'nw' }); await t.settle();
+      // (16 Dec 2026, Glinn's drawing) Glow smoke with Wind is a plume: at a strong wind its weight lies on the glow's lee
+      // side and swaps sides when the wind turns round; without Wind the map's wind does not move it, and it rises
+      // steadily: the smoke over the crystals summed over one life stays nearly flat (two waves read as a pulse)
+      {
+        t.handle('fx.shape', { mapId: own, id: 'gw', sid: 'a', preset: 'gsmoke', shape: 'rect', x: bx, y: by, w: bw, h: bh });
+        await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.gsmoke && x; }, 20000, 'Glow smoke on the engine');
+        const rdP = async (sp, ms = 300) => t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(sp)}; await new Promise((r) => setTimeout(r, ${ms})); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`);
+        const alpha = (px) => px.reduce((o, p) => o + (p ? p[3] : 0), 0);
+        const side = (sg) => { const o = []; for (const [cx, cy] of [[0.2, 0.3], [0.45, 0.6]]) for (const d of [0.06, 0.09, 0.12]) for (const e of [-0.02, 0, 0.02]) o.push(P(cx + sg * d, cy + e)); return o; };
+        const lee = side(1); const up = side(-1);
+        const weigh = async (dir) => { await t.cmd('wind.set', { mapId: own, auto: false, dir, strength: 3 }); await t.sleep(6000); let a = 0, b = 0; for (let i = 0; i < 6; i++) { a += alpha(await rdP(lee)); b += alpha(await rdP(up)); await t.sleep(300); } return [a, b]; };
+        const w0 = await weigh(0); const w180 = await weigh(180);
+        await t.g('Living.stats.freeze = true');
+        const sp2 = []; for (let i = 0; i < 24; i++) sp2.push(P(0.1 + 0.8 * ((i * 0.618) % 1), 0.1 + 0.8 * ((i * 0.382) % 1)));
+        const df = (x, y) => Math.max(0, ...x.map((p, i) => (p && y[i] ? Math.max(...p.map((v, j) => Math.abs(v - y[i][j]))) : 999)));
+        await t.cmd('live.set', { mapId: own, fx: 'gsmoke', set: { wind: 0 } });
+        await t.cmd('wind.set', { mapId: own, auto: false, dir: 0, strength: 1 }); await t.sleep(3500); const off0 = await rdP(sp2, 400);
+        await t.cmd('wind.set', { mapId: own, dir: 120 }); await t.sleep(3500); const off1 = await rdP(sp2, 400);
+        await t.g('Living.stats.freeze = false');
+        const ring = []; for (const [cx, cy] of [[0.2, 0.3], [0.45, 0.6], [0.25, 0.75]]) for (let i = 0; i < 40; i++) { const a = i * 2.39996; const r = 0.015 + 0.1 * Math.sqrt((i + 0.5) / 40); ring.push(P(cx + r * Math.cos(a), cy + r * Math.sin(a) * 4 / 3)); }
+        const sums = []; for (let i = 0; i < 12; i++) { sums.push(alpha(await rdP(ring, 200))); await t.sleep(560); } // (one life: about 9 s at Speed 1)
+        await t.cmd('live.set', { mapId: own, fx: 'gsmoke', set: { wind: 1 } });
+        t.handle('fx.remove', { mapId: own, id: 'gw' }); t.handle('wind.set', { mapId: own, auto: true }); await t.settle();
+        const mean = sums.reduce((a, b) => a + b, 0) / sums.length; const swing = Math.max(...sums.map((v) => Math.abs(v - mean) / Math.max(1, mean)));
+        const r = { east: w0, west: w180, offTurns: df(off0, off1), swing: Math.round(swing * 1000) / 1000, sums };
+        t.ok(w0[0] > 1.8 * w0[1] && w180[1] > 1.8 * w180[0], 'Glow smoke with Wind, strong: its weight on the lee side ([lee, upwind]), and on the other side with the wind turned round', r);
+        t.ok(r.offTurns <= 1, 'Glow smoke without Wind: the map\'s wind does not move it', r);
+        t.ok(swing <= 0.08 && mean > 50, 'Glow smoke without Wind rises steadily: the smoke over the crystals over one life stays within 8 %', r);
+      }
+      // (15 Dec 2026) the map's real darkness: Firelight's light (the soft light) and the wisps (the canvas over the darkness, 'lgl') stay lit,
+      // brighter at their place than far from it; without them that canvas is not shown
+      {
+        const lglAt = (pts) => t.g(`(() => { const v = Play.view(); const c = v.lgl; if (!c || !c.on || c.el.style.display === 'none') return null; const r = c.el.getBoundingClientRect(); const vp = document.querySelector('#viewport').getBoundingClientRect(); return ${JSON.stringify(pts)}.map((q) => { const s = v.mapToScreen(q.x, q.y); const x = Math.round((s.x + vp.x - r.x) / r.width * c.el.width); const y = Math.round((s.y + vp.y - r.y) / r.height * c.el.height); if (x < 0 || y < 0 || x >= c.el.width || y >= c.el.height) return 0; const d = c.ctx.getImageData(x, y, 1, 1).data; return d[0] + d[1] + d[2]; }); })()`);
+        // (15 Dec 2026: Firelight's light is the soft light's flickering layer, laid into the darkness as a placed light: how much of it lies at a place, of 765)
+        const softAt = (pts) => t.g(`(() => { const s = Play.view().softL; const ly = s && s.layers && s.layers.find((x) => x.fire); if (!ly) return null; const c = ly.img; const g = c.getContext('2d'); return ${JSON.stringify(pts)}.map((q) => 3 * g.getImageData(Math.round((q.x - ${bx}) / ${bw} * (c.width - 1)), Math.round((q.y - ${by}) / ${bh} * (c.height - 1)), 1, 1).data[3]); })()`);
+        await t.cmd('light.update', { mapId: own, darkness: 0.9 });
+        const darkLit = {};
+        const round = (cx, cy) => { const a = []; for (let i = 0; i < 16; i++) { const r = 0.01 + 0.012 * (i % 4); a.push(P(cx + r * Math.cos(i * 2.4), cy + r * 1.33 * Math.sin(i * 2.4))); } return a; };
+        for (const [fx, near, far] of [['firelight', [P(0.75, 0.3)], [P(0.15, 0.9)]], ['wisps', [...round(0.2, 0.3), ...round(0.45, 0.6)], [P(0.9, 0.95), P(0.05, 0.95)]]]) {
+          t.handle('fx.shape', { mapId: own, id: 'dk', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+          await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds[fx] && x; }, 20000, `${fx} on the engine`);
+          let best = [0, 0];
+          for (let i = 0; i < 8; i++) { await t.sleep(400); const v = fx === 'firelight' ? await softAt([...near, ...far]) : await lglAt([...near, ...far]); if (v) best = [Math.max(best[0], ...v.slice(0, near.length)), Math.max(best[1], ...v.slice(near.length))]; }
+          const top = await t.g('(() => { const c = Play.view().lgl; if (!c || !c.on) return 0; const d = c.ctx.getImageData(0, 0, c.el.width, c.el.height).data; let m = 0; for (let i = 0; i < d.length; i += 4) m = Math.max(m, d[i] + d[i + 1] + d[i + 2]); return m; })()'); // (the brightest of it: a wisp is small and moves)
+          t.handle('fx.remove', { mapId: own, id: 'dk' }); await t.settle(); await t.sleep(800);
+          darkLit[fx] = { near: fx === 'wisps' ? top : best[0], far: best[1], gone: fx === 'firelight' ? await softAt(near.slice(0, 1)) : await lglAt(near.slice(0, 1)) };
+        }
+        await t.cmd('light.update', { mapId: own, darkness: 0 });
+        t.ok(Object.values(darkLit).every((x) => x.near > x.far + 60 && !x.gone), 'in the dark Firelight and Wisps stay lit where they are, not far off; without them nothing is lit', darkLit);
+      }
+      // (16 Dec 2026, Glinn: "Everything shows on the DM screen as it should, but it's not on the player screen") on the TV
+      // window itself, with his grid (a square a third of a stone) and a party light on the map, at darkness 0.36 and 0.9:
+      // each light effect's place is clearly brighter with the effect than without (what the TV shows, read off its window)
+      {
+        const g0 = { ...M().grid };
+        t.handle('grid.update', { mapId: own, size: 0.3535536782781034 });
+        const party = await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'party', ...P(0.6, 0.5), bright: 20, dim: 40, color: '#ffcf8a' }); await t.settle();
+        const tvLum = async (q, r, wide) => { const w = t.tv(); w.webContents.invalidate(); await t.sleep(80); const img = await w.webContents.capturePage(); const sz = img.getSize(); const bm = img.toBitmap();
+          const a = await t.t(`(() => { const v = Table.liveView(); const a = v.mapToScreen(${q.x - r}, ${q.y - r}); const b = v.mapToScreen(${q.x + r}, ${q.y + r}); return [a.x, a.y, b.x, b.y, window.innerWidth]; })()`);
+          const k = sz.width / a[4]; let sum = 0, n = 0; const all = [];
+          for (let y = Math.max(0, Math.round(a[1] * k)); y < Math.min(sz.height, Math.round(a[3] * k)); y++) for (let x = Math.max(0, Math.round(a[0] * k)); x < Math.min(sz.width, Math.round(a[2] * k)); x++) { const i = (y * sz.width + x) * 4; const v = bm[i] + bm[i + 1] + bm[i + 2]; sum += v; n++; all.push(v); }
+          all.sort((p, q) => p - q); return wide ? all[Math.floor(all.length * 0.99)] || 0 : sum / Math.max(1, n); }; // (wisps: small points of light: the brightest of the place, not its mean)
+        const R = bw * 0.03; const at = { shimmer: P(0.2, 0.3), pulse: P(0.2, 0.3), ripple: P(0.2, 0.3), ember: P(0.75, 0.3), firelight: P(0.75, 0.3), wisps: P(0.2, 0.3) };
+        const tvLit = {};
+        for (const d of [0.36, 0.9]) {
+          await t.cmd('light.update', { mapId: own, darkness: d }); await t.sleep(2500);
+          for (const [fx, q] of Object.entries(at)) {
+            let base = 0; for (let i = 0; i < 3; i++) { base = Math.max(base, await tvLum(q, fx === 'wisps' ? R * 3 : R, fx === 'wisps')); await t.sleep(150); }
+            t.handle('fx.shape', { mapId: own, id: 'tvd', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+            const kn = ({ shimmer: 'shim', ripple: 'rip', ember: 'lava' })[fx] || fx;
+            await t.until(async () => { const x = (await t.tvDebug()).living; return x && x.on && x.kinds && x.kinds[kn]; }, 20000, `${fx} on the TV`); await t.sleep(2000);
+            let top = 0; for (let i = 0; i < 6; i++) { top = Math.max(top, await tvLum(q, fx === 'wisps' ? R * 3 : R, fx === 'wisps')); await t.sleep(300); }
+            tvLit[`${fx}@${d}`] = [Math.round(base), Math.round(top)];
+            t.handle('fx.remove', { mapId: own, id: 'tvd' }); await t.settle(); await t.sleep(600);
+          }
+        }
+        await t.cmd('light.update', { mapId: own, darkness: 0 });
+        for (const f of M().fx.filter((x) => x.kind === 'light')) t.handle('fx.remove', { mapId: own, id: f.id });
+        t.handle('grid.update', { mapId: own, size: g0.size }); await t.settle();
+        // (15 Dec 2026, Glinn: "The glow has weird sqare boarders and edges ... The softer the edges the better"; "Slider
+        // for vers soft light radius"; "Two sliders") the glows' soft light: a picture the darkness is lifted by, as by a
+        // placed light. Wisps painted in a small box round one crystal, on the TV: at Light 1 it reaches past the box, with
+        // no step anywhere (the largest step between two neighbouring dots of it is small); further with more Reach; none
+        // at Light 0; and the TV's own picture is brighter a square outside the box with it than without
+        {
+          await t.cmd('light.update', { mapId: own, darkness: 0.9 });
+          t.handle('fx.shape', { mapId: own, id: 'sf', sid: 'a', preset: 'wisps', shape: 'rect', x: bx + bw * 0.14, y: by + bh * 0.22, w: bw * 0.12, h: bh * 0.16 });
+          await t.until(async () => { const x = (await t.tvDebug()).living; return x && x.on && x.kinds && x.kinds.wisps; }, 20000, 'Wisps on the TV');
+          const out = P(0.26, 0.3); out.x += 1; // (one square right of the box)
+          const softAt = async (set) => {
+            await t.cmd('live.set', { mapId: own, fx: 'wisps', set }); await t.sleep(1800);
+            const r = await t.t(`(() => { const v = Table.liveView(); const s = v.softL; if (!s || !s.layers || !s.layers.length) return { n: 0 }; const c = s.layers[0].img; const d = c.getContext('2d').getImageData(0, 0, c.width, c.height).data; const W = c.width; const H = c.height;
+              let top = 0, step = 0, lit = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const a = d[(y * W + x) * 4 + 3]; if (a > top) top = a; if (a > 8) lit++; if (x) step = Math.max(step, Math.abs(a - d[(y * W + x - 1) * 4 + 3])); if (y) step = Math.max(step, Math.abs(a - d[((y - 1) * W + x) * 4 + 3])); }
+              const fx = (${out.x} - ${bx}) / ${bw}; const fy = (${out.y} - ${by}) / ${bh}; const o = d[(Math.round(fy * (H - 1)) * W + Math.round(fx * (W - 1))) * 4 + 3];
+              return { n: s.layers.length, top, step, lit: Math.round(1000 * lit / (W * H)) / 10, out: o, w: W }; })()`);
+            let lum = 0; for (let i = 0; i < 3; i++) { lum = Math.max(lum, await tvLum(out, 0.4)); await t.sleep(150); }
+            return { ...r, lum: Math.round(lum) };
+          };
+          const off = await softAt({ light: 0, reach: 0.3 }); const on = await softAt({ light: 1, reach: 0.3 }); const far = await softAt({ light: 1, reach: 0.8 });
+          await t.cmd('live.set', { mapId: own, fx: 'wisps', set: { light: null, reach: null } });
+          t.handle('fx.remove', { mapId: own, id: 'sf' }); await t.settle(); await t.sleep(900);
+          const gone = await t.t('!Table.liveView().softL');
+          const r = { off, on, far, gone };
+          t.ok(off.n === 0 && on.n === 1 && on.top > 180 && on.out > 30, 'the glows\' soft light: none at Light 0; at Light 1 a picture that lifts the darkness, reaching past the painted box', r);
+          t.ok(on.step <= 24 && far.step <= 24, 'the soft light has no edge: no step between two neighbouring dots of it', r);
+          t.ok(far.lit > on.lit * 1.5 && far.out >= on.out, 'more Reach: it lights more of the map', r);
+          t.ok(on.lum > off.lum * 1.5 + 10, 'on the TV itself, a square outside the painted box: brighter with the light than without (mean r+g+b)', r);
+          t.ok(gone, 'with the effect gone its light is gone', r);
+          // (15 Dec 2026, Glinn: "Remove that as a draw effect and make a placeable effect from it") Live wires, placed:
+          // a painted one of before is dropped by the map's clean-up; the placed one discharges now and then, and then
+          // lights the dark map (a light of its own, only while it does)
+          const w = await t.cmd('fx.add', { mapId: own, kind: 'emitter', preset: 'wire', ...P(0.6, 0.5), r: 1 }); await t.settle();
+          const lv = () => t.t(`(() => { const v = Table.liveView(); const f = v.map.fx.find((x) => x.preset === 'wire'); return f ? [FX.wireLevel(f, Date.now() / 1000 - 1.7e9), FX.wireEmbers(f, Date.now() / 1000 - 1.7e9), v.stats.lights] : null; })()`);
+          let hi = null, lo = null;
+          for (let i = 0; i < 120 && !(hi && lo); i++) { const x = await lv(); if (x && x[0] > 0.5 && x[2] >= 1) hi = x; if (x && x[0] === 0 && x[1] === 0 && x[2] === 0) lo = x; await t.sleep(80); }
+          for (const f of M().fx.filter((x) => x.preset === 'wire')) t.handle('fx.remove', { mapId: own, id: f.id }); await t.settle();
+          t.ok(!!w && hi && lo, 'Live wires, placed: it discharges now and then, a light on the dark map while it does and none in between ([level, embers, lights])', { hi, lo });
+          const old = require(path.join(__dirname, '..', '..', 'mapstate.js')).normalize({ id: 'o', name: 'old', fx: [{ id: 'a', kind: 'region', preset: 'zap', shapes: [] }, { id: 'b', kind: 'region', preset: 'wisps', shapes: [] }, { id: 'c', kind: 'emitter', preset: 'wire', x: 1, y: 1, r: 1 }], live: { zap: { often: 1 }, wisps: { radius: 0.5, light: 0.8 } } });
+          t.eq([old.fx.map((f) => f.preset), 'zap' in old.live, 'radius' in old.live.wisps, old.live.wisps.light, old.live.wisps.reach], [['wisps', 'wire'], false, false, 0.8, 0.3], 'a map of before: its painted Live wires are dropped, the placed one stays; the old Reach of Wisps is dropped, Light kept, Reach at its default');
+          await t.cmd('light.update', { mapId: own, darkness: 0 });
+        }
+        t.note(`party light ${JSON.stringify(party && (party.id || party.selected || 'placed'))}`);
+        t.ok(Object.entries(tvLit).every(([k, [a, b]]) => (k.startsWith('wisps') ? b > a + 40 : b > a * 1.25 + 12)), 'on the TV, his grid and a party light, at darkness 0.36 and 0.9: each light effect\'s place is brighter with it than without ([without, with], mean r+g+b)', tvLit);
+      }
+      // Glints 0 and Floor light 0: Shimmer and Ripple as before. Every clock stands; the same frame with the slider at 0,
+      // its default, and at 0 again
+      const still = async (fx, f, sp) => {
+        t.handle('fx.shape', { mapId: own, id: 'gx', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+        await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds.glow && x; }, 20000, `${fx} on the engine`);
+        await t.g('Living.stats.freeze = true');
+        const read = async (v) => { await t.cmd('live.set', { mapId: own, fx, set: { [f]: v } }); await t.sleep(700); return t.g(`(async () => { const v = Play.view(); v.livingProbe = ${JSON.stringify(sp)}; await new Promise((r) => setTimeout(r, 400)); const s = v.stats.living; v.livingProbe = null; return (s && s.px) || []; })()`); };
+        const a = await read(0); const b = await read(fx === 'shimmer' ? 1 : 1); const c = await read(0);
+        await t.g('Living.stats.freeze = false');
+        t.handle('fx.remove', { mapId: own, id: 'gx' }); t.handle('live.set', { mapId: own, fx, set: { [f]: fx === 'shimmer' ? 0.6 : 0.5 } }); await t.settle();
+        const diff = (x, y) => Math.max(0, ...x.map((p, i) => (p && y[i] ? Math.max(...p.map((v, j) => Math.abs(v - y[i][j]))) : 999)));
+        return { same: diff(a, c), moved: diff(a, b) };
+      }
+      const sp = []; for (let i = 0; i < 24; i++) sp.push(P(0.12 + 0.75 * ((i * 0.618) % 1), 0.15 + 0.7 * ((i * 0.382) % 1))); sp.push(P(0.2, 0.3), P(0.45, 0.6), P(0.25, 0.75), P(0.2, 0.36), P(0.45, 0.67));
+      const gl = await still('shimmer', 'glint', sp); const fl = await still('ripple', 'floor', sp);
+      t.ok(gl.same <= 1 && gl.moved > 3, 'Shimmer: Glints at 0 draws the same frame each time, Glints on changes it', gl);
+      t.ok(fl.same <= 1 && fl.moved > 3, 'Ripple: Floor light at 0 draws the same frame each time, Floor light on changes it', fl);
+      // on a plain grey picture: nothing (Void tendrils are meant to show anywhere)
+      [bx, by, bw, bh] = await place(fileG);
+      const Q = (x, y) => ({ x: bx + bw * x, y: by + bh * y });
+      const gs = []; for (let i = 0; i < 9; i++) gs.push(Q(0.2 + 0.3 * (i % 3), 0.2 + 0.3 * Math.floor(i / 3)));
+      const flat = {};
+      for (const fx of NEW.slice(0, 4)) {
+        t.handle('fx.shape', { mapId: own, id: 'nw', sid: 'a', preset: fx, shape: 'rect', x: bx, y: by, w: bw, h: bh });
+        await t.until(async () => { const x = await t.g('Play.view().stats.living'); return x && x.on && x.kinds && x.kinds[fx] && x; }, 20000, `${fx} on the grey`);
+        flat[fx] = Math.max(...(await most(gs, 4, 400)));
+        t.handle('fx.remove', { mapId: own, id: 'nw' }); await t.settle();
+      }
+      t.ok(Object.values(flat).every((v) => v < 6), 'on a plain grey picture Glow smoke, Wisps, Firelight and Neon flicker show nothing', flat);
+    } finally {
+      await t.g('Living.stats.freeze = false');
+      for (const f of [...M().fx]) t.handle('fx.remove', { mapId: own, id: f.id });
+      await t.g('Trees.allowSoft(false)'); await t.t('Trees.allowSoft(false)');
+      t.handle('edit.open', { id: was }); await t.send(was);
+      for (const f of [file, fileG]) try { fs.unlinkSync(f); } catch { /* */ }
+    }
+  }, { ms: 240000 });
 
   // XA9 (Glinn, 26 Nov 2026): the leaves flickered while the wind turned
   area.quick('XA9: the wind turns by a degree after the map was open for an hour: the leaves stay where they are (their noise was thrown whole cells away with every degree)', async (t) => {

@@ -33,7 +33,73 @@ module.exports = (area) => {
     t.eq(M(t).vision.on, true, 'line of sight is on');
   });
 
+  // YT16 (UX audit, 12 Dec 2026): the undo arrow names a wall and a door, not "Last change"
+  area.quick('YT16: Undo says Walls for a wall and Door for a door', async (t) => {
+    const last = () => t.store.history(own).ul.slice(-1)[0];
+    await t.cmd('wall.add', { mapId: own, segs: [[20 * k, 1 * k, 20 * k, 3 * k]] });
+    t.eq(last(), 'Walls', 'a wall drawn: Walls');
+    await t.cmd('wall.door', { mapId: own, id: door.id, open: true });
+    t.eq(last(), 'Door', 'a door opened: Door');
+    await t.cmd('history.undo', { mapId: own }); await t.cmd('history.undo', { mapId: own });
+    await shut(t);
+  });
+
+  // YC9 (UX audit, 12 Dec 2026): walls from a file added to the walls drawn by hand, or in their place
+  area.quick('YC9: walls from a file are added to the walls there are (the grid stays), or replace them; Undo takes either back', async (t) => {
+    const fsx = require('fs'); const pathx = require('path'); const os = require('os');
+    const file = pathx.join(os.tmpdir(), `ts-yc9-${process.pid}.dd2vtt`);
+    fsx.writeFileSync(file, JSON.stringify({ format: 0.3, resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: 12, y: 8 }, pixels_per_grid: 70 },
+      line_of_sight: [[{ x: 1, y: 1 }, { x: 6, y: 1 }], [{ x: 8, y: 2 }, { x: 8, y: 6 }]], portals: [], lights: [] }));
+    try {
+      const n0 = M(t).walls.length; const g0 = JSON.stringify(M(t).grid);
+      const a = t.handle('walls.load', { mapId: own, path: file, add: true }); await t.settle();
+      t.ok(a.ok, 'loaded', a);
+      t.eq(M(t).walls.length, n0 + 2, 'Add to them: the walls there were and the file\'s two');
+      t.eq(JSON.stringify(M(t).grid), g0, 'and the grid stays');
+      t.handle('history.undo', { mapId: own }); await t.settle();
+      t.eq(M(t).walls.length, n0, 'Undo: the walls as they were');
+      const r = t.handle('walls.load', { mapId: own, path: file }); await t.settle();
+      t.eq(M(t).walls.length, 2, 'Replace them: only the file\'s walls');
+      t.ok(!/grid/.test(r.label) || JSON.stringify(M(t).grid) !== g0, 'the toast names the grid only when it changed', r.label);
+      t.handle('history.undo', { mapId: own }); await t.settle();
+      t.eq(M(t).walls.length, n0, 'Undo: the walls as they were');
+      t.eq(JSON.stringify(M(t).grid), g0, 'and the grid');
+    } finally { try { fsx.unlinkSync(file); } catch {} }
+  });
+
+  // YC28 (UX audit, 12 Dec 2026): a walls file with no walls leaves the map's walls alone and says so
+  area.quick('YC28: a walls file with no walls changes nothing and says the file has none', async (t) => {
+    const fsx = require('fs'); const pathx = require('path'); const os = require('os');
+    const file = pathx.join(os.tmpdir(), `ts-yc28-${process.pid}.dd2vtt`);
+    fsx.writeFileSync(file, JSON.stringify({ format: 0.3, resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: 12, y: 8 }, pixels_per_grid: 70 }, line_of_sight: [], portals: [], lights: [] }));
+    try {
+      const n0 = M(t).walls.length;
+      const r = t.handle('walls.load', { mapId: own, path: file }); await t.settle();
+      t.ok(r && !r.ok && /no walls/.test(r.error || ''), 'not loaded, the file has no walls', r);
+      t.eq(M(t).walls.length, n0, 'the walls stay');
+    } finally { try { fsx.unlinkSync(file); } catch {} }
+  });
+
   // bug hunt DR6 (30 Nov 2026)
+  // YH5 (audit 12 Dec 2026): on a drawn map a sight wall removed or moved in Walls stays so when Draw paints the map anew
+  area.quick('a drawn map: a drawn sight wall removed or moved by hand stays so after the next picture; Undo and a cleared drawing bring it back', async (t) => {
+    const ms = require('../../mapstate');
+    const m = ms.normalize({ name: 'drawn', grid: { size: 1 }, os: { items: [] } });
+    const list = [['top', [0, 0, 10, 0]], ['left', [0, 0, 0, 10]], ['right', [10, 0, 10, 10]]];
+    const walls = () => ms.apply(m, 'os.result', { walls: list.map(([key, c]) => ({ key, c })) }, () => ({}));
+    walls();
+    const wid = (key) => (m.walls.find((w) => w.os === key) || {}).id;
+    const h = new ms.History();
+    h.before(m, null, 'wall.remove'); ms.apply(m, 'wall.remove', { id: wid('left') });
+    const right = wid('right'); ms.apply(m, 'wall.update', { id: right, x1: 11, x2: 11 });
+    walls();
+    t.eq([m.walls.length, !!wid('top'), !wid('left'), m.walls.filter((w) => w.id === right).map((w) => [w.x1, !!w.os])], [2, true, true, [[11, false]]], 'after the next picture: the removed one is still gone, the moved one is his own where he put it', m.walls);
+    h.step(m, 'undo'); walls();
+    t.ok(!!wid('left'), 'Undo: the drawn wall is back', m.walls);
+    ms.apply(m, 'wall.remove', { id: wid('top') }); ms.apply(m, 'os.add', { item: { kind: 'area', shape: 'rect', pts: [[0, 0], [2, 2]] } }); ms.apply(m, 'os.clear', {}); walls();
+    t.ok(!!wid('top') && !m.os.cut, 'a cleared drawing starts again: its walls come from the drawing', m.os);
+  });
+
   area.quick('a wall whose corner is dragged onto its other corner is gone, not a wall of no length', async (t) => {
     t.handle('wall.add', { mapId: own, segs: [[20 * k, 4 * k, 24 * k, 4 * k], [24 * k, 4 * k, 24 * k, 8 * k]] });
     const [a, b] = M(t).walls.slice(-2);
@@ -81,6 +147,68 @@ module.exports = (area) => {
       t.ok(on.includes(kind), `${kind} is lit right after the click`, on);
       t.ok(!['invisible', 'window', 'wall'].filter((x) => x !== kind).some((x) => on.includes(x)), 'and only that kind', on);
     }
+  });
+
+  area.quick('YC10: Edit, click a wall, click Window in the panel: it is a window; the bin removes it', async (t) => {
+    t.gm().webContents.focus();
+    if ((await t.tool()) !== 'walls') await t.key('W');
+    await t.g(`Play.ui.walls.mode = 'edit'; Play.openPop('walls')`);
+    await t.until(() => t.popTitle(), 3000, 'the Walls panel');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .wl-sel-kinds .tile')].every((b) => b.disabled)`), true, 'nothing picked: the Kind stays, greyed (YC34)');
+    const top = M(t).walls.find((w) => !w.door && w.y1 < 2 * k);
+    const q = await t.scr(12 * k, 4 * k); await t.click(q.x, q.y);
+    await t.until(() => t.g(`!document.querySelector('#pop .wl-sel-kinds .tile').disabled`), 3000, 'the picked wall\'s Kind');
+    await t.g(`document.querySelector('#pop .wl-sel-kinds .tile[data-v="window"]').click()`);
+    await t.until(() => M(t).walls.find((w) => w.id === top.id).kind === 'window', 3000, 'the wall to be a window');
+    await t.until(() => t.g(`document.querySelector('#pop .wl-sel-kinds .tile[data-v="window"]').classList.contains('on')`), 3000, 'Window lit');
+    await t.cmd('wall.update', { mapId: own, id: top.id, kind: null });
+    const n0 = M(t).walls.length;
+    await t.g(`document.querySelector('#pop .wl-sel-bin').click()`);
+    await t.until(() => M(t).walls.length === n0 - 1, 3000, 'the bin to remove the wall');
+    t.handle('history.undo', { mapId: own }); await t.settle();
+    t.eq(M(t).walls.length, n0, 'Undo brings it back');
+    await t.g(`Play.ui.walls.mode = 'wall'`);
+    await t.key('Escape');
+  });
+
+  // YC34 (UX audit, 12 Dec 2026)
+  area.quick('YC34: W cycles Walls, Room, Door, Edit and never into Erase; Esc lets go of a picked wall first; arrows nudge it', async (t) => {
+    t.gm().webContents.focus();
+    if ((await t.tool()) !== 'walls') await t.key('W');
+    await t.g(`Play.ui.walls.mode = 'wall'`);
+    const seen = [];
+    for (let i = 0; i < 5; i++) { await t.key('W'); seen.push(await t.g('Play.ui.walls.mode')); }
+    t.ok(!seen.includes('erase'), 'W five times: never Erase', seen);
+    t.eq(seen.slice(0, 4), ['room', 'door', 'edit', 'wall'], 'the four in order', seen);
+    await t.g(`Play.ui.walls.mode = 'edit'; Play.openPop('walls')`);
+    await t.until(() => t.popTitle(), 3000, 'the Walls panel');
+    const q = await t.scr(12 * k, 4 * k); await t.click(q.x, q.y);
+    await t.until(() => t.g(`Play.ui.walls.sel`), 3000, 'the wall picked');
+    const sel = await t.g('Play.ui.walls.sel');
+    const before = { ...M(t).walls.find((w) => w.id === sel) }; // (a copy: the store's wall changes in place)
+    await t.key('Right');
+    await t.until(() => Math.abs(M(t).walls.find((w) => w.id === sel).x1 - before.x1 - k / 2) < 1e-3, 3000, 'the wall half a square to the right');
+    t.handle('history.undo', { mapId: own }); await t.settle();
+    t.eq(M(t).walls.find((w) => w.id === sel).x1, before.x1, 'Undo puts it back');
+    await t.key('Escape');
+    t.eq(await t.g('Play.ui.walls.sel'), null, 'Esc lets go of the wall');
+    t.ok(await t.popTitle(), 'and the panel stays open');
+    await t.g(`Play.ui.walls.mode = 'wall'`);
+    await t.key('Escape');
+  });
+
+  // YC29 (UX audit, 12 Dec 2026)
+  area.quick('YC29: Erase on a door leaves a closed wall, not a hole; Undo brings the door back', async (t) => {
+    t.gm().webContents.focus();
+    if ((await t.tool()) !== 'walls') await t.key('W');
+    await t.g(`Play.ui.walls.mode = 'erase'`);
+    const n0 = M(t).walls.length;
+    const q = await t.scr(12 * k, 8 * k); await t.click(q.x, q.y);
+    await t.until(() => !(M(t).walls.find((w) => w.id === door.id) || {}).door, 3000, 'the door to be a wall');
+    t.eq(M(t).walls.length, n0, 'the segment stays, as a wall');
+    t.handle('history.undo', { mapId: own }); await t.settle();
+    t.eq((M(t).walls.find((w) => w.id === door.id) || {}).door, 1, 'Undo: the door is back');
+    await t.g(`Play.ui.walls.mode = 'wall'`);
   });
 
   area.quick('a window opens and closes like a door: open the party sees through it, closed not; never shown on the TV (Beta 3.1)', async (t) => {
@@ -169,13 +297,30 @@ module.exports = (area) => {
   area.quick('5 Dec 2026: a click on the party marker in Select opens its sheet, a drag shuts it; the Party panel: the lights in one row, a new party unlocked', async (t) => {
     await t.key('V');
     await t.clickSel(`.sv-handle.party[data-id="${party.id}"]`);
-    await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-carry')`), 3000, "the marker's sheet");
+    await t.until(() => t.g(`!!document.querySelector('#token-sheet.on .ts-p-light')`), 3000, "the marker's sheet");
     t.eq(await t.g(`document.querySelector('#token-sheet .ts-namebtn b').textContent`), 'Party', 'its name');
-    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-chip')].map((c) => c.textContent)`), ['Torch', 'No darkvision', 'Grid'], 'its chips');
-    await t.sleep(1000); // (once the lines have slid out: a chip clicked while it moves is missed)
-    await t.clickSel('#token-sheet .ts-lock');
-    await t.until(() => M(t).fx.find((f) => f.id === party.id).snap === false, 3000, 'the lock chip frees it');
-    await t.until(() => t.g(`(document.querySelector('#token-sheet .ts-lock span') || {}).textContent === 'Free'`), 3000, 'the chip says so');
+    t.ok(await t.g(`!!document.querySelector('#token-sheet .ts-name .ts-hide')`), 'the eye on its name line, as a token\'s (YD25)');
+    // (Glinn, 17 Dec 2026: the token's menu logic) two rows: its name, and its parts
+    t.eq(await t.g(`[...document.querySelectorAll('#token-sheet .ts-part')].map((c) => c.textContent)`), ['Torch', 'Vision', 'Grid'], 'its parts');
+    await t.sleep(1000); // (once the lines have slid out: a part clicked while it moves is missed)
+    await t.clickSel('#token-sheet .ts-p-light');
+    await t.until(() => t.rect('#token-sheet .ts-fold-light .tsf-tile'), 3000, 'Light folds out its lights');
+    await t.clickSel('#token-sheet .ts-fold-light .tsf-tile[data-v="lantern"]');
+    await t.until(() => M(t).fx.find((f) => f.id === party.id).carry === 'lantern', 3000, 'a lantern carried');
+    await t.until(async () => (await t.text('#token-sheet .ts-p-light span')) === 'Lantern', 3000, 'the part says Lantern');
+    await t.clickSel('#token-sheet .ts-fold-light .tsf-tile[data-v="torch"]');
+    await t.until(() => M(t).fx.find((f) => f.id === party.id).carry === 'torch', 3000, 'the torch again');
+    await t.clickSel('#token-sheet .ts-p-lock');
+    await t.until(() => M(t).fx.find((f) => f.id === party.id).snap === false, 3000, 'the lock part frees it');
+    await t.until(() => t.g(`(document.querySelector('#token-sheet .ts-p-lock span') || {}).textContent === 'Free'`), 3000, 'the part says so');
+    // a right-click: its big list; Vision opens the sheet with that part folded out
+    await t.rightClickSel(`.sv-handle.party[data-id="${party.id}"]`);
+    await t.until(() => t.rect('#tok-grid'), 3000, 'its big list');
+    await t.sleep(500);
+    t.eq(await t.g(`[...document.querySelectorAll('#tok-grid .tg-t')].map((b) => b.textContent)`), ['Light', 'Vision', 'Grid', 'Hide', 'Rename', 'Another party', 'Party panel', 'Remove'], 'its tiles');
+    await t.clickText('#tok-grid .tg-t', 'Vision');
+    await t.until(() => t.rect('#token-sheet.on .ts-fold-vision'), 3000, 'the sheet with Vision folded out');
+    await t.key('Escape');
     const r = await t.rect(`.sv-handle.party[data-id="${party.id}"]`);
     await t.drag({ x: r.cx, y: r.cy }, { x: r.cx + 60, y: r.cy + 40 }, 8);
     await t.sleep(400);
@@ -189,8 +334,32 @@ module.exports = (area) => {
     await t.until(() => M(t).fx.filter((f) => f.preset === 'party').length === 2, 4000, 'the second party');
     const p2 = M(t).fx.filter((f) => f.preset === 'party').find((f) => f.id !== party.id);
     t.ok(p2.snap === false && Math.abs(p2.x / k - 3.5) < 0.05 && Math.abs(p2.y / k - 3.3) < 0.05, 'not locked to the grid: it stands where it was put', [p2.snap, p2.x / k, p2.y / k]);
+    t.eq(await t.g(`${JSON.stringify(M(t).fx.filter((f) => f.preset === 'party'))}.map((f) => Fixtures.labelOf(f, null))`), ['Party', 'Party 2'], 'YE32: two parties go by their own names');
+    t.ok((await t.g(`[...document.querySelectorAll('#pop .seg-btn')].map((b) => b.textContent)`)).includes('90 ft'), 'YE32: Darkvision offers 90 ft too');
     await t.cmd('fx.remove', { mapId: own, id: p2.id });
     await t.cmd('fx.update', { mapId: own, id: party.id, x: 8.5 * k, y: 8.5 * k, snap: true }); // (back where the other checks expect it)
+    await t.key('Escape');
+    { // (YE32) picked with Select, the party walks one square with the arrow keys
+      await t.key('V'); await t.clickSel(`.sv-handle.party[data-id="${party.id}"]`); await t.sleep(300);
+      await t.key('Right');
+      await t.until(() => Math.abs(M(t).fx.find((f) => f.id === party.id).x / k - 9.5) < 0.05, 3000, 'YE32: Select, Right: one square');
+      await t.cmd('fx.update', { mapId: own, id: party.id, x: 8.5 * k, y: 8.5 * k, snap: true });
+      await t.key('Escape');
+    }
+  });
+
+  // YE22 (UX audit): on the live map a stray click with the Party tool only shows where the party would go
+  area.quick('YE22: live map, Party tool: a click beside the marker moves nothing; a second click there moves it', async (t) => {
+    await t.key('U');
+    await t.until(async () => (await t.popTitle()) === 'Party marker', 3000, 'the panel');
+    const q = await t.scr(5.5 * k, 4.5 * k);
+    await t.click(q.x, q.y);
+    await t.sleep(500);
+    const f1 = M(t).fx.find((f) => f.id === party.id);
+    t.ok(Math.abs(f1.x / k - 8.5) < 0.05 && Math.abs(f1.y / k - 8.5) < 0.05, 'one click: the party stays', [f1.x / k, f1.y / k]);
+    await t.click(q.x, q.y);
+    await t.until(() => Math.abs(M(t).fx.find((f) => f.id === party.id).x / k - 5.5) < 0.6, 3000, 'the second click there moves it');
+    await t.cmd('fx.update', { mapId: own, id: party.id, x: 8.5 * k, y: 8.5 * k }); // (back where the other checks expect it)
     await t.key('Escape');
   });
 };

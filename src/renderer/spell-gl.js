@@ -34,6 +34,7 @@ uniform float uCell;        // map units a 5 ft square
 uniform float uT, uAge, uLevel, uA, uLen; // seconds (running), seconds since cast, how strong now, alpha, length (squares)
 uniform vec3 uC, uL, uD;    // the skin's colours: main, light, dark
 uniform vec2 uSeed;
+uniform vec3 uEye;          // (review 14 Dec 2026, point 14) the eye over the TV's middle, in squares: x, y, its height; 0 high: none (a tile)
 const float TAU = 6.2831853;
 
 // ---------- noise ----------
@@ -368,9 +369,23 @@ Look radiant(vec2 p, float r, float al, float ac, float ed, float R, float t, fl
     float a2 = fbm3(ua * 6.5 + vec2(-t * 0.08, t * 0.1) + 4.0);
     rays = pow(sat(a1 * 0.75 + a2 * 0.55 - 0.32), 2.2) * 2.4 * (1.0 - rn * 0.55);
   }
-  // a few big motes drifting up through the light, softly
-  float m1 = sparkle(p + vec2(0.0, t * 0.15), 1.6, t, 1.2, 2.0);
-  float m2 = sparkle(p * 1.3 + vec2(4.0, t * 0.1), 1.6, t, 1.7, 2.0) * 0.7;
+  // a few big motes drifting up through the light, softly. (Point 14) With the table's eye they rise toward it: each of
+  // two layers lifts its motes from the ground up to 2.5 squares over a round, seen pushed out from the TV's middle and
+  // bigger, and fades out as its twin (half a round behind) fades in; t is the spell's own small time (rule 2)
+  float m1, m2;
+  if (uEye.z > 0.0) {
+    m1 = 0.0; m2 = 0.0;
+    for (int j = 0; j < 2; j++) {
+      float u = t * 0.06 + float(j) * 0.5; float q = fract(u); float cy = mod(floor(u), 61.0);
+      vec2 g = uEye.xy + (p - uEye.xy) * (1.0 - q * 2.5 / uEye.z) + vec2(cy * 3.7, cy * 5.3); // (the ground spot under p)
+      float w = sin(3.14159265 * q);
+      m1 += sparkle(g, 1.6, t, 1.2, 2.0) * w;
+      m2 += sparkle(g * 1.3 + vec2(4.0, 0.0), 1.6, t, 1.7, 2.0) * 0.7 * w;
+    }
+  } else {
+    m1 = sparkle(p + vec2(0.0, t * 0.15), 1.6, t, 1.2, 2.0);
+    m2 = sparkle(p * 1.3 + vec2(4.0, t * 0.1), 1.6, t, 1.7, 2.0) * 0.7;
+  }
   float shim = 0.88 + 0.12 * sin(t * 1.7 + fbm3(p * 1.5) * 6.0);
   float castF = exp(-age * 2.0);
   vec3 warm = mix(uC, uL, 0.55);
@@ -863,7 +878,7 @@ void main() {
       pollT = setTimeout(poll, ext ? 50 : 0); // (without the extension the first status waits for the build: once, here)
     } catch (err) { quit('failed', (err && err.message) || err); }
   }
-  const NAMES = ['uBox', 'uSkin', 'uKind', 'uN', 'uPass', 'uBurst', 'uShape', 'uQuarter', 'uCirc', 'uPoly', 'uO', 'uDir', 'uCell', 'uT', 'uAge', 'uLevel', 'uA', 'uLen', 'uC', 'uL', 'uD', 'uSeed'];
+  const NAMES = ['uBox', 'uSkin', 'uKind', 'uN', 'uPass', 'uBurst', 'uShape', 'uQuarter', 'uCirc', 'uPoly', 'uO', 'uDir', 'uCell', 'uT', 'uAge', 'uLevel', 'uA', 'uLen', 'uC', 'uL', 'uD', 'uSeed', 'uEye'];
   function poll() {
     if (state !== 'building' || !gl) return;
     if (ext && !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR)) { pollT = setTimeout(poll, 50); return; }
@@ -1041,6 +1056,7 @@ void main() {
     gl.uniform3f(U.uC, ...c); gl.uniform3f(U.uL, ...l); gl.uniform3f(U.uD, ...d);
     const s = opts.seed || 0;
     gl.uniform2f(U.uSeed, (s % 97) * 1.37, (s % 89) * 2.11);
+    { const E = typeof FX === 'object' && FX.riseEye ? FX.riseEye() : null; if (E) gl.uniform3f(U.uEye, E.cx / cell, E.cy / cell, E.eye / cell); else gl.uniform3f(U.uEye, 0, 0, 0); } // (point 14: the table's eye, in squares)
     const X = opts.x; gl.uniform4f(U.uX, X ? X[0] : 0, X ? X[1] : 0, X ? X[2] : 0, X ? X[3] : 0); // (7 Dec 2026: the size of a Cyberpunk RED area, grenades.js)
     const alpha = opts.alpha ?? 1;
     // both passes side by side in one picture, handed to the 2D layer once (what costs most is that hand-over)

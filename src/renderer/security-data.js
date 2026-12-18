@@ -5,7 +5,7 @@
 //
 // group: security (a Control Node can run it, the NET shows it), trap (hidden on the floor), cover (stops bullets).
 // m: the picture's long side in metres, real size (8 Dec 2026, Glinn: "Rules + Grid = Scale"); on the map it is m / the
-// metres of one square (Geom.metresPerCell: the map's One square, else the game's), devices and traps never below a
+// metres of one square (Geom.metresPerCell: the game's square), devices and traps never below a
 // third of a square (Glinn: so they can be seen and clicked; they blink). cone: what it watches or covers,
 // { spread (degrees; 360 a circle), range (squares) }, cut by the walls like a light. beam: a line from the piece in
 // its direction, { len (squares, the default), n (beams side by side), kind: 'laser' | 'wire' }.

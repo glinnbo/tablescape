@@ -21,6 +21,7 @@ const ShowTools = (() => {
       try { lib = await ts.library('list'); } catch { lib = []; }
       ctx.refresh();
     }
+    if (ts.onEvent) ts.onEvent((e) => { if (e && e.kind === 'library' && libAt) loadLib(true); }); // (YR18: the Library changed: at once)
     const soundboard = () => lib.filter((x) => x.cat === 'sounds' && (/^Audio\/SFX\//i.test(x.rel) || /\bsfx\b/i.test(x.rel)));
 
     // =====================================================================
@@ -38,6 +39,7 @@ const ShowTools = (() => {
       const r = await cmd('moment.play', { id, x: at ? at.x : null, y: at ? at.y : null, mapId: at ? at.mapId : undefined });
       if (r && r.ok) {
         if (r.closed) toast(`${d.label}: the table is closed, so only you see it`, { ms: 3000 });
+        else if (at && at.mapId && S().table && S().table.liveMapId && at.mapId !== S().table.liveMapId) toast('Only on this map: it is not on the table', { ms: 3000 }); // (YG37.1)
         else if (r.label) toast(r.label, { ms: 2200 });
       }
       return r;
@@ -52,7 +54,7 @@ const ShowTools = (() => {
       openMenu(x, y, [
         { header: `Sound for ${d.label}: ${snd.name || 'Built-in'}` },
         { icon: 'folder', label: 'Choose a sound from the library …', action: () => ctx.Drawer.open({ cat: 'sounds', purpose: `moment:${d.id}`, back: { panel: 'moments' } }) },
-        { icon: 'wand', label: d.id === 'lightning' ? 'Thunder (or a fitting sound from Audio/SFX)' : 'Automatic: a fitting sound from Audio/SFX, else the built-in one', checked: !snd.own && !snd.none, action: () => ts.settings({ momentSound: { id: d.id, path: null } }) },
+        { icon: 'wand', label: d.id === 'lightning' ? 'Thunder' : 'Automatic', checked: !snd.own && !snd.none, action: () => ts.settings({ momentSound: { id: d.id, path: null } }) },
         { icon: 'volume-off', label: 'No sound', checked: !!snd.none, action: () => ts.settings({ momentSound: { id: d.id, path: 'none' } }) },
       ]);
     }
@@ -114,10 +116,12 @@ const ShowTools = (() => {
     }
 
     // ---------- a pad ----------
+    // YG1: Shift + click on a spot effect (Explosion, Gas …): the next click on the map plays it there
+    function playOrAim(d, e) { if (e && e.shiftKey && d.spot && ctx.aimMoment) ctx.aimMoment(d.id); else play(d.id); }
     function momentPad(d, key) {
       const cv = h('canvas', { class: 'pad-pv', width: 192, height: 108 });
-      const el = h('div', { class: 'pad mo-pad', role: 'button', tabindex: '0', dataset: { id: d.id, flash: `moment:${d.id}` }, 'data-tip': `${d.label}: ${d.tip}${d.dur ? '' : '. Click again to stop it'}${d.spot ? '. Drag it onto the map to play it there' : ''}`, 'aria-label': d.label,
-        onclick: () => play(d.id), onkeydown: (e) => { if (e.key === 'Enter') play(d.id); } },
+      const el = h('div', { class: 'pad mo-pad', role: 'button', tabindex: '0', dataset: { id: d.id, flash: `moment:${d.id}` }, 'data-tip': `${d.label}: ${d.tip}${d.dur ? '' : '. Click again to stop it'}${d.spot ? '. Shift + click, then click the map, or drag it there: it plays at that spot' : ''}`, 'aria-label': d.label,
+        onclick: (e) => playOrAim(d, e), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); playOrAim(d, e); } } }, // (YG1: Shift + click aims a spot effect; YG37.3: Space as Enter)
       cv, key ? h('span', { class: 'pad-k' }, key) : null, d.spot ? h('span', { class: 'pad-sp' }, iconEl('target')) : null,
       h('b', {}, d.label), h('span', { class: 'pad-prog' }), h('span', { class: 'pad-dot' }));
       el.addEventListener('mouseenter', () => startMoving(cv, d));
@@ -145,6 +149,14 @@ const ShowTools = (() => {
       };
       requestAnimationFrame(step);
     }
+    // YG6: Stop all says what it stopped; Undo starts the lasting ones again, with their look and place
+    async function stopAllSaid() {
+      const r = await cmd('moment.stop', {});
+      if (!r || !r.stopped) return r;
+      const again = r.again || [];
+      toast(`${r.stopped} stopped`, { ms: 4000, ...(again.length ? { undo: () => { for (const a of again) cmd('moment.play', { ...a, toggle: false, sound: true }); } } : {}) });
+      return r;
+    }
     function buildMoments() {
       loadLib();
       const list = h('div', { class: 'mo-pads' });
@@ -158,14 +170,15 @@ const ShowTools = (() => {
         list.innerHTML = '';
         const sec = (title, ds, keyed) => {
           if (!ds.length) return;
-          list.append(h('div', { class: 'tok-group' }, title), h('div', { class: 'pads' }, ...ds.map((d, i) => momentPad(d, keyed && i < 9 ? `⇧${i + 1}` : null))));
+          list.append(h('div', { class: 'tok-group' }, title), h('div', { class: 'pads' }, ...ds.map((d, i) => momentPad(d, keyed && i < 9 ? `Shift ${i + 1}` : null))));
         };
         sec('Starred', starredList(), true);
         sec('Once', Moments.LIST.filter((d) => d.dur && !st.includes(d.id)));
         sec('Until stopped', Moments.LIST.filter((d) => !d.dur && !st.includes(d.id)));
+        if (sheet && !sheet.pad.isConnected) { const p = list.querySelector(`.mo-pad[data-id="${sheet.d.id}"]`); if (p) { sheet.pad = p; placeSheet(); } } // (YG37.8: starred, it follows its pad)
       });
       tickPads(list);
-      const stopAll = Hotbar.offer(c().btn('Stop all', 'player-stop', () => cmd('moment.stop', {}), { tip: 'Stop the screen effects that are on (gas, dread, frost …)' }), ctx.doHot('stop-moments'));
+      const stopAll = Hotbar.offer(c().btn('Stop all', 'player-stop', () => stopAllSaid(), { tip: 'Stop the screen effects that are on (gas, dread, frost …)' }), ctx.doHot('stop-moments'));
       const count = h('span', { class: 'n' });
       stopAll.append(count);
       c().bind(() => { const n = (S().moments || []).filter((m) => !m.stop && !(Moments.BY[m.id] || {}).dur).length; stopAll.disabled = !(S().moments || []).some((m) => !m.stop); count.textContent = n ? `${n} on` : ''; });
@@ -174,7 +187,16 @@ const ShowTools = (() => {
 
     // ---------- a pad's sheet (right-click): how it looks, its sound ----------
     let sheet = null;
-    function closeSheet() { if (sheet) { sheet.el.remove(); sheet = null; document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey, true); } }
+    // YG32: its sound heard here only, at the slider's volume (the TV stays quiet)
+    let hear = null;
+    function stopHear() { if (hear) { hear.a.pause(); hear.a.removeAttribute('src'); if (hear.btn.isConnected) { hear.btn.classList.remove('on'); hear.btn.replaceChildren(iconEl('player-play')); } hear = null; } }
+    function hearIt(url, vol, btn) {
+      const again = hear && hear.btn === btn; stopHear(); if (again) return;
+      const a = new Audio(url); a.volume = Math.max(0, Math.min(1, ((S().settings && S().settings.boardVolumeNow) ?? 0.8) * vol * (ts.testVolume ?? 1))); // (the self-test plays quietly)
+      a.play().catch(() => {}); a.addEventListener('ended', stopHear);
+      hear = { a, btn }; btn.classList.add('on'); btn.replaceChildren(iconEl('player-stop'));
+    }
+    function closeSheet() { stopHear(); if (sheet) { sheet.el.remove(); sheet = null; document.removeEventListener('pointerdown', outside, true); document.removeEventListener('keydown', onKey, true); } }
     const outside = (e) => { if (sheet && !sheet.el.contains(e.target) && !e.target.closest('#menu')) closeSheet(); };
     const onKey = (e) => { if (e.key === 'Escape' && sheet) { e.stopPropagation(); closeSheet(); } };
     function openSheet(d, pad) {
@@ -183,14 +205,20 @@ const ShowTools = (() => {
       document.body.append(el);
       sheet = { el, d, pad };
       fillSheet();
-      const r = pad.getBoundingClientRect(); const sw = el.offsetWidth; const sh = el.offsetHeight;
-      const x = r.right + 8 + sw < window.innerWidth ? r.right + 8 : Math.max(8, r.left - sw - 8);
-      el.style.left = `${x}px`; el.style.top = `${Math.max(8, Math.min(window.innerHeight - sh - 8, r.top))}px`;
+      placeSheet();
+      const first = el.querySelector('button, input'); if (first) first.focus({ preventScroll: true }); // (YG37.6: the keyboard comes along)
       document.addEventListener('pointerdown', outside, true);
       document.addEventListener('keydown', onKey, true);
     }
+    function placeSheet() {
+      const { el, pad } = sheet;
+      const r = pad.getBoundingClientRect(); const sw = el.offsetWidth; const sh = el.offsetHeight;
+      const x = r.right + 8 + sw < window.innerWidth ? r.right + 8 : Math.max(8, r.left - sw - 8);
+      el.style.left = `${x}px`; el.style.top = `${Math.max(8, Math.min(window.innerHeight - sh - 8, r.top))}px`;
+    }
     function fillSheet() {
       if (!sheet) return;
+      const focusAt = [...sheet.el.querySelectorAll('button, input')].indexOf(document.activeElement); // (YG37.6: a click keeps the keyboard where it was)
       const { el, d } = sheet;
       // (bug hunt TV8, 30 Nov 2026: what was just clicked is kept here until the settings have come back with it. A
       // second click within that moment started from the old look and dropped the first)
@@ -210,17 +238,20 @@ const ShowTools = (() => {
         h('button', { class: 'ps-snd', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); soundMenu(d, r.left, r.bottom + 4); } }, iconEl(snd.none ? 'volume-off' : 'music'), h('span', {}, snd.none ? 'No sound' : snd.name || 'Built-in'), snd.match ? h('small', {}, 'Audio/SFX') : null, iconEl('chevron-down'))));
       const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: look.vol ?? 1, 'aria-label': 'Its volume' });
       const out = h('output', {}, `${Math.round((look.vol ?? 1) * 100)}%`);
-      vol.addEventListener('input', () => { out.textContent = `${Math.round(Number(vol.value) * 100)}%`; });
+      vol.addEventListener('input', () => { out.textContent = `${Math.round(Number(vol.value) * 100)}%`; if (hear) hear.a.volume = Math.max(0, Math.min(1, ((S().settings && S().settings.boardVolumeNow) ?? 0.8) * Number(vol.value) * (ts.testVolume ?? 1))); });
       vol.addEventListener('change', () => set({ vol: Number(vol.value) }));
-      body.append(h('div', { class: 'ps-vol' }, iconEl('volume'), vol, out));
+      const listen = snd.url && !snd.none ? h('button', { class: 'icon-btn ps-listen', 'aria-label': 'Listen', 'data-tip': 'Listen (here, not on the table)', onclick: (e) => hearIt(snd.url, Number(vol.value), e.currentTarget) }, iconEl('player-play')) : null; // (YG32)
+      const volKit = UI.rangeKit(vol, out, { fmt: (v) => `${Math.round(v * 100)}%`, label: 'Its volume', def: 1 }); // (YS9, YS15)
+      body.append(h('div', { class: 'ps-vol' }, iconEl('volume'), vol, out, volKit.back, listen));
       el.replaceChildren(
         h('div', { class: 'ps-head' }, cv, h('b', {}, d.label),
-          h('button', { class: `ps-star ${starOn ? 'on' : ''}`, 'aria-label': starOn ? `Unstar ${d.label}` : `Star ${d.label}`, 'data-tip': starOn ? 'Starred: on top, and on Shift + a number' : 'Star it: on top, and on Shift + a number', onclick: () => { setStar(d.id, !starOn); setTimeout(fillSheet, 60); } }, iconEl('star', starOn ? 'fill' : ''), starOn && si < 9 ? `⇧${si + 1}` : null)),
+          h('button', { class: `ps-star ${starOn ? 'on' : ''}`, 'aria-label': starOn ? `Unstar ${d.label}` : `Star ${d.label}`, 'data-tip': starOn ? 'Starred: on top, and on Shift + a number' : 'Star it: on top, and on Shift + a number', onclick: () => { setStar(d.id, !starOn); setTimeout(fillSheet, 60); } }, iconEl('star', starOn ? 'fill' : ''), starOn && si < 9 ? `Shift ${si + 1}` : null)),
         body,
         h('div', { class: 'ps-foot' },
           h('button', { onclick: () => { ts.settings({ momentLook: { id: d.id, look: null }, momentSound: { id: d.id, path: null } }); setTimeout(fillSheet, 60); } }, iconEl('rotate'), 'As it came'),
-          h('button', { onclick: () => { Hotbar.add({ kind: 'moment', ref: d.id, label: d.label, icon: d.icon }); closeSheet(); } }, iconEl('layout-grid'), 'Hotbar')));
+          h('button', { onclick: () => { Hotbar.add({ kind: 'moment', ref: d.id, label: d.label, icon: d.icon }); closeSheet(); } }, iconEl('plus'), 'Put on the hotbar'))); // (YG37.5: the same words everywhere)
       paintThumb(cv, d, THUMB_AGE[d.id] || 1);
+      if (focusAt >= 0) { const f = el.querySelectorAll('button, input')[focusAt]; if (f) f.focus({ preventScroll: true }); }
     }
 
     // =====================================================================
@@ -229,11 +260,11 @@ const ShowTools = (() => {
     const cues = () => (S().campaign && S().campaign.cues) || [];
     async function playCue(cq) {
       const r = await cmd('cue.play', { id: cq.id });
-      if (r && r.ok) toast(`${cq.name}`, { ms: 1800, undo: () => cmd('history.undo', { mapId: r && r.mapId }) });
+      if (r && r.ok) toast(`${cq.name}`, { ms: 1800, undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) });
       else if (r && r.error) toast(r.error, { kind: 'error' });
     }
 
-    return { buildMoments, play, starredList, playCue, cues, loadLib, closeSheet };
+    return { buildMoments, play, starredList, playCue, cues, loadLib, closeSheet, stopAll: stopAllSaid };
   }
 
   return { create };

@@ -36,6 +36,7 @@
 
 const NET_RING = 1400; const NET_RING_FAR = 2200; // (a floor change: how long the ring takes across a bubble; across the whole map)
 const NET_WRAP = 600; // (the time handed to the graphics card and to canvas angles: seconds, wrapped; see CLAUDE.md)
+const netTurns = (n) => (Math.PI * 2 * n) / NET_WRAP; // (audit YJ19: a rate of n whole turns in 600 s, so nothing jumps at the wrap)
 const netEase = (x) => { x = Math.max(0, Math.min(1, x)); return x * x * (3 - 2 * x); };
 const netHash = (n) => { const s = Math.sin(n * 127.1 + 311.7) * 43758.5453; return s - Math.floor(s); };
 const netRgb = (c, a) => `rgba(${c[0]},${c[1]},${c[2]},${a})`;
@@ -94,6 +95,24 @@ class NetView {
     }
     for (const id of [...this.st.keys()]) if (!seen.has(id)) { const s = this.st.get(id); this.outs.set(id, { at: now, x: s.last ? s.last.x : 0, y: s.last ? s.last.y : 0 }); this.st.delete(id); }
     this.renderIndicator();
+    if (this.st.size && !this.activeJack()) this.warmSoon();
+  }
+  // (audit YJ8) the NET stalled the TV once as it began to grow (two frames over 34 ms): its graphics layer, its shader
+  // and the map picture's upload and analysis were made on the first Netspace frame. They are made as soon as a jack-in
+  // point is on the map, while nothing of the NET shows yet, when the window has a moment
+  warmSoon() {
+    if (this.warmT || this.glDead) return;
+    const go = () => {
+      this.warmT = 0;
+      const sv = this.sv; const m = sv.map;
+      if (sv.dead || !this.st.size || !m || !m.bg || !sv.bgNode) return;
+      const g0 = this.glLayer(); if (!g0) return;
+      this.fit(g0); this.fit(this.canvas2d());
+      const el = sv.bgNode.el;
+      g0.L.source(m.bg.kind === 'video' && el && el.tagName === 'VIDEO' ? { key: `v:${m.bg.url}`, video: el } : { key: m.bg.url, url: m.bg.url });
+      this.stats.warm = (this.stats.warm || 0) + 1; sv.stats.net = this.stats; // (the self-test reads it before any frame is drawn)
+    };
+    this.warmT = typeof requestIdleCallback === 'function' ? requestIdleCallback(go, { timeout: 1500 }) : setTimeout(go, 200);
   }
   // something moves: a runner jacked in, or one just jacked out
   moving() {
@@ -414,7 +433,7 @@ class NetView {
         glow(() => { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = (i * Math.PI) / 3; const px = d.x + Math.cos(a) * g * 0.3; const py = d.y + Math.sin(a) * g * 0.3; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); } ctx.closePath(); ctx.stroke(); ctx.beginPath(); ctx.moveTo(d.x, d.y); ctx.lineTo(d.x + Math.cos(a0) * g * 0.6, d.y + Math.sin(a0) * g * 0.6); ctx.stroke(); });
       } else { // a sensor: a diamond, a sweep turning
         glow(() => { ctx.beginPath(); ctx.moveTo(d.x, d.y - g * 0.28); ctx.lineTo(d.x + g * 0.28, d.y); ctx.lineTo(d.x, d.y + g * 0.28); ctx.lineTo(d.x - g * 0.28, d.y); ctx.closePath(); ctx.stroke(); });
-        const sw = (t * 1.6) % (Math.PI * 2);
+        const sw = (t * netTurns(153)) % (Math.PI * 2);
         ctx.save(); ctx.globalAlpha = alpha * v * 0.4; ctx.lineWidth = g * 0.025; ctx.beginPath(); ctx.arc(d.x, d.y, g * 1.6, sw, sw + 0.7); ctx.stroke(); ctx.beginPath(); ctx.arc(d.x, d.y, g * 1.1, sw, sw + 0.7); ctx.stroke(); ctx.restore();
       }
       secN++;
@@ -462,7 +481,7 @@ class NetView {
     ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha;
     ctx.strokeStyle = netRgb(C, 0.22); ctx.lineWidth = g * 0.16; ctx.beginPath(); ctx.arc(tok.x, tok.y, r, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = netRgb(C, 0.95); ctx.lineWidth = g * 0.05; ctx.stroke();
-    const a0 = (t * 0.8) % (Math.PI * 2);
+    const a0 = (t * netTurns(76)) % (Math.PI * 2);
     ctx.setLineDash([g * 0.12, g * 0.1]); ctx.strokeStyle = netRgb(C, 0.75); ctx.lineWidth = g * 0.03;
     ctx.beginPath(); ctx.arc(tok.x, tok.y, r * 1.18, a0, a0 + Math.PI * 1.9); ctx.stroke(); ctx.setLineDash([]);
     if (gl > 0) { // watched: the corners of a reticle
@@ -646,7 +665,7 @@ class NetView {
       const sh = Math.min(lw * 1.5, len * 0.1);
       this.neon(ctx, w.x1 + ux * sh, w.y1 + uy * sh, w.x2 - ux * sh, w.y2 - uy * sh, lw * 0.9 * hot, acc);
     } else {
-      const p = 0.55 + 0.45 * Math.sin(t * 4);
+      const p = 0.55 + 0.45 * Math.sin(t * netTurns(382));
       ctx.globalCompositeOperation = 'lighter';
       const gr = ctx.createLinearGradient(w.x1, w.y1, w.x2, w.y2);
       gr.addColorStop(0, netRgb(acc, 0)); gr.addColorStop(0.5, netRgb(acc, 0.55 * p)); gr.addColorStop(1, netRgb(acc, 0));
@@ -697,7 +716,7 @@ class NetView {
   drawPoint(ctx, j, g, t, inNet) {
     const sv = this.sv;
     const tok = sv.token(j.runner);
-    const C = NETRUN.CYAN; const pulse = 0.6 + 0.4 * Math.sin(t * 3.1);
+    const C = NETRUN.CYAN; const pulse = 0.6 + 0.4 * Math.sin(t * netTurns(296));
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     const r = g * (0.55 + 0.5 * inNet);
@@ -705,7 +724,7 @@ class NetView {
     gr.addColorStop(0, netRgb(C, 0.55 * pulse)); gr.addColorStop(0.35, netRgb(C, 0.18 * pulse)); gr.addColorStop(1, netRgb(C, 0));
     ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(j.x, j.y, r * 1.8, 0, Math.PI * 2); ctx.fill();
     ctx.lineWidth = g * 0.045; ctx.strokeStyle = netRgb(C, 0.85);
-    const a0 = (t * 1.3) % (Math.PI * 2);
+    const a0 = (t * netTurns(124)) % (Math.PI * 2);
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(j.x, j.y, r * 0.62, a0 + i * 2.094, a0 + i * 2.094 + 1.2); ctx.stroke(); }
     ctx.lineWidth = g * 0.025; ctx.strokeStyle = netRgb(C, 0.5);
     for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(j.x, j.y, r * 0.9, -a0 * 0.7 + i * 1.571, -a0 * 0.7 + i * 1.571 + 0.6); ctx.stroke(); }
@@ -866,7 +885,7 @@ class NetView {
       path(); ctx.strokeStyle = netRgb(acc, on ? 0.6 : 0.38); ctx.lineWidth = g * 0.03; ctx.stroke();
       path(); ctx.setLineDash([g * 0.1, g * 0.7]); ctx.lineDashOffset = -((t * g * (on ? 2.4 : 0.8)) % (g * 0.8)); // (the data running out to it: 600 s times the pace is whole dashes)
       ctx.strokeStyle = netRgb(pale, on ? 0.7 : 0.35); ctx.lineWidth = g * 0.03; ctx.stroke(); ctx.setLineDash([]);
-      const pr = g * (0.33 + (on && a.cur ? 0.06 * Math.sin(t * 6) : 0));
+      const pr = g * (0.33 + (on && a.cur ? 0.06 * Math.sin(t * netTurns(573)) : 0));
       ctx.strokeStyle = netRgb(acc, on ? 0.7 : 0.4); ctx.lineWidth = g * 0.03;
       ctx.strokeRect(a.x - pr, a.y - pr, pr * 2, pr * 2);
       if (on) { ctx.fillStyle = netRgb(acc, 0.1); ctx.fillRect(a.x - pr, a.y - pr, pr * 2, pr * 2); }
@@ -932,7 +951,7 @@ class NetView {
     const R = NETRUN.RED; const sc = g * (fig.h === 3 ? 1.05 : 0.9);
     const gl = netHash(Math.floor(t * 9)) > 0.86; // a twitch now and then
     ctx.save();
-    ctx.translate(at.x, at.y); ctx.scale(sc * at.dir, sc * (1 + 0.03 * Math.sin(t * 2.2)));
+    ctx.translate(at.x, at.y); ctx.scale(sc * at.dir, sc * (1 + 0.03 * Math.sin(t * netTurns(210))));
     ctx.globalAlpha = grow * (dead ? 1 - netEase(dead) : 1);
     if (dead) { // the flash
       ctx.globalCompositeOperation = 'lighter';
@@ -942,9 +961,9 @@ class NetView {
     const gro = ctx.createRadialGradient(0, 0, 0, 0, 0, 2.6); gro.addColorStop(0, netRgb(R, 0.22)); gro.addColorStop(1, netRgb(R, 0));
     ctx.globalCompositeOperation = 'lighter'; ctx.fillStyle = gro; ctx.beginPath(); ctx.arc(0, 0, 2.6, 0, Math.PI * 2); ctx.fill();
     fig.shards.forEach((p, i) => {
-      let x = p.x; let y = p.y; let a = p.a + Math.sin(t * 1.7 + i) * 0.15;
+      let x = p.x; let y = p.y; let a = p.a + Math.sin(t * netTurns(162) + i) * 0.15;
       if (p.orbit) { const aa = p.a0 + t * p.orbit; x = Math.cos(aa) * p.r; y = Math.sin(aa) * p.r * 0.8; }
-      x += Math.sin(t * 2.3 + i * 1.7) * 0.04; y += Math.cos(t * 1.9 + i * 2.3) * 0.04;
+      x += Math.sin(t * netTurns(220) + i * 1.7) * 0.04; y += Math.cos(t * netTurns(181) + i * 2.3) * 0.04;
       if (gl && netHash(i + Math.floor(t * 9)) > 0.6) x += (netHash(i * 3 + Math.floor(t * 9)) - 0.5) * 0.5;
       if (dead) { const d = netEase(dead) * 3.2; const l = Math.hypot(x, y) || 1; x += (x / l) * d * (0.6 + netHash(i) * 0.8); y += (y / l) * d * (0.6 + netHash(i + 9) * 0.8) - d * 0.2; a += dead * 6 * (netHash(i + 3) - 0.5); }
       const s = p.s;
@@ -968,23 +987,33 @@ class NetView {
     if (sig === this.indSig) return;
     this.indSig = sig;
     if (!this.ind) { this.ind = ['near', 'far'].map((side) => { const el = document.createElement('div'); el.className = `sv-net-ind ${side}`; sv.tableOv.append(el); return el; }); }
-    for (const el of this.ind) { el.innerHTML = ''; el.classList.toggle('on', !!j); }
-    if (!j) return;
+    for (const el of this.ind) el.classList.toggle('on', !!j);
+    if (!j) return; // (audit YJ30: it keeps its pips and fades out with the NET)
+    const pipCls = (f, i) => `sv-net-pip k-${f.k === '?' ? 'unknown' : f.k}${i + 1 === j.floor ? ' cur' : ''}${i + 1 < j.floor ? ' past' : ''}${f.br ? ' br' : ''}${f.dead ? ' dead' : ''}${i + 1 >= 7 ? ' deep' : i + 1 >= 5 ? ' mag' : ''}`;
     const fs = Math.round(sv.ppi * 0.4 * (sv.hud || 1) * 100) / 100;
+    const shape = JSON.stringify([j.floors.map((f) => [f.k, f.br]), fs]);
     this.ind.forEach((el, side) => {
       el.style.fontSize = `${fs}px`;
       el.style.display = side === 1 && sv.hudBoth === false ? 'none' : '';
+      el.classList.toggle('red', j.floor >= 5);
+      const crit = el.querySelector('.sv-net-crit');
+      if (el.dataset.shape === shape) { // (audit YJ30: same floors: only the classes move, so the lit pip eases to its new floor)
+        el.querySelectorAll('.sv-net-pip').forEach((p, i) => { p.className = pipCls(j.floors[i], i); });
+        if (j.floor === 8 && !crit) { const c = document.createElement('b'); c.className = 'sv-net-crit'; c.textContent = 'CRITICAL'; el.append(c); }
+        if (j.floor !== 8 && crit) crit.remove();
+        return;
+      }
+      el.innerHTML = ''; el.dataset.shape = shape;
       const head = document.createElement('b'); head.className = 'sv-net-head'; head.textContent = 'NET'; el.append(head);
       const row = document.createElement('div'); row.className = 'sv-net-row'; el.append(row);
       j.floors.forEach((f, i) => {
         const p = document.createElement('i');
-        p.className = `sv-net-pip k-${f.k === '?' ? 'unknown' : f.k}${i + 1 === j.floor ? ' cur' : ''}${i + 1 < j.floor ? ' past' : ''}${f.br ? ' br' : ''}${f.dead ? ' dead' : ''}${i + 1 >= 7 ? ' deep' : i + 1 >= 5 ? ' mag' : ''}`;
+        p.className = pipCls(f, i);
         p.innerHTML = f.k === '?' ? '<span>?</span>' : icon(NETRUN.floorOf(f.k).icon);
         const n = document.createElement('small'); n.textContent = String(i + 1); p.append(n);
         if (f.br) { const fk = document.createElement('em'); fk.innerHTML = icon('git-fork'); p.append(fk); }
         row.append(p);
       });
-      el.classList.toggle('red', j.floor >= 5);
       if (j.floor === 8) { const c = document.createElement('b'); c.className = 'sv-net-crit'; c.textContent = 'CRITICAL'; el.append(c); } // (floor 8: all red)
     });
   }

@@ -31,6 +31,44 @@ module.exports = (area) => {
     await t.g(`App.openOptions('looks')`);
     const cards = await t.until(async () => { const c = await t.g(`[...document.querySelectorAll('.style-grid .style-card')].map((b) => b.dataset.v)`); return c.length && c; }, 4000, 'the style cards');
     t.eq([...cards].sort(), Object.keys(STYLES).sort(), 'the styles on offer (a new one needs its check here)');
+    // (audit YO9) two groups, the campaign's own game first
+    const heads = await t.g(`[...document.querySelectorAll('.style-groups .style-group-head')].map((x) => x.textContent)`);
+    t.eq(heads, t.settings.rules === 'cpred' ? ['Cyberpunk', 'Fantasy'] : ['Fantasy', 'Cyberpunk'], 'the groups, the campaign\'s game first');
+  });
+
+  // (audit YO1) a part with a look of its own: a card asks once, and Yes puts every part in that style
+  area.quick('a style card asks "All parts in …?" while a part has its own look, and Yes puts every part in it', async (t) => {
+    await t.g(`window.ts.settings({ tableStyle: 'ink', looks: { map: 'embers', talk: 'old', init: 'embers', round: 'embers' } })`);
+    await t.until(() => (t.settings.looks || {}).map === 'embers', 3000, 'parts with looks of their own');
+    await t.g(`App.openOptions('looks')`);
+    await t.until(() => t.g(`!!document.querySelector('.style-grid .style-card[data-v="stone"]')`), 4000, 'the Stone card');
+    await t.g(`document.querySelector('.style-grid .style-card[data-v="stone"]').click()`);
+    const q = await t.until(() => t.g(`(() => { const b = [...document.querySelectorAll('.modal-actions .btn.primary')].pop(); return b && b.textContent.trim(); })()`), 3000, 'the question');
+    t.eq(q, 'All in Stone', 'the button that answers Yes');
+    await t.g(`[...document.querySelectorAll('.modal-actions .btn.primary')].pop().click()`);
+    await t.until(() => t.settings.tableStyle === 'stone' && ['map', 'talk', 'init', 'round'].every((k) => (t.settings.looks || {})[k] === 'style'), 3000, 'every part in the table style');
+  });
+
+  // (audit YO8) a whole style is tried from its card: it plays on the TV and nothing is set
+  area.quick('the play mark on a style card tries it on the TV without setting it', async (t) => {
+    await t.g(`App.openOptions('looks')`);
+    await t.until(() => t.g(`!!document.querySelector('.style-card[data-v="forest"] .sc-try')`), 4000, 'the play mark on Forest');
+    const style = t.settings.tableStyle;
+    const n0 = (await t.tvDebug()).events.tries || 0;
+    await t.g(`document.querySelector('.style-card[data-v="forest"] .sc-try').click()`);
+    await t.until(async () => ((await t.tvDebug()).events.tries || 0) > n0, 4000, 'the try on the TV');
+    t.eq(t.settings.tableStyle, style, 'the table style is as it was');
+    await t.until(async () => ((await t.tvDebug()).events.tries || 0) >= n0 + 2, 8000, 'the round banner tried after the map');
+    await t.sleep(4800); // (the TV shows the try's style for 4.5 s, then its own again)
+  });
+
+  // (audit YO22) a try that would show nothing says why
+  area.quick('Try with no map on the table says "Send a map first"', async (t) => {
+    const live = t.state.liveMapId;
+    t.state.liveMapId = null;
+    let r;
+    try { r = t.handle('look.try', { what: 'map' }); } finally { t.state.liveMapId = live; }
+    t.ok(r && r.ok === false && r.error === 'Send a map first', 'the reason', r);
   });
 
   const run = async (t, id) => {

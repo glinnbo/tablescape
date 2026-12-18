@@ -2,7 +2,7 @@
 // Beta 4: phones and tablets, served by Tablescape itself on the home network. Nothing listens until something needs
 // it (F1: a code shown, players moving; main.js wakeRemote), and never while Tablescape settings → This screen is off.
 //   GET  /                 the page (src/remote/): the DM's Stream Deck, or the player screen, by the device's role
-//   GET  /api/face/<k>?t=  a portrait the state names (only those: nothing else of the computer is served)
+//   GET  /api/face/<k>?t=  a portrait the state names (only those: nothing else of the computer is served); &w=200 a small one
 //   POST /api/pair         { key, id, kind, name } → a token for this device; the key says DM or players (two QR codes)
 //   GET  /api/events?t=    the state, pushed when it changes (server-sent events; the browser reconnects by itself)
 //   POST /api/do           { t, op, arg } → main.js does it (run, init, lights, sound); a player's phone only its token (pick, move, aim, calib, dash, point)
@@ -20,7 +20,7 @@ const TYPES = {
 };
 const FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.js': 'app.js', '/app.css': 'app.css', '/manifest.json': 'manifest.json', '/keepawake.mp4': 'keepawake.mp4' };
 const MAX_DEVICES = 16;
-const PLAYER_OPS = ['pick', 'unpick', 'move', 'aim', 'calib', 'point', 'look', 'turn', 'undo', 'go', 'cursor', 'slide', 'pin', 'end', 'cond']; // (12 Dec 2026: the cursor and Aim, a pin, End turn, the own conditions) // (11 Dec 2026: 'look', 'turn': the own token's fight picture, a quarter turn) Prototype 1 (players.js OPS; 'ping' below is the phone asking "are you there", so the Ping button is 'point') (12 Dec 2026: 'undo', 'go': the ghost's step back and Move; no Dash, no extra moves)
+const PLAYER_OPS = require('./players').OPS; // (audit PHONE-11: the one list, players.js's; a new op there is let through here too)
 const DEFAULT_PORT = 47630;
 
 function privateAddr(a) {
@@ -164,6 +164,20 @@ function createRemote(o) {
       req.on('error', () => resolve(null));
     });
   }
+  const thumbs = new Map(); // "file|w" → { sig (size and time of the file), w, buf }
+  async function thumbOf(file, want) {
+    const w = want <= 120 ? 120 : want <= 240 ? 240 : 400; // (a few sizes only)
+    let st; try { st = await fs.promises.stat(file); } catch { return null; }
+    const sig = `${st.size.toString(36)}${Math.round(st.mtimeMs).toString(36)}`;
+    const k = `${file}|${w}`; const had = thumbs.get(k);
+    if (had && had.sig === sig) return had;
+    let buf = null; try { buf = await o.thumb(file, w); } catch { buf = null; }
+    if (!buf) return null;
+    const v = { sig, w, buf };
+    thumbs.set(k, v);
+    if (thumbs.size > 400) thumbs.delete(thumbs.keys().next().value);
+    return v;
+  }
   async function api(req, res, u) {
     if (u.pathname === '/api/events' && req.method === 'GET') { events(req, res, u); return; }
     const fm = /^\/api\/face\/([A-Za-z0-9_-]{8,40})$/.exec(u.pathname);
@@ -171,6 +185,26 @@ function createRemote(o) {
       const d = devBy(u.searchParams.get('t')); const e = faces.get(fm[1]);
       const file = d && e && e.devs.has(d.id) && (!o.servable || o.servable(e.file)) ? e.file : null;
       if (!file) { res.writeHead(404, { 'Cache-Control': 'no-store' }); res.end(); return; }
+      // (audit YM11) ?w=200: a small picture for a tile (made once per file and size; asked again each time, like the full one)
+      const w = Number(u.searchParams.get('w')) || 0;
+      const rp = o.ringPic ? o.ringPic(file, w) : null; // (review 14 Dec, point 21: a token picture with its own ring: cut to it)
+      if (rp) {
+        const tag = `"f${fm[1]}-r${rp.sig}-w${w}"`;
+        if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ETag: tag }); res.end(); return; }
+        res.writeHead(200, { 'Content-Type': 'image/png', 'Cache-Control': 'private, no-cache', ETag: tag });
+        res.end(req.method === 'HEAD' ? undefined : rp.buf);
+        return;
+      }
+      if (w && o.thumb && !/\.mp4$/i.test(file)) {
+        const th = await thumbOf(file, w);
+        if (th) {
+          const tag = `"f${fm[1]}-w${th.w}-${th.sig}"`;
+          if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ETag: tag }); res.end(); return; }
+          res.writeHead(200, { 'Content-Type': 'image/jpeg', 'Cache-Control': 'private, no-cache', ETag: tag });
+          res.end(req.method === 'HEAD' ? undefined : th.buf);
+          return;
+        }
+      }
       serveFile(req, res, file, `"f${fm[1]}`, 'private, no-cache'); // (asked again each time: a picture taken back is gone)
       return;
     }
@@ -187,6 +221,7 @@ function createRemote(o) {
       if (op === 'ping') { send(res, 200, { ok: true }); return; }
       if (op === 'leave') { cfg().devices = devs().filter((x) => x !== d); drop(d); o.save(); o.onChange(); send(res, 200, { ok: true }); return; }
       if (d.role !== 'dm' && !PLAYER_OPS.includes(op)) { send(res, 403, { ok: false, error: 'A player\'s phone can\'t do that' }); return; } // (Prototype 1: a player's phone moves its token)
+      if (op === 'deck') { if (arg.deck === 'phone' || arg.deck === 'tablet') d.deck = arg.deck; else delete d.deck; o.save(); o.onChange(); changed(); send(res, 200, { ok: true }); return; } // (audit YN17: the GM's device picks its deck itself, as the PC's list does)
       const r = await o.run(op, arg, d);
       changed();
       send(res, 200, r || { ok: true });
@@ -199,11 +234,11 @@ function createRemote(o) {
   function pair(res, b, addr) {
     const now = Date.now();
     const f = (fails.get(addr) || []).filter((t) => now - t < 600000);
-    if (f.length >= 10) { send(res, 429, { ok: false, error: 'Too many wrong codes: wait a few minutes' }); return; }
+    if (f.length >= 10) { send(res, 429, { ok: false, error: 'Too many wrong codes: wait 10 minutes' }); return; }
     const role = b.key && safeEq(b.key, cfg().key) ? 'dm' : b.key && safeEq(b.key, cfg().playerKey) ? 'player' : null;
     if (!role) {
       f.push(now); fails.set(addr, f);
-      send(res, 403, { ok: false, error: 'This code is old. Players: ask the GM for the join code. The GM\'s own: Toolbox → Gamemaster remote.' }); // (UI audit VE11: no panel is called "Remote")
+      send(res, 403, { ok: false, old: true, error: 'This code is old. Players: ask the GM for the join code. The GM\'s own: Toolbox → Gamemaster remote.' }); // (UI audit VE11: no panel is called "Remote")
       return;
     }
     const id = `${String(b.id || '').replace(/[^A-Za-z0-9_-]/g, '').slice(0, 40) || newToken()}${role === 'player' ? '-p' : ''}`;
@@ -212,7 +247,7 @@ function createRemote(o) {
       const kind = b.kind === 'tablet' ? 'tablet' : 'phone';
       // Prototype 3: new devices from one address are counted (a phone that pairs again and again fills the list)
       const made = (pairs.get(addr) || []).filter((t) => now - t < 600000);
-      if (made.length >= 8) { send(res, 429, { ok: false, error: 'Too many new devices from here: wait a few minutes' }); return; }
+      if (made.length >= 8) { send(res, 429, { ok: false, error: 'Too many new devices from here: wait 10 minutes' }); return; }
       made.push(now); pairs.set(addr, made);
       if (devs().length >= MAX_DEVICES) {
         // full: the one that makes room is not connected, and a player's code never pushes out a DM's device
@@ -278,6 +313,9 @@ function createRemote(o) {
     req.socket.setKeepAlive(true, 20000);
     const c = { dev: d, res, last: '' };
     clients.add(c);
+    // (audit YN22) the address the GM's devices use (a home-screen icon keeps it): when this PC listens elsewhere, the panel says so
+    const host = String(req.headers.host || '').slice(0, 64);
+    if (d.role !== 'player' && host && !/^(127\.|localhost|\[::1\])/i.test(host) && host !== cfg().dmHost) { cfg().dmHost = host; o.save(); }
     d.seen = Date.now();
     res.write('retry: 1500\n\n');
     res.write(`event: hello\ndata: ${JSON.stringify({ role: d.role, device: { id: d.id, name: d.name, kind: d.kind }, label: o.label })}\n\n`);
@@ -299,9 +337,10 @@ function createRemote(o) {
   // the GM's own, the players', the join card on the TV. (Only the GM's card used it; the TV kept the first address.)
   const order = () => { const l = ips(); const i = l.findIndex((x) => x.ip === cfg().addr); return i > 0 ? [l[i], ...l.slice(0, i), ...l.slice(i + 1)] : l; };
   function view() {
+    const urls = port ? order().map((x) => `http://${x.ip}:${port}`) : [];
     return {
-      on: !!cfg().on, running: !!(server && port), error: err, port,
-      urls: port ? order().map((x) => `http://${x.ip}:${port}`) : [],
+      on: !!cfg().on, running: !!(server && port), error: err, port, urls,
+      moved: !!(port && urls.length && cfg().dmHost && devs().some((d) => d.role !== 'player') && !urls.includes(`http://${cfg().dmHost}`)), // (YN22)
       keyRev: `${String(cfg().key || '').slice(0, 4)}${String(cfg().playerKey || '').slice(0, 4)}`,
       devices: devs().map((d) => ({ id: d.id, name: d.name, kind: d.kind, deck: d.deck || null, role: d.role || 'dm', added: d.added, seen: d.seen, connected: [...clients].some((c) => c.dev === d) })),
     };

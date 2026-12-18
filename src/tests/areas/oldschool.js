@@ -59,14 +59,14 @@ module.exports = (area) => {
   area.quick('Add map → Oldschool map: a drawn map without a picture, the Draw tool in hand', async (t) => {
     t.gm().webContents.focus();
     await t.clickSel('.map-tile.add-tile');
-    t.eq(await t.menu(), ['From the library', 'Oldschool map (draw it)'], 'Add map offers both');
+    t.eq(await t.menu(), ['From the library', 'Drawn map (draw it)'], 'Add map offers both');
     const before = new Set(t.store.allMapIds());
-    await t.menuPick('Oldschool map');
+    await t.menuPick('Drawn map');
     own = await t.until(() => t.store.allMapIds().find((id) => !before.has(id)), 6000, 'the new map');
     await t.until(() => t.state.editMapId === own, 6000, 'it opens');
     k = M(t).grid.size;
     t.ok(M(t).os && !M(t).bg && M(t).os.items.length === 0, 'drawn, nothing yet', M(t).os);
-    t.eq(M(t).name, 'Drawn map', 'its name');
+    t.ok(/^Drawn map( \d+)?$/.test(M(t).name), 'its name', M(t).name); // (YH33: a number when one is there already)
     await t.until(async () => (await t.tool()) === 'oldschool', 4000, 'the Draw tool');
     t.eq(await t.popTitle(), 'Draw', 'its panel');
     t.ok(await t.g(`!document.querySelector('#empty.on')`), 'no "no background" card in the way');
@@ -165,7 +165,7 @@ module.exports = (area) => {
     }
     // (Beta 3.35) the choices come first; the door's leaf follows Door / Secret; a window has a tool of its own
     await tool(t, 'door');
-    await t.clickText('#pop .seg-btn', 'Iron');
+    await t.clickText('#pop .os-leaf .os-pick', 'Iron'); // (YH30: pictures)
     t.eq(await t.g('Play.ui.os.doorLeaf'), 'metal', 'an iron door');
     await t.clickText('#pop .seg-btn', 'Secret');
     t.ok(await t.g(`document.querySelector('#pop .os-leaf').hidden`), 'a secret door has no leaf to pick');
@@ -173,7 +173,7 @@ module.exports = (area) => {
     t.ok(await t.g(`!document.querySelector('#pop .os-leaf').hidden`), 'a door has');
     t.eq(await t.count('#pop .os-floors'), 0, 'no tiles for doors');
     await tool(t, 'window');
-    await t.clickText('#pop .seg-btn', 'Bars');
+    await t.clickText('#pop .os-leaf .os-pick', 'Bars');
     t.eq(await t.g('Play.ui.os.windowLeaf'), 'bars', 'bars in a window');
     // (Beta 3.37) the Tile tool changes a floor's tile and nothing else
     await tool(t, 'floor');
@@ -206,7 +206,9 @@ module.exports = (area) => {
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((e) => e.classList.contains('slide'))`), [false, false], 'a tool picked: the tabs stay where they are');
     t.ok(await t.g(`document.querySelector('#pop .os-tabs2 .tile[data-v="round"]').classList.contains('pick')`), 'the picked one comes out a little further');
     await t.clickSel('.os-groups .tile[data-g="structure"]');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((e) => [e.classList.contains('slide'), getComputedStyle(e.querySelector('.tile:last-child')).animationName])`), [[false, 'none'], [true, 'os-part-out']], 'a group picked: its tools slide out, the groups stay');
+    // (YH8: the old group's tools slide back behind the groups first, and are gone a moment later)
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((e) => [e.classList.contains('slide'), getComputedStyle(e.querySelector('.tile:last-child')).animationName])`), [[false, 'none'], [false, 'os-part-back'], [true, 'os-part-out']], 'a group picked: the old tools slide back, its tools slide out, the groups stay');
+    await t.until(async () => (await t.count('#pop .os-tabs')) === 2, 2000, 'the old tools to be gone');
     await tab(t, 'door');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((e) => e.classList.contains('slide'))`), [false, false], 'a thing picked: nothing slides again');
     await t.g(`Play.closePop(), Play.openPop('oldschool')`);
@@ -243,7 +245,7 @@ module.exports = (area) => {
     t.eq([await t.g('Play.ui.os.level'), await t.g(`document.querySelector('#pop .os-level-now').textContent`), await t.g(`document.querySelector('#pop .os-prev .cap').textContent.includes('2 levels up')`)], [2, '+2', true], 'twice Higher: two levels up, shown in the middle and under the picture');
     t.ok(!(await t.g(`document.querySelector('#pop .os-blend').hidden`)), 'Blending stays for a floor off floor level (Beta 3.40: it blends with the floors at its own height)');
     await t.clickSel('#pop .os-level [data-v="higher"]'); await t.clickSel('#pop .os-level [data-v="higher"]');
-    t.eq([await t.g('Play.ui.os.level'), await t.g(`document.querySelector('#pop .os-level [data-v="higher"]').disabled`)], [3, true], 'three up is the top');
+    t.eq([await t.g('Play.ui.os.level'), await t.g(`document.querySelector('#pop .os-level [data-v="higher"]').getAttribute('aria-disabled')`)], [3, 'true'], 'three up is the top (YH15: Higher is greyed and says why, no longer disabled)');
     await t.clickSel('#pop .os-level [data-v="now"]');
     t.eq([await t.g('Play.ui.os.level'), await t.g(`document.querySelector('#pop .os-level-now').textContent`)], [0, 'Floor'], 'the middle: back to floor level');
     for (let i = 0; i < 4; i++) await t.g(`document.querySelector('#pop .os-level [data-v="lower"]').click()`);
@@ -474,6 +476,25 @@ module.exports = (area) => {
     await tool(t, 'room');
   }, { ms: 300000 });
 
+  area.deep('Review 14 Dec 2026, point 6: the stairs climb the way the mouse pulls, also on a 2 x 2 square (preview and let go alike)', async (t) => {
+    await clear(t);
+    await t.g(`Play.setTool('oldschool'), Play.openPop('oldschool')`);
+    await tool(t, 'stairs');
+    // (from a corner, the mouse let go short of the next corners: the box snaps to 2 x 2, the way follows the pull)
+    const pull = async (from, to) => {
+      const n0 = M(t).os.items.filter((x) => x.kind === 'stairs').length;
+      const seen = await t.g(`(() => { const d = Play.OS.pointerDown({}, { x: ${from[0] * k}, y: ${from[1] * k} }); Play.OS.pointerMove(d, {}, { x: ${to[0] * k}, y: ${to[1] * k} }); const a = document.querySelector('.os-preview .os-stairs-arrow'); const r = a ? a.getAttribute('data-dir') : null; Play.OS.pointerUp(d); return r; })()`);
+      await t.until(() => M(t).os.items.filter((x) => x.kind === 'stairs').length === n0 + 1, 5000, 'the stairs');
+      const st = M(t).os.items.filter((x) => x.kind === 'stairs')[n0];
+      return { preview: seen, dir: st.dir, size: [Math.round(Math.abs(st.pts[1][0] - st.pts[0][0]) / k), Math.round(Math.abs(st.pts[1][1] - st.pts[0][1]) / k)] };
+    };
+    t.eq(await pull([16, 3], [17.6, 5.4]), { preview: '1', dir: 1, size: [2, 2] }, 'a 2 x 2 pulled mostly downwards: down, in the preview and once let go');
+    t.eq(await pull([20, 3], [22.4, 4.6]), { preview: '0', dir: 0, size: [2, 2] }, 'a 2 x 2 pulled mostly sideways: sideways');
+    t.eq(await pull([16, 10], [14.4, 7.6]), { preview: '3', dir: 3, size: [2, 2] }, 'a 2 x 2 pulled mostly upwards: up');
+    t.eq(await pull([24, 3], [22.25, 4.75]), { preview: '2', dir: 2, size: [2, 2] }, 'an exact diagonal stays sideways (left)');
+    await tool(t, 'room');
+  }, { ms: 300000 });
+
   area.deep('Beta 3.39: a step between floors of different height shows on every side, also the one the sun shines on', async (t) => {
     await clear(t);
     // a platform one up on a floor of the same tile; the sun stands top left, so its shadow falls to the bottom right only
@@ -657,7 +678,8 @@ module.exports = (area) => {
     const T = (n) => ({ rel: `Tiles/Tablescape/${n}.webp` });
     const A = (x0, y0, x1, y1, tile, level) => ({ kind: 'area', shape: 'rect', pts: [[x0 * k, y0 * k], [x1 * k, y1 * k]], tile: T(tile), edge: 'ledge', mat: 'stone_wall', level, mixW: 0 });
     const L = (x0, y0, x1, y1, fx, extra = {}) => ({ kind: 'live', shape: 'rect', pts: [[x0 * k, y0 * k], [x1 * k, y1 * k]], fx, mixW: 0, ...extra });
-    t.handle('os.add', { mapId: own, items: [room(2, 2, 14, 10), A(3, 3, 6, 7, 'River pebbles', -1), A(3, 8, 6, 9.5, 'River pebbles', -1), A(7, 3, 9, 5, 'Lava flow', 0), A(7, 6, 9, 8, 'Glowing blue', 0), A(10, 3, 13, 4.5, 'Lava runes', 0)] });
+    // (YH32: an effect drawn over empty space is not added any more, so the hall to the right is the floor for what the mouse draws further down)
+    t.handle('os.add', { mapId: own, items: [room(2, 2, 14, 10), room(15, 2, 23, 10), A(3, 3, 6, 7, 'River pebbles', -1), A(3, 8, 6, 9.5, 'River pebbles', -1), A(7, 3, 9, 5, 'Lava flow', 0), A(7, 6, 9, 8, 'Glowing blue', 0), A(10, 3, 13, 4.5, 'Lava runes', 0)] });
     await t.settle(); let m = await baked(t);
     t.ok(!m.bg.live, 'no tile moves by itself: a river bed, lava and a glowing floor alone make no living map', m.bg.live);
     t.handle('os.add', { mapId: own, items: [L(3, 3, 6, 7, 'water'), A(3, 4.5, 6, 5.5, 'Old cobblestone', 1), L(7, 3, 9, 5, 'lava'), L(9, 5, 11, 7, 'grass'), L(11, 5, 13, 7, 'grass', { tint: 'wheat' }),
@@ -724,6 +746,9 @@ module.exports = (area) => {
     t.ok(!(await t.count('#pop .os-fxkinds')) && (await t.count('#pop .os-floors')) === 1, 'Texture has its tiles and no effects');
     await group(t, 'style');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-fxkinds .os-pick')].map((b) => b.textContent)`), ['Grass', 'Water', 'Wet floor', 'Ember glow', 'Shimmer', 'Pulse', 'Ripple'], 'Style (Beta 3.49): the seven effects, picked in the panel (6 Dec 2026: Wet floor)');
+    // (review 14 Dec 2026, point 7: on two rows, four and three, every name on one line)
+    t.eq(await t.g(`(() => { const ps = [...document.querySelectorAll('#pop .os-fxkinds .os-pick')]; const tops = [...new Set(ps.map((b) => Math.round(b.getBoundingClientRect().top)))]; return tops.map((y) => ps.filter((b) => Math.round(b.getBoundingClientRect().top) === y).length); })()`), [4, 3], 'the seven effect tiles: four on the first row, three on the second');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-fxkinds .os-pick')].filter((b) => { const s = b.lastElementChild; const lh = parseFloat(getComputedStyle(s).lineHeight) || 14; return s.getBoundingClientRect().height > lh * 1.5 || s.scrollWidth > s.clientWidth + 1 || b.scrollWidth > b.clientWidth + 1; }).map((b) => b.textContent)`), [], 'no effect name wraps or is cut');
     await fxPick(t, 'grass');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Fill', 'Erase'], 'Grass: six ways to draw it, as the tabs');
     t.ok(!(await t.count('#pop .os-level')) && !(await t.count('#pop .os-edges')) && !(await t.count('#pop .os-blend')) && !(await t.count('#pop .os-floors')), 'no height, no edge, no blending, no tiles');
@@ -743,6 +768,8 @@ module.exports = (area) => {
     await t.until(() => M(t).os.items.length === n0 + 3, 5000, 'the effect erased');
     t.eq([M(t).os.items[n0 + 2].kind, M(t).os.items[n0 + 2].fx], ['live', 'none'], 'Alt takes effects away there, and nothing else');
     await tab(t, 'fxs-erase'); await tabsOut(t);
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .seg button')].map((b) => b.textContent.trim()).filter((x) => ['Box', 'Round', 'Brush'].includes(x))`), ['Box', 'Round', 'Brush'], 'Erase: Box, Round and Brush, as in Terrain (YH10)');
+    await t.clickText('#pop .seg button', 'Brush'); await t.sleep(300);
     await t.drag(await t.scr(16.5 * k, 7.5 * k), await t.scr(17.5 * k, 8.5 * k), 8);
     await t.until(() => M(t).os.items.length === n0 + 4, 5000, 'effects brushed away');
     it = M(t).os.items[n0 + 3];
@@ -764,13 +791,13 @@ module.exports = (area) => {
     await t.clickSel('#pop .os-fxset'); await cardOut(t);
     const card = () => t.g(`(() => { const f = document.querySelector('#pop .os-fly'); if (!f) return null; return { head: f.querySelector('.os-fly-head b').textContent, sliders: [...f.querySelectorAll('input[type="range"]')].filter((e) => !e.closest('[hidden]')).map((e) => e.getAttribute('aria-label')), segs: [...f.querySelectorAll('.seg button, .seg label')].map((e) => e.textContent) }; })()`);
     let c = await card();
-    t.eq([c.head, c.sliders], ['Grass', ['Amount', 'Length', 'Thickness', 'Between gusts', 'Colour variety']], 'Grass settings: its card (Beta 3.58: Thickness)', c);
+    t.eq([c.head, c.sliders], ['Grass', ['Amount', 'Length', 'Thickness', 'Calm', 'Colour variety']], 'Grass settings: its card (Beta 3.58: Thickness)', c);
     t.ok(['All', 'Bright', 'Dark', 'Colour'].every((w) => c.segs.includes(w)), 'Grows on: all, bright, dark, a colour', c.segs);
     await t.shot(t.gm(), 'effects-card');
     t.handle('live.set', { mapId: own, fx: 'grass', set: { grow: 'colour' } }); await t.settle();
     t.ok((await card()).sliders.includes('Range'), 'Grows on a colour: its range');
     t.handle('live.set', { mapId: own, fx: 'grass', set: { grow: 'all' } }); await t.settle();
-    for (const [fx, want] of [['water', ['Transparency', 'Speed']], ['wet', ['Water', 'Reflection', 'Glow', 'Drops']], ['lava', ['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Pick-up range']], ['shimmer', ['Intensity', 'Speed', 'Pick-up range']], ['pulse', ['Intensity', 'Speed', 'Pick-up range']], ['ripple', ['Intensity', 'Speed', 'Pick-up range']]]) {
+    for (const [fx, want] of [['water', ['Transparency', 'Speed']], ['wet', ['Water', 'Reflection', 'Glow', 'Drops']], ['lava', ['Glow', 'Embers', 'Heat shimmer', 'Speed', 'Picks up']], ['shimmer', ['Intensity', 'Speed', 'Picks up']], ['pulse', ['Intensity', 'Speed', 'Picks up']], ['ripple', ['Intensity', 'Speed', 'Picks up']]]) {
       await fxPick(t, fx); await tabsOut(t);
       c = await card();
       t.eq(c && c.sliders, want, `${fx}: its own sliders`, c);
@@ -1523,6 +1550,7 @@ module.exports = (area) => {
     // Erase: a box over the first takes it away, the floor stays
     await tab(t, 'tx-erase'); await tabsOut(t);
     t.eq(await t.count('#pop .os-floors'), 0, 'Erase needs no tile');
+    await t.clickText('#pop .seg button', 'Box'); await t.sleep(300); // (YH10: Box, Round or Brush, one choice for every group)
     a = await t.scr(15 * k, 4 * k); b = await t.scr(19.5 * k, 8 * k); await t.drag(a, b, 6);
     await t.until(() => M(t).os.items.filter((x) => x.kind === 'paint').length === 1, 5000, 'the box of texture to go');
     t.eq(M(t).os.items.filter((x) => x.kind === 'area').length, 1, 'the floor stays');
@@ -1866,7 +1894,7 @@ module.exports = (area) => {
     await t.g(`Play.ui.os.edge = 'walls', Play.setTool('oldschool'), Play.closePop(), Play.openPop('oldschool')`);
     await tool(t, 'room');
     const row = () => t.g(`[...document.querySelectorAll('#pop .os-edgemat .os-mats .tile[data-v]')].map((b) => [b.dataset.v, b.classList.contains('on')])`);
-    const was = await t.g('Play.ui.os.mats.walls');
+    const was = await t.g('Play.ui.os.mats.walls'); const r1 = await row();
     t.eq([(await row()).length, await t.count('#pop .os-edgemat .os-mats .tile.os-plus')], [4, 1], 'walls in the row, and the "+"');
     // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too") the list: the walls, every floor, the GM's own
     // tiles, each in a folder of its own
@@ -1884,7 +1912,8 @@ module.exports = (area) => {
     await t.clickText('.fp[data-id="osmats"] .pl-it', 'Wood');
     await t.until(async () => (await t.g('Play.ui.os.mats.walls')) === 'wood_wall', 3000, 'Wood to be picked');
     const r2 = await row();
-    t.eq([r2.length, r2[0], await t.g(`document.querySelector('#pop .os-edgemat .os-mat-list').classList.contains('on')`)], [4, ['wood_wall', true], true], 'the row: still four, Wood first and lit; the "+" lit while its list is open');
+    // (YH15: Wood takes the place of the wall used least lately; the others stay where they were. It was: Wood first)
+    t.eq([r2.length, r2.filter((x) => x[0] === 'wood_wall'), r2.filter((x, i) => x[0] !== r1[i][0]).length, await t.g(`document.querySelector('#pop .os-edgemat .os-mat-list').classList.contains('on')`)], [4, [['wood_wall', true]], 1, true], 'the row: still four, Wood in it and lit, the other three in their places; the "+" lit while its list is open', [r1, r2]);
     await t.shot(t.gm(), 'wall-kits-row');
     await t.clickSel('#pop .os-edgemat .os-mat-list');
     await t.until(async () => (await t.count('.fp[data-id="osmats"]')) === 0, 3000, 'the list to close');
@@ -1897,7 +1926,7 @@ module.exports = (area) => {
     await intoWalls('osrockmats', 32);
     await t.clickText('.fp[data-id="osrockmats"] .pl-it', 'Ice');
     await t.until(async () => (await t.g('Play.ui.os.mats.rock')) === 'ice_wall', 3000, 'Ice to be picked for rock');
-    t.eq((await row())[0], ['ice_wall', true], 'Ice first in the row and lit');
+    t.eq((await row()).filter((x) => x[0] === 'ice_wall'), [['ice_wall', true]], 'Ice in the row and lit (YH15: in the place of the one used least lately, no longer first)');
     await t.clickSel('#pop .os-edgemat .os-mat-list');
     await t.until(async () => (await t.count('.fp[data-id="osrockmats"]')) === 0, 3000, 'the list to close');
     await t.g(`Play.ui.os.mats.rock = ${JSON.stringify(rockWas)}; 0`);
@@ -2434,10 +2463,10 @@ module.exports = (area) => {
     t.eq([out.again, out.hashes], [0, [false, true]], 'the same jagged stroke gives the same picture again; the picture knows a jagged stroke from a smooth one');
     t.ok(out.walls[0] > 0 && !out.walls[3] && out.walls[4] && out.walls[2] < out.walls[0] * 8 + 60, 'the walls for sight follow the jagged line (other walls than the smooth stroke has, the same ones every time), and not too many of them', out.walls);
     t.ok(out.ms[1] < out.ms[0] * 3 + 500, 'and it does not take much longer to make', out.ms);
-    // the panel: Edge with the Brush, not with Box
+    // the panel: Rough (the brush's edge) with the Brush, not with Box
     await t.g(`Play.setTool('oldschool'), Play.closePop(), Play.openPop('oldschool')`);
     await tool(t, 'brush');
-    t.eq(await t.g(`(() => { const i = document.querySelector('#pop input[aria-label="Edge"]'); if (!i) return null; i.value = 0.7; i.dispatchEvent(new Event('input', { bubbles: true })); return [Play.ui.os.rough, i.closest('label').querySelector('output').textContent]; })()`), [0.7, '70 %'], 'the Brush has Edge: smooth to jagged');
+    t.eq(await t.g(`(() => { const i = document.querySelector('#pop input[aria-label="Rough"]'); if (!i) return null; i.value = 0.7; i.dispatchEvent(new Event('input', { bubbles: true })); return [Play.ui.os.rough, i.closest('label').querySelector('output').textContent]; })()`), [0.7, '70 %'], 'the Brush has Rough: smooth to jagged (YH15: it was called Edge)');
     const p0 = await t.scr(15 * k, 3 * k); const p1 = await t.scr(18 * k, 4 * k); // (right of the Draw panel)
     const n0 = M(t).os.items.length;
     await t.drag(p0, p1, 8);
@@ -2523,7 +2552,7 @@ module.exports = (area) => {
   }, { ms: 300000 });
 
   // Glinn, 26 Nov 2026: the fog hid the cave's rock. The walls stay; the fog uncovers what is built behind a wall in sight
-  area.deep('Rock in sight: the party sees the rock behind the walls it sees, as deep as the map says, never the floor of the room next door and nothing behind a corner; off: as before; a picture map\'s walls are as they were', async (t) => {
+  area.deep('Rock behind walls (was Rock in sight): the party sees the rock behind the walls it sees, as deep as the map says, never the floor of the room next door and nothing behind a corner; off: as before; a picture map\'s walls are as they were', async (t) => {
     await clear(t);
     const live0 = t.state.liveMapId;
     const rock = { edge: 'rock', mat: 'rock' };
@@ -2550,8 +2579,8 @@ module.exports = (area) => {
     // in Draw → Map settings
     await t.g(`Play.setTool('oldschool'), Play.closePop(), Play.openPop('oldschool')`);
     await t.clickSel('#pop .os-mapbtn'); await cardOut(t);
-    t.eq(await t.g(`(() => { const i = document.querySelector('#pop .os-fly input[aria-label="Rock in sight"]'); return i ? [Number(i.value), Number(i.min), Number(i.max)] : null; })()`), [2.5, 0, 4], 'Map settings: Rock in sight, at 2.5 squares');
-    await t.g(`(() => { const i = document.querySelector('#pop .os-fly input[aria-label="Rock in sight"]'); i.value = 1; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    t.eq(await t.g(`(() => { const i = document.querySelector('#pop .os-fly input[aria-label="Rock behind walls"]'); return i ? [Number(i.value), Number(i.min), Number(i.max)] : null; })()`), [2.5, 0, 4], 'Map settings: Rock in sight, at 2.5 squares');
+    await t.g(`(() => { const i = document.querySelector('#pop .os-fly input[aria-label="Rock behind walls"]'); i.value = 1; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
     await t.until(() => M(t).vision.rock === 1, 3000, 'the slider at 1 square');
     await t.settle(); await t.sleep(700);
     t.eq([await sees(2.9, 7), await sees(2.4, 7)], [true, false], '1 square: the rock 0.9 squares behind the wall, not 1.4');
@@ -2581,10 +2610,11 @@ module.exports = (area) => {
     t.gm().webContents.focus();
     await t.clickSel('.map-tile.add-tile');
     const had = new Set(t.store.allMapIds());
-    await t.menuPick('Oldschool map');
+    await t.menuPick('Drawn map');
     const id = await t.until(() => t.store.allMapIds().find((x) => !had.has(x)), 6000, 'the new drawn map');
     await t.until(() => t.state.editMapId === id, 6000, 'it opens');
     const m = () => t.store.map(id); const kk = m().grid.size;
+    if (own && t.store.map(own)) t.ok(m().name !== t.store.map(own).name, 'YH33: the second drawn map has a name of its own', m().name);
     try {
       // DR1
       t.handle('os.add', { mapId: id, item: { kind: 'cut', shape: 'rect', pts: [[3 * kk, 3 * kk], [5 * kk, 5 * kk]] } });

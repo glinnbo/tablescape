@@ -58,6 +58,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
   let now = null; // what plays: { playing, track, artist, image, uri, context, device, volume, supportsVolume, at }
   let devices = [];
   let error = null; // the last thing that went wrong, in words
+  let lost = false; // YL25: Spotify itself ended the link (taken back, a new password): the panel offers Link again
   const calls = []; // the self-test reads what was asked of Spotify
 
   // ---------- storage ----------
@@ -82,6 +83,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
 
   // ---------- linking (OAuth with PKCE) ----------
   function link(clientId) {
+    lost = false;
     clientId = String(clientId || saved.clientId || '').trim();
     if (!/^[0-9a-f]{32}$/i.test(clientId)) return { ok: false, error: 'That does not look like a Client ID (32 letters and digits, from your app\'s page on the Spotify developer site).' };
     cancelLink();
@@ -169,7 +171,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     }
     try { await refreshing; } catch (e) {
       if (e && e.status === 400 && e.spotify === 'invalid_grant') {
-        saved.access = null; saved.refresh = null; save();
+        saved.access = null; saved.refresh = null; save(); lost = true; changed();
         throw Object.assign(new Error('Spotify asks to be linked again'), { code: 'unlinked' });
       }
       throw Object.assign(new Error(`Spotify can't be reached right now (${(e && e.message) || e})`), { code: 'offline' });
@@ -177,7 +179,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     return saved.access;
   }
   function unlink() {
-    cancelLink();
+    cancelLink(); lost = false;
     saved = { clientId: saved.clientId };
     save();
     now = null; devices = []; error = null;
@@ -376,7 +378,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
   const linked = () => !!(saved.refresh && saved.clientId);
   function info() {
     return {
-      linked: linked(), waiting: !!pkce, clientId: saved.clientId || '', user: saved.user ? saved.user.name : null,
+      linked: linked(), waiting: !!pkce, lost: lost && !linked(), clientId: saved.clientId || '', user: saved.user ? saved.user.name : null,
       now, devices, error: error ? error.msg : null, redirect: REDIRECT, dashboard: DASHBOARD, guide: GUIDE,
     };
   }

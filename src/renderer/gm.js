@@ -8,6 +8,25 @@ const App = (() => {
   let setupEl = null;
   let setupRefs = [];
 
+  // (YT3) the window's X or Alt F4: "End tonight's session and close Tablescape?" (Keep playing · Close); a changed
+  // session log can be exported on the way out. Esc or a click beside it is Keep playing.
+  let closeAsking = false;
+  function askClose(e) {
+    if (closeAsking) return;
+    closeAsking = true;
+    ts.app('close.shown').catch(() => {});
+    const sw = (label, on) => { const i = h('input', { type: 'checkbox', role: 'switch' }); i.checked = on; return [i, h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, label), i, h('span', { class: 'switch' }))]; };
+    const [exp, expRow] = e.dirty ? sw('Export tonight\'s log', true) : [null, null];
+    const [never, neverRow] = !e.live && e.dirty ? sw('Don\'t ask again', false) : [null, null];
+    let said = false;
+    const answer = (close) => { if (said) return; said = true; closeAsking = false; if (close) dlg.close(); ts.app('close.answer', { close, export: !!(exp && exp.checked), never: !!(never && never.checked) }).catch(() => {}); };
+    const keep = h('button', { class: 'btn primary', onclick: () => { answer(false); dlg.close(); } }, 'Cancel'); // (YS23.2: the way out is always Cancel)
+    const go = h('button', { class: 'btn danger', onclick: () => answer(true) }, 'Close');
+    const dlg = UI.dialog(e.live ? 'End tonight\'s session and close Tablescape?' : 'Close Tablescape?',
+      h('div', { class: 'stack' }, expRow, neverRow, h('div', { class: 'modal-actions' }, keep, go)), { onClose: () => answer(false) });
+    setTimeout(() => keep.focus(), 0);
+  }
+
   async function start() {
     await ts.init();
     if (ts.role === 'table') { const b = document.getElementById('boot'); if (b) b.remove(); Table.start(); return; }
@@ -21,14 +40,16 @@ const App = (() => {
     ts.onPatch((p) => Play.patch(p)); // (Speed 5, WE1: a thing of the map moved, alone)
     if (ts.onLoop) ts.onLoop((m) => Play.loopNews(m)); // (4 Dec 2026: Record a loop of the TV)
     // Beta 1: notes from the main process (a window loaded again, a save that failed, the TV back) on any screen
-    ts.onEvent((e) => { if (e && e.kind === 'toast' && e.text) UI.toast(e.text, { kind: e.level === 'error' ? 'error' : undefined, ms: e.ms || 7000 }); });
+    ts.onEvent((e) => { if (e && e.kind === 'toast' && e.text) UI.toast(e.text, { kind: e.level === 'error' ? 'error' : undefined, ms: e.ms || 7000, action: e.retry ? { label: 'Try again', run: () => ts.app('save.retry').catch(() => {}) } : e.reopen ? { label: 'Open it again', run: () => ts.app('table.reload').catch(() => {}) } : e.openHere ? { label: 'Open here', run: () => ts.cmd('table.open') } : e.spotify ? { label: 'Open Spotify', run: () => ts.spotify('open', { what: 'app' }) } : null }); }); // (YT4: Try again) (YT10.6: Open it again) (YL34: Open Spotify) (YT13: Open here)
+    ts.onEvent((e) => { if (e && e.kind === 'askClose') askClose(e); }); // (YT3)
+    ts.onEvent((e) => { if (e && e.kind === 'campaigns') Home.show(); }); // (YA29: the demo came in after the list)
     SceneView.onResync = apply;
     TransferUI.start(); // 4.6: export and import, a .tablescape file opened with Tablescape
     AnimPill.start(); AnimBaker.start(); // 2.3: animated assets baked in the background, the maid shows it
     apply(await ts.state());
     await splash();
     // Prototype 21: just updated: What's new opens once
-    ts.app('whatsnew').then((r) => { if (r && r.show) updateDone(); }).catch(() => {});
+    ts.app('whatsnew').then((r) => { if (r && r.show) updateDone(); else if (r && r.first && typeof Guide === 'object') Guide.open('start'); }).catch(() => {}); // (YA28: a new install: First evening once)
     window.__tsReady = true; // used by the self-test
   }
 
@@ -91,15 +112,19 @@ const App = (() => {
   }
 
   let notesText = ''; // (Speed 5, WE1: the session log comes only when it changed; "same": the one this screen has)
+  let belowWas = null; // (Floors, batch 3, S10: the floor below comes only when it changed; "same": the one this screen has)
   function apply(s) {
     const nt = s.campaign && s.campaign.notes;
     if (nt) { if (nt.same) nt.text = notesText; else notesText = nt.text || ''; }
+    if (s.below && s.below.same) { s.below = belowWas && belowWas.map && belowWas.map.id === s.below.id ? belowWas : null; if (!s.below) SceneView.needResync(); }
+    else belowWas = s.below || null;
     const prevScreen = S && S.screen;
     S = s;
     document.body.dataset.screen = s.screen;
     document.body.classList.toggle('corners-sharp', !(s.settings && s.settings.corners === 'round')); // (Beta 3.68: Options → This screen → Corners; Sharp unless Round is picked)
     document.getElementById('home').hidden = s.screen !== 'home' && s.screen !== 'campaign';
     document.getElementById('play').hidden = s.screen !== 'play';
+    if (s.screen === 'play' && (prevScreen === 'home' || prevScreen === 'campaign')) { const pl = document.getElementById('play'); pl.classList.remove('pl-back'); void pl.offsetWidth; pl.classList.add('pl-back'); } // (YA31: back to the maps, the same short fade)
     Play.setActive(s.screen === 'play');
     Home.active(s.screen === 'home' || s.screen === 'campaign');
     if (s.screen === 'home' || s.screen === 'campaign') Home.update(s, prevScreen); // (Beta 3.17: one home screen for both)
@@ -107,6 +132,7 @@ const App = (() => {
     if (setupEl && optScope === 'camp' && !s.campaign) closeOptions(); // (the campaign closed or was deleted)
     refreshOptions();
     renderUpdate(s.update);
+    if (typeof Guide === 'object' && Guide.update) Guide.update(s.update); // (YQ28.2)
   }
 
   // Prototype 21: updates, next to the version on the start screen and a campaign's page (nothing on the maps: there
@@ -123,7 +149,7 @@ const App = (() => {
     if (el.parentNode !== slot) slot.append(el);
     const st = u.status;
     const okNow = st === 'latest' && Date.now() - updManualAt < 5000;
-    const sig = JSON.stringify([st, u.version, u.percent, okNow, u.error, !!u.quiet, !!u.later, !!u.notes]);
+    const sig = JSON.stringify([st, u.version, u.percent, okNow, u.error, u.failed, !!u.quiet, !!u.later, !!u.notes]);
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.className = `upd upd-${st}`;
@@ -137,7 +163,7 @@ const App = (() => {
     // new version, the download and the rest). While a check or a download runs, and with an update waiting to be
     // installed, it can't be pressed: there is nothing to look for then.
     const busy = st === 'checking' || st === 'downloading' || st === 'ready';
-    const checkBtn = h('button', { class: `btn small ghost upd-btn upd-check${st === 'checking' ? ' busy' : ''}`, 'data-tip': 'Look for a new version of Tablescape', onclick: check }, iconEl('refresh'), 'Check for updates');
+    const checkBtn = h('button', { class: `btn small ghost upd-btn upd-check${st === 'checking' ? ' busy' : ''}`, 'data-tip': st === 'downloading' || st === 'ready' ? 'An update is on its way' : 'Look for a new version of Tablescape', onclick: check }, iconEl('refresh'), 'Check for updates'); // (YA36: the greyed button says why)
     checkBtn.disabled = busy;
     const show = (...rest) => el.replaceChildren(checkBtn, ...rest);
     if (st === 'checking') { show(h('span', { class: 'upd-state' }, 'Looking …')); return; }
@@ -145,7 +171,8 @@ const App = (() => {
     if (st === 'downloading') {
       const k = Math.min(1, Math.max(0, (u.percent || 0) / 100));
       const track = h('span', { class: 'anim-track upd-track', style: `--k:${k.toFixed(3)}` }, h('span', { class: 'anim-fill' }), maid('maid-run.webp', 'anim-maid'));
-      show(track, h('span', { class: 'upd-text' }, h('b', {}, u.label || u.version), ` · ${u.percent || 0} %`));
+      show(track, h('span', { class: 'upd-text' }, h('b', {}, u.label || u.version), ` · ${u.percent || 0} %`),
+        h('button', { class: 'icon-btn upd-cancel', 'aria-label': 'Stop the download', 'data-tip': 'Stop the download', onclick: () => ts.app('update.cancel') }, iconEl('x'))); // (YQ19)
       return;
     }
     const name = h('b', {}, u.label || u.version);
@@ -162,7 +189,10 @@ const App = (() => {
       return;
     }
     if (st === 'ready') {
-      const restart = async () => { const r = await ts.app('update.install'); if (!r || !r.ok) UI.toast('The update is not ready yet', { kind: 'error' }); };
+      const restart = async () => {
+        // (audit YA27: it closed Tablescape and the table at once, also mid-session)
+        if (S && S.campaign && S.campaign.session && !(await UI.confirm('Restart now?', 'The session ends and the table closes until Tablescape is back.', { ok: 'Restart now', danger: true }))) return;
+        const r = await ts.app('update.install'); if (!r || !r.ok) UI.toast('The update is not ready yet', { kind: 'error' }); };
       const tip = 'Installs the update and opens Tablescape again';
       if (u.later) {
         show(maid('maid.webp'), h('span', { class: 'upd-text' }, name, ' installs when you close Tablescape'),
@@ -172,6 +202,11 @@ const App = (() => {
       show(h('span', { class: 'upd-cheer' }, maid('maid-success.webp')), h('span', { class: 'upd-text' }, name, ' is ready. Restart now?'),
         h('button', { class: 'btn small primary', 'data-tip': tip, onclick: restart }, iconEl('refresh'), 'Restart now'),
         h('button', { class: 'btn small ghost', 'data-tip': 'It installs when you close Tablescape', onclick: () => ts.app('update.later') }, 'Later'), notes);
+      return;
+    }
+    if (st === 'error' && u.failed === 'download') { // (audit YA26: its own words, and Try again)
+      show(maid('maid-worried.webp', 'worried'), h('span', { class: 'upd-text', 'data-tip': u.error || '' }, 'The download stopped'), // (YQ19: the words name the step that broke)
+        h('button', { class: 'btn small ghost', onclick: async () => { const r = await ts.app('update.download'); if (!r || !r.ok) UI.toast('The update could not be started', { kind: 'error' }); } }, iconEl('refresh'), 'Try again'));
       return;
     }
     if (st === 'error') { show(maid('maid-worried.webp', 'worried'), h('span', { class: 'upd-text', 'data-tip': u.error || '' }, 'Couldn\'t check for updates')); return; }
@@ -194,7 +229,7 @@ const App = (() => {
           : [h('p', {}, label ? `Tablescape is now on ${label}.` : 'Tablescape is up to date.'),
             h('p', { class: 'upd-done-q' }, 'Look at what\'s new?'),
             h('div', { class: 'modal-actions' },
-              h('button', { class: 'btn', onclick: () => dlg.close() }, 'No'),
+              h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'), // (YS23.2)
               h('button', { class: 'btn primary', onclick: () => { dlg.close(); Guide.open('news'); } }, iconEl('sparkles'), 'Yes, show me'))])));
     dlg = UI.dialog('', body);
     dlg.el.classList.add('upd-done-dlg');
@@ -213,25 +248,33 @@ const App = (() => {
   // parts: 'screen' (TV, open, size, calibration, blackout) or 'hud' (TV text and panels): Options → TV and → Players
   function tablePanel(getS, bind, part = 'all') {
     const st = () => getS();
-    const select = h('select', { 'aria-label': 'TV or projector', onchange: (e) => ts.settings({ playerDisplayId: Number(e.target.value) }) });
+    const select = UI.pick({ 'aria-label': 'TV or projector', onchange: (e) => ts.settings({ playerDisplayId: Number(e.target.value) }) });
     bind(() => {
       const v = st().view;
       const opts = v.displays.map((d) => `<option value="${d.id}">${UI.esc(d.name)}</option>`).join('');
       if (select.dataset.opts !== opts) { select.innerHTML = opts; select.dataset.opts = opts; }
       select.value = String(v.playerDisplayId);
     });
-    const openBtn = h('button', { class: 'btn wide', onclick: () => ts.cmd('table.toggle') });
+    // (YV10) with one screen an open table window can hide behind this one: the button brings it back, a small Close beside it
+    const shows = () => st().table.open && st().view.windowed;
+    const askClose = () => (typeof Play === 'object' && Play.askCloseTable ? Play.askCloseTable() : ts.cmd('table.close')); // (YT20.1: closing asks first, as in the TV box)
+    const openBtn = h('button', { class: 'btn wide', style: 'flex: 1 1 0; width: auto', onclick: () => (shows() ? ts.cmd('table.open') : st().table.open ? askClose() : ts.cmd('table.toggle')) });
+    const closeWin = h('button', { class: 'btn small', onclick: () => askClose() }, 'Close');
     bind(() => {
       const open = st().table.open;
       openBtn.innerHTML = '';
       openBtn.classList.toggle('primary', !open);
-      openBtn.append(iconEl('device-tv'), open ? 'Close table window' : 'Open table window');
+      openBtn.append(iconEl('device-tv'), shows() ? 'Show table window' : open ? 'Close table window' : 'Open table window');
+      closeWin.hidden = !shows();
     });
-    const oneScreen = h('p', { class: 'hint warn-text' }, 'Only one screen is connected. The table opens as a normal window so you can try things out.');
+    const oneScreen = h('p', { class: 'hint warn-text' }, 'One screen found. TV plugged in? Windows+P → Extend. Until then the table opens as a normal window.');
     bind(() => { oneScreen.hidden = !st().view.windowed; });
 
     const diag = h('input', { type: 'number', min: 10, max: 300, step: 0.5, 'aria-label': 'Screen diagonal in inches', onchange: (e) => ts.settings({ diagonal: Number(e.target.value) }) });
     bind(() => { if (document.activeElement !== diag) diag.value = st().view.diagonal; });
+    // (YQ21.3) calibrated, the diagonal changes nothing: grey, and the way back to it beside it
+    const useDiag = h('button', { class: 'btn small ghost', onclick: () => ts.settings({ ppi: null }) }, 'Use the diagonal');
+    bind(() => { const cal = !!st().view.calibrated && !st().table.calibrating; diag.disabled = cal; useDiag.hidden = !cal; });
     const sizeInfo = h('p', { class: 'hint' });
     bind(() => {
       const v = st().view;
@@ -239,7 +282,7 @@ const App = (() => {
     });
 
     // calibration
-    const calBox = h('div', { class: 'calib-box stack' });
+    const calBox = h('div', { class: 'calib-box stack', dataset: { flash: 'calibrate' } }); // (YQ26.1: the Table check's Calibrate lights it)
     bind(() => {
       const on = st().table.calibrating;
       if (calBox.dataset.on === String(on)) return;
@@ -252,9 +295,26 @@ const App = (() => {
       const ppiNow = () => st().view.ppi;
       const nudge = (f) => ts.settings({ ppi: ppiNow() * f });
       const sl = h('input', { type: 'range', min: 10, max: 250, step: 0.05, 'aria-label': 'Pixels per inch' });
+      // (audit YO17) the slider covers 30 % around the TV's size from its diagonal (wider when the frame already is)
+      const range = () => {
+        const v = st().view; const d = Math.hypot(v.world.w, v.world.h) / Math.max(1, v.diagonal || 43); const p = ppiNow();
+        sl.min = String(Math.round(Math.min(d * 0.7, p) * 100) / 100); sl.max = String(Math.round(Math.max(d * 1.3, p) * 100) / 100);
+      };
+      const showPpi = () => { if (document.activeElement !== sl) { range(); sl.value = ppiNow(); } };
       sl.addEventListener('input', () => ts.settings({ ppi: Number(sl.value) }));
-      setupRefs.push(() => { if (document.activeElement !== sl) sl.value = ppiNow(); });
-      bind(() => { if (document.activeElement !== sl) sl.value = ppiNow(); });
+      setupRefs.push(showPpi);
+      bind(showPpi);
+      // (audit YO17) arrow keys and + / - step the frame 0.4 % (Shift: 2 %) on the slider and the - / + buttons
+      let kp = 0; let kt = 0; // (held keys step from the last value sent, not from a state that has not come back yet)
+      calBox.addEventListener('keydown', (e) => {
+        const up = ['ArrowRight', 'ArrowUp', '+', '='].includes(e.key); const down = ['ArrowLeft', 'ArrowDown', '-', '_'].includes(e.key);
+        if (!up && !down) return;
+        e.preventDefault(); e.stopPropagation();
+        const f = e.shiftKey ? 1.02 : 1.004;
+        kp = (performance.now() - kt < 1500 && kp ? kp : ppiNow()) * (up ? f : 1 / f); kt = performance.now();
+        ts.settings({ ppi: kp });
+        if (document.activeElement === sl) { range(); sl.min = String(Math.min(Number(sl.min), kp)); sl.max = String(Math.max(Number(sl.max), kp)); sl.value = kp; }
+      });
       calBox.append(
         h('p', { class: 'hint' }, 'Hold any bank or ID card flat against the TV. Make the frame on the TV exactly as big as the card.'),
         h('div', { class: 'ctl-row' },
@@ -263,32 +323,39 @@ const App = (() => {
           h('button', { class: 'icon-btn big', 'aria-label': 'Frame bigger', 'data-tip': 'Bigger', onclick: () => nudge(1.004) }, iconEl('plus'))),
         h('div', { class: 'ctl-row' },
           h('button', { class: 'btn primary', onclick: () => ts.cmd('table.calibrate', { on: false }) }, iconEl('check'), 'Done'),
-          h('button', { class: 'btn ghost', onclick: () => ts.settings({ ppi: null }) }, 'Use the diagonal instead')));
+          h('button', { class: 'btn ghost', onclick: () => {
+            // (YO24.3: a careful calibration is one click from gone: a message with Undo brings it back)
+            const was = st().view.calibrated ? st().view.ppi : null;
+            ts.settings({ ppi: null });
+            if (was) UI.toast('Size from the diagonal', { ms: 10000, undo: () => ts.settings({ ppi: was }) });
+          } }, 'Use the diagonal instead')));
     });
 
     // size of the text and panels on the TV (round, countdowns, turn order, markers); the map keeps its real size
     const hudOut = h('output');
-    const hud = h('input', { type: 'range', min: 0.5, max: 2, step: 0.05, 'aria-label': 'TV text and panels' });
+    const hud = h('input', { type: 'range', min: 0.5, max: 2, step: 0.05, 'aria-label': 'Text on the table' });
     let hudT = 0;
     hud.addEventListener('input', () => {
       hudOut.textContent = `${Math.round(Number(hud.value) * 100)}%`;
       clearTimeout(hudT);
       hudT = setTimeout(() => ts.settings({ hudScale: Number(hud.value) }), 60);
     });
+    const hudKit = UI.rangeKit(hud, hudOut, { fmt: (v) => `${Math.round(v * 100)}%`, label: 'Text on the table', def: 1 }); // (YS9, YS15)
     bind(() => {
       const v = (st().settings && st().settings.hudScale) || 1;
       if (document.activeElement !== hud) hud.value = v;
       hudOut.textContent = `${Math.round(Number(hud.value) * 100)}%`;
+      hudKit.sync();
     });
     const hudBox = h('div', { class: 'stack' },
-      h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, 'TV text and panels'), hud, hudOut));
+      h('label', { class: 'ctl ctl-slider has-def' }, h('span', { class: 'ctl-label' }, 'Text on the table'), hud, hudOut, hudKit.back));
 
     const black = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => ts.cmd('table.blackout', { on: e.target.checked }) });
     bind(() => { black.checked = !!st().table.blackout; black.disabled = !st().table.open; });
     const blackBox = [h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Blackout'), black, h('span', { class: 'switch' }))];
 
-    const screen = [h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'TV or projector'), select), oneScreen, openBtn, h('div', { class: 'pop-sep' }),
-      h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Screen diagonal in inches'), diag), calBox, sizeInfo];
+    const screen = [h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'TV or projector'), select), oneScreen, h('div', { class: 'ctl-row' }, openBtn, closeWin), h('div', { class: 'pop-sep' }),
+      h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Screen diagonal in inches'), h('div', { class: 'ctl-row' }, diag, useDiag)), calBox, sizeInfo];
     if (part === 'screen') return h('div', { class: 'stack' }, ...screen); // Third Builder (third-small-labels): G3, no live Blackout switch in Options (B, the preview and the home menu have it)
     if (part === 'hud') return hudBox;
     return h('div', { class: 'stack' }, ...screen, h('div', { class: 'pop-sep' }), ...blackBox);
@@ -298,7 +365,21 @@ const App = (() => {
     const pathEl = h('code', { class: 'lib-path' });
     bind(() => { const r = S && S.view && S.view.libraryRoot; if (pathEl.textContent !== (r || '')) pathEl.textContent = r || ''; });
     const move = h('button', { class: 'btn small', onclick: async () => {
-      const r = await UI.withLoader('Moving the library …', () => ts.app('library.move'), 1200); // (UI audit VJ7: a sign that it is at work)
+      // (UI audit VJ7: a sign that it is at work; YR21: how far it is, and Stop)
+      const say = h('span', { class: 'lib-move-say' });
+      const stop = h('button', { class: 'btn small', hidden: true, onclick: () => { stop.disabled = true; ts.app('library.moveStop'); } }, iconEl('player-stop'), 'Stop');
+      let el = null;
+      const GB = (b) => (b / 2 ** 30 >= 1 ? `${(b / 2 ** 30).toFixed(1)} GB` : `${Math.round(b / 2 ** 20)} MB`);
+      const off = ts.onEvent((e) => {
+        if (!e || e.kind !== 'libraryMove') return;
+        if (e.phase === 'end') { if (el) el.remove(); el = null; return; }
+        if (!el) { el = h('div', { class: 'loader-back' }, h('div', { class: 'lib-move' }, UI.loader('Moving the library …', { big: true }), say, stop)); document.body.append(el); }
+        if (e.phase === 'count') say.textContent = `Counting: ${e.files} files, ${GB(e.bytes)}`;
+        else { const unit = e.total / 2 ** 30 >= 1; say.textContent = unit ? `${(e.done / 2 ** 30).toFixed(1)} of ${GB(e.total)}` : `${Math.round(e.done / 2 ** 20)} of ${GB(e.total)}`; stop.hidden = false; }
+      });
+      let r = null;
+      try { r = await ts.app('library.move'); } finally { off(); if (el) el.remove(); }
+      if (r && r.stopped) { UI.toast('Stopped: the library stays where it was', { ms: 3000 }); return; }
       if (!r || r.canceled) return;
       if (!r.ok) { UI.toast(r.error || 'That did not work.', { kind: 'error' }); return; }
     } }, iconEl('folder'), 'Move the library…');
@@ -312,26 +393,26 @@ const App = (() => {
 
   // small controls for Options (the play screen has its own set; these work on the start screen too)
   function segCtl(bind, o) {
-    const wrap = h('div', { class: 'seg', role: 'radiogroup', 'aria-label': o.label || '' });
+    const label = h('span', { class: 'ctl-label' }, o.label);
+    const wrap = h('div', { class: o.cls ? `seg ${o.cls}` : 'seg', role: 'radiogroup', 'aria-label': o.label || '' });
     for (const opt of o.options) {
       wrap.append(h('button', { class: 'seg-btn', role: 'radio', dataset: { v: String(opt.value) }, 'data-tip': opt.tip || null, 'aria-label': opt.label, onclick: () => o.set(opt.value) },
         opt.icon ? iconEl(opt.icon) : null, h('span', {}, opt.label)));
     }
-    bind(() => { const v = String(o.get()); for (const b of wrap.children) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } });
-    return h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, o.label), wrap);
+    bind(() => { const v = String(o.get()); let any = false; for (const b of wrap.children) { const on = b.dataset.v === v; any = any || on; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } if (o.custom) label.dataset.custom = any ? '' : o.custom; UI.segRove(wrap); }); // (YS12.4: one Tab stop, Left and Right pick; YQ24.1: none lit says Custom)
+    UI.segKeys(wrap);
+    const el = h('div', { class: 'ctl' }, label, wrap);
+    if (o.off) bind(() => { const off = !!o.off(); el.classList.toggle('ctl-grey', off); for (const b of wrap.children) b.disabled = off; }); // (YO23: greyed while it does nothing)
+    return el;
   }
-  function sliderCtl(bind, o) {
-    const out = h('output');
-    const input = h('input', { type: 'range', min: o.min, max: o.max, step: o.step || 0.01, 'aria-label': o.label });
-    input.addEventListener('input', () => { const v = Number(input.value); out.textContent = o.fmt(v); o.set(v); });
-    bind(() => { const v = o.get(); if (v == null) return; if (document.activeElement !== input) input.value = v; out.textContent = o.fmt(Number(input.value)); });
-    return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, o.icon ? iconEl(o.icon) : null, o.label), input, out);
-  }
+  function sliderCtl(bind, o) { return UI.slider(bind, o); } // (YS9, YS15: the same slider as the play screen's)
   function toggleCtl(bind, o) {
     const input = h('input', { type: 'checkbox', role: 'switch' });
     input.addEventListener('change', () => o.set(input.checked));
     bind(() => { input.checked = !!o.get(); });
-    return h('label', { class: 'ctl ctl-toggle', 'data-tip': o.tip || null }, h('span', { class: 'ctl-label' }, o.label), input, h('span', { class: 'switch' })); // (R8: o.tip, what a hint line said)
+    const el = h('label', { class: 'ctl ctl-toggle', 'data-tip': o.tip || null }, h('span', { class: 'ctl-label' }, o.label), input, h('span', { class: 'switch' })); // (R8: o.tip, what a hint line said)
+    if (o.off) bind(() => { const off = !!o.off(); el.classList.toggle('ctl-grey', off); input.disabled = off; }); // (YO23: greyed while it does nothing)
+    return el;
   }
 
   // Options → Picture: brightness, contrast, gamma, saturation, warmth and black level for this TV
@@ -356,16 +437,25 @@ const App = (() => {
     });
     // 4.3.1: the reference picture (real maps) to set it by; the test pattern is gone
     const test = toggleCtl(bind, { label: 'Reference picture on the TV', get: () => !!st().testPicture, set: (v) => ts.cmd('table.test', { on: v, kind: 'reference' }) });
+    // (YQ21.6) a closed TV changes silently: the way to open it, while it is closed
+    const openRow = h('div', { class: 'ctl-row' }, h('button', { class: 'btn small primary', onclick: () => ts.cmd('table.open') }, iconEl('device-tv'), 'Open table window'));
+    bind(() => { openRow.hidden = !!st().table.open; });
+    // (YO24.3, YQ21.4) Reset throws away careful settings: a message with Undo puts all six back (no message when nothing was set)
+    const reset = () => {
+      const was = pic(); const k = key();
+      ts.settings({ picture: { key: k, reset: true } });
+      if (Object.keys(PIC_DEF).some((x) => Math.abs((was[x] ?? PIC_DEF[x]) - PIC_DEF[x]) > 1e-6)) UI.toast('Picture reset', { ms: 10000, undo: () => ts.settings({ picture: { key: k, ...Object.fromEntries(Object.keys(PIC_DEF).map((x) => [x, was[x]])) } }) });
+    };
     return h('div', { class: 'stack pic-panel' },
-      tvName,
-      sliderCtl(bind, { label: 'Brightness', icon: 'sun', min: 0.5, max: 1.6, step: 0.01, get: () => pic().brightness, set: (v) => set('brightness', v), fmt: pct }),
-      sliderCtl(bind, { label: 'Contrast', icon: 'contrast', min: 0.5, max: 1.6, step: 0.01, get: () => pic().contrast, set: (v) => set('contrast', v), fmt: pct }),
-      sliderCtl(bind, { label: 'Gamma', icon: 'circle-half-2', min: 0.5, max: 2, step: 0.01, get: () => pic().gamma, set: (v) => set('gamma', v), fmt: (v) => v.toFixed(2) }),
-      sliderCtl(bind, { label: 'Saturation', icon: 'color-filter', min: 0, max: 2, step: 0.01, get: () => pic().saturation, set: (v) => set('saturation', v), fmt: pct }),
-      sliderCtl(bind, { label: 'Warmth', icon: 'temperature', min: -1, max: 1, step: 0.01, get: () => pic().warmth, set: (v) => set('warmth', v), fmt: (v) => (Math.abs(v) < 0.02 ? 'Neutral' : `${v > 0 ? 'Warm' : 'Cool'} ${Math.round(Math.abs(v) * 100)}%`) }),
-      sliderCtl(bind, { label: 'Black level', icon: 'adjustments', min: -0.15, max: 0.15, step: 0.005, get: () => pic().black, set: (v) => set('black', v), fmt: (v) => (Math.abs(v) < 0.003 ? '0' : `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) * 100)}`) }),
+      tvName, openRow,
+      sliderCtl(bind, { label: 'Brightness', icon: 'sun', def: PIC_DEF.brightness, min: 0.5, max: 1.6, step: 0.01, get: () => pic().brightness, set: (v) => set('brightness', v), fmt: pct }),
+      sliderCtl(bind, { label: 'Contrast', icon: 'contrast', def: PIC_DEF.contrast, min: 0.5, max: 1.6, step: 0.01, get: () => pic().contrast, set: (v) => set('contrast', v), fmt: pct }),
+      sliderCtl(bind, { label: 'Gamma', icon: 'circle-half-2', def: PIC_DEF.gamma, min: 0.5, max: 2, step: 0.01, get: () => pic().gamma, set: (v) => set('gamma', v), fmt: (v) => v.toFixed(2) }),
+      sliderCtl(bind, { label: 'Saturation', icon: 'color-filter', def: PIC_DEF.saturation, min: 0, max: 2, step: 0.01, get: () => pic().saturation, set: (v) => set('saturation', v), fmt: pct }),
+      sliderCtl(bind, { label: 'Warmth', icon: 'temperature', def: PIC_DEF.warmth, min: -1, max: 1, step: 0.01, get: () => pic().warmth, set: (v) => set('warmth', v), fmt: (v) => (Math.abs(v) < 0.02 ? 'Neutral' : `${v > 0 ? 'Warm' : 'Cool'} ${Math.round(Math.abs(v) * 100)}%`) }),
+      sliderCtl(bind, { label: 'Black level', icon: 'adjustments', def: PIC_DEF.black, typed: { show: (v) => v * 100, take: (n) => n / 100 }, min: -0.15, max: 0.15, step: 0.005, get: () => pic().black, set: (v) => set('black', v), fmt: (v) => (Math.abs(v) < 0.003 ? '0' : `${v > 0 ? '+' : '−'}${Math.round(Math.abs(v) * 100)}`) }),
       test,
-      h('div', { class: 'ctl-row' }, h('button', { class: 'btn', onclick: () => ts.settings({ picture: { key: key(), reset: true } }) }, iconEl('restore'), 'Reset')));
+      h('div', { class: 'ctl-row' }, h('button', { class: 'btn', onclick: reset }, iconEl('restore'), 'Reset'))); // (YS27, YT20.2: Reset with an Undo is reset() above)
   }
 
   // 4.3: Options: what is set once and then stays, in one window with its sections down the side.
@@ -381,10 +471,10 @@ const App = (() => {
     { id: 'picture', label: 'Picture', icon: 'brightness',
       tips: ['Each TV keeps its own picture.', 'Set the TV itself to its most natural mode (Movie or Cinema) first.', 'Gamma above 1 lifts the dark middle tones without washing out black.',
         'Reference picture: the black box should be black, not grey, and the white one white without glaring.'] },
-    { id: 'tokens', label: 'Tokens', icon: 'user-circle',
+    { id: 'tokens', label: 'Tokens', title: 'Tokens: new and on my screen', icon: 'user-circle', // (YD7: named apart from Campaign settings → Tokens on the table)
       tips: ['A token keeps its squares; only its picture is drawn bigger.',
-        'One token with a picture that has a wide margin: select it → its size (M) → Bigger or Smaller.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.',
-        'Compact toolbar: it gets clear when the mouse is on it.', 'Name tags, numbers, the turn glow and shadows on the TV: Campaign settings → Tokens on the table.'] },
+        'One token with a picture that has a wide margin: click it → its sheet → More → Size → Bigger or Smaller.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.', // (YD32: no toolbar since the sheet)
+        'Name tags, numbers, the turn glow and shadows on the TV, and how tokens move: Campaign settings → Tokens on the table.'] },
     { id: 'sound', label: 'Sound', icon: 'volume',
       tips: ['A speaker that is not connected (the TV switched off) falls back to the system\'s default.', 'Effects: soundboard, spell sounds, thunder, the countdown.',
         'Mute (under the table preview) fades all table sound out and back in.'] },
@@ -404,39 +494,47 @@ const App = (() => {
         'Deleted campaigns wait under Recently deleted on the home screen until you empty it.'] },
     { id: 'rules', label: 'Rules', icon: 'book', // 5 Dec 2026: the ruleset the campaign plays by
       tips: ['D&D 5e (2024): the spell list of the SRD 5.2.1 (Sleet Storm 20 ft, the new area spells), the aura is called Emanation, inspiration is Heroic Inspiration. The rest of the table is the same game.',
-        'Pathfinder 2e / Starfinder 2e: the Player Core\'s area spells with their rank, bursts, emanations, the quarter-circle cone, the Remaster\'s damage names (electricity, void, vitality …); diagonals count 5-10-5; Stride instead of Dash on the phones; its own conditions; Hero Points instead of inspiration, Perception on the card, no death saves; Gargantuan tokens of 6 squares.',
-        'Cyberpunk RED: a square is 2 m, MOVE and Run on the phones, an Areas tool (grenades, cones, autofire, gas) instead of Spells, SP instead of AC, a d10 for the turn order and the dice. Unofficial content under the Homebrew Content Policy of R. Talsorian Games: the words are ours, nothing from the books.', // 5 Dec 2026
-        'Switching keeps the maps, tokens and placed areas as they are.'] },
-    { id: 'screens', label: 'Screens', title: 'Screens on the table', icon: 'device-tv',
+        'Pathfinder 2e / Starfinder 2e: the Player Core\'s area spells with their rank, bursts, emanations, the quarter-circle cone, the Remaster\'s damage names (electricity, void, vitality …); diagonals count 5-10-5; the phones count speed in feet; its own conditions; Hero Points instead of inspiration, Perception on the card and in the turn order, no death saves; tokens up to 6 squares.',
+        'Cyberpunk RED: a square is 2 m, the phones count MOVE × 2 m, an Areas tool (grenades, cones, autofire, gas) instead of Spells, SP instead of AC, a d10 for the turn order and the dice. Unofficial content under the Homebrew Content Policy of R. Talsorian Games: the words are ours, nothing from the books.', // 5 Dec 2026
+        'Switching keeps the maps, tokens and placed areas; an area keeps its squares (20 ft becomes 8 m).'] },
+    { id: 'screens', label: 'Screens', title: 'Screens on the table', icon: 'presentation', // (YS27: TV has the TV)
       tips: ['Title: the TV shows it when the session starts, until the first map.', 'Break: a clock and a line of text; the music goes on.', 'Show it on the table tries the open tab on the TV.'] },
     { id: 'looks', label: 'Looks', icon: 'sparkles',
       tips: ['One style for everything the players see; any part can have its own.', 'Try on the table plays the look over the map that is there; nothing changes.', 'Each campaign keeps its own look; a new campaign starts like the one played last.'] },
     { id: 'init', label: 'Initiative', icon: 'swords',
       tips: ['Hidden from the table, the turn order still runs for you, and the phones still wait for their turn.', 'Players see the round (next to the round counter) still hides it for one fight.', 'Where the round badge sits on the TV: Tablescape settings → TV.'] },
     { id: 'players', label: 'Seating', title: 'Seating at the table', icon: 'users', // (UI audit VJ9, Glinn: "Players" is the party list on the home screen)
-      tips: ['Both long sides: everything with text shows twice, once facing each side.', 'In a fight only the player whose turn it is moves; you can still drag any token.', 'The phones and their rules (moving tokens, pace, the trace of the steps, pings): Toolbox → Player phones on the maps. A player\'s speed: their character card.'] },
-    { id: 'tabletok', label: 'Tokens', title: 'Tokens on the table', icon: 'user-circle',
-      tips: ['What the players see of the tokens. Their picture size, what new tokens get and your toolbar: Tablescape settings → Tokens.'] },
+      tips: ['Both long sides: everything with text shows twice, once facing each side.', 'In a fight only the player whose turn it is moves; you can still drag any token.', 'The phones and their rules (moving tokens, pace, the trace of the steps, pings): Toolbox → Player phones on the maps. Passing through and Diagonals: Tokens on the table. A player\'s speed: their character card.'] },
+    { id: 'tabletok', label: 'On the table', title: 'Tokens on the table', icon: 'chess-rook', // (YS27: no two tabs share a name or icon)
+      tips: ['What the players see of the tokens, and how they move on the phones. Their picture size, what new tokens get and your selection ring: Tablescape settings → Tokens: new and on my screen.',
+        'Passing through and Diagonals: how the phones move. The ruler keeps its own.', 'The phones\' other rules (pace, the trace of the steps, pings): Toolbox → Player phones on the maps.'] }, // (YQ22.1)
   ];
   // UI audit VC3: the single settings the Command search finds, by section: their labels exactly as the section shows
   // them (the search opens the section and lights the line up). A check in the self-test (Command search, deep) reads
   // every section and says which label is missing here.
+  // (YQ6) the lines whose words follow the campaign's game: the section and the search share these
+  const SFX_WORDS = {
+    head: () => `${FXDATA.current().areas.one === 'spell' ? 'Spell' : 'Area'} sounds`,
+    play: () => `Play a sound when ${FXDATA.current().areas.one === 'spell' ? 'a spell' : 'an area'} is ${FXDATA.current().areas.verbed}`,
+    each: () => `Sound for each ${FXDATA.current().areas.one} look`,
+    vol: () => `${FXDATA.current().areas.one === 'spell' ? 'Spells, areas' : 'Areas'} and thunder`, // (YQ23.1, YL18: whose volume, what it moves)
+  };
   const SETTING_LINES = {
     check: ['Calibrate'],
-    tv: ['TV or projector', 'Close table window', 'Screen diagonal in inches', 'Calibrate with a bank card', 'TV text and panels', 'Where the round badge sits …', 'Video on the TV', 'Animated maps and overlays'],
+    tv: ['TV or projector', 'Close table window', 'Screen diagonal in inches', 'Calibrate with a bank card', 'Text on the table', 'Where the round badge sits …', 'Video on the TV', 'Animated maps and overlays'],
     picture: ['Brightness', 'Contrast', 'Gamma', 'Saturation', 'Warmth', 'Black level', 'Reference picture on the TV'],
-    tokens: ['Picture size', 'Tiny', 'Small and Medium', 'Large', 'Huge', 'Gargantuan', 'Back to the standard sizes', 'Size', 'Place them hidden', 'New copies get a number (Goblin 1, 2, 3)', 'Name tag', 'Snap to the grid', 'Selection ring'],
-    sound: ['Speakers', 'Ambience and music play on', 'Sound effects play on', 'Fight music starts and ends with a fight in Initiative', 'Lower the ambience while effects play', 'Spell sounds', 'Play a sound when a spell is cast', 'Volume', 'Sound for each spell look'],
-    perf: ['Quality', 'Ask to lower the effects when the TV stutters', 'Effects on the TV', 'Animated assets on your screen', 'Effects on your screen', 'Who draws the animations', 'Realistic spell areas (graphics card)', 'Build tools show the whole map with light and effects', 'Animated assets', 'Clear the cache', 'Benchmark'],
+    tokens: ['Picture size', () => PIC_SIZES().map(([, label]) => label), 'Reset', 'Size', 'Place them hidden', 'New copies get a number (Goblin 1, 2, 3)', 'Name tag', 'Snap to the grid', 'Selection ring'],
+    sound: ['Speakers', 'Ambience and music play on', 'Sound effects play on', 'Spotify', 'Fight music starts with Initiative', 'Mixing', 'Lower the ambience while effects play', SFX_WORDS.head, SFX_WORDS.play, SFX_WORDS.vol, SFX_WORDS.each, 'Pads and screen effects'], // (YL18: the two named volumes, in place of the one "Volume"; YQ15 Spotify, YQ23 Mixing)
+    perf: ['Quality', 'Ask to lower the effects when the TV stutters', 'Effects on the TV', 'Animated assets on your screen', 'Effects on your screen', 'Who draws the animations', () => `Realistic ${FXDATA.areaWord()} (graphics card)`, 'Build tools show the whole map with light and effects', 'Animated assets', 'Clear the cache', 'Benchmark'],
     screen: ['Size of everything in this window', 'Corners', 'Hotbar', 'Show a tool\'s keys when you pick it', 'Phones and tablets can connect'],
     library: ['Your library', 'Move the library…', 'Demo campaign'],
     campaign: ['Rename', 'Cover picture', 'Show in folder', 'Backups', 'Export', 'Delete campaign…'],
     rules: ['Rules'],
     screens: ['Title', 'Line under it', 'Picture', 'Show it on the table'],
     looks: ['Table style', 'A new map arrives', 'Conversation', 'Initiative', 'New-round banner'],
-    init: ['Initiative on the table', 'Initiative shows', 'Enemies in the turn order', 'Initiative sorts itself when the last number is in', 'Round on the table', 'Announce each new round with a banner'],
+    init: ['Turn order on the table', 'Turn order shows', 'Enemy names', 'Initiative sorts itself when the last number is in', 'Where the round shows', 'Announce each new round with a banner'],
     players: ['Players sit on'],
-    tabletok: ['Name tag size', 'Players see the numbers (Goblin 1, 2, 3)', 'Glow around whose turn it is', 'Shadow under tokens', 'Conditions show on tokens'],
+    tabletok: ['Name tag size', 'Players see the numbers (Goblin 1, 2, 3)', 'Glow around whose turn it is', 'Shadow under tokens', 'Conditions show on tokens', 'Tokens pass through each other', 'Diagonals'],
   };
   const ownText = (x) => [...x.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ');
   const scopeOf = (id) => (CAMP_SECTIONS.some((x) => x.id === id) ? 'camp' : 'app');
@@ -451,19 +549,20 @@ const App = (() => {
       return h('div', { class: 'stack' },
         segCtl(bind, { label: 'Players sit on', options: [{ value: 'both', label: 'Both long sides', tip: 'Everything with text shows twice, once facing each side' }, { value: 'one', label: 'One side' }],
           get: () => set().seats || 'both', set: (v) => ts.settings({ seats: v }) }));
-      // (F4: the phones' rules have one home, Toolbox → Player phones; a player's speed is on their card)
+      // (F4: the phones' rules are in Toolbox → Player phones, passing through and diagonals in Tokens on the table; a player's speed is on their card)
     }
     if (id === 'tabletok') { // Beta 3.18: Campaign settings → Tokens on the table (what the players see of them)
       const tk = () => set().tokens || {};
       const T = (patch) => ts.settings({ tokens: patch });
       return h('div', { class: 'stack tok-opts' },
-        sliderCtl(bind, { label: 'Name tag size', min: 0.5, max: 2.5, step: 0.05, get: () => tk().tagSize || 1, set: (v) => T({ tagSize: v }), fmt: pct }), // (G4: the Tokens panel's "Name tags" picks who sees them; this is their size)
+        sliderCtl(bind, { label: 'Name tag size', def: 1, min: 0.5, max: 2.5, step: 0.05, get: () => tk().tagSize || 1, set: (v) => T({ tagSize: v }), fmt: pct }), // (G4: the Tokens panel's "Name tags" picks who sees them; this is their size)
         toggleCtl(bind, { label: 'Players see the numbers (Goblin 1, 2, 3)', get: () => tk().numbers !== false, set: (v) => T({ numbers: v }) }), // (UI audit VJ9, Glinn: it read like "Number copies" in Tablescape settings)
         toggleCtl(bind, { label: 'Glow around whose turn it is', get: () => tk().turnGlow !== false, set: (v) => T({ turnGlow: v }) }),
         toggleCtl(bind, { label: 'Shadow under tokens', get: () => !!tk().shadow, set: (v) => T({ shadow: v }) }),
         toggleCtl(bind, { label: 'Conditions show on tokens', get: () => tk().conds !== false, set: (v) => T({ conds: v }) }), // D3
         // (Glinn, 12 Dec 2026) the players' phones: passing through (off: in a fight players through players), and how their
-        // moves count a diagonal (the ruler on this screen keeps its own)
+        // moves count a diagonal (the ruler on this screen keeps its own). YD7: under their own heading
+        optHead('Moving'),
         toggleCtl(bind, { label: 'Tokens pass through each other', get: () => !!tk().pass, set: (v) => T({ pass: v }) }),
         (() => { const G = FXDATA.current(); const c = G.grid.cell; const u = G.grid.unit;
           return segCtl(bind, { label: 'Diagonals', get: () => tk().diag || G.move.diag, set: (v) => T({ diag: v }), options: [{ value: 'dmg', label: `${c}-${2 * c}-${c}` }, { value: 'one', label: `All ${c} ${u}` }] }); })());
@@ -511,15 +610,39 @@ const App = (() => {
       const styleNow = () => set().tableStyle || 'ink';
       const partNow = (part) => (set().looks && set().looks[part]) || 'style';
       const tryBtn = (what) => h('button', { class: 'btn small ghost try-look', 'data-tip': 'Plays it on the table over the map that is there; nothing changes',
-        onclick: async () => { const r = await ts.cmd('look.try', { what }); if (r && r.why === 'no-tv') UI.toast('Open the table on the TV first'); } }, iconEl('player-play'), 'Try');
-      const grid = h('div', { class: 'style-grid', role: 'radiogroup', 'aria-label': 'Table style' }, ...STYLES.map((x) => h('button', { class: 'style-card', role: 'radio', dataset: { v: x.id }, 'data-tip': x.tip, onclick: () => ts.settings({ tableStyle: x.id }) },
+        onclick: async () => { const r = await ts.cmd('look.try', { what }); if (r && r.why === 'no-tv') UI.toast('Open the table on the TV first'); else if (r && r.error) UI.toast(r.error, { ms: 2200 }); } }, iconEl('player-play'), 'Try');
+      // (audit YO8) a whole style tried from its card: a new map, then the round's banner, in that style; nothing is set
+      let tryT = 0;
+      const tryStyle = async (look) => {
+        clearTimeout(tryT);
+        const r = await ts.cmd('look.try', { what: 'map', look });
+        if (r && r.why === 'no-tv') { UI.toast('Open the table on the TV first'); return; }
+        if (r && r.error) { UI.toast(r.error, { ms: 2200 }); return; } // (audit YO22)
+        tryT = setTimeout(() => ts.cmd('look.try', { what: 'round', look }), r && r.opened ? 6000 : 4200); // (YQ21.6: a table that just opened plays the map a moment later)
+      };
+      // (audit YO1) a card sets the table's style; when a part wears a style of its own, it asks once whether all parts follow
+      let askedAll = false;
+      const pickStyle = async (x) => {
+        ts.settings({ tableStyle: x.id });
+        const own = ['map', 'talk', 'init', 'round'].filter((k) => partNow(k) !== 'style');
+        if (!own.length || askedAll) return;
+        askedAll = true;
+        if (await UI.confirm(`All parts in ${x.label}?`, null, { ok: `All in ${x.label}`, cancel: 'Only the table style', danger: false })) ts.settings({ looks: { map: 'style', talk: 'style', init: 'style', round: 'style' } });
+      };
+      const card = (x) => h('button', { class: 'style-card', role: 'radio', dataset: { v: x.id }, 'data-tip': x.tip, onclick: () => pickStyle(x) },
         x.pic ? h('i', { class: 'sc-sw', style: `background:${x.crest ? 'url(looks/crest.webp) center / auto 80% no-repeat, ' : ''}url(looks/${x.pic}.webp) ${x.pos ? x.pos : ['grass', 'snowbank', 'dune', 'ashheap', 'garland', 'bones', 'forestfloor', 'jfloor'].includes(x.pic) ? 'center bottom / auto 150%' : 'center / 160%'} ${x.bg || ''};${x.fx ? `filter:${x.fx}` : ''}` })
-          : h('i', { class: 'sc-sw', style: `background:${x.grad || `linear-gradient(135deg, ${x.sw[0]} 0 55%, ${x.sw[1]} 55% 100%)`}` }), h('span', {}, x.label))));
-      bind(() => { const v = styleNow(); for (const b of grid.children) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } });
+          : h('i', { class: 'sc-sw', style: `background:${x.grad || `linear-gradient(135deg, ${x.sw[0]} 0 55%, ${x.sw[1]} 55% 100%)`}` }), h('span', {}, x.label),
+        h('span', { class: 'sc-try', role: 'button', 'aria-label': `Try ${x.label} on the table`, 'data-tip': 'Try it on the table', onclick: (e) => { e.stopPropagation(); tryStyle(x.id); } }, iconEl('player-play')));
+      // (audit YO9) two groups, the campaign's own game first
+      const CYBER = ['neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'];
+      const groups = [['Fantasy', STYLES.filter((x) => !CYBER.includes(x.id))], ['Cyberpunk', STYLES.filter((x) => CYBER.includes(x.id))]];
+      if (FXDATA.rulesOf(set().rules).id === 'cpred') groups.reverse();
+      const grid = h('div', { class: 'style-groups', role: 'radiogroup', 'aria-label': 'Table style' }, ...groups.flatMap(([name, list]) => [h('div', { class: 'style-group-head' }, name), h('div', { class: 'style-grid' }, ...list.map(card))]));
+      bind(() => { const v = styleNow(); for (const b of grid.querySelectorAll('.style-card')) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } });
       const part = (key, label, tip) => {
         const btn = h('button', { class: 'btn small part-pick', 'data-tip': tip, onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); UI.openMenu(r.left, r.bottom + 4, [
           { icon: 'sparkles', label: `Table style (${nameOf(styleNow())})`, checked: partNow(key) === 'style', action: () => ts.settings({ looks: { [key]: 'style' } }) }, '-',
-          ...STYLES.map((x) => ({ icon: partNow(key) === x.id ? 'circle-check' : 'circle', label: x.label, checked: partNow(key) === x.id, action: () => ts.settings({ looks: { [key]: x.id } }) })),
+          ...STYLES.map((x) => ({ icon: null, label: x.label, checked: partNow(key) === x.id, action: () => ts.settings({ looks: { [key]: x.id } }) })),
           ...(key === 'map' ? ['-', { icon: 'transition-right', label: 'Crossfade (no look)', checked: partNow(key) === 'fade', action: () => ts.settings({ looks: { map: 'fade' } }) }] : [])]); } });
         bind(() => { const v = partNow(key); const sig = `${v}|${styleNow()}`; if (btn.dataset.sig === sig) return; btn.dataset.sig = sig; btn.replaceChildren(h('span', {}, v === 'style' ? 'Table style' : nameOf(v)), iconEl('chevron-down')); btn.classList.toggle('own', v !== 'style'); });
         return h('div', { class: 'ctl part-row' }, h('span', { class: 'ctl-label' }, label), btn, tryBtn(key));
@@ -537,32 +660,37 @@ const App = (() => {
     // 5 Dec 2026: the ruleset the campaign plays by (fx-data.js RULES: the spell presets, the names)
     if (id === 'rules') {
       return h('div', { class: 'stack' },
-        segCtl(bind, { label: 'Rules', options: Object.values(FXDATA.RULES).map((r) => ({ value: r.id, label: r.label, tip: r.srd ? `Spells and names from the ${r.srd}` : r.tip || r.label })),
-          get: () => FXDATA.rulesOf(set().rules).id, set: (v) => ts.settings({ rules: v }) })); // (no words under it: the ? holds what changes)
+        segCtl(bind, { label: 'Rules', cls: 'seg-2x2', options: Object.values(FXDATA.RULES).map((r) => ({ value: r.id, label: r.label, tip: r.srd ? `Spells and names from the ${r.srd}` : r.tip || r.label })),
+          get: () => FXDATA.rulesOf(set().rules).id, set: (v) => { // (no words under it: the ? holds what changes)
+            const was = FXDATA.rulesOf(set().rules).id; if (v === was) return;
+            ts.settings({ rules: v }); // (audit YJ10: one stray click shows what happened and can be undone)
+            UI.toast(`Now playing ${FXDATA.rulesOf(v).label}`, { undo: () => { ts.settings({ rules: was }); return { label: `Back to ${FXDATA.rulesOf(was).label}` }; } });
+          } }));
     }
     // Prototype 7: everything about the turn order in one place (the Initiative panel's Options button opens this)
     if (id === 'init') {
       return h('div', { class: 'stack' },
         optHead('On the table'),
-        toggleCtl(bind, { label: 'Initiative on the table', get: () => set().initShow !== false, set: (v) => ts.settings({ initShow: v }) }),
-        segCtl(bind, { label: 'Initiative shows', options: [
+        toggleCtl(bind, { label: 'Turn order on the table', get: () => set().initShow !== false, set: (v) => ts.settings({ initShow: v }) }), // (YO23: "Turn order" where the players see it)
+        segCtl(bind, { label: 'Turn order shows', off: () => set().initShow === false, options: [ // (YO23, YQ25.2: greyed while the turn order is off the table)
           { value: 0, label: 'Everyone' }, { value: 4, label: 'Now + next 3' }, { value: 3, label: 'Now + next 2' }, { value: 2, label: 'Now + next' }],
           get: () => set().initCount || 0, set: (v) => ts.settings({ initCount: v }) }),
-        segCtl(bind, { label: 'Enemies in the turn order', options: [
-          { value: 'names', label: 'By name', tip: 'Goblin 1, Goblin 2, the Ogre …' },
-          { value: 'enemy', label: '"Enemy"', tip: 'No names that give anything away' }],
+        segCtl(bind, { label: 'Enemy names', options: [ // (YI11: the TV and the phones alike)
+          { value: 'names', label: 'Shown', tip: 'Goblin 1, Goblin 2, the Ogre … on the TV and the phones' },
+          { value: 'enemy', label: 'Hidden until revealed', tip: '"Enemy" on the TV, "??" on the phones, until you reveal one in the turn order' }],
           get: () => set().initFoes || 'names', set: (v) => ts.settings({ initFoes: v }) }),
-        // R6 (open point): with the other initiative settings (it was under This screen)
+        // R6 (open point): with the other initiative settings (it was under This screen); (YO23) under a heading of its own: it is your panel
+        optHead('In your panel'),
         toggleCtl(bind, { label: 'Initiative sorts itself when the last number is in', get: () => set().initAuto !== false, set: (v) => ts.settings({ initAutoSort: v }) }),
         optHead('The round'),
-        segCtl(bind, { label: 'Round on the table', options: [
-          { value: 'auto', label: 'In the turn order', tip: 'During a fight the round is part of the turn order; without one, the badge shows it' },
+        segCtl(bind, { label: 'Where the round shows', options: [
+          { value: 'auto', label: 'Auto', tip: 'During a fight the round is part of the turn order; without one, the badge shows it' }, // (YQ17: five short names apart)
           { value: 'badge', label: 'Badge', tip: 'Always the round badge; the turn order without the round' },
           { value: 'both', label: 'Both' },
-          { value: 'order', label: 'Only turn order', tip: 'The round only in the turn order; never the badge' },
+          { value: 'order', label: 'Turn order', tip: 'The round only in the turn order; never the badge' }, // (Glinn's rule: after Both, where it was)
           { value: 'off', label: 'Off', tip: 'The players never see the round' }],
           get: () => (set().round && set().round.mode) || 'auto', set: (v) => ts.settings({ roundMode: v }) }),
-        toggleCtl(bind, { label: 'Announce each new round with a banner', get: () => !set().round || set().round.banner !== false, set: (v) => ts.settings({ roundBanner: v }) }),
+        toggleCtl(bind, { label: 'Announce each new round with a banner', off: () => (set().round && set().round.mode) === 'off', get: () => !set().round || set().round.banner !== false, set: (v) => ts.settings({ roundBanner: v }) }),
         h('p', { class: 'hint' }, 'How it all looks: ', h('button', { class: 'link-btn', onclick: () => openOptions('looks') }, 'Looks')));
     }
     if (id === 'tokens') return tokensSection(bind);
@@ -587,7 +715,7 @@ const App = (() => {
       const qNow = () => { const x = set(); const q = x.quality || 'high'; const a = x.gmAnim || 'light'; const f = x.gmFx || 'light';
         return Object.keys(QUALITY).find((k) => QUALITY[k][0] === q && QUALITY[k][1] === a && a === f) || ''; };
       return h('div', { class: 'stack' },
-        segCtl(bind, { label: 'Quality', options: [
+        segCtl(bind, { label: 'Quality', custom: 'Custom', options: [
           { value: 'best', label: 'Best', tip: 'Everything at full speed, on the TV and on your screen. For a strong computer' },
           { value: 'balanced', label: 'Balanced', tip: 'The TV at its best; your screen at about 12 frames a second' },
           { value: 'light', label: 'Light', tip: 'When the TV stutters: lighter effects on the TV; your screen stands still' }],
@@ -615,19 +743,21 @@ const App = (() => {
             { value: 'cpu', label: 'Processor', tip: 'The default: smooth with many animations' },
             { value: 'gpu', label: 'Graphics card', tip: 'Lighter with few animations. "Graphics card vs processor" below picks the better one' }],
           get: () => set().animDraw || 'cpu', set: (v) => ts.settings({ animDraw: v }) })),
+        h('div', { class: 'pop-sep' }), // (YQ24.3: the two switches below are not Advanced's content)
         spellGpuCtl(set, bind), // Second Builder (second-spell-warmup)
         toggleCtl(bind, { label: 'Build tools show the whole map with light and effects', tip: 'Off: light and effects are drawn only inside the TV frame, as while playing', get: () => set().buildWide !== false, set: (v) => ts.settings({ buildWide: v }) }), // (R8: the hint line became its tip)
         h('div', { class: 'pop-sep' }),
         animPanel(st, bind),
         h('div', { class: 'pop-sep' }),
-        benchPanel());
+        benchPanel(bind));
     }
     if (id === 'screen') {
-      let scaleT = 0; // (the window changes size with it: once the slider rests)
+      // (YQ11: the window changes size when the slider is let go, not under the held mouse)
       const hot = () => (typeof Play !== 'undefined' && Play.Hot) || null; // (Play is a const of its own script, not on window)
       return h('div', { class: 'stack' },
         // 4.0.1: this window's own size (a small laptop screen gets crowded); the TV is not touched
-        sliderCtl(bind, { label: 'Size of everything in this window', min: 0.7, max: 1.3, step: 0.05, get: () => set().uiScale || 1, set: (v) => { clearTimeout(scaleT); scaleT = setTimeout(() => ts.settings({ uiScale: v }), 150); }, fmt: pct }),
+        (() => { const c = sliderCtl(bind, { label: 'Size of everything in this window', def: 1, min: 0.7, max: 1.3, step: 0.05, get: () => set().uiScale || 1, set: (v, key) => { if (/-(typed|def)$/.test(key || '')) ts.settings({ uiScale: v }); }, fmt: pct }); // (a drag takes hold when let go, below; a typed number or the arrow back at once: YS9, YS15)
+          c.querySelector('input').addEventListener('change', (e) => ts.settings({ uiScale: Number(e.target.value) })); return c; })(),
         // Beta 3.68 (Glinn): square corners, the big pieces (panels, menus, messages) with two cut corners
         segCtl(bind, { label: 'Corners', options: [{ value: 'sharp', label: 'Sharp', tip: 'Square, panels and menus with cut corners' }, { value: 'round', label: 'Round' }],
           get: () => set().corners || 'sharp', set: (v) => ts.settings({ corners: v }) }),
@@ -637,22 +767,32 @@ const App = (() => {
         toggleCtl(bind, { label: 'Show a tool\'s keys when you pick it', get: () => { try { return localStorage.getItem('toolHints') !== '0'; } catch { return true; } },
           set: (v) => { try { localStorage.setItem('toolHints', v ? '1' : '0'); } catch { /* */ } refreshOptions(); } }),
         // F1 (open point): the one switch for phones and tablets; on, they connect by themselves when a panel needs them
-        toggleCtl(bind, { label: 'Phones and tablets can connect', get: () => !(S && S.remote && S.remote.allowed === false), set: (v) => ts.remote('allow', { on: v }).then(() => refreshOptions()) }));
+        toggleCtl(bind, { label: 'Phones and tablets can connect', get: () => !(S && S.remote && S.remote.allowed === false), set: async (v) => {
+          const n = !v && S && S.remote ? (S.remote.devices || []).filter((d) => d.connected).length : 0; // (YQ2: one misclick dropped every phone at once)
+          if (n && !(await UI.confirm(`Disconnect ${n === 1 ? 'the phone' : `${n} phones`}?`, '', { ok: 'Switch off' }))) { refreshOptions(); return; }
+          ts.remote('allow', { on: v }).then(() => refreshOptions());
+        } }));
     }
     if (id === 'library') return libraryBox(bind);
     if (id === 'tv') {
       // 4.11.3: how videos reach the TV (black bars flickering where something lies over a video map: the graphics
       // card's overlay); takes effect after a restart
       const restart = h('div', { class: 'ctl-row video-restart' }, h('span', { class: 'grow hint' }, 'Takes effect when Tablescape starts again.'),
-        h('button', { class: 'btn small primary', onclick: () => ts.app('restart') }, iconEl('refresh'), 'Restart now'));
+        h('button', { class: 'btn small primary', onclick: async () => {
+          const inUse = S && ((S.table.open && S.table.liveMapId) || (S.remote && (S.remote.devices || []).some((d) => d.connected))); // (YQ21.5: a map on the table or phones joined)
+          if (inUse && !(await UI.confirm('Restart Tablescape now?', 'The table closes and the phones lose the connection until Tablescape is back.', { ok: 'Restart now', cancel: 'Later' }))) return;
+          ts.app('restart');
+        } }, iconEl('refresh'), 'Restart now'));
       bind(() => { restart.hidden = (set().videoPath || 'noOverlay') === (set().videoPathNow || 'noOverlay'); });
+      // (YQ21.1) placed over a picture of the TV on the maps: grey at home, the reason as its tip
+      const onMaps = () => typeof Play !== 'undefined' && document.body.dataset.screen === 'play';
+      const badgeBtn = h('button', { class: 'btn small ghost', onclick: () => { if (!onMaps()) return; closeOptions(); Play.openPop('round'); } }, iconEl('drag-drop-2'), 'Where the round badge sits …');
+      bind(() => { const ok = onMaps(); badgeBtn.disabled = !ok; badgeBtn.dataset.tip = ok ? 'Drag the badge over a picture of the TV, its size' : 'Open the maps first: the badge is placed over a picture of the TV'; });
       return h('div', { class: 'stack' }, tablePanel(st, bind, 'screen'),
         tablePanel(st, bind, 'hud'),
-        h('div', { class: 'try-row' }, h('button', { class: 'btn small ghost', 'data-tip': 'Drag the badge over a picture of the TV, its size',
-          onclick: () => { closeOptions(); if (typeof Play !== 'undefined' && document.body.dataset.screen === 'play') Play.openPop('round'); else UI.toast('Open the maps first: the badge is placed over a picture of the TV'); } }, iconEl('drag-drop-2'), 'Where the round badge sits …')),
-        optHead('Video on the TV'),
-        // Third Builder (third-small-labels): G2, the choices named by what they do, folded under Advanced
-        h('details', { class: 'opt-adv' }, h('summary', {}, 'Advanced'),
+        h('div', { class: 'try-row' }, badgeBtn),
+        // Third Builder (third-small-labels): G2, the choices named by what they do, folded (YQ21.2: the fold says what it is)
+        h('details', { class: 'opt-adv' }, h('summary', {}, 'Video on the TV'),
           segCtl(bind, { label: 'Animated maps and overlays', options: [
             { value: 'noOverlay', label: 'Best picture', tip: 'Video drawn with the map: no flickering black bars over video maps' },
             { value: 'normal', label: 'Smoothest', tip: 'The graphics card lays video over the map: a little lighter for the PC, but some TVs flicker with it' },
@@ -662,8 +802,8 @@ const App = (() => {
     }
     return tablePanel(st, bind, 'screen');
   }
-  // 4.10: Options → Tokens: picture size per 5e size, what new tokens get, the selection ring, the TV (Beta 3.68: the token sheet's lines are in its More → Lines …)
-  const PIC_SIZES = () => (FXDATA.current().squares ? [['medium', '1 × 1'], ['large', '2 × 2'], ['huge', '3 × 3'], ['garg', '4 × 4']] : [['tiny', 'Tiny'], ['medium', 'Small and Medium'], ['large', 'Large'], ['huge', 'Huge'], ['garg', 'Gargantuan']]); // (5 Dec 2026, the review: squares under Cyberpunk RED)
+  // 4.10: Options → Tokens: picture size per 5e size, what new tokens get, the selection ring, the TV
+  const PIC_SIZES = () => (FXDATA.current().squares ? [['medium', '1 × 1'], ['large', '2 × 2'], ['huge', '3 × 3'], ['garg', '4 × 4']] : [['tiny', 'Tiny'], ['medium', 'Small / Medium'], ['large', 'Large'], ['huge', 'Huge'], ['garg', 'Gargantuan']]); // (5 Dec 2026, the review: squares under Cyberpunk RED)
   function tokensSection(bind) {
     const tk = () => set().tokens || {};
     const T = (patch) => ts.settings({ tokens: patch });
@@ -673,29 +813,49 @@ const App = (() => {
     const picT = {};
     return h('div', { class: 'stack tok-opts' },
       h('h3', { class: 'opt-h', 'data-tip': 'How big a token\'s picture is drawn over its squares' }, 'Picture size'), // (R8: the note became the heading's tip)
-      ...PIC_SIZES().map(([k, label]) => sliderCtl(bind, { label, min: 0.7, max: 1.7, step: 0.05, get: () => (tk().pic || {})[k],
+      ...PIC_SIZES().map(([k, label]) => sliderCtl(bind, { label, def: Geom.PIC_DEFAULT[k], min: 0.7, max: 1.7, step: 0.05, get: () => (tk().pic || {})[k],
         set: (v) => { clearTimeout(picT[k]); picT[k] = setTimeout(() => T({ pic: { [k]: v } }), 60); }, fmt: pct })),
-      h('div', { class: 'ctl-row' }, h('button', { class: 'btn small ghost', onclick: () => T({ picReset: true }) }, iconEl('restore'), 'Back to the standard sizes')),
+      h('div', { class: 'ctl-row' }, h('button', { class: 'btn small ghost', 'data-tip': 'Back to the standard sizes', onclick: () => { const was = { ...(tk().pic || {}) }; T({ picReset: true }); UI.toast('Picture sizes reset', { undo: () => T({ pic: was }) }); } }, iconEl('restore'), 'Reset')), // (YS27: one word; YQ22.2: with an Undo)
       optHead('New tokens'),
-      segCtl(bind, { label: 'Size', options: (FXDATA.current().squares ? [['medium', '1', '1 × 1'], ['large', '2', '2 × 2'], ['huge', '3', '3 × 3'], ['garg', '4', '4 × 4']] : [['tiny', 'T', 'Tiny'], ['small', 'S', 'Small'], ['medium', 'M', 'Medium'], ['large', 'L', 'Large'], ['huge', 'H', 'Huge'], ['garg', 'G', 'Gargantuan']]).map(([value, label, tip]) => ({ value, label, tip })),
+      segCtl(bind, { label: 'Size', options: (FXDATA.current().squares ? [['medium', '1', '1 × 1'], ['large', '2', '2 × 2'], ['huge', '3', '3 × 3'], ['garg', '4', '4 × 4']] : [['tiny', 'Tiny', 'Tiny'], ['small', 'Small', 'Small'], ['medium', 'Medium', 'Medium'], ['large', 'Large', 'Large'], ['huge', 'Huge', 'Huge'], ['garg', 'Gargantuan', 'Gargantuan']]).map(([value, label, tip]) => ({ value, label, tip })), // (Glinn's rule: Small keeps its button)
         get: () => { const v = pref('size', 'medium'); return FXDATA.current().squares && ['tiny', 'small'].includes(v) ? 'medium' : v; }, set: (v) => setPref('size', v) }),
       toggleCtl(bind, { label: 'Place them hidden', tip: 'The players don\'t see them until you show them', get: () => pref('hidden', false), set: (v) => setPref('hidden', v) }), // (UI audit VJ10)
       toggleCtl(bind, { label: 'New copies get a number (Goblin 1, 2, 3)', get: () => pref('number', true), set: (v) => setPref('number', v) }), // (UI audit VJ9, Glinn)
       segCtl(bind, { label: 'Name tag', options: [{ value: 'off', label: 'Off' }, { value: 'gm', label: 'Only me', tip: 'Under the token on your screen' }, { value: 'all', label: 'Players too', tip: 'On the table as well (not while the token is hidden)' }],
         get: () => pref('tag', 'off'), set: (v) => setPref('tag', v) }),
+      optHead('Dragging'), // (YQ22.2: snapping is for every token, not only new ones)
       toggleCtl(bind, { label: 'Snap to the grid', tip: 'Alt does the other while you drag a token', get: () => tk().snap !== false, set: (v) => T({ snap: v }) }), // (UI audit VJ10)
       optHead('On your screen'),
       segCtl(bind, { label: 'Selection ring', options: [{ value: 'thin', label: 'Thin line' }, { value: 'glow', label: 'Soft glow' }],
         get: () => tk().ring || 'thin', set: (v) => T({ ring: v }) }));
   }
   // Options → Sound: the speakers, the fight music, spell sounds (each spell look can use its own file)
-  let previewAudio = null;
-  function previewSfx(skin) {
+  // (YQ9) Listen plays in the sound window on the effects speaker (its test volume too) and turns into Stop meanwhile
+  let previewAudio = null; // { skin, pause }
+  const listenBtns = new Map();
+  function showListen() {
+    for (const [id, b] of listenBtns) {
+      if (!b.isConnected) { listenBtns.delete(id); continue; }
+      const on = !!previewAudio && previewAudio.skin === id;
+      if (b.dataset.on === String(on)) continue;
+      b.dataset.on = String(on); b.dataset.tip = on ? 'Stop' : 'Listen'; b.classList.toggle('on', on);
+      b.replaceChildren(iconEl(on ? 'player-stop' : 'player-play'));
+    }
+  }
+  function previewSfx(skin, { volume, ms } = {}) {
+    const again = previewAudio && previewAudio.skin === skin;
     if (previewAudio) previewAudio.pause();
+    if (again && volume == null) return; // (a second click: Stop)
     const own = set().sfxMap && set().sfxMap[skin];
-    previewAudio = new Audio(own && own.url ? own.url : FXDATA.spellSound(skin));
-    previewAudio.volume = (set().sfxVolume ?? 0.7) * (ts.testVolume ?? 1); // (testVolume: the self-test plays quietly; 1 otherwise)
-    previewAudio.play().catch(() => {});
+    const url = new URL(own && own.url ? own.url : FXDATA.spellSound(skin), location.href).href;
+    let t = 0;
+    const it = { skin, pause: () => { clearTimeout(t); ts.sound('preview.stop'); if (previewAudio === it) previewAudio = null; showListen(); } };
+    previewAudio = it;
+    ts.sound('preview', { url, volume: volume ?? set().sfxVolume ?? 0.7 });
+    const done = (secs) => { clearTimeout(t); t = setTimeout(() => { if (previewAudio === it) { if (ms) it.pause(); else { previewAudio = null; showListen(); } } }, secs * 1000); };
+    if (ms) done(ms / 1000);
+    else { const meta = new Audio(); meta.preload = 'metadata'; meta.onloadedmetadata = () => { if (Number.isFinite(meta.duration)) done(meta.duration + 0.3); }; meta.src = url; } // (Stop goes back to Listen when it ends)
+    showListen();
   }
   function soundSection(bind) {
     let volT = 0;
@@ -712,7 +872,7 @@ const App = (() => {
         return h('div', { class: 'sfx-row', dataset: { flash: `sfx:${id}` } },
           h('span', { class: 'skin-dot', style: `--c:${sk.c}` }, iconEl(sk.icon)), h('span', { class: 'sfx-name' }, sk.label),
           h('span', { class: `sfx-file ellipsis grow ${mine && mine.missing ? 'danger-text' : ''}` }, mine ? mine.name + (mine.missing ? ' (missing)' : '') : 'Built-in'),
-          h('button', { class: 'icon-btn', 'aria-label': `Listen to ${sk.label}`, 'data-tip': 'Listen', onclick: () => previewSfx(id) }, iconEl('player-play')),
+          (() => { const b = h('button', { class: 'icon-btn', 'aria-label': `Listen to ${sk.label}`, 'data-tip': 'Listen', onclick: () => previewSfx(id) }, iconEl('player-play')); listenBtns.set(id, b); return b; })(),
           h('button', { class: 'icon-btn', disabled: !canPick, 'aria-label': `Choose a sound for ${sk.label}`, 'data-tip': canPick ? 'Choose a sound from the library' : 'Open a map first: the library opens there',
             onclick: () => { closeOptions(); Play.Drawer.open({ cat: 'sounds', purpose: `sfx:${id}`, back: { options: 'sound' } }); } }, iconEl('folder')),
           mine ? h('button', { class: 'icon-btn', 'aria-label': 'Built-in sound', 'data-tip': 'Back to the built-in sound', onclick: () => ts.settings({ sfxFor: { skin: id, path: null } }) }, iconEl('arrow-back-up')) : null);
@@ -721,14 +881,22 @@ const App = (() => {
     return h('div', { class: 'stack' },
       optHead('Speakers'),
       soundOutPicker(bind),
+      spotifyRow(bind), // (YQ15: Sound leads straight to Spotify)
       optHead('Music'),
-      toggleCtl(bind, { label: 'Fight music starts and ends with a fight in Initiative', get: () => set().fightAuto, set: (v) => ts.settings({ fightAuto: v }) }),
+      toggleCtl(bind, { label: 'Fight music starts with Initiative', tip: 'For every chapter: the fight music starts and ends with a fight in Initiative', get: () => set().fightAuto, set: (v) => ts.settings({ fightAuto: v }) }),
+      optHead('Mixing'), // (YQ23.1: the duck is not about music alone)
       toggleCtl(bind, { label: 'Lower the ambience while effects play', get: () => set().duck, set: (v) => ts.settings({ duck: v }) }),
-      optHead(`${FXDATA.current().areas.one === 'spell' ? 'Spell' : 'Area'} sounds`), // (5 Dec 2026, the review: the ruleset's words)
-      toggleCtl(bind, { label: `Play a sound when ${FXDATA.current().areas.one === 'spell' ? 'a spell' : 'an area'} is ${FXDATA.current().areas.verbed}`, get: () => set().sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
-      sliderCtl(bind, { label: 'Volume', min: 0, max: 1, step: 0.01, get: () => set().sfxVolume, set: (v) => { clearTimeout(volT); volT = setTimeout(() => ts.settings({ sfxVolume: v }), 120); }, fmt: pct }),
-      h('span', { class: 'ctl-label' }, `Sound for each ${FXDATA.current().areas.one} look`),
-      perLook);
+      optHead(SFX_WORDS.head()), // (5 Dec 2026, the review: the ruleset's words)
+      toggleCtl(bind, { label: SFX_WORDS.play(), get: () => set().sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
+      (() => { // (YQ9: let go, a short sample at the new volume)
+        const c = sliderCtl(bind, { label: SFX_WORDS.vol(), def: 0.7, min: 0, max: 1, step: 0.01, get: () => set().sfxVolume, set: (v) => { clearTimeout(volT); volT = setTimeout(() => ts.settings({ sfxVolume: v }), 120); }, fmt: pct }); // (YL18 / YQ23.1: says what it moves)
+        c.querySelector('input').addEventListener('change', (e) => previewSfx((previewAudio && previewAudio.skin) || Object.keys(FXDATA.SKINS)[0], { volume: Number(e.target.value), ms: 1200 }));
+        return c;
+      })(),
+      h('span', { class: 'ctl-label' }, SFX_WORDS.each()),
+      perLook,
+      optHead('Soundboard'), // (YL18: the other effects volume, also here; the Soundboard keeps it as a shortcut)
+      sliderCtl(bind, { label: 'Pads and screen effects', def: 0.8, min: 0, max: 1, step: 0.01, get: () => set().boardVolume, set: (v) => UI.settingsSoon('boardVolume', { boardVolume: v }), fmt: pct }));
   }
 
   // 2.3: animated assets: baked once into frame sheets (anim.js, anim-cache.js); how the GM screen draws them
@@ -771,7 +939,7 @@ const App = (() => {
         h('p', {}, `${i.sheets || 0} prepared animation${i.sheets === 1 ? '' : 's'} (${i.bytes ? `${Math.max(0.1, Math.round(i.bytes / 104857.6) / 10)} MB` : 'empty'}) are deleted.`),
         i.used ? h('p', {}, `The ${i.used} animation${i.used === 1 ? '' : 's'} your maps use are prepared again right away: about ${mins} minute${mins === 1 ? '' : 's'}. Meanwhile they play as videos (the maid runs at the top).`) : null,
         h('div', { class: 'modal-actions' },
-          h('button', { class: 'btn', onclick: () => dlg.close() }, 'Keep them'),
+          h('button', { class: 'btn', onclick: () => dlg.close() }, 'Cancel'), // (YS23.2)
           h('button', { class: 'btn danger', onclick: async () => { dlg.close(); await ts.anim('clear'); refresh(); } }, iconEl('trash'), 'Clear the cache'))));
     };
     refresh();
@@ -849,20 +1017,23 @@ const App = (() => {
     }
     return out;
   }
-  function benchPanel() {
+  function benchPanel(bind) {
     const run = h('button', { class: 'btn small primary', 'data-tip': 'Measures the map on the TV for 20 seconds. Hands off meanwhile' }, iconEl('gauge'), 'Run benchmark');
     const cmp = h('button', { class: 'btn small', 'data-tip': 'Measures twice, 15 seconds each: animations as videos, then as prepared frames' }, iconEl('arrows-shuffle'), 'Videos vs prepared');
     const drw = h('button', { class: 'btn small', 'data-tip': 'Measures twice, 15 seconds each: graphics card, then processor. Keeps the better one' }, iconEl('cpu'), 'Graphics card vs processor');
     const status = h('div', { class: 'bench-status', hidden: true });
     const list = h('div', { class: 'bench-list' });
     const more = h('button', { class: 'btn ghost small', hidden: true, onclick: () => allResults() }, 'All results…');
-    let ends = 0; let label = ''; let timer = 0;
+    let ends = 0; let label = ''; let timer = 0; let busy = false;
+    const TIPS = [run, cmp, drw].map((b) => b.dataset.tip);
+    const why = () => { const t = (S && S.table) || {}; return !t.open || !t.liveMapId ? 'Open the table and show a map on it first' : t.blackout ? 'Blackout is on: the TV shows nothing to measure' : ''; };
+    const gate = () => { const w = why(); [run, cmp, drw].forEach((b, i) => { b.disabled = busy || !!w; b.dataset.tip = w || TIPS[i]; }); }; // (YQ24.2: grey with the reason while there is nothing to measure)
     const tick = () => {
       if (!status.isConnected) { clearInterval(timer); return; }
       status.textContent = `${label}: ${Math.max(0, Math.round((ends - Date.now()) / 1000))} s, hands off …`;
     };
     function running(on, seconds) {
-      run.disabled = on; cmp.disabled = on; drw.disabled = on; status.hidden = !on;
+      busy = on; gate(); status.hidden = !on;
       clearInterval(timer);
       if (!on) return;
       ends = Date.now() + seconds * 1000;
@@ -890,6 +1061,7 @@ const App = (() => {
       if (e.op === 'progress') { label = LABELS[e.label] || 'Measuring'; tick(); }
       if (e.op === 'done' || e.op === 'error') { running(false); fill(); }
     });
+    if (bind) bind(gate); else gate();
     ts.bench('running').then((b) => { if (b) running(true, Math.max(1, b.seconds - (Date.now() - b.started) / 1000)); });
     fill();
     return h('div', { class: 'ctl bench' }, h('span', { class: 'ctl-label' }, 'Benchmark'),
@@ -907,9 +1079,48 @@ const App = (() => {
     fill();
   }
 
+  // (YQ15) Sound → Spotify: linked as whom, or Link; the button opens the Spotify panel on the maps
+  function spotifyRow(bind) {
+    const text = h('span', { class: 'grow ellipsis' });
+    const btn = h('button', { class: 'btn small', onclick: async () => {
+      closeOptions();
+      if (!(S && S.campaign)) return;
+      if (S.screen !== 'play') {
+        await ts.cmd('campaign.play');
+        for (let i = 0; i < 60 && !(S && S.screen === 'play' && document.body.dataset.screen === 'play'); i++) await new Promise((r) => setTimeout(r, 50));
+      }
+      if (typeof Play !== 'undefined') Play.TB.openPanel('spotify');
+    } }, iconEl('brand-spotify'), h('span'));
+    bind(() => {
+      const sp = (S && S.spotify) || {};
+      text.textContent = sp.linked ? `Linked${sp.user ? ` as ${sp.user}` : ''}` : 'Not linked';
+      btn.lastChild.textContent = sp.linked ? 'Open' : 'Link';
+      btn.disabled = !(S && S.campaign);
+      btn.dataset.tip = S && S.campaign ? 'The Spotify panel on the maps' : 'Open a campaign first: the panel is on its maps';
+    });
+    return h('div', { class: 'ctl spotify-row' }, h('span', { class: 'ctl-label' }, 'Spotify'), h('div', { class: 'sound-out-row' }, text, btn));
+  }
   // Where the table's sound plays: the TV (HDMI), the laptop or a Bluetooth speaker, one for the
   // ambience and music and one for the effects. The list comes from the sound window, which plays
   // everything the table hears; Test plays a chime on that speaker.
+  // (YQ23.2) Test says where the chime went: the chosen speaker, or the system's when that one is not connected
+  function speakerSays(which) {
+    const st = (S && S.settings) || {};
+    const k = which === 'fx' && st.fxOut != null ? 'fx' : 'music';
+    const id = k === 'fx' ? st.fxOut : st.soundOut;
+    const name = k === 'fx' ? st.fxOutLabel : st.soundOutLabel;
+    const lost = S && S.sound && S.sound.lost;
+    if (id && lost && (lost[which] || lost[k])) return 'Not connected: played on the system speaker';
+    return `Playing on ${id ? name || 'the chosen speaker' : 'the system speaker'}`;
+  }
+  async function testSpeaker(which, line) {
+    const x = await ts.sound('test', { which });
+    if (x && x.muted) { UI.toast('The table is muted', { ms: 4000, action: { label: 'Unmute', run: () => ts.cmd('sound.quiet', { on: false }) } }); return; }
+    const text = speakerSays(which);
+    if (!line) { UI.toast(text, { ms: 2000 }); return; }
+    clearTimeout(line._t); line.textContent = text; line.hidden = false;
+    line._t = setTimeout(() => { line.hidden = true; }, 2000);
+  }
   function soundOutPicker(bind) {
     let list = [];
     const SAME = '__same';
@@ -918,17 +1129,26 @@ const App = (() => {
       { which: 'fx', label: 'Sound effects play on', key: 'fxOut', labelKey: 'fxOutLabel', same: true, get tip() { return `Soundboard, ${FXDATA.current().areas.one} sounds, thunder, countdown`; } },
     ];
     const sels = rows.map((r) => {
-      const sel = h('select', { 'aria-label': r.label, class: 'sound-out', dataset: { which: r.which } });
+      const sel = UI.pick({ 'aria-label': r.label, class: 'sound-out', dataset: { which: r.which } });
       sel.addEventListener('change', () => {
         const v = sel.value;
         const d = list.find((x) => x.id === v);
         ts.settings({ [r.key]: v === SAME ? null : v, [r.labelKey]: d ? d.label : '' });
       });
-      sel.addEventListener('pointerdown', fill); // speakers come and go (the TV switched on, Bluetooth paired)
+      sel.addEventListener('focus', fill); // speakers come and go (the TV switched on, Bluetooth paired)
       return sel;
     });
+    // (YQ16) refilled when the section opens, on focus and when the devices change, never on the press that opens the
+    // list, and only when something changed: a rebuilt list flickered, closed or moved its highlighted line
+    let filled = null; let shown = false;
+    const onDevices = () => { if (!sels[0].isConnected) { if (shown) navigator.mediaDevices.removeEventListener('devicechange', onDevices); return; } shown = true; fill(); };
+    if (navigator.mediaDevices && navigator.mediaDevices.addEventListener) navigator.mediaDevices.addEventListener('devicechange', onDevices);
     async function fill() {
       list = (await ts.sound('devices')) || [];
+      const st0 = (S && S.settings) || {};
+      const n = JSON.stringify([list, rows.map((r) => [st0[r.key], st0[r.labelKey]])]);
+      if (n === filled) return;
+      filled = n;
       rows.forEach((r, i) => {
         const sel = sels[i];
         const st = (S && S.settings) || {};
@@ -945,14 +1165,18 @@ const App = (() => {
     let sig = null;
     const sync = () => { const st = (S && S.settings) || {}; const n = JSON.stringify([st.soundOut, st.fxOut, st.soundOutLabel, st.fxOutLabel]); if (n !== sig) { sig = n; fill(); } };
     if (bind) bind(sync); else sync();
-    return h('div', { class: 'stack sound-outs' }, ...rows.map((r, i) => h('div', { class: 'ctl', 'data-tip': r.tip || null },
-      h('span', { class: 'ctl-label' }, r.label),
-      h('div', { class: 'sound-out-row' }, sels[i],
-        h('button', { class: 'btn small', 'aria-label': `Test: ${r.label}`, 'data-tip': 'Plays a chime on this speaker', onclick: () => ts.sound('test', { which: r.which }) }, iconEl('volume'), 'Test')))));
+    return h('div', { class: 'stack sound-outs' }, ...rows.map((r, i) => { const said = h('p', { class: 'hint sound-test-say', hidden: true });
+      return h('div', { class: 'ctl', 'data-tip': r.tip || null },
+        h('span', { class: 'ctl-label' }, r.label),
+        h('div', { class: 'sound-out-row' }, sels[i],
+          h('button', { class: 'btn small', 'aria-label': `Test: ${r.label}`, 'data-tip': 'Plays a chime on this speaker', onclick: () => testSpeaker(r.which, said) }, iconEl('volume'), 'Test')), said); }));
   }
 
   const optIds = { app: 'check', camp: 'campaign' }; // the section open in each panel
   let optScope = 'app';
+  // (YQ3) the rail's Settings on the maps opens the panel last opened there (Campaign settings at first)
+  let mapScope = (() => { try { return localStorage.getItem('settingsScope') === 'app' ? 'app' : 'camp'; } catch { return 'camp'; } })();
+  const panelsMoved = () => window.dispatchEvent(new Event('ts-panels')); // (YQ11: the rail lights Settings and Guide while open)
   let optBody = null;
   let optNav = null;
   let optTitle = null;
@@ -969,10 +1193,12 @@ const App = (() => {
     const swap = !!(setupEl && optScope !== scope);
     if (swap) closeOptions(true); // (from one to the other: no sliding out and in)
     optScope = scope;
+    if (document.body.dataset.screen === 'play' && mapScope !== scope) { mapScope = scope; try { localStorage.setItem('settingsScope', scope); } catch { /* */ } }
     const list = sectionsOf(scope);
     if (section && list.some((x) => x.id === section)) {
       if (optIds[scope] === 'picture' && section !== 'picture' && S && S.testPicture) ts.cmd('table.test', { on: false });
       if (optIds[scope] === 'screens' && section !== 'screens') Home.screensOff();
+      if (optIds[scope] === 'tv' && section !== 'tv' && S && S.table && S.table.calibrating) ts.cmd('table.calibrate', { on: false }); // (YO24.1, YQ21.7: the card frame goes too, like the test picture)
       optIds[scope] = section;
     }
     if (!setupEl) {
@@ -986,7 +1212,7 @@ const App = (() => {
         other);
       optTitle = h('div', { class: 'opt-title' });
       const secNow = () => list.find((x) => x.id === optIds[scope]);
-      const optTips = UI.helpTip(() => { const sec = secNow(); return sec ? sec.title || sec.label : name; }, () => { const sec = secNow(); return sec ? sec.tips : []; }); // 4.3.1
+      const optTips = UI.helpTip(() => { const sec = secNow(); return sec ? `${name} › ${sec.title || sec.label}` : name; }, () => { const sec = secNow(); return sec ? sec.tips : []; }); // 4.3.1
       optBody = h('div', { class: 'opt-body' });
       const panel = h('div', { class: `modal options ${camp ? 'camp' : ''}`, role: 'dialog', 'aria-label': name, dataset: { scope } },
         h('div', { class: 'opt-top' },
@@ -1008,7 +1234,9 @@ const App = (() => {
     }
     fillOptions();
     if (flash) flashOption(String(flash));
+    panelsMoved();
   }
+  const optScroll = {}; // (YQ11) where each section was scrolled to
   function fillOptions() {
     if (!setupEl) return;
     setupRefs = [];
@@ -1017,13 +1245,17 @@ const App = (() => {
     const sec = list.find((x) => x.id === optIds[optScope]) || list[0];
     for (const b of optNav.querySelectorAll('.opt-tab')) { const on = b.dataset.id === sec.id; b.classList.toggle('on', on); b.setAttribute('aria-selected', String(on)); }
     optTitle.replaceChildren(h('h2', {}, sec.title || sec.label));
+    if (optBody.dataset.id) optScroll[`${optScope}:${optBody.dataset.id}`] = optBody.scrollTop; // (YQ11: a section keeps its place)
+    const again = optBody.dataset.id === sec.id;
+    if (!again) Home.coverBack(); // (audit YA41: leaving the tab closes the cover picker)
     optBody.innerHTML = '';
     optBody.dataset.id = sec.id;
     try { optBody.append(optSection(sec.id, bind)); } catch (err) {
       console.error(`options ${sec.id}: ${err && err.stack ? err.stack : err}`);
       optBody.append(h('p', { class: 'hint' }, 'This part ran into a problem (the log: Guide → Report a problem).'));
     }
-    optBody.scrollTop = 0;
+    optBody.scrollTop = optScroll[`${optScope}:${sec.id}`] || 0;
+    if (!again && !matchMedia('(prefers-reduced-motion: reduce)').matches) optBody.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 120, easing: 'ease-out' }); // (and fades in)
   }
   function refreshOptions() {
     const cap = setupEl && optScope === 'camp' && S && S.campaign ? setupEl.querySelector('.opt-caption') : null; // (renamed meanwhile)
@@ -1037,7 +1269,7 @@ const App = (() => {
     const step = () => {
       let el = setupEl && [...setupEl.querySelectorAll('[data-flash]')].find((x) => x.dataset.flash === k);
       if (!el && optBody) { // (UI audit VC3) a line by its label, from the Command search; a fold it lies in opens
-        const lab = [...optBody.querySelectorAll('.ctl-label, h3.opt-h, button.btn, button.link-btn, b')].find((x) => ownText(x) === k);
+        const lab = [...optBody.querySelectorAll('.ctl-label, h3.opt-h, button.btn, button.link-btn, b, summary')].find((x) => ownText(x) === k);
         if (lab) { el = lab.closest('label, .ctl, .opt-row') || lab; const fold = el.closest('details'); if (fold) fold.open = true; }
       }
       if (el && !el.classList.contains('flash')) {
@@ -1055,6 +1287,7 @@ const App = (() => {
     UI.closeMenu();
     // (Beta 3.38) it slides out the way it came in (quick: gone at once, when another panel takes its place)
     const gone = setupEl;
+    if (optBody && optBody.dataset.id) optScroll[`${optScope}:${optBody.dataset.id}`] = optBody.scrollTop;
     if (optLeaving) optLeaving.remove();
     if (quick === true) { gone.remove(); optLeaving = null; } else { optLeaving = gone; gone.classList.add('out'); setTimeout(() => { gone.remove(); if (optLeaving === gone) optLeaving = null; }, 380); }
     setupEl = null;
@@ -1063,6 +1296,7 @@ const App = (() => {
     if (S && S.table.calibrating) ts.cmd('table.calibrate', { on: false });
     if (S && S.testPicture) ts.cmd('table.test', { on: false });
     Home.screensOff(); Home.coverBack(); // (a screen tried on the TV from Campaign settings goes off again)
+    panelsMoved();
   }
 
   // ---------------------------------------------------------------------
@@ -1071,7 +1305,7 @@ const App = (() => {
   function toggleHelp(force, tab) {
     const show = force ?? !Guide.isOpen();
     if (!show) { Guide.close(); return; }
-    Guide.open(tab || 'keys');
+    Guide.open(tab); // (YQ27.3: the tab last open)
   }
   // The shortcut sheet closes with Esc or ? on any screen.
   window.addEventListener('keydown', (e) => {
@@ -1088,7 +1322,20 @@ const App = (() => {
       UI.toast(`Interface size ${Math.round(next * 100)}% (Ctrl 0: 100%)`, { ms: 1400 });
       return;
     }
-    if (Guide.isOpen() && (e.key === 'Escape' || e.key === '?')) {
+    // (YU9) B blacks out the TV from anywhere a campaign is open: over the settings, a dialog, the Guide, the campaign
+    // page (the maps handle their own B when nothing lies over them); not while typing in a field
+    if ((e.key === 'b' || e.key === 'B') && !e.ctrlKey && !e.altKey && !e.metaKey && !e.repeat && ts.role === 'gm' && S && S.campaign) {
+      const tg = e.target || {};
+      const field = tg.isContentEditable || /TEXTAREA|SELECT/.test(tg.tagName || '') || (tg.tagName === 'INPUT' && !/^(checkbox|radio|range|button|submit|color)$/i.test(tg.type || ''));
+      const mapsHaveIt = S.screen === 'play' && document.body.dataset.screen === 'play' && !document.querySelector('.modal-back:not(.help)') && !Guide.isOpen();
+      if (!field && !mapsHaveIt) {
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (S.table && S.table.open) ts.cmd(e.shiftKey ? 'sound.quiet' : 'table.blackout'); else UI.toast('The table is closed', { ms: 1600 });
+        return;
+      }
+    }
+    const topBack = [...document.querySelectorAll('.modal-back')].pop();
+    if (Guide.isOpen() && (e.key === 'Escape' || e.key === '?') && !(setupEl && topBack === setupEl)) { // (YQ11: the settings over the Guide close first)
       // 4.0.1: typing in the Guide (the note of a problem report): "?" is a question mark, Esc only leaves the field
       const field = e.target && e.target.tagName && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
       if (field && e.key === '?') return;
@@ -1100,14 +1347,26 @@ const App = (() => {
     // 4.3: Ctrl , opens Options (and closes it again)
     if ((e.ctrlKey || e.metaKey) && !e.altKey && e.key === ',' && ts.role !== 'table') {
       e.preventDefault(); e.stopImmediatePropagation();
-      if (setupEl) closeOptions(); else openOptions();
+      if (setupEl && optScope === 'app') closeOptions(); else openOptions(); // (YQ11: in Campaign settings it switches to Tablescape settings)
       return;
+    }
+    // (YQ11) Left and Right move the choice of a row of choices (Up and Down still go through the sections)
+    if (setupEl && (e.key === 'ArrowLeft' || e.key === 'ArrowRight') && !e.ctrlKey && !e.altKey && !e.metaKey && e.target && e.target.closest) {
+      const grp = e.target.closest('[role="radiogroup"]');
+      if (grp && setupEl.contains(grp)) {
+        const all = [...grp.querySelectorAll('[role="radio"]')].filter((b) => !b.disabled);
+        const i = all.indexOf(e.target.closest('[role="radio"]'));
+        const n = all[Math.min(all.length - 1, Math.max(0, i + (e.key === 'ArrowRight' ? 1 : -1)))];
+        e.preventDefault(); e.stopImmediatePropagation();
+        if (n && i >= 0 && n !== all[i]) { n.click(); n.focus(); }
+        return;
+      }
     }
     // Beta 3.19: up and down go through the sections (not in a field, a list or a slider, which keep their arrows)
     if (setupEl && (e.key === 'ArrowDown' || e.key === 'ArrowUp') && !e.ctrlKey && !e.altKey && !e.metaKey) {
       const backs = document.querySelectorAll('.modal-back');
       const tg = e.target;
-      const field = tg && (/INPUT|TEXTAREA|SELECT/.test(tg.tagName || '') || tg.isContentEditable);
+      const field = tg && (/INPUT|TEXTAREA/.test(tg.tagName || '') || tg.isContentEditable); // (YQ4: a closed list is like a button: Up and Down never step the TV or the speaker on)
       if (backs[backs.length - 1] === setupEl && !field && !UI.menuOpen()) {
         e.preventDefault(); e.stopImmediatePropagation();
         const list = sectionsOf(optScope);
@@ -1122,20 +1381,25 @@ const App = (() => {
     if (setupEl && e.key === 'Escape') {
       const backs = document.querySelectorAll('.modal-back');
       if (backs[backs.length - 1] !== setupEl) return;
-      if (e.target && e.target.tagName === 'SELECT') return; // an open list closes first
-      if (UI.menuOpen()) { e.stopImmediatePropagation(); e.preventDefault(); UI.closeMenu(); return; } // (Prototype 7) so does a menu
+      // (YQ4: an open list takes its own Esc before it reaches here; a closed one no longer keeps the panel open)
+      if (UI.menuOpen()) { e.stopImmediatePropagation(); e.preventDefault(); UI.closeMenu(true); return; } // (Prototype 7) so does a menu (YS10: the keyboard back on its pick-one list)
+      const coverBack = optBody && optBody.querySelector('.hm-back'); // (YQ25.1: Esc in the cover picker goes back to the campaign rows)
+      if (coverBack) { e.stopImmediatePropagation(); e.preventDefault(); coverBack.click(); return; }
       e.stopImmediatePropagation(); e.preventDefault(); closeOptions();
     }
     // Beta 1: ? opens the guide on the start screen and the campaign page too (the map screen handles its own keys)
     const typing = e.target && e.target.tagName && /INPUT|TEXTAREA|SELECT/.test(e.target.tagName);
-    if (e.key === '?' && !typing && S && S.screen !== 'play' && !document.querySelector('.modal-back')) { e.preventDefault(); toggleHelp(true, 'keys'); }
+    if (e.key === '?' && !typing && S && S.screen !== 'play' && !document.querySelector('.modal-back')) { e.preventDefault(); toggleHelp(true); }
   }, true);
+
+  // (YQ4) after a pick from a list in the settings the focus leaves it: Esc and the arrows act on the panel at once
+  document.addEventListener('change', (e) => { const t = e.target; if (setupEl && t && (t.tagName === 'SELECT' || (t.classList && t.classList.contains('pick-btn'))) && setupEl.contains(t)) setTimeout(() => t.blur(), 0); }, true); // (YS10: the app's own list is a button)
 
   // (Prototype 25) the Options sections' tips for the Guide's Help page
   const helpSections = (scope = 'app') => sectionsOf(scope).filter((x) => x.tips && x.tips.length).map((x) => ({ title: x.title || x.label, tips: x.tips }));
   const settingLines = () => [...APP_SECTIONS.map((s) => ({ s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ s, scope: 'camp' }))]
-    .flatMap(({ s, scope }) => (SETTING_LINES[s.id] || []).map((label) => ({ id: s.id, scope, section: s.title || s.label, icon: s.icon, label })));
-  return { settingLines, optionSections: () => [...APP_SECTIONS.map((s) => ({ ...s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ ...s, scope: 'camp' }))], helpSections, start, tablePanel, picturePanel, soundOutPicker, openOptions, openCampaignSettings, closeOptions, optionsOpen: () => !!setupEl, optionsScope: () => (setupEl ? optScope : null), openTableSetup: (sec) => openOptions(sec || 'tv'),
+    .flatMap(({ s, scope }) => (SETTING_LINES[s.id] || []).flatMap((l) => (typeof l === 'function' ? [].concat(l()) : [l])).map((label) => ({ id: s.id, scope, section: s.title || s.label, icon: s.icon, label })));
+  return { settingLines, optionSections: () => [...APP_SECTIONS.map((s) => ({ ...s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ ...s, scope: 'camp' }))], helpSections, start, tablePanel, picturePanel, soundOutPicker, testSpeaker, openOptions, openCampaignSettings, openMapSettings: () => openPanel(mapScope), closeOptions, optionsOpen: () => !!setupEl, optionsScope: () => (setupEl ? optScope : null), openTableSetup: (sec) => openOptions(sec || 'tv'),
     toggleHelp, helpOpen: () => Guide.isOpen(), get state() { return S; }, updateSlot: () => renderUpdate(), previewUpdate: (u) => renderUpdate(u), previewUpdateDone: () => updateDone() };
 })();
 

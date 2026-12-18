@@ -13,10 +13,12 @@ const Play = (() => {
 
   let S = null; // latest state from main
   let view = null; // SceneView
+  let below = null; // (Floors, first try) the floor below, under the open map (floors.js)
   let els = {};
   const ui = {
     tool: 'select', fogMode: 'reveal', fogShape: 'brush', brushIn: 2,
     gridMode: 'erase', gridShape: 'brush', gridIn: 2, gridSoft: 0, gridLookFly: false, // (11 Dec 2026: the grid painted on and off; Fit; the Look card; the brush's Softness, 0: a hard edge)
+    folds: {}, // (review 14 Dec 2026, point 8: the fold whose card stands open beside each panel)
     selected: null, selFx: null, selFxs: [], selSpell: null, drawer: null, rosterCollapsed: false,
     align: null, expanded: null, viewChapterId: null, lastEditId: null,
     // effects tool
@@ -24,7 +26,7 @@ const Play = (() => {
     paintShape: 'box', // (Beta 3.41) how a painted effect is put down: brush, box, round; erase takes it away (Beta 3.60: a box first, as in Draw)
     // Beta 3.60: each effect remembers its own look (before, one look was shared: red for Smoke gave a red Portal).
     // ui.look (below) is the look of the effect in hand
-    looks: {}, fxEl: { kind: 'region', id: 'mist' }, fxFly: false,
+    looks: (() => { try { const v = JSON.parse(localStorage.getItem('fxLooks') || '{}'); return v && typeof v === 'object' ? v : {}; } catch { return {}; } })(), fxEl: { kind: 'region', id: 'mist' }, fxFly: false, // (YF14: each effect's look kept over a restart, as the next light's)
     fxOnMap: (() => { try { return localStorage.getItem('fxOnMap') !== '0'; } catch { return true; } })(), // (8 Dec 2026, fixes C 3) Scene → On this map: slid out beside the rail (out the first time), or in as a tab; kept
     fxFam: (() => { try { return localStorage.getItem('fxFam') || 'all'; } catch { return 'all'; } })(),
     // assets tool
@@ -39,19 +41,25 @@ const Play = (() => {
     spell: { name: 'Fireball', shape: 'sphere', size: 20, width: 5, skin: 'fire', mode: 'burst', squares: true, count: false, color: null, duration: null },
     spellAngle: 0, spellQuery: '', recent: [], aimFrom: null,
   };
+  const LEAF_SOFT = 0.2; // (Sun through leaves: its Blur as Glinn approved it in the mock-up)
   Object.defineProperty(ui, 'look', { enumerable: false, get() { // the look of the next effect of the kind in hand
     const k = ui.fxMode === 'paint' ? `r:${ui.region}` : ui.fxMode === 'place' ? `e:${ui.emitter}` : 'light';
-    return ui.looks[k] || (ui.looks[k] = { color: null, intensity: 1, density: 1, speed: 1, flicker: true, angle: null, variant: null, wave: null, size: 1 });
+    return ui.looks[k] || (ui.looks[k] = { color: null, intensity: 1, density: 1, speed: 1, flicker: true, angle: null, variant: null, wave: null, size: 1, ...(k === 'r:leafsun' ? { blur: LEAF_SOFT } : {}) });
   } });
   try {
     const p = JSON.parse(localStorage.getItem('spellPrefs') || 'null');
     if (p && p.spell) Object.assign(ui.spell, p.spell);
-    if (p && Array.isArray(p.recent)) ui.recent = p.recent.slice(0, 7);
+    if (p && Array.isArray(p.recent)) ui.recent = p.recent.slice(0, 28);
+    if (p && p.by && typeof p.by === 'object') ui.spellBy = p.by;
   } catch {}
-  const savePrefs = () => { try { localStorage.setItem('spellPrefs', JSON.stringify({ spell: ui.spell, recent: ui.recent })); } catch {} };
+  // (audit YJ3) the spell in hand is kept per game (spellBy, by the rules' id), and the recent list holds every game's
+  // last ones (the wheel and the panel show only this game's); after a Cyberpunk RED evening D&D's Cast was empty
+  const savePrefs = () => { try { if (S && S.settings) (ui.spellBy || (ui.spellBy = {}))[FXDATA.rulesOf(S.settings.rules).id] = { ...ui.spell }; localStorage.setItem('spellPrefs', JSON.stringify({ spell: ui.spell, recent: ui.recent, by: ui.spellBy || {} })); } catch {} };
   const cams = new Map();
   let refreshers = [];
   let popId = null;
+  let enterAskAt = -1e9; // (YU15.1: when Enter last asked "Count rounds?")
+  const enterSaid = new Set(); // (YI35.1: the tools whose "Enter finishes …" word was said in a fight)
   let Floats = null; // floating Toolbox panels (float-panels.js)
   let Net = null; // (6 Dec 2026) the Netrun panel (netrun-panel.js)
   let Hot = null; // the hotbar (hotbar.js)
@@ -63,10 +71,25 @@ const Play = (() => {
   // UI audit VA6: what is dragged on the map is one undo step however long the hand rests (`held`: main.js, History.before)
   let gesture = false;
   const held = (p) => (gesture && p && p.coalesce ? { ...p, held: true } : p);
-  const cmd = (type, payload) => { if (type === 'history.undo' || type === 'history.redo') endDrafts(); return ts.cmd(type, held(payload)); };
+  const cmd = (type, payload) => { if (type === 'history.undo' || type === 'history.redo') endDrafts(); if ((type === 'fog.op' || type === 'fog.stroke') && payload) payload = fogKeepOff(payload); if ((type === 'fx.stroke' || type === 'fx.shape' || type === 'fx.cut') && payload && view) { const gs = view.groundShift(); if (gs) payload = { ...payload, gs }; } /* (travel maps, 17 Dec 2026: the picture's own painted effects go into its frame, mapstate travelGs) */ return ts.cmd(type, held(payload)).then(crashSaid(type)); };
+  // YT12: a command that broke inside says so (once per kind a minute) instead of doing nothing; Report opens the Guide's problem tab
+  const crashAt = new Map();
+  const crashSaid = (type) => (r) => {
+    if (r && r.crashed && Date.now() - (crashAt.get(type) || 0) > 60000) { crashAt.set(type, Date.now()); toast(`That did not work: ${String(r.error || 'an error').slice(0, 80)}`, { kind: 'error', action: { label: 'Report', run: () => Guide.open('problem') } }); }
+    return r;
+  };
+  // YE2: a reveal on a live map whose fog is off never switches the fog on (that covered the rest of the table in one
+  // frame); it is kept for later and a note offers the fog. Cover still switches it on.
+  let fogOffSaid = 0;
+  function fogKeepOff(p) {
+    const m = S && S.map;
+    if (p.mode === 'cover' || !m || m.fog.enabled || !isLive()) return p;
+    if (performance.now() - fogOffSaid > 4000) { fogOffSaid = performance.now(); toast('Fog is off', { ms: 4000, action: { label: 'Fog on', run: () => cmd('fog.enabled', { enabled: true }) } }); }
+    return { ...p, keepOff: true };
+  }
   // UI audit VA1: the click that closes a wheel, a menu, "Open the door?", the condition picker or a pad's sheet does
   // nothing else on the map. Noted here (window, capture: before any of them closes itself), read by the map's own press.
-  const CLOSES = '#radial, #menu.on, .door-ask, #cond-pick, #sheet-lines, .pad-sheet, .snap-pop';
+  const CLOSES = '#radial, #menu.on, .door-ask, #cond-pick, #tok-grid, .pad-sheet, .snap-pop';
   let closingPress = null; let closedAt = 0; let lastPress = null;
   let mouseAt = null; // (UI audit VH1: where the mouse is, for "Esc closes the panel under the mouse")
   window.addEventListener('mousemove', (e) => { mouseAt = { x: e.clientX, y: e.clientY }; }, true);
@@ -76,7 +99,7 @@ const Play = (() => {
   const pending = new Map();
   let frameQueued = false;
   function send(key, type, payload) {
-    pending.set(key, [type, held({ ...payload, coalesce: key, soft: true })]); // (soft: the hand is on it. Speed 5, WE1: main sends only what moved, see softLive there)
+    pending.set(key, [type, held({ coalesce: key, ...payload, soft: true })]); // (D5: a payload may name the undo step it joins) // (soft: the hand is on it. Speed 5, WE1: main sends only what moved, see softLive there)
     if (frameQueued) return;
     frameQueued = true;
     requestAnimationFrame(() => {
@@ -96,7 +119,7 @@ const Play = (() => {
   // Destructive map edits get an undo toast instead of a confirmation.
   async function undoable(type, payload, label) {
     const r = await cmd(type, payload);
-    if (r && r.ok) toast(label || r.label || 'Done', { undo: () => cmd('history.undo', { mapId: r.mapId }) }); // (N1: the map it was done on, also after a switch)
+    if (r && r.ok) toast(label || r.label || 'Done', { undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) }); // (N1: the map it was done on, also after a switch)
     return r;
   }
   async function structural(type, payload) {
@@ -123,8 +146,9 @@ const Play = (() => {
   const isLive = () => S && S.editMapId && S.table.liveMapId === S.editMapId;
   // (Beta 3.11) the map being edited is a world or regional map that lies on the TV right now
   // 2.2: a chapter's Ready lists (Tokens, Talk): the tokens and portraits the GM wants at hand there
-  const Ready = {
-    chapter: () => chapterOfMap(S && S.editMapId) || viewChapter(),
+  // (YK5: built twice: Conversation and Handouts follow the chapter on the TV first, the rest the map being edited)
+  const readyFor = (chapterFn) => { const Ready = {
+    chapter: chapterFn,
     list: (kind) => { const ch = Ready.chapter(); return (ch && ch.ready && ch.ready[kind]) || []; },
     // Prototype 26: one list per chapter for anything from the library, kept by kind
     KINDS: ['tokens', 'portraits', 'handouts', 'other'],
@@ -143,10 +167,10 @@ const Play = (() => {
       const more = items.filter((x) => x && x.path && !cur.some((y) => y.path === x.path));
       if (!more.length) { toast('Already on the Ready list', { ms: 2000 }); return null; }
       const what = more.length === 1 ? more[0].name : `${more.length} ${kind}`;
-      return Ready.set(kind, [...cur, ...more], `${what} ready for ${Ready.chapter().name}${{ tokens: ' (Tokens)', handouts: ' (Handouts)', portraits: ' (Portraits)' }[kind] || ''}`);
+      return Ready.set(kind, [...cur, ...more], `${what} ready for ${Ready.chapter().name}${{ tokens: ' (Tokens)', handouts: ' (Handouts)', portraits: ' (Conversation)' }[kind] || ''}`);
     },
     remove(kind, path) { const cur = Ready.list(kind); const it = cur.find((x) => x.path === path); return Ready.set(kind, cur.filter((x) => x.path !== path), it ? `${it.name} taken off the Ready list` : null); },
-    clear(kind) { return Ready.set(kind, [], `Ready list of ${Ready.chapter().name} cleared`); },
+    clear(kind) { return Ready.set(kind, [], `Ready ${Ready.KINDS.includes(kind) && kind !== 'other' ? kind : 'list'} of ${Ready.chapter().name} cleared`); }, // (audit YK14: it names what was cleared)
     // a row that takes tokens or portraits dragged from the library
     drop(el, kind) {
       el.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('application/x-ts-asset')) { e.preventDefault(); e.stopPropagation(); el.classList.add('drop-ok'); } });
@@ -161,7 +185,9 @@ const Play = (() => {
       });
       return el;
     },
-  };
+  }; return Ready; };
+  const Ready = readyFor(() => chapterOfMap(S && S.editMapId) || viewChapter());
+  const ShowReady = readyFor(() => (S && S.table && S.table.open && S.table.liveMapId ? chapterOfMap(S.table.liveMapId) : null) || Ready.chapter());
   const tokenLight = (id) => (map() ? map().fx.find((f) => f.kind === 'light' && f.attachTo === id) : null);
   const uid = (p) => `${p}${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
 
@@ -185,21 +211,24 @@ const Play = (() => {
     if (view) view.holdStill(false);
     if (typeof AnimBaker === 'object' && AnimBaker.kick) AnimBaker.kick();
   }
-  function sendView(key, v, hold = false) {
+  // stack: the table's frame is moved, so every floor of the stack moves with it (16 Dec 2026); the Map tool places this floor alone
+  function sendView(key, v, hold = false, stack = false) {
     startMove();
     pv = { v: { ...curView(), ...v }, t: performance.now() };
-    if (view && S && S.map) view.setViewLive(pv.v);
-    send(key, 'view.update', { ...v, live: true, hold: hold || undefined });
+    if (view && S && S.map) { view.setViewLive(pv.v); if (below && below.on) below.follow(curView(), view.cam, stack); } // (Floors: the floor below moves with it)
+    if (!stack) floorAdjust(true); // (Floors: this floor alone moved or sized: the floor below at full size, to line them up)
+    send(key, 'view.update', { ...v, live: true, hold: hold || undefined, pan: hold || undefined, stack: stack || undefined }); // (YT5: a drag of the map is no undo step; the Map tool's scaling still is)
     if (liveView) clearTimeout(liveView.t);
-    liveView = { key, t: hold ? 0 : setTimeout(finishView, 250) };
+    liveView = { key, pan: hold, stack, t: hold ? 0 : setTimeout(finishView, 250) };
   }
   function finishView() {
     endMove();
+    floorAdjust(false);
     if (!liveView) return;
     clearTimeout(liveView.t);
-    const { key } = liveView; liveView = null;
+    const { key, pan, stack } = liveView; liveView = null;
     const v = pv ? pv.v : curView();
-    send(key, 'view.update', { x: v.x, y: v.y, zoom: v.zoom, live: false });
+    send(key, 'view.update', { x: v.x, y: v.y, zoom: v.zoom, live: false, pan: pan || undefined, stack: stack || undefined });
   }
 
   // =====================================================================
@@ -212,14 +241,14 @@ const Play = (() => {
   const RAIL = [
     { group: 'history' },
     { group: 'build', title: 'Build', fold: true, items: [
-      { id: 'oldschool', icon: 'pencil', label: 'Draw', tool: true, pop: true, tip: 'Draw this map: rooms, caves, walls and doors' }, // (Beta 3.22: only on Oldschool maps)
+      { id: 'oldschool', icon: 'pencil', label: 'Draw', key: 'Y', tool: true, pop: true, tip: 'Draw this map: rooms, caves, walls and doors' }, // (Beta 3.22: only on Oldschool maps)
       { id: 'map', icon: 'map-2', label: 'Map', key: 'M', tool: true, pop: true, tip: 'Move and scale the map; its brightness, contrast and colours' },
-      { id: 'grid', icon: 'grid-4x4', label: 'Grid', pop: true, tip: 'The grid: its look, where it shows, its size (G shows or hides it)' },
+      { id: 'grid', icon: 'grid-4x4', label: 'Grid', tool: true, pop: true, tip: 'The grid: its look, where it shows, its size (Shift + G; G shows or hides it)' },
       { id: 'fx', icon: 'flame', label: 'Effects', key: 'E', tool: true, pop: true, tip: 'Lights, mist, water, fire, darkness and weather' },
       { id: 'asset', icon: 'trees', label: 'Assets', key: 'S', tool: true, pop: true, tip: 'Trees, rocks, furniture: stamp or scatter them on the map' },
       { id: 'walls', icon: 'wall', label: 'Walls', key: 'W', tool: true, pop: true, tip: 'Walls and doors: they stop light and line of sight' },
       { id: 'layers', icon: 'stack-2', label: 'Layers', key: 'K', pop: true, tip: 'Everything placed on this map' },
-      { id: 'sound', icon: 'volume', label: 'Ambience', pop: true, tip: 'Chapter ambience, map sounds, fight music and Spotify' }] }, // (Prototype 14: Map notes moved to the Toolbox)
+      { id: 'sound', icon: 'volume', label: 'Ambience', pop: true, tip: 'Chapter ambience, map sounds and fight music' }] }, // (Prototype 14: Map notes moved to the Toolbox)
     // 4.5: the Toolbox on its own between Build and Play (and the panels pinned from it); 4.5.1: without a heading
     { group: 'extra', items: [
       { id: 'toolbox', icon: 'briefcase', label: 'Toolbox', key: 'Q', pop: true, tip: 'Map tools and panels: pointer, sketch, marks, initiative, sounds, screen effects and more' }] },
@@ -227,13 +256,14 @@ const Play = (() => {
       { id: 'select', icon: 'pointer', label: 'Select', key: 'V', tool: true, get tip() { return `Select and move tokens, ${FXDATA.areaWord()} and lights`; } }, // (5 Dec 2026, the review: the ruleset's words)
       { id: 'token', icon: 'user-plus', label: 'Tokens', key: 'N', tool: true, pop: true, tip: 'Drop NPCs with a click' },
       // (8 Dec 2026, Glinn) below Tokens; under Cyberpunk RED it is Tactical: the areas and every piece of the map
-      { id: 'spell', icon: 'wand', get label() { return spellToolName(); }, key: 'A', tool: true, pop: true, get tip() { return rules().tactical ? rules().tactical.tip : rules().areas.tip; } },
+      { id: 'spell', get icon() { return spellToolIcon(); }, get label() { return spellToolName(); }, key: 'A', tool: true, pop: true, get tip() { return rules().tactical ? rules().tactical.tip : rules().areas.tip; } },
       { id: 'fog', icon: 'cloud-fog', label: 'Fog', key: 'R / C', tool: true, pop: true, tip: 'Reveal (R) or cover (C) with fog' },
       { id: 'party', icon: 'users-group', label: 'Party marker', short: 'Party', key: 'U', tool: true, pop: true, get tip() { return `The party marker: where it is, its light and ${dvSwitch() ? 'whether it sees in the dark' : 'darkvision'}`; } }, // Third Builder (third-small-labels): H3; Third Builder (third-marks-tool): back to Party (Marker is no tool's name any more, but Marks is close)
-      { id: 'talk', icon: 'messages', label: 'Conversation', short: 'Converse', key: 'O', pop: true, tip: 'NPC portraits rise out of a band on the table' }] },
+      { id: 'talk', icon: 'messages', label: 'Conversation', short: 'Converse', key: 'O', pop: true, tip: 'NPC portraits rise out of a band on the table' },
+      { id: 'handouts', pin: 'handouts', icon: 'script', label: 'Handouts', key: 'Shift O', tip: 'Letters, maps and pictures shown big on the table, and the Party bag' }] }, // (YK25: beside Conversation, one click away)
     'spacer',
     { group: 'end', items: [{ id: 'library', icon: 'photo', label: 'Library', key: 'L', tip: 'Maps, tokens, overlays and sounds' },
-      { id: 'home', icon: 'home', label: 'Campaign', tip: 'The home screen: players, campaign settings, table check' }, { id: 'table', icon: 'settings', label: 'Settings', tip: 'Campaign settings. Tablescape settings: Ctrl ,' }, // (Glinn, 6 Dec 2026: the map screen's Settings opens the campaign's)
+      { id: 'home', icon: 'home', label: 'Home', tip: 'The home screen: players, table check' }, { id: 'table', icon: 'settings', label: 'Settings', tip: 'Settings' }, // (Glinn, 6 Dec 2026: the map screen's Settings opens the campaign's)
       { id: 'help', icon: 'keyboard', label: 'Guide', key: '?', tip: 'First evening, keys, what\'s new, report a problem' }] },
   ];
   const BUILD = new Set(['oldschool', 'map', 'asset', 'fx', 'walls', 'grid', 'layers', 'sound']);
@@ -269,10 +299,13 @@ const Play = (() => {
   // UI audit VL6: a panel with side tabs (its scrollbar is hidden) and the rail show when they go on below: the class
   // "more" fades their lower edge (styles.css). Looked at again after a scroll, a resize and when the panel's content changes.
   function markMore() {
-    for (const el of [els.rail, els.pop && els.pop.querySelector(':scope > .pop-body')]) {
+    for (const el of [els.rail, els.pop && els.pop.querySelector(':scope > .pop-body'), els.pop && els.pop.querySelector('.fx-gal')]) { // (YF28: and Elements' gallery)
       if (!el) continue;
       const more = el.scrollHeight - el.scrollTop - el.clientHeight > 6;
       if (el.classList.contains('more') !== more) el.classList.toggle('more', more);
+      const foot = more && el.classList.contains('pop-body') ? el.querySelector(':scope > .stack > .os-status') : null; // (YF28: a foot that stays in reach: the fade lies above it)
+      const fh = foot ? `${Math.max(0, Math.round(el.getBoundingClientRect().bottom - foot.getBoundingClientRect().top))}px` : '';
+      if (el.style.getPropertyValue('--more-foot') !== fh) { if (fh) el.style.setProperty('--more-foot', fh); else el.style.removeProperty('--more-foot'); }
     }
   }
   let moreT = 0;
@@ -295,6 +328,7 @@ const Play = (() => {
 
   function mount(root) {
     const rail = h('nav', { id: 'rail', 'aria-label': 'Tools' });
+    window.addEventListener('ts-panels', () => { if (els.rail) renderRail(); }); // (YQ11: Settings and Guide lit while open)
     for (const g of RAIL) {
       if (g === 'spacer') { rail.append(h('div', { class: 'grow' })); continue; }
       if (g.group === 'history') {
@@ -311,7 +345,7 @@ const Play = (() => {
             h('button', { class: 'rail-fold-btn', 'aria-label': `${g.title}: fold`, onclick: (e) => { e.currentTarget.blur(); toggleBuild(); } }, h('span', {}, g.title), iconEl('chevron-up')))
           : h('div', { class: 'rail-head' }, h('span', {}, g.title)));
       }
-      if (g.fold) box.append(railBtn({ id: 'build', icon: 'tools', label: 'Build', cls: 'rail-fold', tip: 'Build tools: map, grid, effects, assets, walls, layers, sound' }));
+      if (g.fold) box.append(railBtn({ id: 'build', icon: 'tools', label: 'Build', cls: 'rail-fold', tip: 'Build tools: Map, Effects, Assets, Walls, Layers' }));
       for (const it of g.items) box.append(railBtn(it));
       if (g.group === 'extra') box.append(h('div', { class: 'rail-pins' })); // 4.3: panels pinned from the Toolbox (4.5: under it)
       if (g.small) box.append(h('div', { class: 'rail-small' }, ...g.small.map((it) => railBtn(it, true))));
@@ -342,31 +376,37 @@ const Play = (() => {
     new ResizeObserver(topbarEdge).observe(els.topbar);
     { const ro = new ResizeObserver(() => clearOfPop()); ro.observe(els.topbar); ro.observe(els.hint); window.addEventListener('resize', () => clearOfPop()); } // (UI audit VH2)
     window.addEventListener('resize', topbarEdge);
-    view = new SceneView(els.viewport, { gm: true });
+    below = new FloorBelow.Stack(els.viewport);
+    els.live = h('div', { class: 'fl-live' }); els.viewport.append(els.live); // (Floors: the open map's own wrapper, for the zoom between floors)
+    view = new SceneView(els.live, { gm: true });
+    view.on('render', () => { below.camera(view.cam, floorOrigin()); if (below.on) below.follow(curView(), view.cam); FloorBelow.hole(view, floorHoled()); }); // (Floors)
     view.on('render', () => { placeFrame(); placeCard(); updateBrushCursor(); Trig.drawMarks(); });
     // (Speed 8, WH5: once a frame. It ran for every picture that failed to load: a map with fifty missing files
     // rebuilt the map bar and the open panel fifty times)
     let brokenRaf = 0;
-    view.on('broken', () => { if (brokenRaf) return; brokenRaf = requestAnimationFrame(() => { brokenRaf = 0; renderRoster(true); refreshPop(); checkMissingSoon(); }); });
+    view.on('broken', () => { if (brokenRaf) return; brokenRaf = requestAnimationFrame(() => { brokenRaf = 0; renderRoster(true); refreshPop(); renderEmpty(); checkMissingSoon(); }); }); // (YC7: and the card of a missing picture)
     view.on('render', () => updateAssetGhost());
     view.on('render', () => { OS.redraw(); if (fxPoly) fxPolyDraw(fxPoly, fxPoly.at); }); // (Beta 3.22) the Draw tool's preview follows the view (11 Dec 2026: and a Shape of Paint effect)
     view.on('render', () => { const hud = $('.tc-hud', els.tctl); if (hud && S) Tools.renderHud(hud); });
     // a new background is fitted to the table once, then stays put; with a grid (in its name or printed on it)
     // it arrives at real size instead: one square, one inch on the table
     view.on('pin', (p) => pinBackground(p));
+    view.on('trArrow', (e) => travelArrowMenu(e)); // (17 Dec 2026, travel maps: a token left behind)
     try { ui.rosterCollapsed = localStorage.getItem('rosterCollapsed') === '1'; } catch {}
-    new ResizeObserver(() => placePop()).observe(els.pop);
+    new ResizeObserver(() => { placePop(true); placeCards(); }).observe(els.pop); // (YS1: it glides when it grows; review 14 Dec, second walkthrough: the cards beside it keep their rule)
+    window.addEventListener('resize', () => placeCards());
     bindViewport();
     Bench.setStart(() => view.animMeasureStart());
     Bench.setInfo(() => ({ anim: view.animInfo(), motion: view.animMeasureStop() }));
     bindKeys();
     bindDrops();
     bindShowEnd();
-    ts.onFog((d) => { SceneView.fogDelta(d, [view]); if (S && S.map && d.mapId === S.map.id) maybeBakeFog(S.map); });
+    ts.onFog((d) => { SceneView.fogDelta(d, [view, ...(below ? below.views() : [])]); if (below) below.fogOf(d.mapId); if (S && S.map && d.mapId === S.map.id) maybeBakeFog(S.map); });
     ts.onPing((p) => { if (S && p.mapId === S.editMapId) view.ping(p); });
     addEventListener('blur', () => Tools.spotOff());
     ts.onEvent((e) => {
       if (e.kind === 'strike' && S && (!e.mapId || e.mapId === S.editMapId)) view.strike(e.seed);
+      if (e.kind === 'library' && assetLibAt) { assetLibAt = 0; if (popId === 'asset') loadAssetLib(); } // (YR18: the Library changed: Assets at once)
     });
     ts.onFps((r) => {
       const n = typeof r === 'number' ? r : r && r.fps;
@@ -463,19 +503,37 @@ const Play = (() => {
     patchStats.n++;
     if (!patchPop) patchPop = setTimeout(() => { patchPop = 0; refreshPop(); }, 120); // (the panel's numbers follow, about 8 times a second)
   }
+  // (audit YV6) a word on the GM screen when a phone joins or picks a character, and when a player's phone drops off
+  // while moving by phone is on (it showed only inside Player phones)
+  function phonesSaid(was, now) {
+    if (!was || !now) return;
+    const before = new Map((was.phones || []).map((d) => [d.id, d]));
+    for (const d of now.phones || []) {
+      const b = before.get(d.id); const who = d.char || d.name || 'A phone';
+      if (d.connected && (!b || !b.connected)) toast(`${who} joined`, { ms: 3000 });
+      else if (d.connected && d.char && b && b.char !== d.char && !(was.phones || []).some((x) => x.id !== d.id && x.char === d.char)) toast(`${d.char} joined`, { ms: 3000 }); // (a takeover has its own word)
+      else if (!d.connected && b && b.connected && d.char && now.on) toast(`${d.char}'s phone dropped`, { ms: 5000 });
+    }
+  }
   function update(s) {
     patchStats.states++;
     const prevMapId = S && S.map ? S.map.id : null;
     const prevRules = S && S.settings ? FXDATA.rulesOf(S.settings.rules).id : null;
+    phonesSaid(S && S.players, s && s.players);
     S = s;
     FXDATA.setRules(rules().id); // (5 Dec 2026, the review: the Elements' names follow the game)
     if (document.body.dataset.rules !== rules().id) document.body.dataset.rules = rules().id; // (6 Dec 2026: the screen's accents follow the game, styles.css body.gm[data-rules])
     Geom.setUnit(rules().grid); // (5 Dec 2026, rulesets: 5 ft or 2 m a square, for the areas, the ruler and the phones' steps)
     view.setView(s.view);
-    if (prevRules && rules().id !== prevRules) { // (5 Dec 2026: the rules changed)
+    if (s.settings && rules().id !== prevRules) { // (5 Dec 2026: the rules changed; audit YJ3: and on the first state, after a restart)
       const list = SPELLS.all(); const own = shapesFor().map((x) => shapeLabel(x.id)); // (the review: a spell in hand the new game lacks → its first; a shape of your own stays)
-      if (!list.some((x) => x.name === ui.spell.name) && !own.includes(ui.spell.name)) { const sp = list.find((x) => x.name === rules().areas.recent[0]) || list[0]; if (sp) pickSpell(sp); }
-      if (popId === 'spell') openPop('spell'); // (an open Spells panel: its shapes and looks are built anew)
+      const fits = (sp) => sp && (list.some((x) => x.name === sp.name) || own.includes(sp.name));
+      const kept = ui.spellBy && ui.spellBy[rules().id]; // (YJ3: this game's own spell in hand, as it was left)
+      const ga = prevRules && FXDATA.rulesOf(prevRules).grid; const gb = rules().grid; const k = ga && ga.cell > 0 ? gb.cell / ga.cell : 1;
+      if (fits(kept)) { if (['name', 'size', 'width'].some((f) => kept[f] !== ui.spell[f])) setSpell({ ...kept }); }
+      else if (fits(ui.spell) && k !== 1) setSpell({ size: Math.max(1, Math.round(ui.spell.size * k * 100) / 100), width: Math.max(1, Math.round((ui.spell.width || ga.cell) * k * 100) / 100) }); // (YJ4: a shape of your own keeps its squares, as the placed areas do)
+      else if (!fits(ui.spell)) { const sp = list.find((x) => x.name === rules().areas.recent[0]) || list[0]; if (sp) pickSpell(sp); }
+      if (prevRules && popId === 'spell') openPop('spell'); // (an open Spells panel: its shapes and looks are built anew)
     }
     if (s.map) millAnchors(s.map); // Second Builder (second-sun-sand-gears)
     const m = s.map;
@@ -501,9 +559,25 @@ const Play = (() => {
     view.setDrawMode((s.settings && s.settings.animDraw) || 'cpu');
     // 4.10: Options → Tokens: their pictures' size, the selection ring
     view.setTokenLook(tokSet());
+    view.setTokCols(s.settings && s.settings.tokCols);
     document.body.classList.toggle('ring-glow', tokSet().ring === 'glow');
     if (typeof AnimCache === 'object') { AnimCache.setMemory(s.view && s.view.memGB); AnimCache.setIdleFree(((s.settings && s.settings.gmAnim) || 'light') === 'still'); }
+    const mv = s.floorMove; const flMove = !!(mv && m && mv.to === m.id && view.map && view.map.id === mv.from && mv.at !== floorSeen);
+    if (flMove) floorSeen = mv.at;
+    // (16 Dec 2026, the floor stack) the floor left, as it is on the screen now: a still of it, its floors below seen through its holes
+    if (flMove) below.halt(); // (a move still running ends first: the floor left is pictured unscaled)
+    const flLeft = flMove ? FloorBelow.capture(view, els.viewport, { cut: below.on || mv.dir === 'down', gm: true }) : null;
+    const flLeftMap = flMove ? view.map : null;
+    // (14 Dec 2026, Glinn's video: going down, the floor below opened small and somewhere else, because every map
+    // remembers the GM's own zoom and place. Floors lie over each other: the GM's camera stays as it is)
+    const flCam = flMove ? { s: view.cam.s, tx: view.cam.tx, ty: view.cam.ty } : null;
     if (m) view.setMap(m); else view.clear();
+    if (flMove) floorZoom(mv, flLeft, flLeftMap, m && m.view);
+    below.set(m && s.below, s.view, view.cam, m && m.view); FloorBelow.hole(view, floorHoled()); // (Floors; during a move the stack takes the state at its end)
+    floorAlign();
+    if (flCard) flCard.refresh();
+    if (trCard) trCard.refresh(); // (travel maps)
+    travelRidersSoon(); // (travel maps: tokens that came to stand on the boat, or left it)
     if (m) maybeBakeFog(m);
     // screen moments: those over the whole table show here while this map is the one on the table
     view.setMoments(s.moments || [], !!(m && s.table.liveMapId === m.id));
@@ -513,7 +587,7 @@ const Play = (() => {
     const opening = s.campaign ? `${s.campaign.id}:${s.campaign.opened}` : null;
     if (opening && opening !== ui.checkedCampaign) { ui.checkedCampaign = opening; setTimeout(checkMissing, 800); }
     if (switched) {
-      const c = m && cams.get(m.id);
+      const c = flCam || (m && cams.get(m.id));
       if (c) view.setCamera(c); else view.fit();
       view.selectFx(null); view.selectSpell(null);
       if (m) view.setGhost(null);
@@ -538,7 +612,7 @@ const Play = (() => {
     renderTopbar();
     renderTableCtl();
     renderEmpty();
-    if (Hot) { if (!Hot.el.isConnected && els.stage) els.stage.append(Hot.el); Hot.el.hidden = !m; Hot.render(); }
+    if (Hot) { if (!Hot.el.isConnected && els.stage) els.stage.append(Hot.el); Hot.el.hidden = false; Hot.render(); } // (YB14: the bar is there from the start, before the first map)
     placeFrame();
     placeCard();
     if (ui.drawer) Drawer.refreshPurpose();
@@ -567,34 +641,44 @@ const Play = (() => {
   function bindShowEnd() {
     window.addEventListener('pointerdown', (e) => {
       if (!showing() || e.button !== 0 || (e.target.closest && e.target.closest(SHOW_MENUS))) return;
+      if (!(e.target.closest && (e.target.closest('#viewport') || e.target.closest('.show-pill')))) return; // (YG5: only the map or the pill ends it; panels, the Hotbar and pads keep working)
       e.preventDefault(); e.stopPropagation();
       showEat = performance.now() + 1500; // (the click that follows does nothing else)
       cmd('show.end');
     }, true);
     window.addEventListener('click', (e) => { if (performance.now() < showEat && !(e.target.closest && e.target.closest(SHOW_MENUS))) { showEat = 0; e.preventDefault(); e.stopPropagation(); } }, true);
-    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && showing()) { e.preventDefault(); e.stopPropagation(); cmd('show.end'); } }, true);
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape' && showing() && !(Radial.isOpen || menuOpen() || (ui.selected && document.querySelector('#token-sheet.on')))) { e.preventDefault(); e.stopPropagation(); cmd('show.end'); } }, true);
   }
 
   // =====================================================================
   // Rail, tools, popovers
   // =====================================================================
+  // (YT2) the rail's Undo and Redo and Ctrl Z / Ctrl Y: each says what it took back, or that there was nothing (one toast, not a pile)
+  let undoSaid = null;
+  // (YT11.2) the open map when it is not the one on the TV: Undo and Redo name it
+  const notLive = () => { const m = map(); const live = S && S.table && S.table.liveMapId; return m && live && live !== m.id ? m.name : null; };
+  function undoStep(dir) {
+    const what = S && S.history ? S.history[`${dir}Label`] : null;
+    const on = notLive();
+    return cmd(`history.${dir}`).then((r) => {
+      if (undoSaid) undoSaid.remove();
+      undoSaid = toast(r && r.ok ? `${dir === 'undo' ? 'Undone' : 'Redone'}${on ? ` on ${on}` : ''}: ${r.what || what || 'last change'}` : `Nothing to ${dir} on this map`, { ms: r && r.ok ? 1800 : 1400 }) || null;
+    });
+  }
   function railClick(it, btn) {
     btn.blur(); // keyboard shortcuts keep working after a click
     if (it.id === 'home') { cmd('campaign.page'); return; }
     if (it.id === 'help') { App.toggleHelp(); return; }
-    if (it.id === 'table') { closePop(); if (App.optionsScope() === 'camp') App.closeOptions(); else App.openCampaignSettings(); return; } // (6 Dec 2026: Campaign settings, a second click closes it; Ctrl , is Tablescape settings)
+    if (it.id === 'table') { closePop(); if (App.optionsScope()) App.closeOptions(); else App.openMapSettings(); return; } // (6 Dec 2026: Campaign settings, a second click closes it; Ctrl , is Tablescape settings. YQ3: the panel last opened from the maps)
     if (it.id === 'library') { Drawer.toggle(); return; }
     if (it.id === 'build') { toggleBuild(); return; }
-    if (it.id === 'undo' || it.id === 'redo') {
-      const what = S && S.history ? S.history[`${it.id}Label`] : null;
-      cmd(`history.${it.id}`).then((r) => { if (r && r.ok) toast(`${it.id === 'undo' ? 'Undone' : 'Redone'}: ${what || 'last change'}`, { ms: 1800 }); });
-      return;
-    }
+    if (it.id === 'undo' || it.id === 'redo') { undoStep(it.id); return; }
     if (it.id === 'snaps') { if (Floats.isOpen('snaps')) Floats.hide('snaps'); else Snaps.openFor(null); renderRail(); return; }
     if (it.pin) { TB.togglePanel(it.pin); renderRail(); return; } // 4.3: a panel pinned to the rail
     if (it.id === 'toolbox' && popId !== 'toolbox') ui.tb = 'home';
     if (it.tool) {
       if (ui.tool === it.id && it.pop) { togglePop(it.id, btn); return; }
+      if (it.id === 'grid' && gridUnmatched()) ui.gridShape = 'fit'; // (YC18: a grid never matched opens on Fit, step 1 lit)
       setTool(it.id);
       if (it.pop) openPop(it.id, btn); else closePop();
       return;
@@ -607,8 +691,10 @@ const Play = (() => {
     // 4.8: the Map tool in hand: both screens keep the fog ready for a move
     if ((t === 'map') !== (ui.tool === 'map')) { if (view) view.prepareMove(t === 'map'); cmd('move.prepare', { on: t === 'map' }); }
     if (t !== 'fx') fxPolySettle(); // (11 Dec 2026: a Shape of Paint effect, as Draw's)
-    if (t !== 'oldschool') { OS.settle(); OS.leaveTool(); } // (Beta 3.22: a shape half drawn goes; Beta 3.68: and a picked light; UI audit VG3: from three corners the shape is closed instead)
+    if (t !== 'oldschool') { OS.settle(); OS.leaveTool(); OS.closeLists(); } // (YH27: and its floating tile lists) (Beta 3.22: a shape half drawn goes; Beta 3.68: and a picked light; UI audit VG3: from three corners the shape is closed instead)
+    if (t !== ui.tool) ui.fitRest = false; // (YC1: Fit picked up again matches again)
     ui.tool = t;
+    floorAlign();
     ui.pickAny = false; // (VA5)
     endTrigAim(); // (VD5)
     if (t === 'fog' && opts.mode) ui.fogMode = opts.mode;
@@ -629,6 +715,7 @@ const Play = (() => {
     view.setAreaMode(t === 'fog');
     if (t !== (ui.areaTool || 'fog')) settleArea(); // (VG3; 11 Dec 2026: a Shape of the grid's is ended by leaving the Grid tool)
     if (t !== 'fog' && t !== 'grid') view.setRoomPreview(null);
+    if (t !== 'fog') ui.markRoom = false; // (YE25)
     if (t === 'grid' && ui.gridShape === 'fit') armFit(); else if (ui.align && ui.align.fit) stopAlign(); // (11 Dec 2026: Fit in hand)
     updateReadout();
     updateAssetGhost();
@@ -646,14 +733,14 @@ const Play = (() => {
   };
   const TOOLBOX_TIP = 'Map tools and panels: pointer, sketch, marks, initiative, sounds, screen effects and more';
   // 4.3: panels pinned to the rail: one click opens or closes them (right-click a panel in the Toolbox to pin it).
-  // 4.3.1: Initiative is not one of them: it stays in the Toolbox (Fight), and I opens it.
-  const UNPINNED = new Set(['init']);
+  // 4.3.1: Initiative was not one of them; YB9: it can be pinned like every panel.
+  const UNPINNED = new Set();
   let pins = [];
   try { const v = JSON.parse(localStorage.getItem('railPins') || 'null'); if (Array.isArray(v)) pins = v.filter((x) => typeof x === 'string' && !UNPINNED.has(x)).slice(0, 6); } catch {}
   function togglePin(id) {
     if (UNPINNED.has(id)) return;
     const on = !pins.includes(id);
-    if (on && pins.length >= 6) { toast('Six panels are on the rail already: take one off first (right-click it)', { kind: 'error', ms: 3500 }); return; }
+    if (on && pins.length >= 6) { toast('Six on the rail already', { ms: 2000 }); return; }
     pins = on ? [...pins, id] : pins.filter((x) => x !== id);
     try { localStorage.setItem('railPins', JSON.stringify(pins)); } catch {}
     const p = TB.panelInfo(id);
@@ -681,27 +768,29 @@ const Play = (() => {
     }
   }
   function renderRail() {
+    const homeBtn = els.rail.querySelector('.rail-btn[data-id="home"]'); // (YT4: red while the campaign is not saved)
+    if (homeBtn) { const ns = S && S.campaign && S.campaign.notSaved; if (homeBtn.dataset.tip0 == null) homeBtn.dataset.tip0 = homeBtn.dataset.tip || ''; homeBtn.classList.toggle('not-saved', !!ns); homeBtn.dataset.tip = ns ? `Not saved: ${ns}` : homeBtn.dataset.tip0; }
     const osBtn = els.rail.querySelector('.rail-btn[data-id="oldschool"]'); // (Beta 3.22: only on Oldschool maps)
     if (osBtn) osBtn.hidden = !(S && S.map && S.map.os);
     for (const b of els.rail.querySelectorAll('.rail-btn')) {
       if (b.closest('.rail-pins')) continue; // (renderPins: their own open and running state)
       const id = b.dataset.id;
       b.classList.toggle('is-tool', id === ui.tool);
-      b.classList.toggle('is-open', id === popId || (id === 'library' && !!ui.drawer) || (id === 'snaps' && !!Floats && Floats.isOpen('snaps')) || (id === 'talk' && !!Floats && Floats.isOpen('talk')));
+      b.classList.toggle('is-open', id === popId || (id === 'library' && !!ui.drawer) || (id === 'table' && !!App.optionsScope()) || (id === 'help' && App.helpOpen()) || (id === 'snaps' && !!Floats && Floats.isOpen('snaps')) || (id === 'talk' && !!Floats && Floats.isOpen('talk')) || (id === 'handouts' && !!Floats && Floats.isOpen('handouts')));
     }
     // undo and redo say what they take back
-    const hs = (S && S.history) || {};
+    const hs = (S && S.history) || {}; const on = notLive();
     for (const [id, can, what, word] of [['undo', hs.canUndo, hs.undoLabel, 'Undo'], ['redo', hs.canRedo, hs.redoLabel, 'Redo']]) {
       const b = els.rail.querySelector(`.rail-btn[data-id="${id}"]`);
       if (!b) continue;
       b.classList.toggle('off', !can);
       b.setAttribute('aria-disabled', String(!can));
-      b.dataset.tip = can ? `${word}: ${what || 'last change'}` : `Nothing to ${word.toLowerCase()} on this map`;
+      b.dataset.tip = can ? `${word}${on ? ` on ${on}` : ''}: ${what || 'last change'}` : `Nothing to ${word.toLowerCase()} on this map`; // (YT11.2)
     }
     renderPins();
     fitRail();
     const fogBtn = els.rail.querySelector('[data-id="fog"] .rail-label');
-    if (fogBtn) fogBtn.textContent = ui.tool === 'fog' ? (ui.fogMode === 'reveal' ? 'Reveal' : 'Cover') : 'Fog';
+    if (fogBtn && fogBtn.textContent !== 'Fog') fogBtn.textContent = 'Fog'; // (YE16: the rail button keeps its name)
     // (5 Dec 2026, rulesets) Spells is the Areas tool under Cyberpunk RED
     // (8 Dec 2026) and Tactical, the areas with every piece of the map
     const spBtn = els.rail.querySelector('[data-id="spell"]'); const A = rules().tactical || rules().areas;
@@ -736,20 +825,20 @@ const Play = (() => {
 
   // 4.3: the handy things, behind the "?" in the title bar (a tutorial will show them later). 4.3.1: every panel has
   // them; the panels keep only what they need to work. A function gives the tips for the tab or mode that is open.
-  const FOG_TIPS = ['[ and ] change the brush size.', 'Shift + drag draws a rectangle.', 'Right-click a room or a marked area to reveal it in one go.',
+  const FOG_TIPS = ['[ and ] change the brush size.', 'Shift + drag draws a rectangle.', 'Right-click a room or a marked area: Reveal room or Reveal and its name are first on the wheel.',
     'In Room mode, Shift + click marks the room as an area.', 'Marked areas are outlined only for you, never on the table.', 
     'Drag any of these onto the hotbar, or right-click one.'];
   const walled = () => !!(map() && map().walls.length && map().vision.on);
   const TIPS = {
     // Beta 3.22: drawing an Oldschool map
     oldschool: ['Pick a tool, a floor and an edge, then draw on the grid. Tiles and walls appear as you draw; the picture is finished a moment later.',
-      'Room and Round: drag (Shift: square, circle). Shape: click the corners; click the first again, double-click, Enter or right-click closes it.',
-      'Alt with a floor tool erases instead. Erase also takes wall lines, pillars and doors away. Ctrl + Z brings anything back.',
+      'Box and Round: drag (Shift: square, circle). Shape: click the corners; click the first again, double-click, Enter or right-click closes it.',
+      'Alt erases instead, in every group. Erase also takes wall lines, pillars and doors away. Ctrl + Z brings anything back.',
       'Edges: Walls are built around the floor; Rock carves rooms out of stone; Ledge and Cliff drop into darkness; Fade lets the floor fade into the dark. One can see across Ledge, Cliff and Fade.',
-      'Four groups: Terrain makes floors and rooms; Structure puts walls, pillars, stairs, doors, windows and lights on them; Texture lays another tile on a floor that is there; Style draws living effects over any floor. The tabs beside the groups are how you draw.',
+      'Five groups: Ground is what lies around the drawing and far below it; Terrain makes floors and rooms; Structure puts walls, pillars, stairs, doors, windows and lights on them; Texture lays another tile on a floor that is there; Style draws living effects over any floor. The tabs beside the groups are how you draw.', // (YH33: today's five, in panel order)
       'Structure → Light: Holder (a torch or a lantern sits on the wall you click and lights the room; walls stop its light), Flame, or Just light. With the Select tool a click on a light asks before it is lit or put out. A wall light goes when its wall goes.',
       'With Light picked, a click on a light that is there picks it: drag it, change it in the panel, Delete removes it. By day a light in its own colour only burns; give it a colour and it colours the map by day too.',
-      'Higher and Lower step a floor up or down, a level a click (three each way): platforms and pits. The button between them puts it back to floor level. Stairs climb toward where you drag, in the floor you picked. Doors sit on grid lines: click one again to take it away.',
+      'Higher and Lower step a floor up or down, a level a click (three each way): platforms and pits. The button between them puts it back to floor level. Stairs climb toward where you drag, in the floor you picked. Doors and windows sit on walls: click one again to take it away.',
       'Blending is how a floor runs into the floors around it: Sharp, Soft, Natural or Tiled; the small button beside it fine-tunes. A floor blends with the floors at its own height; where a higher or lower one begins there is a step.',
       'Doors open and shut on the table: the leaf swings when you open a door.',
       'Your own tiles go into the library\'s Tiles section; the first time you use one, you set its grid. Right-click any floor → Adjust grid: its joints are the squares. Drag a tile from the library onto a floor to give it that tile.'],
@@ -757,44 +846,45 @@ const Play = (() => {
       'Colours change the picture and its assets only. Each map keeps its own. Fine-tune the colours has the four sliders.', 'Hold Original to compare, here and on the table.',
       'Right-drag or Space-drag moves your view; F fits it to the table, Shift + F shows everything.'],
     fx: () => [...({ // (Beta 3.60: by group)
-      scene: ['On this map (beside the panel; ‹ slides it in, the tab slides it out): a tile for each weather layer, each kind of effect and the lights. A click opens its settings beside it (a weather layer\'s trash is there), the eye hides it from the players. Add puts a single weather layer in.',
-        'Time of day and Darkness set the light of the whole map; lights and fires shine through the dark.', 'Weather covers the whole table and stays put when you move the map. Your game\'s mixes come first; More shows the others and your own. Save mix keeps this map\'s weather for other maps. With lightning in the mix, the Lightning button flashes it whenever you like.',
+      scene: ['On this map (beside the panel; ‹ slides it in, the tab slides it out): a tile for each weather layer, each kind of effect and the lights. A click opens its settings beside it (a weather layer\'s trash is there); a double-click on an effect opens its settings, the eye hides it from the players. Add puts a single weather layer in.',
+        'Weather covers the whole table and stays put when you move the map. Your game\'s mixes come first; More shows the others and your own. Save mix keeps this map\'s weather for other maps. With lightning in the mix, the Lightning button flashes it whenever you like.',
         'Wind: the living trees, the grass and what drifts take it from the weather until you move the slider. Advanced wind: where it blows from, how the trees take it, Storm, and back to the weather\'s wind.',
-        'Indoors: paint over houses and caves; the weather stays off there.', 'Changes come in (at the foot): new weather at once, over 10 seconds or over a minute.', 'Day, Dusk, Night, Cave and the mixes work on the hotbar and the button deck too.'],
-      lights: ['Holder: a light with what holds it (a wall light sits on the wall near the click). Flame: a flame and its light. Just light: light only; click a token so it carries it. Daylight: sunlight through a window, or a beam through a hole; Ctrl + wheel turns it. Select (beside the panel) picks a light to change or move it.', 'With Select, click a light to pick it: the same rows change it, drag moves it, Delete removes it.', 'The same panel is in Draw → Structure → Light.', 'The party\'s own light is set in Play → Party marker (U).', 'Lights show once the map is dark: Scene → Time of day or Darkness.'],
+        'Indoors: paint over houses and caves; the weather stays off there.', 'New weather and a new light come in over 2 seconds.', 'The mixes work on the hotbar and the button deck too.'],
+      lights: ['Map light (on top): Day, Dawn, Dusk, Night, Cave, Darkness and the colour of the dark set the light of the whole map; lights and fires shine through the dark. Day, Dusk, Night and Cave work on the hotbar and the button deck too.', 'Holder: a light with what holds it (a wall light sits on the wall near the click). Flame: a flame and its light. Just light: light only; click a token so it carries it. Daylight: Window light, Light shaft, Lens flare, Stained glass and Sun patch with a click; Sun through leaves, Dappled light and God rays you paint. Their settings are on the card beside the panel; Ctrl + wheel turns one that has a direction. Select (beside the panel) picks a light to change or move it.', 'With Select, click a light to pick it: the same rows change it, drag moves it, Delete removes it.', 'The same panel is in Draw → Structure → Light.', 'The party\'s own light is set in Party marker (U).', 'Lights show once the map is dark: Map light or Darkness.'],
       elements: ['Pick an effect: a click on the map places it, or a drag paints it. The effect knows which.', 'For painted effects Box, Round, Brush and Erase come out at the side. Alt erases with the shape in hand; [ and ] size the brush.',
         'Select (on top of the tools beside the panel) shows what is on the map: a marker on every click effect, a thin outline round every painted area. Click a marker, or inside an area, to change it (a second click takes the area under it); drag a marker to move it, right-click it for more; a click beside lets go. With any other tool the map is clean and a click or drag makes the effect.', 'Each effect remembers its own colour and size. Painting in another colour starts a new area by itself.',
-        'Water moves the map itself: a pond in the picture ripples, a floor becomes a pool. Ember glow, Shimmer, Pulse and Ripple light up what is in the map picture (lava, crystals, runes); on a plain floor they show nothing. Their settings are for all of that effect on the map.',
+        'Water moves the map itself: a pond in the picture ripples, a floor becomes a pool. Ember glow, Shimmer, Pulse, Ripple, Glow smoke, Wisps, Firelight and Neon flicker light up what is in the map picture (lava, crystals, runes, fires, signs); on a plain floor they show nothing. Live wires and Void tendrils show anywhere, and start on what glows first. Their settings are for all of that effect on the map.',
         'The chips narrow the tiles to one family.'],
     }[fxGroup()] || [])],
     walls: () => [({
       wall: 'Click from corner to corner; double-click, Enter or right-click ends the line. Alt places freely.',
       room: 'Drag from one corner of a room to the other.',
       door: 'Click a wall: the square you clicked becomes a door. Or drag to draw one.',
-      edit: 'Drag a corner dot or a whole wall to move it. Click a wall to select it; Delete removes it.',
+      edit: 'Drag a corner dot or a whole wall to move it. Click a wall to select it: Kind changes it, Delete removes it. Right-click a wall for more.', // (YC10)
       erase: 'Click a wall to remove it, or drag a box over several.',
     }[ui.walls && ui.walls.mode] || null), 'Players never see walls or door markers.', 'A click on a door opens or closes it; in the Play tools it asks first.',
-    'With no walls, lights and the party see everything. With Line of sight on, lights stop at walls and the party sees from its marker (Play → Party marker, U).',
+    'With no walls, lights and the party see everything. With Line of sight on, lights stop at walls and the party sees from its marker (Party marker (U)).',
     'Universal VTT maps bring their walls along; Load reads walls from Dungeon Alchemist, Dungeondraft, Dungeon Fog, Arkenforge or Foundry VTT files.', 'W again switches to the next tool.'],
     party: () => ['Drag the party or click where it goes; arrow keys move it one square.',
       walled() ? 'Line of sight: they see what the walls allow.' : 'No walls (or line of sight off): they reveal a circle around them.',
       'What they revealed stays revealed, also when you remove the party.', 'A split group: Another party.'],
     get spell() { const A = rules().areas; const G = rules().grid; return [`Pick ${A.one === 'spell' ? 'a spell' : 'an area'} from the list, or set up your own: a shape at the side, its size, its look.`, `Click the map to ${A.verb}; drag to aim a cone, line${rules().shapes && !rules().shapes.includes('cube') ? '' : ' or cube'}.`, 'Ctrl + wheel turns the area before you place it (Shift: small steps).', `+ and − change the size in ${Geom.dist(G.sizes[0])} steps.`,
-      'Shift snaps the aim to 15°, Alt skips the grid.', 'Right-click a placed area for its options; H hides it from the players.', `Drag ${A.one === 'spell' ? 'a spell' : 'an area'} onto the hotbar to ${A.verb} it with a number key.`, `When it is ${A.verbed}: a screen effect, whether players see the squares, counting rounds, the sounds. Speakers: Tablescape settings → Sound.`]; }, // (5 Dec 2026, the review: the ruleset's words)
+      'Shift snaps the aim to 15°, Alt skips the grid.', 'Right-click a placed area for its options; H hides it from the players.', `Drag ${A.one === 'spell' ? 'a spell' : 'an area'} onto the hotbar to ${A.verb} it with a number key.`, `When it is ${A.verbed}: a screen effect, whether players see the squares, counting rounds, the sounds. Speakers: Tablescape settings → Sound.`,
+      ...(tactical() ? ['A piece\'s tile places one per click; Alt places it off the squares.', 'Select: a click on a piece opens its sheet (H hides it, Del removes it).', 'Ctrl + wheel turns the piece in hand.'] : [])]; }, // (audit YJ28: the pieces too) // (5 Dec 2026, the review: the ruleset's words)
     asset: ['Stamp places one per click, Scatter paints many.', 'Library: your own pictures and animations. Living: trees, bushes and mushrooms that move in the wind.',
       'Every living tree looks a little different and is turned a little differently; Another look gives a selected one a new look. Mixed sizes and Scatter paint a forest.',
       'The wind in the trees is the map\'s wind: Effects → Scene.', 'Look is the look of the next one you place; a picked asset shows its own look in the panel.',
       'Click a placed asset to select it; Shift + click or Shift + drag selects several.', 'Drag to move, Ctrl + wheel to turn, [ and ] to resize.',
       'A picked asset has a frame: pull a side to make it flat or long, a corner to size it, the knob to turn it (Shift: steps of 15°).',
       'Assets lie under tokens and only react while this tool is on.'],
-    layers: ['Click a row to select it on the map; H hides it from the players.', 'Delete removes what is selected; Ctrl + Z brings it back.'],
-    get grid() { return ['A new map: Fit (on top beside the panel). Drag across the grid printed on the map, then Squares 1 inch so miniatures fit.', `One cell is ${Geom.dist(rules().grid.cell)}.`, 'G switches the grid on or off.',
+    layers: ['Click a row to open its settings; a token\'s row also picks it on the map.', 'The eye hides a thing from the players, the bin removes it; Ctrl + Z brings it back.'], // (YC35: what is true for every row)
+    get grid() { return ['A new map: Match (on top beside the panel). Drag across the grid printed on the map, then Squares 1 inch so miniatures fit.', `One cell is ${Geom.dist(rules().grid.cell)}.`, 'G switches the grid on or off.',
       'Erase takes the grid off where you paint, Paint puts it back on: Brush (Softness gives it a soft edge), Box, Shape (click its corners), Room. Alt does the other one; [ and ] size the brush. Erase all, then Paint, for a grid only where you want it.',
-      'By itself keeps the grid off the trees among the assets, painted Roofs and Drop pits.',
-      'Opacity and Look are at the foot of Fit; Look opens a card: the eight looks, the colour (Auto: light on dark ground, dark on light), the line width and whether the grid lies over or under the assets.']; },
+      'No grid on keeps the grid off the trees among the assets, painted Roofs and Drop pits.',
+      'Opacity and Look are at the foot of Match; Look opens a card: the eight looks, the colour (Auto: light on dark ground, dark on light), the line width and whether the grid lies over or under the assets.']; },
     sound: ['The chapter\'s ambience plays on every map of this chapter that has no sounds of its own.', 'A map with its own sounds replaces the chapter ambience while it is on the table. A video map\'s own sound has its row too.',
-      'Fight music fades in over the ambience and out again when the fight ends. With "Start with Initiative" a fight in Initiative starts and ends it.',
-      'The card that sounds on the table says Playing. Mute all fades everything out, for talk out of the game.',
+      'Fight music fades in over the ambience and out again when the fight ends. With "Fight music starts with Initiative" a fight in Initiative starts and ends it.',
+      'The card that sounds on the table says Playing. Mute fades everything out, for talk out of the game.',
       'Music from Audio/Music fits well; a Spotify mood works too (Toolbox → Spotify).', 'Speakers and the areas\' sounds: Tablescape settings → Sound.'],
     token: ['Click the map to drop one, click again for more.', 'Drag a token to move it; right-click it for its options.', 'The groups at the side: Ready (ticked for this chapter), Party, Recent and Starred. All tokens has every token by folder: click to pick one up, tick to keep it ready.',
       'Ctrl + D duplicates the selected token; Alt while dragging places it without snapping.'],
@@ -820,8 +910,7 @@ const Play = (() => {
   };
   // Prototype 25: the Guide's Help page shows every tip of every panel in one place (the "?" of a panel opens it there).
   // Tips that depend on a tab or a mode are collected for each of them; what all of them share comes last.
-  const SHEET_TIPS = () => ['A click on a token: its lines slide out beside it; More holds the rest. A right-click opens it with More open.', // (Beta 3.68: the token sheet; 5 Dec 2026: the ruleset's words)
-        'More → Lines … picks the lines, for players and for NPCs each.',
+  const SHEET_TIPS = () => ['A click on a token: its name and one row beside it; a click on a part folds out its choices. A right-click opens the big list.', // (Beta 3.68: the token sheet; 17 Dec 2026: style A; 5 Dec 2026: the ruleset's words)
         `Who a character is (${dvSwitch() ? 'whether they see in the dark' : 'darkvision'}, how far they see, own light, speed, ${rules().card.ac}, max HP) is on their character card.`,
         `Sight on a player's line: their token reveals the fog by its own line of sight, light and ${dvSwitch() ? 'whether it sees in the dark' : 'darkvision'}; the party marker on that map rests.`,
         'Ctrl + wheel turns a token (with Shift: in small steps).'];
@@ -858,6 +947,9 @@ const Play = (() => {
     for (const [id, pdef] of Object.entries(POPS)) add(pdef.title, pdef.tips, id);
     for (const x of TB.PANELS) { const tips = TB.PANEL_TIPS[x.id]; if (tips) add(x.label, tips, x.id); }
     add('Snapshots', Snaps.def().tips, 'snaps');
+    // (audit MENU-1) the "?" of Floors and Travel
+    add('Floors', ['A click on a floor: its card. A double-click or Enter: go there.', 'Drag a floor onto another to move it; right-click a floor: Rename, Move, Take out, Delete.', 'Page Up and Page Down go a floor up or down.', 'The floor below: how the floors under this one show through its holes.'], 'floors');
+    add('Travel', ['Go or Halt slides the ground under the table; in a fight, each round moves it after Go.', 'A strip says what a feature or an asset is set to: its switch turns it on, a click puts its settings out beside the card.', 'Travel assets: a boat or cart the party stands on goes with the map. Add, then click the asset.', 'A token left behind shows an arrow at the edge: right-click it to Catch up or Move to the edge.', 'Reset puts everything back to before the first Go.'], 'travel');
     add('Tokens on the map', SHEET_TIPS(), 'sheet');
     // H4: the hotbar (it has no "?" of its own)
     add('Hotbar', ['Right-click an empty slot to pick an action, a panel or a tool for it; 1 to 0 play the slots.', 'Anything from the Library or a panel (a token, a sound, a handout, a portrait): drag it onto a slot.',
@@ -865,12 +957,16 @@ const Play = (() => {
     // H1: the chapter's one Ready list
     add('Ready', ['Each chapter has one Ready list: the tokens, portraits, handouts and sounds you want at hand there.', 'The tick on a picture (in the Library, All tokens, the portraits\' and the handouts\' lists) puts it on the list, or takes it off. Dragging onto the Library\'s Ready row does the same.',
       'Tokens, Conversation and Handouts show their part of it; with nothing ready yet they show everything.', 'Right-click the map → Ready to drop something from it in.'], 'ready');
+    // (YR49) the Library's "?"
+    add('Library', ['A click uses a file: a map opens, a token is picked up, a sound plays once. Drag one onto the map to place it there.',
+      'Ctrl-click tokens and portraits to pick several, then put them all on the Ready list.', 'The tick on a picture puts it on this chapter\'s Ready list, the strip at the bottom.',
+      'The star keeps a file on the Starred shelf.', 'Right-click a file: Rename, Move, Delete, Show in folder.', 'Shift L: full screen and back to the side.'], 'library');
     return out;
   }
   // Prototype 25: one line with what you cannot guess, shown for a few seconds when a tool is picked (Options → This screen)
   const TOOL_HINTS = {
-    select: 'Click a token for its sheet · drag it to move it · drag the map to move your view · F: fit', // (UI audit VK10: Select had no hint; how to move the view was nowhere)
-    oldschool: () => ({ room: 'Drag a room · Shift: square · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', round: 'Drag a round room · Shift: circle', brush: 'Paint a cave · Alt: erase', erase: 'Drag over what should go', wall: 'Drag a wall from corner to corner · Shift: straight', pillar: 'Click a square', stairs: 'Drag: they climb toward where you drag', door: 'Click a wall · drag: a longer one · again: the door goes', window: 'Click a wall · drag: a longer one · again: the window goes', light: 'Click: a light (a wall light on the wall) · click a light: pick it, drag it · Ctrl + wheel turns it · Delete: it goes' }[ui.os && !ui.os.gTab && ui.os.tool] || ''), // (Draw → Ground: nothing to draw, no hint)
+    select: 'Click a token for its sheet · drag it to move it · drag the map to move your view · F: whole table in view', // (UI audit VK10: Select had no hint; how to move the view was nowhere)
+    oldschool: () => (() => { try { return OS.shapeHint(); } catch { return null; } })() || ({ room: 'Drag a box · Shift: square · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', round: 'Drag a round room · Shift: circle', brush: 'Paint a cave · Alt: erase', erase: 'Drag over what should go', wall: 'Drag a wall from corner to corner · Shift: straight', pillar: 'Click a square', stairs: 'Drag: they climb toward where you drag', door: 'Click a wall · drag: a longer one · again: the door goes', window: 'Click a wall · drag: a longer one · again: the window goes', light: 'Click: a light (a wall light on the wall) · click a light: pick it, drag it · Ctrl + wheel turns it · Delete: it goes' }[ui.os && !ui.os.gTab && ui.os.tool] || ''), // (Draw → Ground: nothing to draw, no hint)
     map: 'Drag moves the map · Alt + wheel scales it (only here) · Space-drag moves your view',
     fx: () => (ui.fxSel && ui.fxMode !== 'weather' ? 'Click an effect: pick it · Shift: pick more · drag its marker: move it · right-click for more · Esc lets go'
       : ui.fxMode === 'place' ? 'Click places it · Select picks and moves what is on the map'
@@ -878,11 +974,11 @@ const Play = (() => {
         : ui.fxMode === 'light' && ui.lightTab === 'sources' ? 'Click: a light · Ctrl + wheel turns it · Just light on a token: it carries it · Select picks and moves a light' : ''),
     asset: 'Click stamps · drag scatters · Ctrl + wheel turns · [ and ] resize · Shift + click selects several',
     walls: () => ({ wall: 'Click corner to corner · double-click ends · Alt places freely', room: 'Drag from corner to corner', door: 'Click a wall for a door', edit: 'Drag a corner or a wall · Delete removes', erase: 'Click a wall, or drag a box' }[ui.walls && ui.walls.mode] || ''),
-    token: 'Click drops one · Alt places freely · Ctrl + D duplicates',
-    fog: '[ and ] brush size · Shift + drag: rectangle · right-click a room reveals it',
+    token: () => (!(ui.tok && ui.tok.brush) && !(() => { try { return Tools.partyArmed; } catch { return false; } })() ? 'Pick a token first · a click on the map opens All tokens' : 'Click drops one · Alt places freely · Ctrl + D duplicates'), // (YD31: nothing in hand)
+    fog: () => ({ area: 'Click the corners · Enter or double-click ends it · Backspace: last corner', rect: 'Drag a box · Esc drops it', room: 'Click a room · Shift + click: mark it' }[ui.fogShape] || '[ and ] brush size · Shift + drag: a box · right-click: Reveal room'), // (YE16: each shape its own keys)
     grid: () => (ui.gridShape === 'fit' ? '' : { rect: 'Drag a box · Alt: the other way', shape: 'Click the corners · Enter or a double-click ends it · Alt: the other way', room: 'Click inside a room · Alt: the other way' }[ui.gridShape] || '[ and ] brush size · Alt: the other way · Shift + drag: a box'), // (11 Dec 2026; Fit: the bar on top says it)
-    party: 'Drag it or click where it goes · arrow keys: one square',
-    spell: () => (tacOn() ? 'Click places it · Ctrl + wheel turns · Select moves it and opens its sheet' : 'Drag aims · Ctrl + wheel turns · + and − size · Shift snaps to 15° · Alt skips the grid'), // (8 Dec 2026: a Tactical piece in hand)
+    party: () => (map() && map().fx.some((f) => f.preset === 'party' && !f.eye) ? 'Drag it or click where it goes · arrow keys: one square' : 'Click where the party stands'), // (YE32)
+    spell: () => (tacOn() ? 'Click places it · Ctrl + wheel turns · Select moves it and opens its sheet' : ui.spell.shape === 'aura' ? 'Click a token: it carries it · + and − size' : 'Drag aims · Ctrl + wheel turns · + and − size · Shift snaps to 15° · Alt skips the grid'), // (8 Dec 2026: a Tactical piece in hand)
     point: () => ({ ping: 'Click pings · drag: laser', laser: 'Move the mouse · click pings', spot: 'Move the mouse · Esc ends it', measure: 'Drag between squares · Alt measures freely' }[ui.point && ui.point.mode] || ''),
     draw: () => ({ chalk: 'Draw · chalk fades by itself', pen: 'Draw · pen lines stay with the map', erase: 'Drag over pen lines' }[ui.draw && ui.draw.mode] || ''),
     mark: () => (ui.mark && ui.mark.me ? 'Only me · click places it · drag moves it' : 'Click places it · drag moves it · click it for its options'), // (Third Builder (third-marks-tool))
@@ -910,7 +1006,7 @@ const Play = (() => {
     walls: { title: 'Walls and doors', icon: 'wall', build: (o) => Walls.buildPop(o), around: () => Walls.around(), tips: TIPS.walls }, // (Beta 3.61: its five tools beside it)
     oldschool: { title: 'Draw', icon: 'pencil', build: (o) => OS.buildPop(o), around: () => OS.around(), tips: TIPS.oldschool }, // (Beta 3.22; 3.37: its tools, sliders and Map settings stand around it)
     party: { title: 'Party marker', icon: 'users-group', build: () => Party.buildPop(), tips: TIPS.party },
-    spell: { get title() { return spellToolName(); }, icon: 'wand', build: buildSpellPop, around: () => spellSides, get tips() { return TIPS.spell; } }, // (5 Dec 2026: Areas under Cyberpunk RED) // (Beta 3.61: the shapes stand beside it)
+    spell: { get title() { return spellToolName(); }, get icon() { return spellToolIcon(); }, build: buildSpellPop, around: () => spellSides, get tips() { return TIPS.spell; } }, // (5 Dec 2026: Areas under Cyberpunk RED) // (Beta 3.61: the shapes stand beside it)
     asset: { title: 'Assets', icon: 'trees', build: buildAssetPop, around: () => assetSides, tips: TIPS.asset }, // (Beta 3.61: Library and Living, Stamp and Scatter beside it)
     layers: { title: 'Layers', icon: 'stack-2', build: buildLayersPop, tips: TIPS.layers },
     grid: { title: 'Grid', icon: 'grid-4x4', build: buildGridPop, around: () => gridSides, get tips() { return TIPS.grid; } }, // (11 Dec 2026: Fit, Brush, Box, Shape, Room beside it, as Fog's)
@@ -921,8 +1017,8 @@ const Play = (() => {
     mark: { title: 'Marks', icon: 'map-pin', build: () => Tools.buildMarkPop(), tips: TIPS.mark }, // (Third Builder (third-marks-tool): Map notes are Only-me marks now)
     timer: { title: 'Countdown', icon: 'hourglass', build: () => Tools.buildTimerPop(), tips: TIPS.timer },
     talk: { title: 'Conversation', icon: 'messages', build: () => TB.buildTalkPop(), tips: TIPS.talk },
-    toolbox: { title: 'Toolbox', icon: 'briefcase', build: () => TB.buildToolbox(), tips: TIPS.toolbox },
-    round: { title: 'Round on the table', icon: 'swords', build: buildRoundPop, tips: TIPS.round },
+    toolbox: { title: 'Toolbox', icon: 'briefcase', build: (o) => TB.buildToolbox(o), tips: TIPS.toolbox },
+    round: { title: 'Round badge', icon: 'swords', build: buildRoundPop, tips: TIPS.round },
   };
   // Where the round shows on the TV: drag the badge over a picture of the TV; the far side's copy follows,
   // mirrored through the middle of the table.
@@ -966,14 +1062,21 @@ const Play = (() => {
         h('button', { class: 'chip', onclick: spot(0.5, 0.07), 'data-tip': 'The middle of the long edges' }, 'Long edges'),
         h('button', { class: 'chip', onclick: spot(0.06, 0.5), 'data-tip': 'The middle of the short ends' }, 'Short ends'),
         h('button', { class: 'chip', onclick: spot(0.5, 0.42), 'data-tip': 'Near the middle of the table' }, 'Middle')),
-      slider({ label: 'Size', min: 0.6, max: 3, step: 0.05, get: () => look().size, set: (v) => UI.settingsSoon('roundSize', { roundSize: v }), fmt: (v) => `${Math.round(v * 100)}%` }), // (UI audit VI2)
-      toggle({ label: 'Players see the round', get: () => !!(cb() && cb().show), set: (v) => { if (cb()) cmd('round.set', { mapId: cb().mapId, show: v }); } }));
+      slider({ label: 'Size', def: 1.4, min: 0.6, max: 3, step: 0.05, get: () => look().size, set: (v) => UI.settingsSoon('roundSize', { roundSize: v }), fmt: (v) => `${Math.round(v * 100)}%` }), // (UI audit VI2)
+      roundSeen());
+    // (YO23) without a fight there is no round to show: the switch greys and says so, instead of springing back
+    function roundSeen() {
+      const el = toggle({ label: 'Players see the round', get: () => !!(cb() && cb().show), set: (v) => { if (cb()) cmd('round.set', { mapId: cb().mapId, show: v }); } });
+      bind(() => { const off = !cb(); el.querySelector('input').disabled = off; if (off) el.dataset.tip = 'Starts with a fight'; else delete el.dataset.tip; });
+      return el;
+    }
   }
   function openPop(id, anchor) {
-    if (id === 'talk' && S) { if (popId) closePop(); TB.openPanel('talk'); renderRail(); return; } // (Second Builder, second-conversation-stage: a window of its own)
+    if (id === 'talk' && S) { TB.openPanel('talk'); renderRail(); return; } // (YU15.4: the open rail panel stays, as with Handouts) // (Second Builder, second-conversation-stage: a window of its own)
     if (!POPS[id] || !S) return;
     // N2 (open point): a chapter without a map: the map's panels don't open (they broke with "ran into a problem")
     if (!S.map && !['toolbox', 'timer', 'talk'].includes(id)) { toast('This chapter has no map yet', { ms: 2200 }); return; }
+    if (popId === 'fx' && id !== 'fx' && indoors()) { ui.fxMode = 'weather'; syncAreas(); } // (YF26: another panel in its place drops Indoors too)
     if (id !== 'toolbox' || popId !== 'toolbox') popTicker = null;
     if (id === 'toolbox' && popId !== 'toolbox' && !anchor && !ui.tbKeep) ui.tb = ui.tb || 'home';
     if (ui.drawer) Drawer.close();
@@ -982,12 +1085,17 @@ const Play = (() => {
     const scroller = () => { const b = els.pop.querySelector(':scope > .pop-body'); return b && /auto|scroll/.test(getComputedStyle(b).overflowY) ? b : els.pop; };
     const again = popId === id; // (the same panel built anew: nothing slides out a second time)
     const scroll = popId === id ? scroller().scrollTop : 0;
+    // YH7 (audit 12 Dec 2026): the same panel built anew after a pick keeps its top while it fits, and the keyboard stays
+    // on the button just pressed
+    popHeld = again && els.pop.style.top ? parseFloat(els.pop.style.top) : null;
+    const focusWas = again && els.pop.contains(document.activeElement) ? focusKeyOf(document.activeElement) : null;
     popId = id;
     refreshers = [];
     const p = POPS[id];
+    flyHad = again ? [...els.pop.querySelectorAll('.pop-fly:not(.out) .os-fly-head b')].map((b) => b.textContent) : []; // (YC16: a card already open does not slide out again)
     els.pop.innerHTML = '';
     // a panel that fails to build still opens, with a note (2.4: before, it stayed invisible); the error goes into the log
-    let body;
+    let body; foldNow = null;
     try { body = p.build({ again }); } catch (err) {
       console.error(`panel ${id}: ${err && err.stack ? err.stack : err}`);
       refreshers = [];
@@ -1001,16 +1109,34 @@ const Play = (() => {
     let around = null;
     try { around = p.around ? p.around() : null; } catch (err) { console.error(`panel ${id}: ${err && err.stack ? err.stack : err}`); }
     els.pop.classList.toggle('with-sides', !!around); els.pop.classList.remove('os-docked'); els.pop.style.marginLeft = '';
-    if (around) { els.pop.append(...around.els.filter(Boolean)); if (around.left) els.pop.style.marginLeft = `${around.left}px`; if (around.after) requestAnimationFrame(around.after); requestAnimationFrame(fitFlies); }
+    if (around) { const pb = els.pop.querySelector(':scope > .pop-body'); for (const el of around.els.filter(Boolean)) { if (pb && el.classList.contains('os-tabs')) pb.before(el); else els.pop.append(el); } // (YH31: Tab reaches the side tabs first, as they stand on screen; the cards after the panel)
+      if (around.left) els.pop.style.marginLeft = `${around.left}px`; if (around.after) requestAnimationFrame(around.after); requestAnimationFrame(fitFlies); }
+    if (foldNow && !foldNow.taken) { // (point 8) a fold's card: beside the side tabs where the panel has them, else close to its edge
+      foldNow.wrap = foldNow.card; foldNow.card.classList.toggle('fold-near', !els.pop.querySelector(':scope > .os-tabs')); els.pop.append(foldNow.card);
+    }
+    if (foldNow && foldNow.wrap) foldNow.wrap._place = placeFold;
+    requestAnimationFrame(placeCards); // (review 14 Dec, second walkthrough: one rule for every card beside the panel, placeBeside)
     if (!again) { els.pop.classList.remove('on'); void els.pop.offsetWidth; } // (Beta 3.68: another panel slides out from behind the rail again, not only the first)
     els.pop.classList.add('on');
+    if (hintSig) showToolHint(false); // (YH32: a tab picked in the panel: the hint line follows it)
     const btn = anchor && anchor.offsetParent ? anchor : railButton(id);
     popWant = btn.getBoundingClientRect().top - els.stage.getBoundingClientRect().top - 6;
     els.pop.style.left = '0px'; // (Beta 3.68: against the rail, behind it)
-    placePop();
+    placePop(again); // (YS1: the same panel built anew glides to its new place; a new one is placed at once)
     clearOfPop(); // (UI audit VH2)
     scroller().scrollTop = scroll;
+    if (focusWas) refocus(focusWas); // (YH7)
     renderRail();
+  }
+  // (YH7) what a focused control in a panel is, to find it again in the panel built anew: its kind, data-v and name,
+  // else its place among the panel's controls
+  const POP_FOCUS = 'button, input, select, textarea, [tabindex]';
+  const focusName = (el) => `${el.tagName}|${el.dataset.v || ''}|${el.getAttribute('aria-label') || ''}|${el.dataset.v || el.getAttribute('aria-label') ? '' : el.textContent.trim()}`;
+  function focusKeyOf(el) { return { name: focusName(el), at: [...els.pop.querySelectorAll(POP_FOCUS)].indexOf(el) }; }
+  function refocus(k) {
+    const all = [...els.pop.querySelectorAll(POP_FOCUS)];
+    const el = all.find((x) => focusName(x) === k.name) || (k.at >= 0 ? all[k.at] : null);
+    if (el && el.offsetParent && document.activeElement !== el) el.focus({ preventScroll: true });
   }
   // (7 Dec 2026: the Wet floor's card with More open ran past the screen's bottom) a card beside the panel that is
   // taller than the room under its top scrolls (the wheel, its scroll bar), and ends above the map bar as the panel does
@@ -1023,24 +1149,47 @@ const Play = (() => {
     }
   }
   // level with its rail button where it fits, but always above the map bar (also when it grows)
-  let popWant = 10;
-  function placePop() {
+  let popWant = 10; let popHeld = null; // (YH7: popHeld, the top a panel built anew keeps while it fits)
+  let glideT = 0;
+  function placePop(glide) {
     if (!popId) return;
     const sr = els.stage.getBoundingClientRect();
     const roster = els.roster ? els.roster.getBoundingClientRect().height : 0;
     const ph = els.pop.getBoundingClientRect().height;
-    els.pop.style.top = `${clamp(popWant, 10, Math.max(10, sr.height - roster - ph - 12))}px`;
+    const top = `${clamp(popHeld != null ? popHeld : popWant, 10, Math.max(10, sr.height - roster - ph - 12))}px`;
+    if (els.pop.style.top === top) return;
+    // YS1: a fold or a pick that changes the height: the panel glides there (0.18 s) instead of jumping under the mouse
+    els.pop.classList.toggle('pop-glide', !!glide && !!els.pop.style.top);
+    clearTimeout(glideT); if (glide) glideT = setTimeout(() => { els.pop.classList.remove('pop-glide'); clearOfPop(); placeCards(); }, 240); // (VH2 measures where it ends; the cards' top-bar limit follows)
+    els.pop.style.top = top;
   }
   function togglePop(id, btn) { if (id === 'talk') { if (Floats && Floats.isOpen('talk')) Floats.hide('talk'); else openPop('talk'); renderRail(); return; } if (popId === id) closePop(); else openPop(id, btn); } // (Second Builder: Conversation, a window)
   function closePop() {
-    popId = null;
+    const was = popId; const keyIn = UI.keyOpener() && els.pop.contains(document.activeElement); // (YS17: closed from the keyboard inside it)
+    if (popId === 'fx' && indoors()) { ui.fxMode = 'weather'; syncAreas(); updateBrushCursor(); } // (YF26: Indoors is dropped with the panel)
+    if (popId === 'sound' && els.pop.querySelector('.snd-row .icon-btn.on')) Drawer.stopPreview(); // (YL21: a track heard on the PC stops with its panel)
+    popId = null; popHeld = null;
+    if (view) view.peekLight(null); // (YE30)
     popTicker = null;
     if (ui.tb && ui.tb !== 'home') ui.tb = 'home'; // the toolbox opens on its tiles next time
     refreshers = [];
+    popLeave();
     els.pop.classList.remove('on', 'with-sides', 'os-docked'); els.pop.style.marginLeft = '';
     els.pop.innerHTML = '';
     renderRail();
     clearOfPop();
+    if (keyIn && was) UI.giveBack(document.querySelector(`.rail-btn[data-id="${was}"]`)); // (YS17: the keyboard is back on its rail button)
+  }
+  // YS7: a closed panel slides back behind the rail as it came: an empty box of its size and look leaves (nothing in
+  // it to find or click), the panel itself is closed at once
+  function popLeave() {
+    const p = els.pop;
+    if (!p.classList.contains('on') || !p.offsetHeight || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const g = h('div', { class: 'pop-leave', 'aria-hidden': 'true' });
+    Object.assign(g.style, { left: `${p.offsetLeft}px`, top: `${p.offsetTop}px`, width: `${p.offsetWidth}px`, height: `${p.offsetHeight}px` });
+    p.after(g);
+    const done = () => g.remove();
+    g.addEventListener('animationend', done); setTimeout(done, 400);
   }
   // UI audit VH2: an open rail panel covered the Hotbar's first slots, the tool hint and the top bar in a small window:
   // they move right, just as far as they have to, and back when it closes
@@ -1069,55 +1218,9 @@ const Play = (() => {
   function bind(fn) { refreshers.push(fn); fn(); }
 
   // ---------- controls ----------
-  function slider(o) {
-    const out = h('output');
-    const input = h('input', { type: 'range', min: o.min, max: o.max, step: o.step || 0.01, 'aria-label': o.aria || o.label }); // (8 Dec 2026: o.aria, a name of its own where the label alone is not unique, as Wobble's Speed)
-    const key = `sl-${o.label}-${Math.random().toString(36).slice(2, 6)}`;
-    const text = (v) => String(o.fmt ? o.fmt(v) : v);
-    input.addEventListener('input', () => { const v = Number(input.value); out.textContent = text(v); o.set(v, key); });
-    bind(() => {
-      const v = o.get();
-      if (v == null) return;
-      if (document.activeElement !== input) input.value = v;
-      out.textContent = text(Number(input.value));
-    });
-    const name = h('span', { class: 'ctl-label' }, o.label);
-    // UI audit VI3: a click on the number lets you type it (60 for "60%", 90 for "90°"); a double click on the name
-    // puts a slider that has a default (`def`) back to it. Only where the slider shows a number.
-    // (bug hunt GM8, 30 Nov 2026) a percent slider is a share of 1 whatever its top is (150 typed on Length gave its
-    // maximum); and a slider whose number is not its own value says how to show and take one (o.typed), or takes none (false)
-    if (o.typed !== false && /\d/.test(text(Number(o.max)))) {
-      const T = o.typed && typeof o.typed === 'object' ? o.typed : null;
-      const share = !T && /%/.test(text(Number(o.max))) && (Number(o.max) <= 2.5 || Math.abs(parseFloat(String(text(1)).replace(/[^0-9.-]/g, '')) - 100) < 0.5); // (shown as a share of 1)
-      out.classList.add('typed'); out.dataset.tip = 'Click to type it';
-      out.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation();
-        const cur = Number(input.value);
-        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(round(T ? T.show(cur) : share ? cur * 100 : cur, 2)), 'aria-label': o.aria || o.label, spellcheck: 'false' });
-        let over = false; // (taking the field away blurs it: once is enough)
-        const done = (take) => {
-          if (over || !field.isConnected) return;
-          over = true;
-          const raw = String(field.value).replace(',', '.').replace(/[^0-9.-]/g, '');
-          field.replaceWith(out);
-          const n = Number(raw);
-          if (!take || raw === '' || !Number.isFinite(n)) return;
-          const st = Number(o.step) || 0.01;
-          input.value = clamp(Math.round((T ? T.take(n) : share ? n / 100 : n) / st) * st, Number(o.min), Number(o.max));
-          out.textContent = text(Number(input.value));
-          o.set(Number(input.value), `${key}-typed`);
-        };
-        field.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); done(true); } else if (ev.key === 'Escape') { ev.preventDefault(); done(false); } });
-        field.addEventListener('blur', () => done(true));
-        out.replaceWith(field); field.focus(); field.select();
-      });
-    }
-    if (o.def != null) {
-      name.dataset.tip = 'Double click: back to how it came';
-      name.addEventListener('dblclick', (e) => { e.preventDefault(); input.value = o.def; out.textContent = text(Number(input.value)); o.set(Number(input.value), `${key}-def`); });
-    }
-    return h('label', { class: 'ctl ctl-slider', 'data-tip': o.tip || null }, name, input, out); // (o.tip: what a label in brackets used to explain, UI audit VJ10)
-  }
+  // (YS9, YS15: the one slider of every panel, in ui.js: the number typed, a default back with one click)
+  // (YC35: o.key, o.bind: a Layers row's own key and refresher; YE18: o.mark, a tick where something changes)
+  function slider(o) { return UI.slider(o.bind || bind, o); }
   function toggle(o) {
     const input = h('input', { type: 'checkbox', role: 'switch' });
     input.addEventListener('change', () => o.set(input.checked));
@@ -1133,8 +1236,9 @@ const Play = (() => {
         onclick: () => { o.set(opt.value); paint(); }, // (Beta 3.1: shown at once, also when the choice only lives in the panel)
       }, opt.icon ? iconEl(opt.icon, opt.iconCls) : null, opt.label ? h('span', {}, opt.label) : null));
     }
-    const paint = () => { const v = String(o.get()); for (const b of wrap.children) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } };
-    bind(paint);
+    const paint = () => { const v = String(o.get()); for (const b of wrap.children) { const on = b.dataset.v === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } UI.segRove(wrap); }; // (YS12.4: one Tab stop)
+    UI.segKeys(wrap);
+    (o.bind || bind)(paint); // (audit MENU-9: a card's own refresher)
     return o.label ? h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, o.label), wrap) : wrap;
   }
   // a row of big icon tiles to pick a preset
@@ -1148,14 +1252,39 @@ const Play = (() => {
     bind(paint);
     return wrap;
   }
+  // (YS19) o.typed: true (a plain number, kept within o.min and o.max) or a function from the typed text to a value:
+  // a click on the number lets you type it. Holding − or + keeps counting.
+  const typedTime = (s) => { const m = /^\s*(\d+)\s*:\s*(\d{1,2})\s*$/.exec(String(s)); const n = m ? Number(m[1]) * 60 + Number(m[2]) : String(s).trim() ? Number(String(s).replace(',', '.')) * 60 : NaN; return Number.isFinite(n) ? clamp(Math.round(n), 5, 5940) : null; }; // (m:ss, or plain minutes)
   function stepper(o) {
     const out = h('output');
     const lab = h('span', { class: 'ctl-label' });
-    const minus = h('button', { class: 'icon-btn', 'aria-label': `${o.name} smaller`, 'data-tip': o.minusTip || 'Smaller', 'data-key': o.minusKey || null, onclick: () => o.set(o.prev(o.get())) }, iconEl('minus'));
-    const plus = h('button', { class: 'icon-btn', 'aria-label': `${o.name} bigger`, 'data-tip': o.plusTip || 'Bigger', 'data-key': o.plusKey || null, onclick: () => o.set(o.next(o.get())) }, iconEl('plus'));
-    bind(() => { lab.textContent = typeof o.label === 'function' ? o.label() : o.label; out.textContent = o.fmt(o.get()); });
+    const minus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': `${o.name} smaller`, 'data-tip': o.minusTip || 'Smaller', 'data-key': o.minusKey || null }, iconEl('minus')), () => o.set(o.prev(o.get())));
+    const plus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': `${o.name} bigger`, 'data-tip': o.plusTip || 'Bigger', 'data-key': o.plusKey || null }, iconEl('plus')), () => o.set(o.next(o.get())));
+    const take = o.typed === true ? (s) => { const n = Number(String(s).replace(/−/g, '-').replace(',', '.').replace(/[^0-9.+-]/g, '')); return String(s).trim() && Number.isFinite(n) ? clamp(n, o.min ?? -Infinity, o.max ?? Infinity) : null; } : typeof o.typed === 'function' ? o.typed : null;
+    if (take) {
+      out.classList.add('typed'); out.tabIndex = 0; out.dataset.tip = 'Click to type it';
+      const edit = (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: out.textContent.replace(/−/g, '-'), 'aria-label': o.name, spellcheck: 'false' });
+        let over = false;
+        const done = (ok) => {
+          if (over) return; over = true;
+          const v = ok ? take(field.value) : null;
+          if (field.isConnected) field.replaceWith(out);
+          if (v != null) o.set(v);
+          out.textContent = o.fmt(o.get());
+        };
+        field.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); done(true); } else if (ev.key === 'Escape') { ev.preventDefault(); done(false); } });
+        field.addEventListener('blur', () => done(true));
+        out.replaceWith(field); field.focus(); field.select();
+      };
+      out.addEventListener('click', edit);
+      out.addEventListener('keydown', (e) => { if (e.key === 'Enter' || e.key === ' ') edit(e); });
+    }
+    (o.bind || bind)(() => { lab.textContent = typeof o.label === 'function' ? o.label() : o.label; out.textContent = o.fmt(o.get()); }); // (audit MENU-10)
     return h('div', { class: 'ctl ctl-stepper' }, lab, h('div', { class: 'stepper' }, minus, out, plus));
   }
+  stepper.time = typedTime; // (YS19: for the steppers of a time)
   const btn = (label, iconName, onclick, opts = {}) => h('button', { class: `btn ${opts.kind || ''}`, onclick, 'data-tip': opts.tip || null, 'data-key': opts.key || null }, iconName ? iconEl(iconName) : null, label);
   const row = (...kids) => h('div', { class: 'ctl-row' }, ...kids);
   const hint = (text) => h('p', { class: 'hint' }, text);
@@ -1173,10 +1302,80 @@ const Play = (() => {
     bind(paint);
     return wrap;
   }
-  // a fold that stays as it was left (ui[key]); a card of settings that stands beside the panel; the panel's foot
-  const popFold = (key, label, ...kids) => h('details', { class: 'sfx-details fx-fold', dataset: { v: key }, open: !!ui[key], ontoggle: (e) => { ui[key] = e.target.open; placePop(); } }, h('summary', { onclick: () => { ui[`${key}Set`] = true; } }, label), h('div', { class: 'stack' }, ...kids.filter(Boolean)));
-  const flyCard = (title, close, kids, past) => h('div', { class: `os-flywrap pop-flywrap${past ? ' past-parts' : ''}` }, h('div', { class: 'os-fly pop-fly stack' },
-    h('div', { class: 'os-fly-head' }, h('b', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: close }, iconEl('x'))), ...kids.filter(Boolean)));
+  // a card of settings that stands beside the panel; a fold (its row and its card); the panel's foot
+  // (YC16) a card newly opened slides out from behind the panel, as the Effects cards do, and its ✕ slides it back
+  let flyHad = [];
+  const flyShut = (close) => (e) => { const c = e.currentTarget.closest('.os-fly'); if (!c || c.classList.contains('out')) return; c.classList.remove('slide'); c.classList.add('out'); setTimeout(close, 200); };
+  const flyCard = (title, close, kids, past) => h('div', { class: `os-flywrap pop-flywrap${past ? ' past-parts' : ''}` }, h('div', { class: `os-fly pop-fly stack${flyHad.includes(title) ? '' : ' slide'}` },
+    h('div', { class: 'os-fly-head' }, h('b', {}, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: flyShut(close) }, iconEl('x'))), ...kids.filter(Boolean)));
+  // (review 14 Dec 2026, point 8, Glinn: "I just keep finding myself overlooking the little drop downs … Let's go with
+  // the fold out to the side") a fold is a row that reads as a button, its icon and an arrow to the right; a click
+  // slides its content out as a card beside the panel, as Grid's Look does; again, its ✕ or Esc slides it back. One card
+  // a panel; it stays as it was left while the app runs (ui.folds, as Grid's Look card)
+  const FOLD_ICONS = { mapFine: 'adjustments-horizontal', mapTurn: 'rotate', fogAreas: 'map-pin', fogSight: 'eye', fxMoreWind: 'wind', asFx: 'sparkles' };
+  let foldNow = null; // (the open fold's card in this build: { key, row, card, taken })
+  const foldKey = () => (popId && ui.folds[popId]) || null;
+  function foldSet(key) {
+    if (!popId) return;
+    ui.folds[popId] = key || null;
+    if (key && popId === 'fx') { ui.fxFly = false; ui.wxOpen = null; } // (one card at a time: the fold's goes in front)
+    if (key && popId === 'oldschool' && OS.shutFly) OS.shutFly();
+    openPop(popId);
+  }
+  function foldShut() {
+    const c = els.pop.querySelector('.fold-fly:not(.out)'); const id = popId;
+    if (!c) { foldSet(null); return; }
+    c.classList.remove('slide'); c.classList.add('out'); setTimeout(() => { if (popId === id) foldSet(null); }, 200);
+  }
+  function popFold(key, label, ...kids) {
+    const open = foldKey() === key;
+    const row = h('button', { class: `fold-row${open ? ' open' : ''}`, dataset: { v: key }, 'aria-expanded': String(open), onclick: () => (open ? foldShut() : foldSet(key)) },
+      iconEl(FOLD_ICONS[key] || 'dots'), h('span', { class: 'grow fold-label' }, label), iconEl('chevron-right'));
+    if (open) {
+      const card = flyCard(label, () => foldSet(null), kids, false);
+      card.classList.add('fold-wrap'); card.firstElementChild.classList.add('fold-fly');
+      foldNow = { key, row, card, taken: false };
+    }
+    return row;
+  }
+  // (point 8) a panel with a card of its own (Effects, Draw) takes the fold's card into its own place, or lets the
+  // fold go when its own card was opened after it
+  function foldTake() { if (!foldNow) return null; foldNow.taken = true; return foldNow.card.firstElementChild; }
+  function foldDrop() { if (!foldNow) return; ui.folds[popId] = null; foldNow.row.classList.remove('open'); foldNow.row.setAttribute('aria-expanded', 'false'); foldNow = null; }
+  // the fold's card level with its row (placeBeside)
+  function placeFold() {
+    const f = foldNow; if (!f || !f.wrap || !f.wrap.isConnected || !f.row.isConnected) return;
+    placeBeside(f.wrap, { row: f.row, nudge: 8 });
+  }
+  // (review 14 Dec 2026, second walkthrough, Glinn: "I want it to be directly to the right of the map menu and flush at
+  // the bottom" and "that rule, I would like that rule to apply to all menus") THE ONE RULE for every card beside a
+  // panel (the folds' cards, Grid's and Assets' Look, Effects' cards and On this map, the spell card, Draw's cards):
+  // 1. beside the panel (its wrap's --off: 10 px, or past the tabs); 2. level with its row (o.row; none: the panel's
+  // top), but never below the panel's bottom edge: then its bottom is flush with the panel's (its foot included);
+  // 3. a card taller than the panel reaches above it, never above the top bar (o.minTop: a lower limit of its own);
+  // 4. above the map bar (fitFlies lets a card too tall for the room scroll). Positions are the wrap's top in the panel
+  function placeBeside(wrap, o = {}) {
+    if (!wrap || !wrap.isConnected) return false;
+    const card = wrap.firstElementChild; if (!card || card.classList.contains('out')) return false; // (one sliding back stays where it was)
+    card.style.maxHeight = ''; card.classList.remove('fly-scroll');
+    const pr = els.pop.getBoundingClientRect(); const sr = els.stage.getBoundingClientRect(); const roster = els.roster ? els.roster.getBoundingClientRect().height : 0;
+    const edge = els.pop.clientTop || 0; const ch = card.offsetHeight;
+    const tb = els.topbar ? els.topbar.getBoundingClientRect() : null;
+    const ceil = Math.max(sr.top, tb && tb.height ? tb.bottom : 0) + 6 - pr.top - edge; // (the top bar)
+    let top = o.row && o.row.isConnected ? o.row.getBoundingClientRect().top - pr.top - edge - (o.nudge ?? 8) : 0;
+    top = Math.min(top, pr.height - 2 * edge - ch); // (never below the panel's bottom edge: flush)
+    top = Math.min(top, sr.bottom - roster - 12 - pr.top - edge - ch); // (above the map bar)
+    top = Math.max(top, ceil, o.minTop ?? -Infinity);
+    wrap.style.bottom = 'auto'; wrap.style.top = `${Math.round(top)}px`;
+    return true;
+  }
+  // every card beside the open panel, again (built, the panel grown or shrunk, the window resized); a wrap with a rule
+  // of its own (its row, Draw's drawer) brings it as wrap._place
+  function placeCards() {
+    if (!popId) return;
+    for (const w of els.pop.querySelectorAll(':scope > .os-flywrap')) { if (w.classList.contains('docked')) continue; if (w._place) w._place(); else placeBeside(w); }
+    fitFlies();
+  }
   const popFoot = (text, ...btns) => h('div', { class: 'row os-status' }, typeof text === 'string' ? h('span', { class: 'grow hint' }, text) : text, ...btns.filter(Boolean));
   const secLabel = (t) => h('span', { class: 'ctl-label pop-sec' }, t);
 
@@ -1206,18 +1405,19 @@ const Play = (() => {
   function buildMapPop() {
     if (!ui.turnMode) { try { ui.turnMode = localStorage.getItem('turnMode') === 'picture' ? 'picture' : 'all'; } catch { ui.turnMode = 'all'; } }
     const videoBox = h('div', { class: 'stack' },
-      slider({ label: 'Speed', min: 0.25, max: 2, step: 0.05, get: () => map().bg && map().bg.rate, set: (v, k) => send(k, 'bg.update', { rate: v }), fmt: (v) => `${round(v, 2)}×` }));
+      slider({ label: 'Speed', def: 1, min: 0.25, max: 2, step: 0.05, get: () => map().bg && map().bg.rate, set: (v, k) => send(k, 'bg.update', { rate: v }), fmt: (v) => `${round(v, 2)}×` }));
     bind(() => { videoBox.hidden = !(map().bg && map().bg.kind === 'video'); });
     const tip = (el, t) => { el.dataset.tip = t; return el; };
     const size = tip(slider({
       // relative to "fit to table": 0 = fit, +1 = twice as big
-      label: 'Size', min: -2, max: 3, step: 0.01, typed: false, // (GM8: its number is inches on the table, not the slider's own value)
+      label: 'Size', min: -2, max: 3, step: 0.001, // (GM8: its number is inches on the table, not the slider's own value; YC32: typed as the width in inches)
+      typed: { show: (v) => { const f = fitView(); const p = view.bgPlacement(); return f && p ? p.w * f.zoom * 2 ** v : v; }, take: (n) => { const f = fitView(); const p = view.bgPlacement(); return f && p && n > 0 ? Math.log2(n / (p.w * f.zoom)) : 0; } },
       get: () => { const f = fitView(); return f ? Math.log2(zoom() / f.zoom) : null; },
       set: (v, k) => { const f = fitView(); if (f) zoomAround(f.zoom * 2 ** v, null, k); },
       fmt: () => { const p = view.bgPlacement(); return p ? `${round(p.w * curView().zoom, 1)} × ${round(p.h * curView().zoom, 1)}″` : ''; },
     }), 'Drag the map to move it, Alt + wheel to scale it');
     // turning: the slider, quarter turns, back to 0°, straighten to the grid, and what turns along
-    const turn = tip(slider({ label: 'Turn', min: -180, max: 180, step: 0.5, get: () => (map().bg ? view.bgTurn() : null), set: (v, k) => turnMap(v, k), fmt: (v) => `${round(v, 1)}°` }),
+    const turn = tip(slider({ label: 'Turn', def: 0, min: -180, max: 180, step: 0.5, get: () => (map().bg ? view.bgTurn() : null), set: (v, k) => turnMap(v, k), fmt: (v) => `${round(v, 1)}°` }),
       'Any angle. Ctrl + wheel over the map: 15°, with Shift 1°');
     const zero = btn('0°', 'arrow-back-up', () => turnMap(0), { tip: 'Back to 0°' });
     bind(() => { zero.disabled = !map().bg || !view.bgTurn(); });
@@ -1235,8 +1435,13 @@ const Play = (() => {
     // map; the colour sliders and the turning in folds; the foot compares with the original
     const cap = h('div', { class: 'cap' });
     const pic = h('img', { class: 'pop-ban-pic', alt: '', draggable: false });
+    const pickPic = () => Drawer.open({ filter: 'maps', purpose: 'replace', back: { pop: 'map' } });
+    const replBtn = btn('Replace', 'refresh', pickPic, { kind: 'small', tip: 'Pick another picture for this map' });
+    const pickBtn = btn('Pick a picture', 'photo', pickPic, { kind: 'small', tip: 'Pick a picture for this map from the library' });
+    const fileBtn = btn('Choose a file', 'folder', async () => { const mapId = S.editMapId; const r = await ts.library('import', { cat: 'maps' }); if (r && r.ok && r.items[0]) cmd('bg.set', { mapId, path: r.items[0].path }); else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Pick a map anywhere on this computer: it is copied into the library' });
     const ban = h('div', { class: 'os-prev pop-ban map-ban', dataset: { flash: 'bg' } }, pic,
-      h('span', { class: 'pop-ban-btn' }, btn('Replace', 'refresh', () => Drawer.open({ filter: 'maps', purpose: 'replace', back: { pop: 'map' } }), { kind: 'small', tip: 'Pick another picture for this map' })), cap);
+      h('span', { class: 'pop-ban-btn' }, replBtn, pickBtn, fileBtn), cap);
+    bind(() => { const none = !map().bg; replBtn.hidden = none; pickBtn.hidden = !none; fileBtn.hidden = !none; }); // (YC32: with no picture yet, the buttons say so)
     const L = buildLookBox();
     let picSig = null;
     bind(() => {
@@ -1253,14 +1458,14 @@ const Play = (() => {
       if (!ps) show(null); else if (bg.os && bg.url && bg.kind === 'image') show(bg.url); else { show(null); Thumbs.get(bg.path, bg.kind).then((u) => show(u || (bg.kind === 'image' ? bg.url : null))); }
     });
     const twoBtns = h('div', { class: 'pop-two' },
-      btn('Fit to table', 'maximize', () => { const f = fitView(); if (f) cmd('view.update', f); }, { tip: 'Show the whole map on the table' }),
+      btn('Fit to table', 'maximize', fitTable, { tip: 'Show the whole map on the table' }),
       btn('Squares 1 inch', 'ruler-measure', oneInch, { tip: 'Scale the map so one grid cell is one inch on the table' }));
     // (11 Dec 2026, Glinn: "We don't need the ground option here anymore given that we can set everything in the drop and
     // rise effect now. You can leave it for the oldschool tool") no Ground here: a drawn map has it in Draw → Ground
     const has = h('div', { class: 'stack map-has' }, size, twoBtns, videoBox,
       h('div', { class: 'ctl' }, secLabel('Colours'), L.presets),
       popFold('mapFine', 'Fine-tune the colours', ...L.sliders),
-      popFold('mapTurn', 'Turn the map', turn, quarter, straight, mode));
+      popFold('mapTurn', 'Turn the map', mode, turn, quarter, straight)); // (YC32: what turns, first)
     bind(() => { has.hidden = !map().bg; });
     return h('div', { class: 'stack map-pop' }, ban, has, popFoot(L.now, L.peekBtn, L.reset));
   }
@@ -1311,7 +1516,7 @@ const Play = (() => {
     const peekBtn = btn('Original', 'eye', () => {}, { kind: 'small look-peek', tip: 'Hold the button to see the map without its colours, here and on the table' });
     peekBtn.addEventListener('pointerdown', (e) => { if (e.button === 0) { peekBtn.setPointerCapture(e.pointerId); peek(true); } });
     for (const t of ['pointerup', 'pointercancel', 'lostpointercapture']) peekBtn.addEventListener(t, () => { if (view.peek) peek(false); });
-    const reset = btn('Reset', 'arrow-back-up', () => cmd('bg.look', { reset: true }), { kind: 'small look-reset', tip: 'The picture as it is' });
+    const reset = btn('Reset colours', 'arrow-back-up', () => cmd('bg.look', { reset: true }), { kind: 'small look-reset', tip: 'The picture as it is' }); // (YC32: it resets only the colours)
     bind(() => { const none = !(map() && map().bg); const plain = !(map() && map().look); reset.disabled = plain; peekBtn.disabled = plain; reset.hidden = none; peekBtn.hidden = none; });
     return { presets, pics, now, peekBtn, reset, sliders: [
       sl('Brightness', 'bright', 0.4, 1.6, 1, pct),
@@ -1342,7 +1547,7 @@ const Play = (() => {
     const p = view.bgPlacement(); const t = view.tableRectInMap();
     const mapId = S.editMapId;
     cmd('bg.turn', { to: normAngle(view.bgTurn() - a), mode: 'all', center: { x: p.x + p.w / 2, y: p.y + p.h / 2 }, pivot: { x: t.x + t.w / 2, y: t.y + t.h / 2 } })
-      .then((r) => r && r.ok !== false && toast('Straightened: the grid runs along the table edges', { undo: () => cmd('history.undo', { mapId }) })); // (bug hunt GM9, 30 Nov 2026: this map, whichever is open when Undo is clicked)
+      .then((r) => r && r.ok !== false && toast('Straightened: the grid runs along the table edges', { undo: () => cmd('history.undo', { mapId, step: r.step }) })); // (bug hunt GM9, 30 Nov 2026: this map, whichever is open when Undo is clicked)
   }
 
   // The view that shows the whole background on the table.
@@ -1362,11 +1567,24 @@ const Play = (() => {
     const mx = (c.x - v.x) / v.zoom; const my = (c.y - v.y) / v.zoom;
     sendView(key || 'view-zoom', { zoom: z, x: c.x - mx * z, y: c.y - my * z });
   }
+  // (YC18, YC20) the grid was never matched to the print: no match, no grid found, no walls file, still as a new map has it
+  function gridUnmatched(m = S && S.map) {
+    const g = m && m.grid;
+    return !!(g && m.bg && !m.os && !g.matched && !g.file && g.size === 1 && !g.ox && !g.oy && !g.angle);
+  }
   function oneInch() {
     if (!S.map) return;
+    if (gridUnmatched()) { toast('Match the print first', { kind: 'error', ms: 6000, action: { label: 'Match the print', run: fitGridNow } }); return; } // (YC20)
     zoomAround(1 / grid().size, null, `one-inch-${Date.now()}`);
     const mapId = S.editMapId;
     toast('Map scaled: one grid cell is now one inch on the table.', { undo: () => cmd('history.undo', { mapId }) });
+  }
+  // (YC32) Fit to table says so, with Undo, as Squares 1 inch does
+  async function fitTable() {
+    const f = fitView(); const mapId = S.editMapId;
+    if (!f) return;
+    const r = await cmd('view.update', f);
+    if (r && r.ok !== false) toast('Map fits the table.', { undo: () => cmd('history.undo', { mapId }) });
   }
 
   // ---------- fog popover ----------
@@ -1380,29 +1598,41 @@ const Play = (() => {
       { value: 'room', label: 'Room', icon: 'door', tip: 'Click inside a room: it opens up to its walls and closed doors (needs walls, W)' }],
     () => (ui.fogShape === 'area' ? '' : ui.fogShape), (v) => { setTool('fog'); setFogShape(v); }, { cls: 'side-tools fog-shapes', again: o.again, label: 'Shape' });
     hotTiles(shapes, fogHot);
+    const roomTab = shapes.querySelector('[data-v="room"]'); const roomTip = roomTab && roomTab.dataset.tip;
+    if (roomTab) bind(() => { const none = !(map().walls || []).length; roomTab.style.opacity = none ? '0.5' : ''; roomTab.dataset.tip = none ? 'No walls yet' : roomTip; }); // (YE16: greyed until there are walls)
     fogSides = { els: [shapes] };
-    const modes = hotTiles(tiles([{ id: 'reveal', label: 'Reveal', icon: 'eye' }, { id: 'cover', label: 'Cover', icon: 'eye-off' }], () => ui.fogMode, (v) => { ui.fogMode = v; setTool('fog'); }), fogHot);
+    const modes = hotTiles(tiles([{ id: 'reveal', label: 'Reveal', icon: 'eye' }, { id: 'cover', label: 'Cover', icon: 'cloud-fog' }], () => ui.fogMode, (v) => { ui.fogMode = v; setTool('fog'); }), fogHot);
     modes.classList.add('pop-tiles', 'n2', 'fog-modes');
     modes.children[0].dataset.key = 'R'; modes.children[1].dataset.key = 'C';
     const n = () => (map().areas || []).length;
-    if (!ui.fogAreasSet) ui.fogAreas = n() > 0;
+    // (review 14 Dec, point 8: the fold is a card beside the panel now; it no longer opens by itself once there are areas,
+    // its row counts them)
     const areas = popFold('fogAreas', 'Marked areas', areaSection());
-    const sum = areas.querySelector('summary');
+    const sum = areas.querySelector('.fold-label');
     bind(() => { const t = n() ? `Marked areas · ${n()}` : 'Marked areas'; if (sum.textContent !== t) sum.textContent = t; });
+    // YE7: every sight setting in one place, beside the fog (the same settings stay where they were too)
+    const sight = popFold('fogSight', 'Sight',
+      toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }),
+      slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }),
+      toggle({ label: 'Remember lit areas', get: () => map().light.memory, set: (v) => cmd('light.update', { memory: v }) }),
+      greyIf(() => !map().light.memory, row(btn('Forget lit areas', 'eraser', () => undoable('light.forget', {}), { kind: 'small', tip: 'What the lights showed goes dark again' }))), // (YE17: named for what it empties, greyed while Remember lit areas is off; the fog's explored ground is not touched. Review 14 Dec, second walkthrough: moved here from Map light → More, right under Remember lit areas)
+      map().os ? slider({ label: 'Rock behind walls', min: 0, max: 4, step: 0.5, get: () => (map() && map().vision ? map().vision.rock ?? Vision.ROCK : null), set: (v, k) => send(k || 'os-rock', 'vision.update', { rock: v }), fmt: (v) => (v > 0 ? `${v} square${v === 1 ? '' : 's'}` : 'off') }) : null,
+      row(btn('Party marker', 'users-group', () => { setTool('party'); openPop('party'); }, { kind: 'small', key: 'U' })));
     return h('div', { class: 'stack fog-pop' },
-      Hotbar.offer(toggle({ label: 'Fog on this map', get: () => map().fog.enabled, set: (v) => cmd('fog.enabled', { enabled: v }) }), fogHot('toggle')),
+      Hotbar.offer(toggle({ label: 'Fog on this map', get: () => map().fog.enabled, set: (v) => fogSwitch(v) }), fogHot('toggle')),
       modes,
-      shownIf(() => ui.fogShape === 'brush', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.brushIn, set: (v) => { ui.brushIn = v; peekBrush(); }, fmt: (v) => `${v}″` })),
-      h('div', { class: 'pop-two' }, Hotbar.offer(btn('Cover all', 'eye-off', () => undoable('fog.base', { base: 'cover' })), fogHot('cover-all')), Hotbar.offer(btn('Reveal all', 'eye', () => revealAll()), fogHot('reveal-all'))),
-      areas);
+      dimIf(() => ui.fogShape === 'brush', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.brushIn, set: (v) => { ui.brushIn = v; peekBrush(); }, fmt: (v) => `${v}″` })),
+      h('div', { class: 'pop-two' }, Hotbar.offer(btn('Reveal all', 'eye', () => revealAll()), fogHot('reveal-all')), Hotbar.offer(btn('Cover all', 'cloud-fog', () => undoable('fog.base', { base: 'cover' })), fogHot('cover-all'))), // (YE16: in the order of the tiles above)
+      areas, sight);
   }
 
   function setFogShape(v) {
+    ui.markRoom = false; // (YE25)
     if (v === 'area' && ui.fogShape !== 'area') ui.fogShapeBefore = ui.fogShape; // back to it once the area is marked
     ui.fogShape = v;
     if (v !== 'area') settleArea(); // (VG3)
     view.setRoomPreview(null);
-    refreshPop(); updateBrushCursor();
+    refreshPop(); updateBrushCursor(); showToolHint();
   }
 
   // ---------- rooms and marked areas: revealed in one click ----------
@@ -1422,15 +1652,15 @@ const Play = (() => {
   }
   // the marked area under a spot (the last marked wins where they overlap)
   const areaAt = (pt) => [...(map().areas || [])].reverse().find((a) => Vision.inRings(a.rings, pt.x, pt.y)) || null;
-  function revealRings(rings, mode, at, name) {
-    return cmd('fog.op', { mode, shape: 'poly', rings, anim: at ? { x: at.x, y: at.y } : null, name: name || null });
+  function revealRings(rings, mode, at, name, area) { // (YE16: "Crypt revealed · Undo")
+    return undoable('fog.op', { mode, shape: 'poly', rings, anim: at ? { x: at.x, y: at.y } : null, name: name || null, area: area || null }, name ? null : mode === 'cover' ? 'Room covered' : 'Room revealed');
   }
   async function markArea(rings, suggest) {
     const n = (map().areas || []).length + 1;
     const name = await askText('Name this area', suggest || `Area ${n}`, { ok: 'Mark it' });
     if (!name) return;
     const r = await cmd('area.add', { name, rings });
-    if (r && r.ok) toast(`${name} marked: right-click inside it to reveal it`, { ms: 4500 });
+    if (r && r.ok) toast(`${name} marked: right-click inside it, then Reveal ${name}`, { ms: 4500 });
   }
   // drawing an area: click its corners, double-click or Enter to finish
   function addAreaPoint(pt) {
@@ -1467,7 +1697,9 @@ const Play = (() => {
   // N or a click elsewhere: no)
   let smallAsk = null;
   function closeSmallAsk() { if (!smallAsk) return; smallAsk.el.remove(); document.removeEventListener('keydown', smallAsk.key, true); document.removeEventListener('pointerdown', smallAsk.out, true); smallAsk = null; }
-  function askAt(x, y, text, go) {
+  // YS4: { safe: true } when a yes cannot be undone (the whole map shown): No has the focus, Enter means No, only Y or a
+  // click on Yes goes ahead
+  function askAt(x, y, text, go, o = {}) {
     closeSmallAsk();
     const yes = h('button', { class: 'btn small primary', onclick: () => { closeSmallAsk(); go(); } }, 'Yes');
     const no = h('button', { class: 'btn small', onclick: closeSmallAsk }, 'No');
@@ -1478,19 +1710,28 @@ const Play = (() => {
     const above = y - b.height - 14;
     el.style.top = `${round(above > 8 ? above : y + 14)}px`;
     const me = { el,
-      key: (e) => { const k = e.key.toLowerCase(); if (k === 'enter' || k === 'y') { e.preventDefault(); e.stopPropagation(); closeSmallAsk(); go(); } else if (k === 'escape' || k === 'n') { e.preventDefault(); e.stopPropagation(); closeSmallAsk(); } },
+      key: (e) => { const k = e.key.toLowerCase(); if (k === 'y' || (k === 'enter' && !o.safe)) { e.preventDefault(); e.stopPropagation(); closeSmallAsk(); go(); } else if (k === 'escape' || k === 'n' || k === 'enter') { e.preventDefault(); e.stopPropagation(); closeSmallAsk(); } },
       out: (e) => { if (!el.contains(e.target)) closeSmallAsk(); } };
     smallAsk = me;
     document.addEventListener('keydown', me.key, true);
     setTimeout(() => { if (smallAsk === me) document.addEventListener('pointerdown', me.out, true); }, 0);
-    yes.focus();
+    (o.safe ? no : yes).focus();
   }
   // "Reveal all" while the map is on the table: the players would see all of it, and Undo cannot un-show it
   function revealAll() {
     const go = () => undoable('fog.base', { base: 'clear' });
     if (!(isLive() && map() && map().fog.enabled)) { go(); return; }
     const at = lastPress && performance.now() - lastPress.t < 600 ? lastPress : { x: innerWidth / 2, y: innerHeight * 0.4 };
-    askAt(at.x, at.y, 'Reveal the whole map on the table?', go);
+    askAt(at.x, at.y, 'Reveal the whole map on the table?', go, { safe: true });
+  }
+  // YE1: the fog switched off on a live map shows the players everything: ask first, and Undo brings it back
+  function fogSwitch(on, said) {
+    const m = map();
+    if (!m || m.fog.enabled === !!on) return;
+    if (on || !isLive()) { cmd('fog.enabled', { enabled: !!on }).then((x) => { if (said && x && x.label) toast(x.label, { ms: 1400 }); }); return; }
+    refreshPop(); // (the switch stays on until the answer)
+    const at = lastPress && performance.now() - lastPress.t < 600 ? lastPress : { x: innerWidth / 2, y: innerHeight * 0.4 };
+    askAt(at.x, at.y, 'Show the whole map on the table?', () => undoable('fog.enabled', { enabled: false }, 'Fog off'), { safe: true });
   }
   let roomHover = 0; let roomShown = null;
   function fogHover(pt) {
@@ -1512,7 +1753,7 @@ const Play = (() => {
     const list = h('div', { class: 'area-list' });
     bind(() => {
       const areas = map().areas || [];
-      const sig = JSON.stringify(areas.map((a) => [a.id, a.name]));
+      const sig = JSON.stringify(areas.map((a) => [a.id, a.name, !!a.open]));
       if (list.dataset.sig === sig) return;
       list.dataset.sig = sig;
       list.innerHTML = '';
@@ -1522,16 +1763,32 @@ const Play = (() => {
         let x = 0; let y = 0; const r0 = a.rings[0];
         for (let i = 0; i < r0.length; i += 2) { x += r0[i]; y += r0[i + 1]; }
         const at = { x: x / (r0.length / 2), y: y / (r0.length / 2) };
-        list.append(Hotbar.offer(h('div', { class: 'area-row' }, iconEl('polygon'),
-          h('span', { class: 'grow ellipsis', 'data-tip': 'Double-click to rename', ondblclick: async () => { const v = await askText('Rename area', a.name); if (v) cmd('area.update', { id: a.id, name: v }); } }, a.name),
-          ib('eye', `Reveal ${a.name}`, () => revealRings(a.rings, 'reveal', at, a.name)),
-          ib('eye-off', `Cover ${a.name}`, () => revealRings(a.rings, 'cover', at, a.name)),
-          ib('trash', `Remove ${a.name}`, () => undoable('area.remove', { id: a.id }), { danger: true })), { kind: 'fog', ref: { map: map().id, area: a.id }, label: a.name, icon: 'polygon' }));
+        const rename = async () => { const v = await askText('Rename area', a.name); if (v) cmd('area.update', { id: a.id, name: v }); };
+        const hot = { kind: 'fog', ref: { map: map().id, area: a.id }, label: a.name, icon: 'polygon' };
+        list.append(Hotbar.offer(h('div', { class: `area-row ${a.open ? 'on' : ''}`, // (YE16: a right-click: its own menu)
+          onmouseenter: () => view.setRoomPreview({ rings: a.rings, mode: ui.fogMode }), onmouseleave: () => view.setRoomPreview(null), // (YE24: pointing at a row outlines its area, as the room preview)
+          oncontextmenu: (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, [{ header: a.name }, { icon: 'pencil', label: 'Rename', action: rename },
+            { icon: 'eye', label: 'Reveal', action: () => revealRings(a.rings, 'reveal', at, a.name, a.id) }, { icon: 'cloud-fog', label: 'Cover', action: () => revealRings(a.rings, 'cover', at, a.name, a.id) },
+            { icon: 'plus', label: 'Put on the hotbar', action: () => Hot && Hot.add(hot) }, '-', { icon: 'trash', label: 'Remove', danger: true, action: () => undoable('area.remove', { id: a.id }) }]); } }, iconEl('polygon'),
+          h('span', { class: 'grow ellipsis', 'data-tip': 'Double-click to rename', ondblclick: rename }, a.name),
+          ib('eye', `Reveal ${a.name}`, () => revealRings(a.rings, 'reveal', at, a.name, a.id)),
+          ib('cloud-fog', `Cover ${a.name}`, () => revealRings(a.rings, 'cover', at, a.name, a.id)),
+          ib('trash', `Remove ${a.name}`, () => undoable('area.remove', { id: a.id }), { danger: true })), hot, { menu: false }));
       }
     });
-    const drawBtn = btn('Mark an area', 'polygon', () => { setTool('fog'); setFogShape('area'); toast('Click the corners of the area; double-click or Enter to finish.', { ms: 4000 }); },
+    // (YE25: in Room mode it reads "Mark a room" and waits for one click on a room, as Shift + click does)
+    const drawBtn = btn('Mark an area', 'polygon', () => {
+      if (ui.tool === 'fog' && ui.fogShape === 'room') { ui.markRoom = !ui.markRoom; if (ui.markRoom) toast('Click a room to mark it (Esc: cancel)', { ms: 3000 }); refreshPop(); return; }
+      setTool('fog'); setFogShape('area');
+    }, // (YE16: the hint bar says how)
       { tip: 'Click its corners on the map, then double-click or press Enter' });
-    bind(() => { drawBtn.classList.toggle('on', ui.fogShape === 'area'); });
+    bind(() => {
+      const room = ui.tool === 'fog' && ui.fogShape === 'room';
+      drawBtn.classList.toggle('on', ui.fogShape === 'area' || (room && !!ui.markRoom));
+      const t = room ? 'Mark a room' : 'Mark an area'; const last = drawBtn.lastChild;
+      if (last && last.nodeType === 3 && last.nodeValue !== t) last.nodeValue = t;
+      drawBtn.dataset.tip = room ? 'Then click inside a room' : 'Click its corners on the map, then double-click or press Enter';
+    });
     return h('div', { class: 'stack' }, list, row(drawBtn));
   }
 
@@ -1545,6 +1802,7 @@ const Play = (() => {
   const mOf = (ft) => Math.round((ft || 0) / 2.5);
   const reachWord = (ft) => (unit() === 'm' ? `${mOf(ft)} m` : `${ft} ft`);
   const pairWord = (b, d, sep = ' / ') => (unit() === 'm' ? `${mOf(b)}${sep}${mOf(d)} m` : `${b}${sep}${d} ft`);
+  const lightWord = (b, d) => `${reachWord(b)} bright, ${reachWord(Math.max(0, d - b))} dim`; // (YE30: a light's reach, said one way everywhere: the rulebook's, as the Party marker says it)
   const lightRules = () => rules().light;
   const dvSwitch = () => rules().card.dark === 'switch';
   const dvWord = (v) => (dvSwitch() ? 'Sees in the dark' : `${v} ft`);
@@ -1558,9 +1816,9 @@ const Play = (() => {
     return d ? d.label : f.preset;
   };
   // colour swatches: the effect's own colours, a few presets and a picker
-  function colorSwatches(get, set, label = 'Colour') {
+  function colorSwatches(get, set, label = 'Colour', list = FXDATA.COLORS) { // (point 13: list, the colours of the dark)
     const wrap = h('div', { class: 'swatches color-row' });
-    for (const c of FXDATA.COLORS) {
+    for (const c of list) {
       wrap.append(h('button', {
         class: `swatch ${c.hex ? '' : 'own'}`, style: c.hex ? `background:${c.hex}` : null, dataset: { v: c.hex || '' },
         'aria-label': c.label, 'data-tip': c.label, onclick: () => set(c.hex),
@@ -1570,7 +1828,7 @@ const Play = (() => {
     // (UI audit VI1: the picker says "this is one drag" with a key, so every shade it passes is one undo step together,
     // not a step each: one drag pushed the whole undo history out)
     const pickKey = `col-${Math.random().toString(36).slice(2, 7)}`;
-    const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => set(e.target.value, pickKey) });
+    const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => set(e.target.value, pickKey) });
     const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
     wrap.append(pickBox);
     bind(() => {
@@ -1590,7 +1848,7 @@ const Play = (() => {
   // the options edit the selected effect, or the next one you place
   const lookGroup = (f) => (Fixtures.isLight(f) ? 'light' : LOOK_GROUP[f.kind]); // (Beta 3.54: a flame that gives light is a light)
   const lookTarget = () => { const f = fxOf(ui.selFx); return f && lookGroup(f) === ui.fxMode ? f : null; };
-  const LOOK_DEFAULT = { critter: 1, height: 0.6, color: null, intensity: 1, density: 1, speed: 1, flicker: true, sat: null, angle: null, variant: null, wave: null, dust: 1, shape: 'arched', grid: 'cross', stretch: 1.5, spin: 1, swirl: true, way: 'one', fps: FXDATA.CROWD.fps, shade: FXDATA.CROWD.shade, hop: FXDATA.CROWD.hop, fade: FXDATA.CROWD.fade, murmur: FXDATA.CROWD.murmur, hum: 1, lights: 1, dim: 0, stop: true, flare: 0, flick: 0.35, parts: false };
+  const LOOK_DEFAULT = { blur: 0.5, critter: 1, height: 0.6, color: null, intensity: 1, density: 1, speed: 1, flicker: true, sat: null, angle: null, variant: null, wave: null, dust: 1, shape: 'arched', grid: 'cross', stretch: 1.5, spin: 1, swirl: true, blend: 0.5, edge: 0.25, way: 'one', fps: FXDATA.CROWD.fps, shade: FXDATA.CROWD.shade, hop: FXDATA.CROWD.hop, fade: FXDATA.CROWD.fade, murmur: FXDATA.CROWD.murmur, hum: 1, lights: 1, dim: 0, stop: true, flare: 0, flick: 0.35, parts: false, streaks: 4, leaf: 0.7, hue: 0, warmth: 0.5, spot: 1, spread: 12 };
   // Second Builder (second-water-works): the kind in hand, when it is one of this effect's kinds (ui.look is shared:
   // a Vent's "steam" must not reach a Bubbling pool); else the effect's first kind
   const kindOf = (d, v = lookGet('variant')) => (d && d.kinds ? (d.kinds.some((x) => x[0] === v) ? v : d.kinds[0][0]) : null);
@@ -1603,17 +1861,34 @@ const Play = (() => {
     if (ui.fxMode === 'paint') return REGIONS.find((x) => x.id === (f ? f.preset : ui.region)) || null;
     return null;
   };
-  const defaultAngle = (d) => (d && d.id === 'shaft' ? 35 : d && d.id === 'window' ? 60 : 0);
+  const defaultAngle = (d) => (d && (d.id === 'shaft' || d.id === 'godrays') ? 35 : d && d.id === 'window' ? 60 : d && d.id === 'glass' ? 30 : 0);
   // 4.3.2: placed effects are sized by the grid square (1 on a normal map), like assets: a big map with a fine grid gets small effects
   const cellK = () => { const g = map() && map().grid; return g && g.size > 0 ? g.size : 1; };
   // a control that shows only while it applies (the look section is kept, not rebuilt, when the pick changes)
   function shownIf(test, el) { bind(() => { el.hidden = !test(); }); return el; }
+  // (YE16) stays in its place, greyed and out of reach, so what is under it does not jump
+  function dimIf(test, el) { bind(() => { const on = !!test(); el.inert = !on; el.style.opacity = on ? '' : '0.4'; }); return el; }
+  function greyIf(test, el) { bind(() => { const off = !!test(); el.classList.toggle('ctl-grey', off); for (const i of el.querySelectorAll('input')) i.disabled = off; }); return el; } // (YF14: kept in place, greyed)
   function lookGet(k) { const f = lookTarget(); return f ? (f[k] ?? LOOK_DEFAULT[k]) : (ui.look[k] ?? LOOK_DEFAULT[k]); }
   // C14 (Glinn): the animal effects have Size of the animals; the birds also How they fly (round a spot or over a painted
   // area: two effects, one picked with the other's look) and Height
   const BEASTS = new Set(['circling', 'birdflight', 'batflight', 'bats', 'critters', 'crowd', 'traffic', 'insects', 'fish', 'web']);
   const BIRDS = new Set(['circling', 'birdflight']);
-  const beastLook = (id) => ({ ...(BEASTS.has(id) && ui.look.critter != null && Math.abs(ui.look.critter - 1) > 0.001 ? { critter: ui.look.critter } : {}), ...(BIRDS.has(id) && ui.look.height != null ? { height: ui.look.height } : {}), ...(id === 'crowd' ? crowdLook() : {}), ...(id === 'traffic' ? trafficLook() : {}), ...(id === 'neon' ? neonLook() : {}) });
+  const beastLook = (id) => ({ ...sunLook(id), ...(BEASTS.has(id) && ui.look.critter != null && Math.abs(ui.look.critter - 1) > 0.001 ? { critter: ui.look.critter } : {}), ...(BIRDS.has(id) && ui.look.height != null ? { height: ui.look.height } : {}), ...(id === 'crowd' ? crowdLook() : {}), ...(id === 'traffic' ? trafficLook() : {}), ...(id === 'neon' ? neonLook() : {}) });
+  // (review 14 Dec 2026) Daylight's new kinds: their own settings, for the next one (Direction, the angle, goes with
+  // a turned one as for every other; the Wind of Sun through leaves is its Speed)
+  const sunLook = (id) => {
+    const L = ui.look; const o = {}; const d = (FXDATA.REGIONS.find((x) => x.id === id) || FXDATA.EMITTERS.find((x) => x.id === id) || {});
+    if (!d.sun) return o;
+    if (id === 'flare') o.streaks = L.streaks ?? LOOK_DEFAULT.streaks;
+    if (L.hue && ['leafsun', 'dapple', 'godrays', 'sunpatch', 'glass'].includes(id)) o.hue = L.hue; // (Hue: not Lens flare's)
+    if (id === 'sunpatch') o.warmth = L.warmth ?? LOOK_DEFAULT.warmth;
+    if (id === 'dapple') { o.spot = L.spot ?? LOOK_DEFAULT.spot; o.blur = L.blur ?? LOOK_DEFAULT.blur; } // (Blur: a newly painted area did not take it along, so the slider showed nothing)
+    if (id === 'leafsun') { o.leaf = L.leaf ?? LOOK_DEFAULT.leaf; o.blur = L.blur ?? LEAF_SOFT; o.speed = L.speed ?? 1; } // (every row of its card goes along with a new area)
+    if (id === 'godrays') { o.spread = L.spread ?? LOOK_DEFAULT.spread; o.angle = L.angle ?? defaultAngle(d); }
+    if (id === 'glass') o.stretch = L.stretch ?? LOOK_DEFAULT.stretch;
+    return o;
+  };
   // Crowd (6 Dec 2026): which way they walk, steps a second, shadow, and for Ink the hop and the fade, for the next one
   // (6 Dec 2026: and how loud it murmurs)
   const crowdLook = () => { const o = {}; for (const k of ['way', 'fps', 'shade', 'hop', 'fade', 'murmur']) if (ui.look[k] != null && ui.look[k] !== LOOK_DEFAULT[k]) o[k] = ui.look[k]; return o; };
@@ -1628,8 +1903,9 @@ const Play = (() => {
     const patch = { [k]: v };
     // picking a colour should change the mood: a colour makes the light colourful, "own colours" makes it natural again
     if (k === 'color') patch.sat = v ? Math.max(0.7, lookGet('sat') ?? 0) : 0.25;
-    if (f) { if (key) send(key, 'fx.update', { id: f.id, ...patch }); else cmd('fx.update', { id: f.id, ...patch }); } else { Object.assign(ui.look, patch); refreshPop(); }
+    if (f) { if (key) send(key, 'fx.update', { id: f.id, ...patch }); else cmd('fx.update', { id: f.id, ...patch }); } else { Object.assign(ui.look, patch); saveLooks(); refreshPop(); }
   }
+  function saveLooks() { try { localStorage.setItem('fxLooks', JSON.stringify(ui.looks)); } catch {} } // (YF14)
   // does the effect being edited (or the next one) give light? Then its colour can tint the map
   const givesLight = () => { if (ui.fxMode === 'light') return true; if (ui.fxMode !== 'place') return false; const f = lookTarget(); const d = EMITTERS.find((x) => x.id === (f ? f.preset : ui.emitter)); return !!(d && d.light); };
   const satNow = () => { const v = lookGet('sat'); if (v != null) return v; const f = lookTarget(); return f ? lightSat(f) : (lookGet('color') ? 0.7 : 0.25); };
@@ -1662,20 +1938,43 @@ const Play = (() => {
     if (fx === 'water') return [sl('Transparency', 'clear', 0, 1), sl('Speed', 'speed', 0.3, 2.5)];
     if (fx === 'wet') return [OldschoolTool.wetCard({ slider, seg, bind }, now, (k, set) => send(k, 'live.set', { fx, set }), (set) => cmd('live.set', { fx, set }), () => requestAnimationFrame(fitFlies), { lies: () => { const g = map() && map().grid; return !g || !g.type || g.type === 'square'; }, looks: () => (S.settings && S.settings.wetLooks) || [] })]; // (7 Dec 2026: Wet floor, the card of Draw's)
     if (fx === 'drop') return [OldschoolTool.dropCard({ slider, seg, bind }, now, (k, set) => send(k, 'live.set', { fx, set }), (set) => cmd('live.set', { fx, set }), { looks: OS.dropLooks(now, (set) => cmd('live.set', { fx, set })), sun: dropSun(), folded: () => requestAnimationFrame(fitFlies), ground: () => (map() && map().os ? map().ground : null), picture: () => !!map() && !map().os })]; // (11 Dec 2026: a picture map has no Ground) // (9 Dec 2026, Glinn: battlemaps very high up; its walls' Edge and Made of; where the sun is)
-    if (fx === 'rise') return [h('div', { class: 'stack drop-card rise-card' }, ...OS.riseLooks(() => ({ rise: lookGet('rise'), face: lookGet('face'), mat: lookGet('mat') }), (set) => { for (const [k, v] of Object.entries(set)) lookSet(k, v); }, dropSun()))]; // (10 Dec 2026, Glinn: the Rise tile: each area its own, as a drawn floor)
-    if (fx === 'lava') return [sl('Glow', 'glow', 0, 2), sl('Embers', 'embers', 0, 2), sl('Heat shimmer', 'heat', 0, 1), sl('Speed', 'speed', 0.3, 2.5), sl('Pick-up range', 'range', 0, 1, 'How much of the map counts as red-hot')];
-    return [sl('Intensity', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), sl('Pick-up range', 'range', 0, 1, 'How bright and strong a colour must be to shine: further right picks up more')];
+    if (fx === 'rise') return [h('div', { class: 'stack drop-card rise-card' }, ...OS.riseLooks(() => ({ rise: lookGet('rise'), face: lookGet('face'), mat: lookGet('mat') }), (set) => { for (const [k, v] of Object.entries(set)) lookSet(k, v); }, dropSun(), reachWord))]; // (YF17: its heights in the game's unit) // (10 Dec 2026, Glinn: the Rise tile: each area its own, as a drawn floor)
+    // (15 Dec 2026, Glinn: "Slider for vers soft light radius", "Two sliders") the soft light a glow throws in the dark
+    const LDEF = { lava: [0.4, 0.3], shimmer: [0.35, 0.3], pulse: [0.35, 0.3], ripple: [0.35, 0.3], gsmoke: [0.25, 0.15], wisps: [0.35, 0.3], firelight: [0.6, 0.4], flicker: [0.35, 0.3] }[fx];
+    const lsl = (label, f, d) => slider({ label, def: d, min: 0, max: 1, step: 0.05, get: () => (now()[f] != null ? now()[f] : d), set: (v, k) => send(k || `live-${fx}-${f}`, 'live.set', { fx, set: { [f]: v } }), fmt: pct });
+    const lightRows = () => (LDEF ? [lsl('Light', 'light', LDEF[0]), lsl('Reach', 'reach', LDEF[1])] : []);
+    if (fx === 'lava') return [sl('Glow', 'glow', 0, 2), sl('Embers', 'embers', 0, 2), sl('Heat shimmer', 'heat', 0, 1), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How much of the map counts as red-hot'), ...lightRows()];
+    // (15 Dec 2026, Glinn: more of the kind of Ember glow) the new lights; a slider of their own has its default (the arrow)
+    const DEF = { glint: 0.6, floor: 0.5, amount: fx === 'void' ? 0.6 : 0.5, reach: 0.6, eyes: 0.25 };
+    const own = (label, f, min, max, tip) => { const el = slider({ label, def: DEF[f], min, max, step: 0.05, get: () => (now()[f] != null ? now()[f] : DEF[f]), set: (v, k) => send(k || `live-${fx}-${f}`, 'live.set', { fx, set: { [f]: v } }), fmt: pct }); if (tip) el.dataset.tip = tip; return el; };
+    const picks = sl('Picks up', 'range', 0, 1, 'How bright and strong a colour must be to count: further right picks up more');
+    // its colour: Auto (the map's strongest glowing colour) or one picked (the picker can take it from the map)
+    const colourRow = () => {
+      const auto = h('button', { class: 'swatch grid-auto live-auto', 'aria-label': 'Colour: Auto', 'data-tip': 'Auto: the map\'s strongest glowing colour', onclick: () => cmd('live.set', { fx, set: { color: 'auto' } }) });
+      const pick = UI.colour({ class: 'os-fxcolor', value: '#8a5cff', 'aria-label': 'Any colour', 'data-tip': 'Pick a colour (the picker can also take one from the map)' });
+      pick.addEventListener('input', () => send(`live-${fx}-color`, 'live.set', { fx, set: { color: pick.value.toLowerCase() } }));
+      bind(() => { const c = now().color || 'auto'; auto.classList.toggle('on', c === 'auto'); if (document.activeElement !== pick && c !== 'auto') pick.value = c; pick.classList.toggle('on', c !== 'auto'); });
+      return h('div', { class: 'ctl live-colour' }, h('span', { class: 'ctl-label' }, 'Colour'), h('div', { class: 'swatches' }, auto, pick));
+    };
+    if (fx === 'gsmoke') return [sl('Strength', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), picks, toggle({ label: 'Wind', get: () => now().wind !== 0, set: (v) => cmd('live.set', { fx, set: { wind: v ? 1 : 0 } }) }), ...lightRows(), colourRow()];
+    if (fx === 'wisps') return [sl('Strength', 'power', 0, 2), own('Amount', 'amount', 0, 1), sl('Speed', 'speed', 0.3, 2.5), picks, ...lightRows(), colourRow()];
+    if (fx === 'firelight') return [sl('Strength', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How bright a warm colour must be to count as fire'), ...lightRows()];
+    if (fx === 'flicker') return [sl('Strength', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), picks, ...lightRows()];
+    if (fx === 'void') return [own('Reach', 'reach', 0, 1), own('Amount', 'amount', 0, 1), own('Eyes', 'eyes', 0, 1, 'How often an eye opens; 0: none'), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How bright a colour must be for tendrils to grow from it: further right picks up more'), colourRow()];
+    if (fx === 'shimmer') return [sl('Intensity', 'power', 0, 2), own('Glints', 'glint', 0, 1), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How bright and strong a colour must be to shine: further right picks up more'), ...lightRows()];
+    if (fx === 'ripple') return [sl('Intensity', 'power', 0, 2), own('Floor light', 'floor', 0, 1), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How bright and strong a colour must be to shine: further right picks up more'), ...lightRows()];
+    return [sl('Intensity', 'power', 0, 2), sl('Speed', 'speed', 0.3, 2.5), sl('Picks up', 'range', 0, 1, 'How bright and strong a colour must be to shine: further right picks up more'), ...lightRows()];
   }
   function grassCard() {
     const now = () => (map() && map().live && map().live.grass) || {};
-    const sl = (label, f, min, max, tip) => { const el = slider({ label, min, max, step: 0.05, get: () => (now()[f] != null ? now()[f] : 1), set: (v, k) => send(k || `live-grass-${f}`, 'live.set', { fx: 'grass', set: { [f]: v } }), fmt: pct }); if (tip) el.dataset.tip = tip; return el; };
-    const col = h('input', { type: 'color', class: 'os-fxcolor', value: now().growColor || '#5c8a34', 'aria-label': 'The colour grass grows on', 'data-tip': 'The colour of the map it grows on (the picker can take it from the screen)' });
+    const sl = (label, f, min, max, tip) => { const el = slider({ label, def: 1, min, max, step: 0.05, get: () => (now()[f] != null ? now()[f] : 1), set: (v, k) => send(k || `live-grass-${f}`, 'live.set', { fx: 'grass', set: { [f]: v } }), fmt: pct }); if (tip) el.dataset.tip = tip; return el; };
+    const col = UI.colour({ class: 'os-fxcolor', value: now().growColor || '#5c8a34', 'aria-label': 'The colour grass grows on', 'data-tip': 'The colour of the map it grows on (the picker can take it from the screen)' });
     col.addEventListener('input', () => send('live-grass-growColor', 'live.set', { fx: 'grass', set: { growColor: col.value.toLowerCase() } }));
     const range = sl('Range', 'range', 0.05, 1, 'How close to that colour the map must be');
-    const pick = h('div', { class: 'row os-fxtint' }, h('span', { class: 'ctl-label grow' }, 'The colour'), col);
+    const pick = h('div', { class: 'row os-fxtint' }, h('span', { class: 'ctl-label grow' }, 'Grows where the floor is'), col);
     bind(() => { const on = now().grow === 'colour'; pick.hidden = !on; range.hidden = !on; });
     return h('div', { class: 'stack grass-card' },
-      sl('Amount', 'amount', 0, 1.5), sl('Length', 'length', 0.3, 5), sl('Thickness', 'thick', 0.5, 6), sl('Between gusts', 'calm', 0, 1, 'How much grass still shows where no gust is passing'), sl('Colour variety', 'vary', 0, 2),
+      sl('Amount', 'amount', 0, 1.5), sl('Length', 'length', 0.3, 5), sl('Thickness', 'thick', 0.5, 6), sl('Calm', 'calm', 0, 1, 'How much grass still shows where no gust is passing'), sl('Colour variety', 'vary', 0, 2),
       h('div', { class: 'ctl-label' }, 'Grows on'),
       seg({ options: [{ value: 'all', label: 'All' }, { value: 'bright', label: 'Bright' }, { value: 'dark', label: 'Dark' }, { value: 'colour', label: 'Colour' }], get: () => now().grow || 'all', set: (v) => cmd('live.set', { fx: 'grass', set: { grow: v } }) }),
       pick, range);
@@ -1685,42 +1984,80 @@ const Play = (() => {
   // (6 Dec 2026) a crowd's Amount and Speed reach further: one painted before, rewritten to the new 1×, still fits
   const isCrowd = () => { const d = lookDef(); return !!(d && d.id === 'crowd'); };
   const isTraffic = () => { const d = lookDef(); return !!(d && d.id === 'traffic'); }; // (Traffic: its Speed is in the panel itself)
+  // (review 14 Dec, point 15) Turning parts with a Box: the picked area holds a Box (any: true) or only Boxes (any:
+  // false); the next one is a Box when Box is in hand. A Box has four corners, a Round many
+  const turnBox = (any) => {
+    const d = lookDef(); if (!d || d.id !== 'turn') return false;
+    const f = lookTarget(); if (!f) return ui.paintShape === 'box';
+    const k = (f.strokes || []).filter((st) => st.poly && !st.cut && st.pts && st.pts.length >= 8).map((st) => st.pts.length / 2 <= 6);
+    return any ? k.includes(true) : k.length > 0 && !k.includes(false);
+  };
   const fxRow = { // (Beta 3.64: the rows by name: Lights → Daylight shows some of them in the panel itself)
-    strength: () => slider({ label: 'Strength', min: 0.1, max: 2, step: 0.05, get: () => lookGet('intensity'), set: (v, k) => lookSet('intensity', v, k), fmt: pct }),
-    amount: (label = 'Amount', crowd = false) => shownIf(() => !(lookDef() && lookDef().still) && isCrowd() === crowd, slider({ label, min: crowd ? 0.1 : 0.25, max: crowd ? 2 : 3, step: 0.05, get: () => lookGet('density'), set: (v, k) => lookSet('density', v, k), fmt: (v) => `${round(v, 2)}×` })),
-    speed: (crowd = false) => shownIf(() => !(lookDef() && lookDef().still) && isCrowd() === crowd && !isTraffic(), slider({ label: 'Speed', min: crowd ? 0.15 : 0.25, max: crowd ? 5 : 3, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` })), // (Beta 3.1: a Roof doesn't move)
+    // (review 14 Dec, second walkthrough) on Turning parts it is Opacity, up to 100 % (all it does there; more did nothing):
+    // a stored 150 % reads as 100 %, the field stays intensity
+    strength: () => { const turn = (lookDef() || {}).id === 'turn'; return slider({ def: LOOK_DEFAULT.intensity, label: turn ? 'Opacity' : 'Strength', min: 0.1, max: turn ? 1 : 2, step: 0.05, get: () => (turn ? Math.min(1, lookGet('intensity')) : lookGet('intensity')), set: (v, k) => lookSet('intensity', v, k), fmt: pct }); },
+    // (review 14 Dec, second walkthrough) no Amount on Turning parts: their drawing never reads it
+    amount: (label = 'Amount', crowd = false) => shownIf(() => !(lookDef() && (lookDef().still || lookDef().id === 'turn')) && isCrowd() === crowd, slider({ def: LOOK_DEFAULT.density, label, min: crowd ? 0.1 : 0.25, max: crowd ? 2 : 3, step: 0.05, get: () => lookGet('density'), set: (v, k) => lookSet('density', v, k), fmt: (v) => `${round(v, 2)}×` })),
+    speed: (crowd = false) => shownIf(() => !(lookDef() && lookDef().still) && isCrowd() === crowd && !isTraffic(), slider({ def: LOOK_DEFAULT.speed, label: 'Speed', min: crowd ? 0.15 : 0.25, max: crowd ? 5 : 3, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` })), // (Beta 3.1: a Roof doesn't move)
     // Beta 2: which way it faces (light shaft, arcs); also Ctrl + wheel
-    facing: () => shownIf(() => { const d = lookDef(); return !!(d && (d.turn || d.cone)); }, slider({ label: 'Facing', tip: 'Ctrl + wheel turns it too', min: 0, max: 355, step: 5, get: () => { const d = lookDef(); const v = lookGet('angle'); return ((v ?? defaultAngle(d)) % 360 + 360) % 360; }, set: (v, k) => lookSet('angle', v, k), fmt: (v) => `${Math.round(v)}°` })),
+    facing: () => shownIf(() => { const d = lookDef(); return !!(d && (d.turn || d.cone)); }, slider({ label: (lookDef() || {}).sun ? 'Direction' : 'Facing', tip: 'Ctrl + wheel turns it too', min: 0, max: 355, step: 5, get: () => { const d = lookDef(); const v = lookGet('angle'); return ((v ?? defaultAngle(d)) % 360 + 360) % 360; }, set: (v, k) => lookSet('angle', v, k), fmt: (v) => `${Math.round(v)}°` })),
     // 4.9: a window light: which window, its bars, how far the light reaches into the room
     window: () => shownIf(() => { const d = lookDef(); return !!(d && d.id === 'window'); }, windowPicks()),
     // 4.3.2: the dust in a light shaft (4.9: and a window light), up to ten times as big
-    dust: () => shownIf(() => { const d = lookDef(); return !!(d && (d.id === 'shaft' || d.id === 'window')); }, slider({ label: 'Dust size', min: 0.1, max: 10, step: 0.05, get: () => lookGet('dust') ?? 1, set: (v, k) => lookSet('dust', v, k), fmt: (v) => `${round(v, 2)}×` })),
+    dust: () => shownIf(() => { const d = lookDef(); return !!(d && (d.id === 'shaft' || d.id === 'window')); }, slider({ def: LOOK_DEFAULT.dust, label: 'Dust size', min: 0.1, max: 10, step: 0.05, get: () => lookGet('dust') ?? 1, set: (v, k) => lookSet('dust', v, k), fmt: (v) => `${round(v, 2)}×` })),
   };
   function fxSettings() {
     const eng = engineFx();
     if (eng === 'grass') return [grassCard()];
     if (eng) return liveCard(eng); // (Beta 3.65)
     return [
-      fxRow.strength(), fxRow.amount(), fxRow.amount('Amount', true), fxRow.speed(), fxRow.speed(true), fxRow.facing(), fxRow.window(),
+      fxRow.strength(), fxRow.amount(), fxRow.amount('Amount', true), fxRow.speed(), fxRow.speed(true),
+      // (review 14 Dec, point 15) a rolling Box: where its end meets its start, from a hard cut to a blend of two squares
+      shownIf(() => turnBox(true), slider({ def: LOOK_DEFAULT.blend, label: 'Blend', min: 0, max: 1, step: 0.05, get: () => lookGet('blend'), set: (v, k) => lookSet('blend', v, k), fmt: pct })),
+      // (review 14 Dec 2026, second walkthrough, Glinn: "we add basically the sharp edges as an extra slider") a Box's two
+      // ends: 0 % sharp, 100 % a fade of two squares each (a quarter of the Box at most); 25 %, half a square, as before
+      shownIf(() => turnBox(true), slider({ def: LOOK_DEFAULT.edge, label: 'Soft edges', min: 0, max: 1, step: 0.05, get: () => lookGet('edge'), set: (v, k) => lookSet('edge', v, k), fmt: pct })),
+      fxRow.facing(), fxRow.window(),
       // Second Builder (second-water-works): a whirlpool's direction, and whether the map's own water turns with it
-      shownIf(() => { const d = lookDef(); return !!(d && d.spin); }, seg({ label: 'Turns', options: [{ value: 1, label: 'Clockwise' }, { value: -1, label: 'Anticlockwise' }], get: () => (lookGet('spin') === -1 ? -1 : 1), set: (v) => lookSet('spin', v) })),
+      // (review 14 Dec, point 15: greyed for Turning parts that are only Boxes: a Box rolls the way it was drawn)
+      shownIf(() => { const d = lookDef(); return !!(d && d.spin); }, dimIf(() => !turnBox(false), seg({ label: 'Turns', options: [{ value: 1, label: 'Clockwise' }, { value: -1, label: 'Anticlockwise' }], get: () => (lookGet('spin') === -1 ? -1 : 1), set: (v) => lookSet('spin', v) }))),
       shownIf(() => { const d = lookDef(); return !!(d && d.spin && d.id === 'whirl'); }, toggle({ label: 'Swirl the water', get: () => lookGet('swirl') !== false, set: (v) => lookSet('swirl', v) })),
       fxRow.dust(),
       // Crowd (6 Dec 2026): Walking moves in steps (frames a second); both looks have a cast shadow; Ink hops a few metres and fades
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'walking'); }, slider({ label: 'Frames a second', min: 2, max: 30, step: 1, get: () => lookGet('fps'), set: (v, k) => lookSet('fps', v, k), fmt: (v) => `${Math.round(v)}` })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd'); }, slider({ label: 'Shadow', min: 0, max: 1, step: 0.05, get: () => lookGet('shade'), set: (v, k) => lookSet('shade', v, k), fmt: pct })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'ink'); }, slider({ label: 'Hop', min: 1, max: 10, step: 0.5, get: () => lookGet('hop'), set: (v, k) => lookSet('hop', v, k), fmt: (v) => `${round(v, 1)} m` })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'ink'); }, slider({ label: 'Fade', min: 0.4, max: 4, step: 0.1, get: () => lookGet('fade'), set: (v, k) => lookSet('fade', v, k), fmt: (v) => `${round(v, 1)} s` })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'walking'); }, slider({ def: LOOK_DEFAULT.fps, label: 'Frames a second', min: 2, max: 30, step: 1, get: () => lookGet('fps'), set: (v, k) => lookSet('fps', v, k), fmt: (v) => `${Math.round(v)}` })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd'); }, slider({ def: LOOK_DEFAULT.shade, label: 'Shadow', min: 0, max: 1, step: 0.05, get: () => lookGet('shade'), set: (v, k) => lookSet('shade', v, k), fmt: pct })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'ink'); }, slider({ def: LOOK_DEFAULT.hop, label: 'Hop', min: 1, max: 10, step: 0.5, get: () => lookGet('hop'), set: (v, k) => lookSet('hop', v, k), fmt: (v) => (unit() === 'm' ? `${round(v, 1)} m` : `${round(v * 2.5, 1)} ft`) })), // (YF17: the game's unit; 2 m a square, 5 ft)
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && kindOf(d) === 'ink'); }, slider({ def: LOOK_DEFAULT.fade, label: 'Fade', min: 0.4, max: 4, step: 0.1, get: () => lookGet('fade'), set: (v, k) => lookSet('fade', v, k), fmt: (v) => `${round(v, 1)} s` })),
       // (6 Dec 2026, Glinn) how loud this crowd murmurs: silent to twice as loud
       // (Traffic, 8 Dec 2026, Glinn) how bright the head and tail lights are at night, how dark the cars are
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ label: 'Headlights', min: 0, max: 2, step: 0.05, get: () => lookGet('lights'), set: (v, k) => lookSet('lights', v, k), fmt: pct })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ label: 'Lens flare', min: 0, max: 1, step: 0.05, get: () => lookGet('flare'), set: (v, k) => lookSet('flare', v, k), fmt: pct })), // (8 Dec 2026, Glinn)
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ label: 'Darkness', min: 0, max: 0.9, step: 0.05, get: () => lookGet('dim'), set: (v, k) => lookSet('dim', v, k), fmt: pct })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ label: 'Engine hum', min: 0, max: 2, step: 0.05, get: () => lookGet('hum'), set: (v, k) => lookSet('hum', v, k), fmt: pct })), // (Traffic, 8 Dec 2026)
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd'); }, slider({ label: 'Murmur', min: 0, max: 2, step: 0.05, get: () => lookGet('murmur'), set: (v, k) => lookSet('murmur', v, k), fmt: pct })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.lights, label: 'Headlights', min: 0, max: 2, step: 0.05, get: () => lookGet('lights'), set: (v, k) => lookSet('lights', v, k), fmt: pct })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.flare, label: 'Lens flare', min: 0, max: 1, step: 0.05, get: () => lookGet('flare'), set: (v, k) => lookSet('flare', v, k), fmt: pct })), // (8 Dec 2026, Glinn)
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.dim, label: 'Car shade', min: 0, max: 0.9, step: 0.05, get: () => lookGet('dim'), set: (v, k) => lookSet('dim', v, k), fmt: pct })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.hum, label: 'Engine hum', min: 0, max: 2, step: 0.05, get: () => lookGet('hum'), set: (v, k) => lookSet('hum', v, k), fmt: pct })), // (Traffic, 8 Dec 2026)
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd'); }, slider({ def: LOOK_DEFAULT.murmur, label: 'Murmur', min: 0, max: 2, step: 0.05, get: () => lookGet('murmur'), set: (v, k) => lookSet('murmur', v, k), fmt: pct })),
       // C14: how high birds fly (low: bigger, the shadow close and dark)
-      shownIf(() => { const d = lookDef(); return !!(d && BIRDS.has(d.id)); }, slider({ label: 'Height', min: 0, max: 1, step: 0.05, get: () => lookGet('height') ?? 0.6, set: (v, k) => lookSet('height', v, k), fmt: (v) => (v < 0.3 ? 'low' : v < 0.7 ? 'middle' : 'high') })),
+      shownIf(() => { const d = lookDef(); return !!(d && BIRDS.has(d.id)); }, slider({ def: LOOK_DEFAULT.height, label: 'Height', min: 0, max: 1, step: 0.05, get: () => lookGet('height') ?? 0.6, set: (v, k) => lookSet('height', v, k), fmt: (v) => (v < 0.3 ? 'low' : v < 0.7 ? 'middle' : 'high') })),
     ];
+  }
+  // (review 14 Dec 2026, Glinn: the Daylight kinds' settings on a card beside the panel) what each kind's card holds;
+  // my: the panel's own rows of the effect (kinds, colour, size, brush) made by elementRows
+  function daySettings(id, my) {
+    const x = (v) => `${round(v, 2)}×`;
+    const sl = (o) => slider({ step: 0.05, get: () => lookGet(o.k), set: (v, k) => lookSet(o.k, v, k), ...o });
+    // (review 14 Dec 2026, Glinn: "a color slider for all of them … Maybe a hue slider") its left end the kind's own
+    // colour; the track shows the hue circle
+    const HUES = [[15, 'red'], [45, 'orange'], [70, 'yellow'], [160, 'green'], [200, 'cyan'], [255, 'blue'], [290, 'violet'], [335, 'pink'], [361, 'red']];
+    const hue = (own) => { const r = sl({ def: 0, label: 'Hue', k: 'hue', min: 0, max: 360, step: 5, fmt: (v) => (v < 1 ? own : HUES.find(([e]) => v < e)[1]) }); r.classList.add('ctl-hue'); return r; };
+    const wind = () => sl({ def: LOOK_DEFAULT.speed, label: 'Wind', k: 'speed', min: 0.1, max: 2.5, fmt: x });
+    if (id === 'window') return [my.colour, my.size, fxRow.facing(), fxRow.window(), fxRow.strength(), fxRow.amount('Dust'), fxRow.speed(), fxRow.dust()];
+    if (id === 'shaft') return [my.colour, my.size, fxRow.facing(), fxRow.strength(), fxRow.amount('Dust'), fxRow.speed(), fxRow.dust()];
+    if (id === 'leafsun') return [my.kinds, fxRow.strength(), sl({ def: LEAF_SOFT, label: 'Blur', k: 'blur', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` }), sl({ def: LOOK_DEFAULT.leaf, label: 'Leaf size', k: 'leaf', min: 0.3, max: 1.8, fmt: x }), sl({ def: 1, label: 'Wind', k: 'speed', min: 0, max: 2, fmt: x }), hue('Own'), my.brush]; // (14 Dec 2026: the rows of the approved mock-up; Wind 0 is still)
+    if (id === 'dapple') return [my.kinds, fxRow.strength(), sl({ def: LOOK_DEFAULT.spot, label: 'Spot size', k: 'spot', min: 0.3, max: 3, fmt: x }), sl({ def: LOOK_DEFAULT.blur, label: 'Blur', k: 'blur', min: 0, max: 1, fmt: (v) => `${Math.round(v * 100)}%` }), wind(), hue('Own'), my.brush];
+    if (id === 'godrays') return [fxRow.facing(), sl({ def: LOOK_DEFAULT.spread, label: 'Spread', k: 'spread', min: 0, max: 45, step: 1, fmt: (v) => `${Math.round(v)}°` }), fxRow.strength(), sl({ def: LOOK_DEFAULT.density, label: 'Dust', k: 'density', min: 0.1, max: 2, fmt: pct }), hue('Own'), my.brush];
+    if (id === 'flare') return [my.size, sl({ def: LOOK_DEFAULT.streaks, label: 'Streaks', k: 'streaks', min: 0, max: 8, step: 1, fmt: (v) => `${Math.round(v)}` }), my.kinds];
+    if (id === 'glass') return [fxRow.facing(), sl({ def: LOOK_DEFAULT.stretch, label: 'Length', k: 'stretch', min: 1, max: 3, fmt: x }), my.kinds, hue('As is')];
+    if (id === 'sunpatch') return [my.size, sl({ def: LOOK_DEFAULT.warmth, label: 'Warmth', k: 'warmth', min: 0, max: 1, fmt: pct }), hue('Own')];
+    return [];
   }
   // 4.9: the window light's window and bars, as little pictures
   function windowPicks() {
@@ -1742,7 +2079,7 @@ const Play = (() => {
     return h('div', { class: 'stack win-look' },
       pick('Window', FXDATA.WINDOW_SHAPES, 'shape', (it) => FX.windowIcon(it.id, lookGet('grid'))),
       pick('Bars', FXDATA.WINDOW_GRIDS, 'grid', (it) => FX.windowIcon(lookGet('shape'), it.id)),
-      slider({ label: 'Length (a low sun throws it further)', min: 1, max: 3, step: 0.05, get: () => lookGet('stretch'), set: (v, k) => lookSet('stretch', v, k), fmt: (v) => `${round(v, 2)}×` }));
+      slider({ def: LOOK_DEFAULT.stretch, label: 'Length (a low sun throws it further)', min: 1, max: 3, step: 0.05, get: () => lookGet('stretch'), set: (v, k) => lookSet('stretch', v, k), fmt: (v) => `${round(v, 2)}×` }));
   }
   // ---------- Beta 3.54: the Light panel (Effects → Light → Light sources, and Draw → Structure → Light) ----------
   // A light is one thing (fixtures.js). Nothing picked: the panel sets the next light (ui.lt, kept): Holder, Flame or
@@ -1768,11 +2105,18 @@ const Play = (() => {
     { value: 'holder', label: 'Holder', tip: 'A light with what holds it: a lamp, a lantern, a torch, candles or a fire' },
     { value: 'flame', label: 'Flame', tip: 'A flame and its light, for a fire or a torch painted on the map' },
     { value: 'plain', label: 'Just light', tip: 'Light only, nothing to see. Click a token: it carries it' },
-    { value: 'day', label: 'Daylight', tip: 'Sunlight through a window, or a beam of light through a hole' }];
+    { value: 'day', label: 'Daylight', tip: 'Sunlight through a window, a beam through a hole, sun through leaves, god rays, a lens flare, stained glass, a patch of sun' }];
   const ltGroups = (get, set, day) => seg({ cls: `lt-groups${day ? ' lt-four' : ''}`, options: day ? LT_GROUPS : LT_GROUPS.slice(0, 3), get, set });
-  const DAY = ['window', 'shaft'];
-  const dayNow = () => { if (ui.fxMode !== 'place') return false; const f = lookTarget(); return DAY.includes(f ? f.preset : ui.emitter); };
-  function armDaylight(id) { ui.fxSel = false; ui.ltDay = true; if (DAY.includes(id)) ui.dayKind = id; ui.fxMode = 'place'; ui.emitter = ui.dayKind || 'window'; }
+  // (review 14 Dec 2026, Glinn: "at least four more types of daylight") the tiles in their order; Sun through leaves and
+  // God rays are painted (DAY_AREA: Box, Round, Brush), the others placed with a click
+  const DAY = ['window', 'shaft', 'leafsun', 'dapple', 'godrays', 'flare', 'glass', 'sunpatch'];
+  const DAY_AREA = new Set(['leafsun', 'dapple', 'godrays']);
+  const dayNow = () => { const f = lookTarget(); if (ui.fxMode === 'place') return DAY.includes(f ? f.preset : ui.emitter) && !DAY_AREA.has(f ? f.preset : ui.emitter); if (ui.fxMode === 'paint') return DAY_AREA.has(f ? f.preset : ui.region); return false; };
+  function armDaylight(id) {
+    ui.fxSel = false; ui.ltDay = true; if (DAY.includes(id)) ui.dayKind = id;
+    const k = DAY.includes(ui.dayKind) ? ui.dayKind : 'window';
+    if (DAY_AREA.has(k)) { ui.fxMode = 'paint'; ui.region = k; if (!['box', 'round', 'brush'].includes(ui.paintShape)) ui.paintShape = 'box'; } else { ui.fxMode = 'place'; ui.emitter = k; }
+  }
   function lightPanel(o = {}) {
     const P = () => { const f = o.picked ? o.picked() : null; return f && Fixtures.isLight(f) ? fxOf(f.id) : null; };
     const f0 = P();
@@ -1791,32 +2135,41 @@ const Play = (() => {
       const kinds = h('div', { class: 'tiles os-lights lt-kinds' }, ...Fixtures.kinds(ui.lt.group, lightRules()).map((d) => h('button', {
         class: 'tile', dataset: { v: d.id }, 'aria-label': d.label, 'data-tip': `${d.label}: ${d.wall != null ? 'click a wall' : d.group === 'plain' ? 'where you click, or on a token' : 'where you click'}`,
         onclick: () => next({ [ui.lt.group]: d.id, reach: null, wave: null, flicker: null, intensity: null }), // (a kind chosen: how its light lives is its own again)
-      }, d.thumb ? h('img', { src: d.thumb, alt: '', draggable: false }) : iconEl(d.icon), h('span', {}, d.label))));
+      // (second walkthrough, 14 Dec 2026, Glinn: the tiles "basically are orange squares … we should just display the
+      // physical object": a holder's tile shows the thing itself, the picture the map draws, on a stone floor)
+      }, d.pic || d.thumb ? h('img', { class: d.pic ? 'lt-obj' : '', src: d.pic || d.thumb, alt: '', draggable: false }) : iconEl(d.icon), h('span', {}, d.label))));
       bind(() => { for (const b of kinds.children) b.classList.toggle('on', b.dataset.v === ltDef().id); });
       out.push(kinds);
     }
-    out.push(seg({ cls: 'lt-lit', options: [{ value: 'unlit', label: 'Unlit' }, { value: 'lit', label: 'Lit' }],
+    // (14 Dec 2026, Glinn: "make it so you cannot place them unlit. That makes no sense." A Flame or a Just light has
+    // nothing to show when it is out, so a new one is always lit and the row is away; a Holder may be placed cold, and
+    // a light that is there may still be put out)
+    const litSeg = seg({ cls: 'lt-lit', options: [{ value: 'unlit', label: 'Unlit' }, { value: 'lit', label: 'Lit' }],
       get: () => { const f = P(); return (f ? f.lit !== false : ui.lt.lit !== false) ? 'lit' : 'unlit'; },
-      set: (v) => { const f = P(); if (f) cmd('fx.lit', { id: f.id, on: v === 'lit' }); else next({ lit: v === 'lit' }); } }));
+      set: (v) => { const f = P(); if (f) cmd('fx.lit', { id: f.id, on: v === 'lit' }); else next({ lit: v === 'lit' }); } });
+    bind(() => { litSeg.hidden = !P() && ui.lt.group !== 'holder'; });
+    out.push(litSeg);
     out.push(colorSwatches(() => { const f = P(); return f ? (Fixtures.isOwnColor(f) ? '' : f.color) : ui.lt.color || ''; },
       (v, k) => { const f = P(); if (f) { if (k) send(k, 'fx.lightSet', { id: f.id, color: v || '' }); else cmd('fx.lightSet', { id: f.id, color: v || '' }); } else next({ color: v || '' }); }, 'Colour of its light'));
     out.push(wordSlider({ name: 'Reach', lo: 'short', hi: 'far', min: 5, max: 60, step: 5,
       get: () => { const f = P(); return f ? f.bright || 5 : ui.lt.reach || ltDef().bright; },
       set: (v, k) => { const f = P(); if (f) send(k, 'fx.lightSet', { id: f.id, bright: v }); else { ui.lt.reach = v; saveLt(); } },
-      fmt: (v) => `${reachWord(v)} bright · ${reachWord(v * 2)} dim` }));
+      fmt: (v) => lightWord(v, v * 2) }));
     // More: how it lives (closed unless opened; it stays as it was left)
     const grp = () => { const f = P(); return f ? Fixtures.groupOf(f) : ui.lt.group; };
     const cone = () => { const f = P(); return f ? !!f.cone : !!ltDef().cone; };
     const flameBase = () => { const f = P(); const d = f ? Fixtures.defOfLight(f) : ltDef(); return ((d && d.r) || 1) * cellK(); };
-    const more = h('details', { class: 'sfx-details lt-more', open: !!ui.ltMore, ontoggle: (e) => { ui.ltMore = e.target.open; } }, h('summary', {}, 'More'),
-      h('div', { class: 'stack' },
+    const satOwn = () => { const f = P(); return f ? ltSat({ ...f, sat: null }) : ui.lt.color ? 0.7 : 0.25; };
+    const more = popFold('ltMore', 'More', // (YE30: the same fold as every other panel's More)
         slider({ label: 'Brightness', min: 0.1, max: 1, step: 0.05, get: () => { const f = P(); return f ? f.intensity ?? 1 : ui.lt.intensity ?? ltDef().intensity ?? 1; }, set: (v, k) => { if (P()) upd({ intensity: v }, k); else { ui.lt.intensity = v; saveLt(); } }, fmt: pct }),
-        toggle({ label: 'Flicker', get: () => { const f = P(); return f ? !!f.flicker : ui.lt.flicker ?? ltDef().flicker ?? true; }, set: (v) => { if (P()) upd({ flicker: v }); else next({ flicker: v }); } }),
-        seg({ label: 'Its light', options: [{ value: '', label: 'Steady' }, { value: 'pulse', label: 'Pulse', tip: 'Breathes slowly: magic, a heartbeat' }, { value: 'sputter', label: 'Sputter', tip: 'A dying torch: it gutters and almost goes out now and then' }],
-          get: () => { const f = P(); return (f ? f.wave : ui.lt.wave ?? ltDef().wave) || ''; }, set: (v) => { if (P()) upd({ wave: v || null }); else next({ wave: v || '' }); } }),
-        slider({ label: 'Colour strength', min: 0, max: 1, step: 0.05, get: () => { const f = P(); return f ? ltSat(f) : ui.lt.sat ?? (ui.lt.color ? 0.7 : 0.25); }, set: (v, k) => { if (P()) upd({ sat: v }, k); else { ui.lt.sat = v; saveLt(); } }, fmt: (v) => (v < 0.05 ? 'Natural' : v >= 0.95 ? 'Full colour' : pct(v)) }),
+        // (YE26: one choice for how it lives: Steady and Flicker are the flicker switch, Pulse and Sputter the wave)
+        seg({ label: 'Its light', options: [{ value: 'steady', label: 'Steady' }, { value: 'flicker', label: 'Flicker', tip: 'A flame\'s restless light' }, { value: 'pulse', label: 'Pulse', tip: 'Breathes slowly: magic, a heartbeat' }, { value: 'sputter', label: 'Sputter', tip: 'A dying torch: it gutters and almost goes out now and then' }],
+          get: () => { const f = P(); const wave = (f ? f.wave : ui.lt.wave ?? ltDef().wave) || ''; const fl = f ? !!f.flicker : ui.lt.flicker ?? ltDef().flicker ?? true; return wave || (fl ? 'flicker' : 'steady'); },
+          set: (v) => { const wave = v === 'pulse' || v === 'sputter' ? v : ''; const patch = { flicker: v === 'flicker', wave }; if (P()) upd({ ...patch, wave: wave || null }); else next(patch); } }),
+        // (YE30: "Its own" at the strength the light comes with, and the slider snaps there)
+        slider({ label: 'Colour strength', min: 0, max: 1, step: 0.05, get: () => { const f = P(); return f ? ltSat(f) : ui.lt.sat ?? satOwn(); }, set: (v, k) => { if (Math.abs(v - satOwn()) < 0.03) v = satOwn(); if (P()) upd({ sat: v }, k); else { ui.lt.sat = v; saveLt(); } }, fmt: (v) => (Math.abs(v - satOwn()) < 0.03 ? 'Its own' : v < 0.05 ? 'None' : v >= 0.95 ? 'Full colour' : pct(v)) }),
         shownIf(cone, slider({ label: 'Facing', tip: 'Ctrl + wheel turns it too', min: 0, max: 355, step: 5, get: () => { const f = P(); const v = f ? f.angle : ui.look.angle; return (((v ?? 0) % 360) + 360) % 360; }, set: (v, k) => { if (P()) upd({ angle: v }, k); else ui.look.angle = v; }, fmt: (v) => `${Math.round(v)}°` })),
-        shownIf(() => grp() !== 'plain', slider({ label: 'Flame size', min: 0.4, max: 3, step: 0.05, get: () => { const f = P(); return f ? (f.r || flameBase()) / flameBase() : ui.lt.size || 1; }, set: (v, k) => { if (P()) upd({ r: round(v * flameBase(), 4) }, k); else { ui.lt.size = v; saveLt(); } }, fmt: (v) => `${round(v, 2)}×` }))));
+        shownIf(() => grp() !== 'plain', slider({ label: 'Flame size', min: 0.4, max: 3, step: 0.05, get: () => { const f = P(); return f ? (f.r || flameBase()) / flameBase() : ui.lt.size || 1; }, set: (v, k) => { if (P()) upd({ r: round(v * flameBase(), 4) }, k); else { ui.lt.size = v; saveLt(); } }, fmt: (v) => `${round(v, 2)}×` })));
     out.push(more);
     // I7: the light's group (Hall torches): a trigger switches a whole group on or off
     if (f0) {
@@ -1824,7 +2177,7 @@ const Play = (() => {
         const f = P(); if (!f) return;
         const r = e.currentTarget.getBoundingClientRect();
         const have = [...new Set(map().fx.filter((x) => x.group && Fixtures.isLight(x)).map((x) => x.group))].sort();
-        openMenu(r.left, r.bottom + 4, [...have.map((g) => ({ icon: f.group === g ? 'check' : 'bulb', checked: f.group === g, label: g, action: () => cmd('fx.update', { id: f.id, group: g }) })),
+        openMenu(r.left, r.bottom + 4, [...have.map((g) => ({ icon: 'bulb', checked: f.group === g, label: g, action: () => cmd('fx.update', { id: f.id, group: g }) })),
           ...(have.length ? ['-'] : []), { icon: 'plus', label: 'New group …', action: async () => { const g = await askText('A group of lights', '', { ok: 'Make it', placeholder: 'Hall lights' }); if (g) cmd('fx.update', { id: f.id, group: g }); } },
           ...(f.group ? [{ icon: 'x', label: 'In no group', action: () => cmd('fx.update', { id: f.id, group: null }) }] : [])]);
       } });
@@ -1838,18 +2191,18 @@ const Play = (() => {
   // with a holder, away from a wall, is turned as Ctrl + wheel turned the one in hand (ui.lt.turn); on a wall the wall turns it
   const ltTurned = (q) => (q.wall || !ui.lt.turn ? q : { ...q, rotation: normAngle((q.rotation || 0) + ui.lt.turn) });
   // place the next light (ui.lt) at pt: a wall light on the wall near it; just light on a token: the token carries it
-  function placeLightAt(pt, tok) {
+  function placeLightAt(pt, tok, step) { // (YE30: step, { coalesce, stepLabel }: one undo step with the light it replaces)
     const L = ui.lt; const d = ltDef(); const k = cellK();
     const color = /^#[0-9a-f]{6}$/i.test(L.color || '') ? L.color.toLowerCase() : null;
     const wave = L.wave != null ? L.wave : d.wave; // (5 Dec 2026: the kind's own, unless chosen: the emergency light pulses)
-    const more = { intensity: L.intensity ?? d.intensity ?? 1, flicker: L.flicker ?? d.flicker ?? true, lit: L.lit !== false, ...(wave ? { wave } : {}), ...(L.sat != null ? { sat: L.sat } : color ? { sat: 0.7 } : {}) };
+    const more = { intensity: L.intensity ?? d.intensity ?? 1, flicker: L.flicker ?? d.flicker ?? true, lit: d.group !== 'holder' || L.lit !== false, ...(wave ? { wave } : {}), ...(L.sat != null ? { sat: L.sat } : color ? { sat: 0.7 } : {}) };
     const bright = L.reach || d.bright; const dim = L.reach ? L.reach * 2 : d.dim;
     if (d.group === 'holder') {
       const q = ltTurned(Fixtures.at(map(), pt, d.id));
-      return cmd('fx.fixture', { kind: d.id, x: q.x, y: q.y, rotation: q.rotation, wall: q.wall || null, color, ...(L.reach ? { bright: L.reach } : {}), r: round(d.r * k * (L.size || 1), 4), ...more });
+      return cmd('fx.fixture', { kind: d.id, x: q.x, y: q.y, rotation: q.rotation, wall: q.wall || null, color, ...(L.reach ? { bright: L.reach } : {}), r: round(d.r * k * (L.size || 1), 4), ...more, ...step });
     }
-    if (d.group === 'flame') return cmd('fx.add', { kind: 'emitter', preset: d.id, x: round(pt.x, 3), y: round(pt.y, 3), r: round(d.r * k * (L.size || 1), 4), color, bright, dim, ...more });
-    return cmd('fx.add', { kind: 'light', preset: d.id, x: round(tok ? tok.x : pt.x, 3), y: round(tok ? tok.y : pt.y, 3), attachTo: tok ? tok.id : null, bright, dim, color: color || d.color, ...more, ...(d.cone ? { cone: d.cone, angle: ui.look.angle ?? 0 } : {}) });
+    if (d.group === 'flame') return cmd('fx.add', { kind: 'emitter', preset: d.id, x: round(pt.x, 3), y: round(pt.y, 3), r: round(d.r * k * (L.size || 1), 4), color, bright, dim, ...more, ...step });
+    return cmd('fx.add', { kind: 'light', preset: d.id, x: round(tok ? tok.x : pt.x, 3), y: round(tok ? tok.y : pt.y, 3), attachTo: tok ? tok.id : null, bright, dim, color: color || d.color, ...more, ...(d.cone ? { cone: d.cone, angle: ui.look.angle ?? 0 } : {}), ...step });
   }
   // ---------- Beta 3.60 (Glinn): Effects in three groups, built like Draw ----------
   //   Scene     the whole map: time of day, darkness, weather, wind; Indoors paints where the weather stays off
@@ -1859,19 +2212,20 @@ const Play = (() => {
   // The group follows ui.fxMode ('weather' Scene · 'light' Lights · 'place' and 'paint' Elements), as everything that
   // opens Effects sets it; a click on a group tab sets it back.
   const FX_GROUPS = [
-    { id: 'scene', label: 'Scene', icon: 'sun-moon', tip: 'The whole map: time of day, darkness, weather, wind' },
-    { id: 'lights', label: 'Lights', icon: 'bulb', tip: 'Lamps, lanterns, torches, candles, fires and plain light' },
+    { id: 'scene', label: 'Scene', icon: 'sun-moon', tip: 'The whole map: weather, wind' }, // (review 14 Dec, point 13: the light went to Lights)
+    { id: 'lights', label: 'Lights', icon: 'bulb', tip: 'Lamps, lanterns, torches, candles, fires and plain light, and the map\'s light' },
     { id: 'elements', label: 'Elements', icon: 'flame', get tip() { return rules().elements.tip; } }]; // (5 Dec 2026, the review: no magic under Cyberpunk RED)
   const indoors = () => ui.fxMode === 'paint' && ui.region === 'roof';
   const fxGroup = () => (ui.fxMode === 'light' ? (ui.lightTab === 'sources' ? 'lights' : 'scene') : ui.fxMode === 'weather' || indoors() ? 'scene' : dayNow() ? 'lights' : 'elements'); // (Beta 3.64: Daylight is part of Lights)
+  const elKey = (el) => `${el.kind === 'region' ? 'r' : 'e'}:${el.id}`; // (YF10: as FXDATA.ELEMENTS' keys)
   const elOf = (kind, id) => FXDATA.ELEMENTS.find((x) => x.kind === kind && x.id === id) || (kind === 'region' && id === 'birdflight' ? { key: 'r:birdflight', kind, id, family: 'life', label: 'Circling birds' } : null); // (C14: no tile of its own: Circling birds → Over an area)
   // Beta 3.64: painted areas show a thin outline while Elements is open (Indoors: the roofs), and a click inside one
   // picks it. Which areas: every painted effect in Elements, the roofs while Indoors is in hand
   // Beta 3.66 (Glinn): only with the **Select** tool (ui.fxSel). With an effect in hand the map is clean: no outlines,
   // no markers, and a click or drag always makes the effect
-  const areaTest = () => { if (ui.tool !== 'fx' || !ui.fxSel || !S || !S.map) return null; const g = fxGroup(); return indoors() ? (f) => f.preset === 'roof' : g === 'elements' ? (f) => f.preset !== 'roof' : null; };
+  const areaTest = () => { if (ui.tool !== 'fx' || !ui.fxSel || !S || !S.map) return null; const g = fxGroup(); return indoors() ? (f) => f.preset === 'roof' : g === 'elements' ? (f) => f.preset !== 'roof' && !DAY_AREA.has(f.preset) : g === 'lights' ? (f) => DAY_AREA.has(f.preset) : null; }; // (review 14 Dec 2026: Daylight's painted kinds are picked in Lights)
   function syncAreas() {
-    view.setAreas(areaTest()); if (!areaTest()) setAreaHover(null);
+    view.setAreas(areaTest() || (ui.tool === 'fx' && indoors() ? (f) => f.preset === 'roof' : null)); if (!areaTest()) setAreaHover(null); // (YF26: with Indoors in hand the roofs show as outlines)
     if (ui.tool === 'fx') view.setHandles(ui.fxSel ? 'all' : 'party'); // (the markers too; the party's stays, as in every tool)
     document.body.classList.toggle('fx-select', ui.tool === 'fx' && !!ui.fxSel);
   }
@@ -1896,6 +2250,8 @@ const Play = (() => {
     if (e.kind === 'region') { ui.fxMode = 'paint'; ui.region = e.id; } else { ui.fxMode = 'place'; ui.emitter = e.id; }
     if (ui.paintShape === 'text' && !textTool()) ui.paintShape = 'box'; // (7 Dec 2026: Text is the Neon sign's alone)
     if (ui.paintShape === 'shape' && !polyTool()) ui.paintShape = 'box'; // (11 Dec 2026: Shape is Drop's and Rise's)
+    const fe = elOf(e.kind, e.id); // (YF14: the family chip follows the effect in hand, so it is never filtered out)
+    if (fe && ui.fxFam !== 'all' && ui.fxFam !== fe.family && FXDATA.FAMILIES.some((x) => x.id === fe.family)) { ui.fxFam = fe.family; try { localStorage.setItem('fxFam', fe.family); } catch {} }
   }
   function setFxGroup(g) {
     if (ui.selFx || ui.selFxs.length) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
@@ -1917,6 +2273,7 @@ const Play = (() => {
   const TEXT_TOOL = ['text', 'Text', 'typography', 'Click the map and type: a sign of neon letters'];
   const textTool = () => ui.fxMode === 'paint' && ui.region === 'neon';
   let fxSides = null; let fxGalScroll = 0; let fxShown = '';
+  let omTap = null; // (16 Dec 2026) On this map: the tile clicked last and when (a second click soon after is a double click)
   let omShown = null; let omEl = null; // (fixes C 3) On this map in the last build: 'out', 'in' (the tab) or null; the slide-out shown
   function buildFxPop(o = {}) {
     if (noBrush() && ui.paintShape === 'brush') ui.paintShape = 'round'; // Second Builder (second-sun-sand-gears): Turning parts: only Round and Box
@@ -1927,17 +2284,18 @@ const Play = (() => {
     syncAreas();
     let body = []; let fly = null; let om = null;
     if (group === 'scene') ({ body, fly, om } = sceneRows(o));
-    else if (group === 'lights' && dayNow()) ({ body, fly } = elementRows({ day: true }));
-    else if (group === 'lights') body = [h('div', { class: 'light-card' }, ...lightPanel({ picked: () => lookTarget(), rebuild: () => openPop('fx'), head: true, remove: true, day: () => { armDaylight(); openPop('fx'); updateBrushCursor(); showToolHint(); } }))];
-    else ({ body, fly } = elementRows());
+    else if (group === 'lights' && dayNow()) { ({ body, fly } = elementRows({ day: true })); body = [mapLightRows(), ...body]; } // (review 14 Dec, point 13: Map light on top)
+    else if (group === 'lights') body = [mapLightRows(), h('div', { class: 'light-card' }, ...lightPanel({ picked: () => lookTarget(), rebuild: () => openPop('fx'), head: true, remove: true, day: () => { armDaylight(); openPop('fx'); updateBrushCursor(); showToolHint(); } }))];
+    else { ({ body, fly } = elementRows()); om = onThisMap(weatherPanel({ parts: true, first: () => rules().weather }), o); } // (YF9: On this map beside Elements too; review 14 Dec, point 3: against the tab column, as beside Scene: the second column it made room for is gone since YE15)
     if (ui.selFxs.length > 1) { // (XA7: several picked on the map: what they share, for all of them)
       const ids = ui.selFxs.filter((id) => fxOf(id)); const kit = detailKit('fp');
-      body = [h('div', { class: 'light-card' }, fxAllDetail(ids, ids.every((id) => Fixtures.isLight(fxOf(id))), 'pick', kit.local, kit.sl))]; fly = null; om = null;
+      body = [h('div', { class: 'light-card' }, fxAllDetail(ids, ids.every((id) => Fixtures.isLight(fxOf(id))), 'pick', kit.local, kit.sl))]; fly = null; om = null; foldNow = null;
     }
     if (!om) omShown = null;
+    if (foldNow) { if (fly) foldDrop(); else fly = foldTake(); } // (review 14 Dec, point 8: a fold's card stands where Effects' cards stand, one at a time)
     // (Beta 3.66: the tools beside the panel: Select first, then how the effect in hand goes down: Box, Round, Brush,
     // Erase for a painted one, Place for a click effect or a light)
-    const paints = (group === 'elements' && ui.fxMode === 'paint') || indoors();
+    const paints = ((group === 'elements' || group === 'lights') && ui.fxMode === 'paint') || indoors(); // (review 14 Dec 2026: Sun through leaves and God rays are painted in Lights → Daylight)
     const tools = group === 'elements' || group === 'lights' || indoors();
     const toolList = [['select', 'Select', 'pointer', 'Pick what is on the map: click an effect\'s marker or inside a painted area to change it, drag a marker to move it'],
       ...(paints ? SHAPE_TOOLS.filter(([v]) => !(v === 'brush' && noBrush())).flatMap((t) => (t[0] === 'erase' && textTool() ? [TEXT_TOOL, t] : t[0] === 'brush' && polyTool() ? [POLY_TOOL, t] : [t])) : [['place', 'Place', 'map-pin', 'Click the map to place it']])];
@@ -1945,42 +2303,43 @@ const Play = (() => {
     const slide = o.again && fxShown === `${group}|${tools}|${paints}` ? '' : ' slide';
     fxShown = `${group}|${tools}|${paints}`;
     const groups = h('div', { class: `os-tools os-tabs os-groups fx-groups${o.again ? '' : ' slide'}` }, ...FX_GROUPS.map((g, i) => h('button', {
-      class: `tile ${g.id === group ? 'open' : ''}`, dataset: { v: `fxg-${g.id}`, g: g.id }, 'data-tip': g.tip, 'aria-label': g.label, style: `--i:${i}`, onclick: () => setFxGroup(g.id),
+      class: `tile ${g.id === group ? 'open' : ''}`, dataset: { v: `fxg-${g.id}`, g: g.id }, 'data-tip': g.id === group ? null : g.tip, 'aria-label': g.label, style: `--i:${i}`, onclick: () => setFxGroup(g.id), // (YF14: no tip over the tools from the open tab)
     }, iconEl(g.icon), h('span', {}, g.label))));
-    const shapes = tools ? h('div', { class: `os-tools os-tabs os-tabs2 g-${group}${slide}` }, ...toolList.map(([v, label, icon, tip], i) => h('button', {
-      class: `tile ${toolOn(v) ? 'on' : ''}`, dataset: { v: `fxt-${v}` }, 'data-tip': tip, 'aria-label': label, style: `--i:${i}`,
+    const shapes = tools ? h('div', { class: `os-tools os-tabs os-tabs2 fx-tools1 g-${group}${slide}` }, ...toolList.map(([v, label, icon, tip], i) => h('button', {
+      class: `tile ${toolOn(v) ? 'on' : ''}`, dataset: { v: `fxt-${v}` }, 'data-tip': tip, 'data-key': v === 'select' ? 'E' : null, 'aria-label': label, style: `--i:${i}`,
       onclick: () => { fxPolySettle(); if (v !== 'select' && v !== 'place') ui.paintShape = v; setFxSel(v === 'select'); },
     }, iconEl(icon), h('span', {}, label)))) : null;
     // (fixes C 3) with On this map slid out, a tile's card stands beside it, level with the tile, and slides under it
-    const wrap = fly ? h('div', { class: `os-flywrap fx-flywrap${shapes ? ' past-parts' : ''}`, style: om && om.cardOff ? `--off:${om.cardOff}px` : null }, fly) : null;
-    fxSides = { els: [groups, shapes, wrap, ...(om ? om.els : [])], after: om && wrap ? () => om.place(wrap) : null };
+    const wrap = fly ? h('div', { class: 'os-flywrap fx-flywrap', style: om && om.cardOff ? `--off:${om.cardOff}px` : null }, fly) : null;
+    if (foldNow && wrap) foldNow.wrap = wrap;
+    if (wrap) wrap._place = () => (om && om.place(wrap)) || placeBeside(wrap); // (review 14 Dec, second walkthrough: a weather layer's card level with its tile, any other from the panel's top; a fold's card: placeFold)
+    fxSides = { els: [groups, shapes, wrap, ...(om ? om.els : [])], after: om ? () => { om.clear(); if (wrap) om.place(wrap); } : null };
     const list = btn('List', 'stack-2', () => openPop('layers'), { kind: 'small', tip: 'All effects in Layers' });
-    if (group === 'scene') return h('div', { class: 'stack fx-panel fx-scene' }, ...body.filter(Boolean), h('div', { class: 'row os-status' }, h('span', { class: 'hint' }, 'Changes come in'), fadeMenu(), h('span', { class: 'grow' }), list)); // (8 Dec 2026: On this map counts what is there)
-    const count = h('span', { class: 'grow hint' });
-    bind(() => { const n = map().fx.length; count.textContent = n ? `${n} effect${n === 1 ? '' : 's'} on this map` : 'No effects on this map yet'; });
+    if (group === 'scene') return h('div', { class: 'stack fx-panel fx-scene' }, ...body.filter(Boolean), h('div', { class: 'row os-status' }, h('span', { class: 'grow' }), list)); // (8 Dec 2026: On this map counts what is there; review 14 Dec, second walkthrough: Changes come in went, every change comes in over FXDATA.CHANGE_S)
+    const count = group === 'elements' ? h('span', { class: 'grow hint om-foot', role: 'button', tabindex: '0', 'aria-label': 'On this map', onclick: () => { ui.fxOnMap = !ui.fxOnMap; try { localStorage.setItem('fxOnMap', ui.fxOnMap ? '1' : '0'); } catch {} openPop('fx'); } }) : h('span', { class: 'grow hint' }); // (YF9: the count opens On this map)
+    bind(() => { const n = map().fx.filter((f) => !f.os && f.preset !== 'roof' && f.preset !== 'party' && !f.eye).length; count.textContent = n ? `${n} effect${n === 1 ? '' : 's'} on this map` : 'No effects on this map yet'; });
     return h('div', { class: `stack fx-panel fx-${group}` }, ...body.filter(Boolean), h('div', { class: 'row os-status' }, count, list));
   }
-  // (8 Dec 2026) how new weather comes in: a small dropdown in Scene's foot (it was a row of three)
-  const FADES = [[0, 'At once'], [10, 'Over 10 s'], [60, 'Over a minute']];
-  function fadeMenu() {
-    const now = () => map().weather.fade ?? 0;
-    const b = h('button', { class: 'btn small ghost wx-fade', 'aria-label': 'Changes come in', 'data-tip': 'How new weather comes in',
-      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, FADES.map(([v, label]) => ({ label, checked: now() === v, action: () => cmd('weather.fade', { fade: v }) }))); } });
-    bind(() => { const v = now(); if (b.dataset.v === String(v)) return; b.dataset.v = String(v); b.replaceChildren(h('span', {}, (FADES.find((f) => f[0] === v) || FADES[0])[1]), iconEl('chevron-down')); });
-    return b;
-  }
-  // Scene (8 Dec 2026, Glinn's layout A): LIGHT: time of day, darkness, More; WEATHER: this game's mixes (More for the
-  // rest), Lightning, the wind. Changes come in is in the foot. ON THIS MAP (fixes C 3, his mock-up A) is a slide-out
+  // Scene (8 Dec 2026, Glinn's layout A): WEATHER: this game's mixes (More for the rest), Lightning, the wind. (Review 14 Dec 2026, point 13: the map's light went to the top of Lights, mapLightRows) ON THIS MAP (fixes C 3, his mock-up A) is a slide-out
   // beside the rail: a tile for each weather layer, each kind of effect placed and the lights (a click opens its
   // settings, the eye hides it, Add puts a weather layer in). A weather layer's sliders stand on a card beside it
   // (ui.wxOpen), with its trash.
-  function sceneRows(o = {}) {
-    const tints = h('div', { class: 'swatches' }, ...FXDATA.TINTS.map((t) => h('button', {
-      class: 'swatch', style: `background:${t.hex}`, dataset: { v: t.hex }, 'aria-label': t.label, 'data-tip': t.label, onclick: () => cmd('light.update', { tint: t.hex }),
-    })));
-    bind(() => { for (const b of tints.children) b.classList.toggle('on', b.dataset.v === (map().light.tint || '#03040a')); });
+  // (review 14 Dec 2026, point 13, Glinn: "we'll go with the setup order. Let's keep the map light at the top, because
+  // it's very small anyway") MAP LIGHT on top of Lights, as it stood in Scene: the time of day, Darkness, the colour of
+  // the dark (one colour control as a light's: its swatches and any colour). (Review 14 Dec, second walkthrough: no More
+  // any more, Moths round the lights went, Remember lit areas and Forget lit areas are in Fog → Sight only; Changes come
+  // in went too: every change comes in over FXDATA.CHANGE_S, light.update's fade: true)
+  function mapLightRows() {
     const moods = hotTiles(tiles(FXDATA.MOODS.map((m) => ({ id: m.id, label: m.label, icon: m.icon, tip: m.tip })), () => map().light.mood || null, (v) => setMood(v)), (id) => { const m = FXDATA.MOODS.find((x) => x.id === id); return m && { kind: 'light', ref: m.id, label: m.label, icon: m.icon }; });
     moods.classList.add('fx-moods');
+    return h('div', { class: 'stack ml-block' },
+      h('div', { class: 'ctl' }, h('div', { class: 'row fx-sec-row' }, h('span', { class: 'ctl-label fx-sec grow' }, iconEl('sun'), 'Map light')), moods),
+      // (YE4: each step eases from what shows now, anchored at the change: a fast drag no longer pulses the table)
+      slider({ label: 'Darkness', min: 0, max: 1, step: 0.01, mark: Vision.DARK, get: () => map().light.darkness, set: (v, k) => send(k, 'light.update', { darkness: v, fade: 1.5 }), fmt: (v) => (v < 0.01 ? 'Off (daylight)' : v > 0.995 ? 'Pitch black' : v >= Vision.DARK ? `${pct(v)} · only lit ground is seen` : pct(v)) }), // (YE18: from the mark on sight needs light)
+      colorSwatches(() => map().light.tint || '#03040a', (v, k) => (k ? send(k, 'light.update', { tint: v, fade: 0 }) : cmd('light.update', { tint: v, fade: true })), 'Colour of the dark', FXDATA.TINTS),
+      sep());
+  }
+  function sceneRows(o = {}) {
     const W = weatherPanel({ parts: true, first: () => rules().weather });
     const wind = windSection();
     const roof = btn('Indoors', 'umbrella', () => {
@@ -1992,16 +2351,8 @@ const Play = (() => {
     return {
       fly: onMap.fly, om: onMap,
       body: [
-        h('div', { class: 'ctl' }, sec('sun', 'Light'), moods),
-        slider({ label: 'Darkness', min: 0, max: 1, step: 0.01, get: () => map().light.darkness, set: (v, k) => send(k, 'light.update', { darkness: v }), fmt: (v) => (v < 0.01 ? 'Off (daylight)' : v > 0.995 ? 'Pitch black' : pct(v)) }),
-        fxFold('fxMoreLight', 'More',
-          h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour of the dark'), tints),
-          toggle({ label: 'Remember lit areas', get: () => map().light.memory, set: (v) => cmd('light.update', { memory: v }) }),
-          toggle({ label: 'Moths round the lights', get: () => !!map().light.moths, set: (v) => cmd('light.update', { moths: v }) }), // Second Builder (second-bats-insects): at dusk and night a few moths circle every lit light
-          row(btn('Forget explored areas', 'eraser', () => undoable('light.forget', {}), { kind: 'small', tip: 'Make everything dark again' })),
-          seg({ label: 'Change over', options: [{ value: 10, label: '10 seconds' }, { value: 0, label: 'At once' }], get: () => ui.moodFade, set: (v) => { ui.moodFade = v; try { localStorage.setItem('moodFade', String(v)); } catch {} refreshPop(); } })),
         h('div', { class: 'ctl' }, sec('cloud', 'Weather', W.save, roof), W.presets),
-        indoors() ? shownIf(() => ui.paintShape === 'brush' || ui.paintShape === 'erase', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` })) : null,
+        indoors() ? greyIf(() => ui.paintShape !== 'brush' && ui.paintShape !== 'erase', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` })) : null,
         W.strike,
         wind.main,
         fxFold('fxMoreWind', 'Advanced wind', ...wind.adv), // (Beta 3.66)
@@ -2026,7 +2377,7 @@ const Play = (() => {
         kinds.get(key).push(f);
       }
       for (const [key, fs] of kinds) out.push({ k: `fx:${key}`, kind: 'element', name: fxLabel(fs[0]), f: fs[0], hidden: fs.every((f) => f.hidden), n: fs.length, ids: fs.map((f) => f.id), sub: 'element' });
-      const lights = m.fx.filter((f) => Fixtures.isLight(f));
+      const lights = m.fx.filter((f) => Fixtures.isLight(f) && f.preset !== 'party' && !f.eye); // (YF1: the party's marker and the players' eyes are not lamps; hiding Lights never blinds the party)
       if (lights.length) out.push({ k: 'lights', kind: 'lights', name: 'Lights', icon: 'bulb', tint: '#ffcf70', hidden: lights.every((f) => f.hidden), n: lights.length, ids: lights.map((f) => f.id), sub: `${lights.length} light${lights.length === 1 ? '' : 's'}` });
       return out;
     };
@@ -2040,16 +2391,27 @@ const Play = (() => {
       return h('span', { class: 'om-pic noimg', style: `background:linear-gradient(135deg, color-mix(in srgb, ${c} 42%, #23252b), #16171b)` }, iconEl(it.kind === 'element' ? SceneView.fxIcon(it.f) : it.icon), many);
     };
     const open = (it) => {
+      if (it.kind === 'weather' && fxGroup() !== 'scene') { ui.wxOpen = it.L.id; setFxGroup('scene'); return; } // (YF9: from Elements, its card in Scene)
       if (it.kind === 'weather') { ui.wxOpen = ui.wxOpen === it.L.id ? null : it.L.id; openPop('fx'); return; }
       if (it.kind === 'lights') { setFxGroup('lights'); return; }
       ui.wxOpen = null;
       if (ui.region === 'roof') { if (ui.fxMode === 'paint') ui.fxMode = 'weather'; ui.region = ui.fxEl.kind === 'region' ? ui.fxEl.id : 'mist'; } // (Indoors, in hand or left over, would keep it in Scene)
-      selectFx(it.ids[0]); // (the Elements card of the first of them)
+      const at = it.ids.indexOf(ui.selFx); selectFx(it.ids[(at + 1) % it.ids.length]); // (the Elements card of the first of them; YF16: again, the next)
     };
+    // (16 Dec 2026, Glinn: a click marks the effect on the map; "when I double click, that it opens the menu") a double
+    // click opens its settings, as its card's "… settings" button does; a weather layer's card stays open. Timed here,
+    // not by dblclick: the first click builds the panel anew, so the second lands on another button
+    const settings = (it) => {
+      if (it.kind === 'weather') { ui.wxOpen = it.L.id; openPop('fx'); return; }
+      if (it.kind !== 'element') return;
+      if (!it.ids.includes(ui.selFx)) selectFx(it.ids[0]);
+      ui.fxFly = true; openPop('fx');
+    };
+    const tap = (it) => { const now = performance.now(); const two = !!omTap && omTap.k === it.k && now - omTap.at < 450; omTap = two ? null : { k: it.k, at: now }; if (two) settings(it); else open(it); };
     const eye = (it) => (it.kind === 'weather' ? cmd('weather.update', { id: it.L.id, hidden: !it.hidden }) : cmd('fx.many', { cmd: 'fx.update', ids: it.ids, patch: { hidden: !it.hidden } }));
-    const tip = (it) => (it.kind === 'weather' ? `${it.name}: its settings` : it.kind === 'lights' ? 'The lights: Effects → Lights' : `${it.name}${it.n > 1 ? ` (${it.n})` : ''}: pick it`);
+    const tip = (it) => (it.kind === 'weather' ? `${it.name}: its settings` : it.kind === 'lights' ? 'The lights: Effects → Lights' : `${it.name}${it.n > 1 ? ` (${it.n})` : ''}: pick it; double-click: its settings`);
     const add = h('button', { class: 'om-t om-add', 'aria-label': 'Add a weather layer', 'data-tip': 'Add a single weather layer',
-      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 6, FXDATA.WEATHER_TYPES.map((t) => ({ icon: W.has(t.id) ? 'check' : t.icon, label: t.label, checked: W.has(t.id), action: () => W.toggleLayer(t) }))); } }, iconEl('plus'), h('span', {}, 'Add'));
+      onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 6, FXDATA.WEATHER_TYPES.map((t) => ({ icon: t.icon, label: t.label, checked: W.has(t.id), action: () => W.toggleLayer(t) }))); } }, iconEl('plus'), h('span', {}, 'Add'));
     let sig = '';
     bind(() => {
       const list = items();
@@ -2058,14 +2420,14 @@ const Play = (() => {
       if (nsig === sig) return;
       sig = nsig;
       grid.replaceChildren(...list.map((it) => h('div', { class: `om-t${it.hidden ? ' off' : ''}${it.kind === 'weather' && ui.wxOpen === it.L.id ? ' sel' : ''}`, role: 'listitem', dataset: { k: it.k } },
-        h('button', { class: 'om-main', 'aria-label': it.name, 'data-tip': tip(it), onclick: () => open(it) },
+        h('button', { class: 'om-main', 'aria-label': it.name, 'data-tip': tip(it), onclick: () => tap(it) },
           picOf(it), h('span', { class: 'om-nm ellipsis' }, it.name), h('span', { class: 'om-ty' }, it.sub)),
-        h('button', { class: 'om-eye', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden from players. Click to show' : 'Visible to players. Click to hide', onclick: () => eye(it) }, iconEl(it.hidden ? 'eye-off' : 'eye')))), add);
+        h('button', { class: 'om-eye', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden' : 'Seen', onclick: () => eye(it) }, iconEl(it.hidden ? 'eye-off' : 'eye')))), add);
     });
     // (fixes C 3, Glinn's mock-up A) the tiles on a slide-out beside the rail (past Indoors' tools while they are out):
     // its head has the count and a ‹ that slides it in; slid in, a tab on the rail's edge slides it out. It stays as the
     // GM left it, also after a restart (localStorage, as the panels' other choices)
-    const out = !!ui.fxOnMap; const past = indoors();
+    const out = !!ui.fxOnMap; const past = !!o.past || indoors();
     const setOut = (v) => { ui.fxOnMap = v; try { localStorage.setItem('fxOnMap', v ? '1' : '0'); } catch {} if (!v) ui.wxOpen = null; openPop('fx'); };
     const off = past ? 144 : 76; const W_SO = 236; // (as .os-flywrap.past-parts; the slide-out's width, styles.css .fx-om)
     const side = [];
@@ -2096,21 +2458,31 @@ const Play = (() => {
       if (want === shown || again) return;
       again = true; setTimeout(() => { if (popId === 'fx' && fxGroup() === 'scene') openPop('fx'); }, 0);
     });
-    // the card level with its tile where the room allows (it ends above the map bar, else fitFlies lets it scroll)
-    const place = (wrap) => {
-      const t = so && so.querySelector('.om-t.sel'); const card = wrap.firstElementChild; if (!t || !card) return;
-      const pr = els.pop.getBoundingClientRect(); const sr = els.stage.getBoundingClientRect(); const roster = els.roster ? els.roster.getBoundingClientRect().height : 0;
-      const room = sr.bottom - roster - 12 - pr.top;
-      wrap.style.top = `${Math.round(Math.max(0, Math.min(t.getBoundingClientRect().top - pr.top - 6, room - card.offsetHeight)))}px`;
+    // the card level with its tile (placeBeside, the one rule of the cards beside a panel; false: no tile picked)
+    const place = (wrap) => { const t = so && so.querySelector('.om-t.sel'); return !!t && placeBeside(wrap, { row: t, nudge: 6 }); };
+    // (YF27) on a small screen the search bar at the top lay over the slide-out's head: it starts below the bar then
+    // (review 14 Dec, second walkthrough: the slide-out follows placeBeside, top-aligned with the panel; the bar is its
+    // lower limit)
+    const clear = () => {
+      const w = so && so.parentNode; const op = els.pop.offsetParent; if (!w || !op) return;
+      const need = () => {
+        const bar = document.querySelector('#cmdk .ck-bar'); if (!bar || !bar.offsetParent) return -Infinity;
+        const b = bar.getBoundingClientRect(); const o0 = op.getBoundingClientRect();
+        const x0 = o0.left + els.pop.offsetLeft + els.pop.offsetWidth + off; const top = o0.top + els.pop.offsetTop;
+        if (x0 > b.right || x0 + W_SO < b.left) return -Infinity;
+        return Math.ceil(b.bottom + 6 - top);
+      };
+      w._place = () => placeBeside(w, { minTop: need() });
+      w._place();
     };
-    if (!L) return { els: side, fly: null, place };
+    if (!L) return { els: side, fly: null, place, clear, cardOff: out ? off + W_SO + 10 : (past ? 112 : 44) + 54 + 10 }; // (YF9: Elements' card past the slide-out; 14 Dec 2026, Glinn: "the settings box overlaps with the on this map box": slid in, its tab (styles.css .fx-omtabs: 44 or 112 px out, 54 wide) reaches past the card's 76 px, so the card stands past the tab too)
     const def = WT[L.type] || { label: L.type, icon: 'cloud' };
     const trash = h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove',
-      onclick: async () => { const mapId = map().id; ui.wxOpen = null; const r = await cmd('weather.remove', { id: L.id }); if (r && r.ok) toast(`${def.label} removed`, { undo: () => cmd('history.undo', { mapId }) }); } }, iconEl('trash')); // H5: with an Undo
+      onclick: async () => { const mapId = map().id; ui.wxOpen = null; const r = await cmd('weather.remove', { id: L.id }); if (r && r.ok) toast(`${def.label} removed`, { undo: () => cmd('history.undo', { mapId, step: r.step }) }); } }, iconEl('trash')); // H5: with an Undo
     const fly = h('div', { class: 'os-fly os-fly-fx fx-fly wx-fly stack' },
       h('div', { class: 'os-fly-head' }, iconEl(def.icon), h('b', {}, def.label), trash, h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: () => { ui.wxOpen = null; openPop('fx'); } }, iconEl('x'))),
       wxDetail(L, def, bind));
-    return { els: side, fly, place, cardOff: off + W_SO + 10 };
+    return { els: side, fly, place, clear, cardOff: off + W_SO + 10 };
   }
   // Elements. Nothing picked: the banner shows the effect in hand, the tiles pick another, the rows are its look.
   // An effect picked on the map: the panel is its card (eye, copy, bin; the tiles fold away); a click on the empty map,
@@ -2129,6 +2501,9 @@ const Play = (() => {
       const shape = { box: 'a box', round: 'a round', shape: 'its corners', brush: 'the brush', erase: 'erase', text: 'a click, then type' }[ui.paintShape] || 'a box';
       return erase ? 'rubs out any painted effect' : [shape, def && def.live ? (!stillMap() ? 'needs a still map picture' : def.live === 'wet' ? 'wets the map picture' : def.live === 'drop' ? 'the ground falls away' : def.live === 'rise' ? 'the ground stands up' : 'lights up the map picture') : null, def && def.noColor ? null : lookGet('color') ? 'your colour' : 'its own colour'].filter(Boolean).join(' · ');
     };
+    // (YF14) a tile hovered: how that one goes down, with the shape in hand (a click for a placed one)
+    const liveWord = (d) => (d && d.live ? (!stillMap() ? 'needs a still map picture' : d.live === 'wet' ? 'wets the map picture' : d.live === 'drop' ? 'the ground falls away' : d.live === 'rise' ? 'the ground stands up' : 'lights up the map picture') : null);
+    const tileHow = (e, d) => (e.kind !== 'region' ? 'a click' : [{ round: 'a round', brush: 'the brush' }[ui.paintShape] || 'a box', liveWord(d)].filter(Boolean).join(' · '));
     const picture = (k, d, look, play) => (k === 'region' && (d.id === 'sway' || d.id === 'roof' || d.id === 'turn') ? h('span', { class: 'fx-pic noimg' }, iconEl(d.icon)) : (play ? FxThumbs.play : FxThumbs.img)(k, d.id, { w: 284, h: 86, zoom: 0.56, ...look })); // (Beta 3.64: the banner's picture plays)
     const acts = f ? h('div', { class: 'fx-ban-acts' }) : null;
     const showBan = (k, d, look, title, text, tag) => { ban.replaceChildren(...[picture(k, d, look, true), tag ? h('span', { class: 'fx-ban-tag' }, tag) : null, acts, cap].filter(Boolean)); cap.replaceChildren(h('b', {}, title), text); };
@@ -2142,7 +2517,7 @@ const Play = (() => {
     bind(() => paintBan(false));
     if (f) {
       const eye = h('button', { class: 'icon-btn', onclick: () => { const x = lookTarget(); if (x) cmd('fx.update', { id: x.id, hidden: !x.hidden }); } });
-      bind(() => { const x = lookTarget(); const hid = !!(x && x.hidden); if (eye.dataset.h === String(hid)) return; eye.dataset.h = String(hid); eye.classList.toggle('on', hid); eye.replaceChildren(iconEl(hid ? 'eye-off' : 'eye')); eye.dataset.tip = hid ? 'Hidden. Click to show players' : 'Hide from players'; eye.setAttribute('aria-label', eye.dataset.tip); });
+      bind(() => { const x = lookTarget(); const hid = !!(x && x.hidden); if (eye.dataset.h === String(hid)) return; eye.dataset.h = String(hid); eye.classList.toggle('on', hid); eye.replaceChildren(iconEl(hid ? 'eye-off' : 'eye')); eye.dataset.tip = hid ? 'Hidden' : 'Seen'; eye.setAttribute('aria-label', hid ? 'Show to players' : 'Hide from players'); });
       acts.append(...[eye,
         f.kind === 'emitter' ? ib('copy', 'Duplicate', () => cmd('fx.duplicate', { id: f.id, dx: grid().size, dy: 0 })) : null,
         ib('trash', 'Remove', () => { selectFx(null); undoable('fx.remove', { id: f.id }); }, { danger: true, key: 'Del' })].filter(Boolean));
@@ -2157,51 +2532,67 @@ const Play = (() => {
       bind(() => { const x = lookTarget(); if (x && x.sign && document.activeElement !== input && input.value !== x.sign.text) input.value = x.sign.text; });
       rows.push(row(iconEl('typography'), input));
     }
-    if (def && def.kinds && !erase) rows.push(seg({ label: def.kindsLabel || 'What comes out', cls: def.kinds.length > 4 ? 'seg-wrap' : '', options: def.kinds.map(([v, label]) => ({ value: v, label })), get: () => kindOf(def), set: (v) => lookSet('variant', v) })); // (second-water-works: kindsLabel, kindOf)
+    const my = {}; // (review 14 Dec 2026: the rows by name, for Daylight's card)
+    if (def && def.kinds && !erase) rows.push(my.kinds = seg({ label: def.kindsLabel || 'What comes out', cls: def.kinds.length > 4 ? 'seg-wrap' : '', options: def.kinds.map(([v, label]) => ({ value: v, label })), get: () => kindOf(def), set: (v) => lookSet('variant', v) })); // (second-water-works: kindsLabel, kindOf)
     if (def && !erase && def.id === 'neon') { // (8 Dec 2026, Glinn: more flicker, the whole sign or its parts)
-      rows.push(shownIf(() => kindOf(def) === 'faulty', slider({ label: 'Flicker', min: 0, max: 1, step: 0.05, get: () => lookGet('flick'), set: (v, k) => lookSet('flick', v, k), fmt: (v) => (v < 0.2 ? 'rare' : v < 0.5 ? 'now and then' : v < 0.8 ? 'often' : 'constant') })));
+      rows.push(shownIf(() => kindOf(def) === 'faulty', slider({ def: LOOK_DEFAULT.flick, label: 'Flicker', min: 0, max: 1, step: 0.05, get: () => lookGet('flick'), set: (v, k) => lookSet('flick', v, k), fmt: (v) => (v < 0.2 ? 'rare' : v < 0.5 ? 'now and then' : v < 0.8 ? 'often' : 'constant') })));
       rows.push(shownIf(() => kindOf(def) === 'faulty', seg({ label: 'What flickers', options: [{ value: 'whole', label: 'Whole sign' }, { value: 'parts', label: 'Parts' }], get: () => (lookGet('parts') ? 'parts' : 'whole'), set: (v) => lookSet('parts', v === 'parts') })));
     }
-    if (def && !def.noColor && !erase) rows.push(def.colorKinds ? shownIf(() => def.colorKinds.includes(kindOf(def)), colorSwatches(() => lookGet('color'), (v, k) => lookSet('color', v, k))) : colorSwatches(() => lookGet('color'), (v, k) => lookSet('color', v, k))); // (second-bats-insects: colorKinds, a colour only for some kinds: Insects' butterflies)
+    if (def && !def.noColor && !erase) rows.push(my.colour = def.colorKinds ? shownIf(() => def.colorKinds.includes(kindOf(def)), colorSwatches(() => lookGet('color'), (v, k) => lookSet('color', v, k))) : colorSwatches(() => lookGet('color'), (v, k) => lookSet('color', v, k))); // (second-bats-insects: colorKinds, a colour only for some kinds: Insects' butterflies)
     if (def && kind === 'emitter') {
       const base = () => def.r * cellK();
-      rows.push(slider({ label: 'Size', min: 0.4, max: 3, step: 0.05, get: () => { const x = lookTarget(); return x ? x.r / base() : ui.look.size || 1; },
-        set: (v, k) => { const x = lookTarget(); if (x) send(k, 'fx.update', { id: x.id, r: round(v * base(), 4) }); else ui.look.size = v; }, fmt: (v) => (v < 0.7 ? 'small' : v < 1.3 ? 'medium' : v < 2.1 ? 'large' : 'huge') }));
+      rows.push(my.size = slider({ label: 'Size', min: 0.4, max: 3, step: 0.05, get: () => { const x = lookTarget(); return x ? x.r / base() : ui.look.size || 1; },
+        set: (v, k) => { const x = lookTarget(); if (x) send(k, 'fx.update', { id: x.id, r: round(v * base(), 4) }); else { ui.look.size = v; saveLooks(); } }, fmt: (v) => (v < 0.7 ? 'small' : v < 1.3 ? 'medium' : v < 2.1 ? 'large' : 'huge') }));
     }
     if (def && !erase && BIRDS.has(def.id) && !f) rows.push(seg({ label: 'How they fly', options: [{ value: 'circling', label: 'Circle', tip: 'Round a spot: a click' }, { value: 'birdflight', label: 'Over an area', tip: 'Over what you paint, in loops and bends; a thin stroke: along it and back' }],
       get: () => def.id, set: (v) => { if (v === def.id) return; armElement({ kind: v === 'circling' ? 'emitter' : 'region', id: v }); if (ui.paintShape === 'erase') ui.paintShape = 'box'; openPop('fx'); updateBrushCursor(); showToolHint(); } }));
-    if (def && !erase && BEASTS.has(def.id)) rows.push(slider({ label: def.id === 'web' ? 'Size of the spiders' : def.id === 'crowd' ? 'Size of the people' : def.id === 'traffic' ? 'Size of the cars' : 'Size of the animals', min: def.id === 'crowd' ? 0.3 : 0.4, max: 2.5, step: 0.05, get: () => lookGet('critter') ?? 1, set: (v, k) => lookSet('critter', v, k), fmt: (v) => `${round(v, 2)}×` }));
+    if (def && !erase && BEASTS.has(def.id)) rows.push(slider({ def: LOOK_DEFAULT.critter, label: def.id === 'web' ? 'Size of the spiders' : def.id === 'crowd' ? 'Size of the people' : def.id === 'traffic' ? 'Size of the cars' : 'Size of the animals', min: def.id === 'crowd' ? 0.3 : 0.4, max: 2.5, step: 0.05, get: () => lookGet('critter') ?? 1, set: (v, k) => lookSet('critter', v, k), fmt: (v) => `${round(v, 2)}×` }));
     if (def && !erase && def.id === 'crowd') rows.push(seg({ label: 'They walk', options: [{ value: 'one', label: 'One way', tip: 'The way you paint' }, { value: 'both', label: 'Both ways', tip: 'Along the paint, there and back' }, { value: 'every', label: 'Every way', tip: 'Milling about' }], get: () => lookGet('way') || 'one', set: (v) => lookSet('way', v) })); // (Crowd)
+    if (def && !erase && def.id === 'crowd') rows.push(slider({ label: 'Speed', min: 0.15, max: 5, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` })); // (YD34: in the panel, as Traffic's)
     if (def && !erase && def.id === 'traffic') rows.push(seg({ label: 'They drive', options: [{ value: 'one', label: 'One way', tip: 'The way you paint' }, { value: 'both', label: 'Both ways', tip: 'Each way on its right' }], get: () => lookGet('way') === 'both' ? 'both' : 'one', set: (v) => lookSet('way', v) })); // (Traffic)
     if (def && !erase && def.id === 'traffic') { // (8 Dec 2026, Glinn: Speed here, and whether a token stops the cars)
-      rows.push(slider({ label: 'Speed', min: 0.25, max: 3, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` }));
-      rows.push(seg({ label: 'Stop for tokens', options: [{ value: 'yes', label: 'Yes' }, { value: 'no', label: 'No' }], get: () => (lookGet('stop') === false ? 'no' : 'yes'), set: (v) => lookSet('stop', v === 'yes') }));
+      rows.push(slider({ def: LOOK_DEFAULT.speed, label: 'Speed', min: 0.25, max: 3, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` }));
+      rows.push(toggle({ label: 'Stops for tokens', get: () => lookGet('stop') !== false, set: (v) => lookSet('stop', !!v) })); // (YF15: a switch, was Yes · No)
     }
-    if (!f && kind === 'region' && (ui.paintShape === 'brush' || ui.paintShape === 'erase')) rows.push(slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` }));
+    if (!f && kind === 'region' && (ui.paintShape === 'brush' || ui.paintShape === 'erase' || !noBrush())) { // (YF14: the row stays, greyed for Box, so the panel does not jump)
+      const sl = slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` });
+      if (ui.paintShape !== 'brush' && ui.paintShape !== 'erase') { sl.classList.add('ctl-grey'); for (const i of sl.querySelectorAll('input')) i.disabled = true; }
+      rows.push(my.brush = sl);
+    }
+    // (17 Dec 2026, Glinn: tokens on painted water leave a wake) the wake of the tokens in it: how high, how much foam, how wide
+    if (f && f.kind === 'region' && (f.preset === 'water' || f.preset === 'current' || f.preset === 'rapids')) {
+      const wk = (k, label) => slider({ label, min: 0, max: 2, step: 0.05, get: () => { const x = lookTarget(); return x && Number.isFinite(x[k]) ? x[k] : 1; }, set: (v, key) => { const x = lookTarget(); if (x) send(key, 'fx.update', { id: x.id, [k]: v }); }, fmt: (v) => `${Math.round(v * 100)}%` });
+      rows.push(h('div', { class: 'ctl-label' }, 'Wake of tokens'), wk('wkh', 'Height'), wk('wkf', 'Foam'), wk('wkw', 'Width'));
+    }
     // Beta 2: oil can be set alight
     if (f && f.kind === 'region' && f.preset === 'oil') rows.push(row(btn('Set it alight', 'flame', () => { const x = lookTarget(); if (x) undoable('fx.update', { id: x.id, preset: 'burning' }, `${fxLabel(x)} is burning`); }, { kind: 'primary', tip: 'The oil becomes burning ground (Undo puts it out)' })));
+    if (f && f.kind === 'region' && f.preset === 'burning') rows.push(row(btn('Put it out', 'bulb-off', () => { const x = lookTarget(); if (x) undoable('fx.update', { id: x.id, preset: 'oil' }, `${fxLabel(x)} is put out`); }, { tip: 'Back to oil' }))); // (YF15)
     let fly = null;
     if (def && !erase && !o.day) {
-      rows.push(btn(`${def.label} settings`, 'adjustments-horizontal', () => { ui.fxFly = !ui.fxFly; openPop('fx'); }, { kind: `wide os-fxset${ui.fxFly ? ' on' : ''}`, tip: engineFx() ? 'For all of it on this map' : 'How strong, how much, how fast' }));
-      if (ui.fxFly) fly = h('div', { class: 'os-fly os-fly-fx fx-fly stack' }, h('div', { class: 'os-fly-head' }, h('b', {}, def.label), h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: () => { ui.fxFly = false; openPop('fx'); } }, iconEl('x'))), ...fxSettings().filter(Boolean));
+      rows.push(btn(`${def.label} settings`, 'adjustments-horizontal', () => { ui.fxFly = !ui.fxFly; openPop('fx'); }, { kind: `wide os-fxset${ui.fxFly ? ' on' : ''}`, tip: def.id === 'rise' ? 'How high, its walls' : engineFx() ? 'For all of it on this map' : 'How strong, how much, how fast' })); // (YF15: Rise is set per area)
+      if (ui.fxFly) fly = h('div', { class: 'os-fly os-fly-fx fx-fly stack' }, h('div', { class: 'os-fly-head' }, h('b', {}, def.label), engineFx() && def.id !== 'rise' ? h('span', { class: 'hint fx-allmap' }, 'All on this map') : null, h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: () => { ui.fxFly = false; openPop('fx'); } }, iconEl('x'))), ...fxSettings().filter(Boolean));
     }
     // (the effect was removed or another one picked while the panel stood: made again)
     const was = f ? f.id : null;
     const mine = o.day ? 'lights' : 'elements';
     bind(() => { const x = lookTarget(); if ((x ? x.id : null) !== was && popId === 'fx' && fxGroup() === mine) setTimeout(() => { if (popId === 'fx' && fxGroup() === mine && ((lookTarget() || {}).id || null) !== was) openPop('fx'); }, 0); });
     if (o.day) {
-      // Lights → Daylight: the kinds of light on top as in the Light panel, the two daylights, then what sets one:
-      // its colour and size, which way it falls, the window; under More how strong, how much dust
-      const more = h('details', { class: 'sfx-details lt-more', open: !!ui.ltMore, ontoggle: (e) => { ui.ltMore = e.target.open; } }, h('summary', {}, 'More'),
-        h('div', { class: 'stack' }, fxRow.strength(), fxRow.amount('Dust'), fxRow.speed(), fxRow.dust()));
-      const own = [...rows, fxRow.facing(), fxRow.window(), more];
-      if (f) return { fly: null, body: [ban, ...own, row(btn('All lights', 'arrow-left', () => selectFx(null), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' }))] };
-      const kinds = h('div', { class: 'tiles os-lights lt-kinds lt-day', role: 'radiogroup', 'aria-label': 'Daylight' }, ...DAY.map((id) => { const d = EMITTERS.find((x) => x.id === id); return h('button', {
+      // Lights → Daylight: the kinds of light on top as in the Light panel, the daylights, and nothing more in the
+      // panel (review 14 Dec 2026, Glinn: "Let's just move them into a slide out so it's not too overwhelming"): what
+      // sets the one in hand, or the one picked, is on its card beside the panel, as an Elements tile's settings
+      const fly = ui.dayFly === false || !def ? null : h('div', { class: 'os-fly os-fly-fx fx-fly lt-day-fly stack' },
+        h('div', { class: 'os-fly-head' }, h('b', {}, def.label), h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', onclick: () => { ui.dayFly = false; openPop('fx'); } }, iconEl('x'))),
+        ...daySettings(def.id, my).filter(Boolean));
+      if (f) return { fly, body: [ban, row(btn('All lights', 'arrow-left', () => selectFx(null), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' }))] };
+      const kinds = h('div', { class: 'tiles os-lights lt-kinds lt-day', role: 'radiogroup', 'aria-label': 'Daylight' }, ...DAY.map((id) => { const area = DAY_AREA.has(id); const d = (area ? REGIONS : EMITTERS).find((x) => x.id === id); return h('button', {
         class: `tile ${id === def.id ? 'on' : ''}`, role: 'radio', 'aria-checked': String(id === def.id), dataset: { v: id }, 'aria-label': d.label, 'data-tip': d.tip,
-        onclick: () => { armDaylight(id); openPop('fx'); showToolHint(); },
-      }, FxThumbs.img('emitter', id, { w: 104, h: 72, zoom: 1 }), h('span', {}, d.label)); }));
+        onclick: () => { armDaylight(id); ui.dayFly = true; openPop('fx'); updateBrushCursor(); showToolHint(); },
+      }, FxThumbs.img(area ? 'region' : 'emitter', id, { w: 104, h: 72, zoom: 1 }), h('span', {}, d.label)); }));
       const groups = ltGroups(() => 'day', (v) => { if (v === 'day') return; ui.ltDay = false; ui.lt.group = v; ui.lt.reach = null; saveLt(); ui.fxMode = 'light'; ui.lightTab = 'sources'; openPop('fx'); updateBrushCursor(); showToolHint(); }, true);
-      return { fly: null, body: [ban, groups, kinds, ...own] };
+      // (second walkthrough, 14 Dec 2026, Glinn: "when I click on daylight, we get another preview which just moves
+      // around all of the stuff. I'd like to remove that preview … so that submenu is not moving around": no banner
+      // with nothing picked, so Holder, Flame, Just light and Daylight stay where they stand; the two tiles show it)
+      return { fly, body: [groups, kinds] };
     }
     if (f) return { fly, body: [ban, ...rows, row(btn('All elements', 'arrow-left', () => selectFx(null), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' }))] };
     // the tiles: all of them in the order of their families, five in a row, four rows before they scroll; a chip
@@ -2212,18 +2603,23 @@ const Play = (() => {
       onclick: () => { ui.fxFam = c.id; try { localStorage.setItem('fxFam', c.id); } catch {} fxGalScroll = 0; openPop('fx'); },
     }, c.label)));
     const gal = h('div', { class: 'fx-gal', role: 'radiogroup', 'aria-label': 'Elements' });
+    const later = FXDATA.current().elements.more || []; let waits = 0; // (YF25: what this game hardly needs waits under More, as Scene's weather)
     for (const e of FXDATA.ELEMENTS) {
       if (fam !== 'all' && e.family !== fam) continue;
-      if (e.live && !liveSupported()) continue; // (Beta 3.65: the map's own light needs a graphics card)
-      const on = !erase && def && ((e.kind === kind && e.id === def.id) || (def.id === 'birdflight' && e.id === 'circling')); // (C14: Circling birds over an area is that tile too)
+      const no = !e.live ? null : !liveSupported() ? 'Needs the graphics card' : map() && map().bg && !stillMap() ? 'Needs a still map picture' : null; // (Beta 3.65: the map's own light needs a graphics card; YF20: its tile stays, greyed, with the reason)
+      const on = !no && !erase && def && ((e.kind === kind && e.id === def.id) || (def.id === 'birdflight' && e.id === 'circling')); // (C14: Circling birds over an area is that tile too)
       const d = (e.kind === 'region' ? REGIONS : EMITTERS).find((x) => x.id === e.id);
-      gal.append(h('button', {
-        class: `fx-t ${on ? 'on' : ''}`, role: 'radio', 'aria-checked': String(on), dataset: { v: e.key }, 'aria-label': e.label, 'data-tip': e.tip, style: `--fc:${famOf(e).color}`,
-        onclick: () => { armElement(e); ui.fxSel = false; if (ui.paintShape === 'erase') ui.paintShape = 'box'; if (ui.selFx) { ui.selFx = null; view.selectFx(null); placeCard(); } openPop('fx'); updateBrushCursor(); showToolHint(); }, // (Beta 3.66: a tile takes the effect in hand: out of Select)
-        onmouseenter: () => { banSig = ''; showBan(e.kind, d, {}, e.label, e.kind === 'region' ? 'drag or paint it' : 'a click', null); },
+      const tile = h('button', {
+        class: `fx-t ${on ? 'on' : ''} ${no ? 'off' : ''}`, role: 'radio', 'aria-checked': String(on), 'aria-disabled': no ? 'true' : null, dataset: { v: e.key }, 'aria-label': e.label, 'data-tip': no || e.tip, style: `--fc:${famOf(e).color}`,
+        onclick: () => { if (no) return; armElement(e); ui.fxSel = false; if (ui.paintShape === 'erase') ui.paintShape = 'box'; if (ui.selFx) { ui.selFx = null; view.selectFx(null); placeCard(); } openPop('fx'); updateBrushCursor(); showToolHint(); }, // (Beta 3.66: a tile takes the effect in hand: out of Select)
+        onmouseenter: () => { banSig = ''; showBan(e.kind, d, {}, e.label, tileHow(e, d), null); },
         onmouseleave: () => paintBan(true),
-      }, picture(e.kind, d, { w: 104, h: 72, zoom: 1 }), h('i', { class: 'fam' }), h('span', {}, e.label)));
+      }, picture(e.kind, d, { w: 104, h: 72, zoom: 1 }), h('i', { class: 'fam' }), h('span', {}, e.label));
+      if (!on && later.includes(e.key)) { waits++; tile.classList.add('fx-later'); tile.hidden = !ui.fxElMore; }
+      gal.append(no ? tile : Hotbar.offer(tile, { kind: 'element', ref: e.key, label: e.label, icon: e.icon || 'sparkles' })); // (YF10: an element can go on the hotbar)
     }
+    if (waits) gal.append(h('button', { class: 'fx-more', dataset: { v: 'more' }, 'aria-expanded': String(!!ui.fxElMore), 'data-tip': ui.fxElMore ? 'Only this game\'s elements' : 'The other elements',
+      onclick: () => { ui.fxElMore = !ui.fxElMore; openPop('fx'); } }, h('span', { class: 'fx-pic noimg' }, iconEl(ui.fxElMore ? 'chevron-up' : 'dots')), h('span', {}, ui.fxElMore ? 'Less' : 'More')));
     gal.addEventListener('scroll', () => { fxGalScroll = gal.scrollTop; });
     requestAnimationFrame(() => { // (where it was; the tile in hand in sight)
       gal.scrollTop = fxGalScroll;
@@ -2233,16 +2629,15 @@ const Play = (() => {
     return { fly, body: [ban, chips, gal, ...rows] };
   }
 
-  // the light of the whole scene: day, dawn, dusk, night, cave (eases over 10 s unless "At once")
-  // how a new light comes: over 10 seconds or at once (remembered)
-  try { const v = localStorage.getItem('moodFade'); if (v === '0' || v === '10') ui.moodFade = Number(v); } catch {}
-  ui.moodFade = ui.moodFade ?? 10;
+  // the light of the whole scene: day, dawn, dusk, night, cave
   // tiles that can go on the hotbar
   function hotTiles(wrap, itemOf) { for (const b of wrap.children) Hotbar.offer(b, () => itemOf(b.dataset.v)); return wrap; }
-  function setMood(id, fade = ui.moodFade) {
+  function setMood(id) {
     const m = FXDATA.MOODS.find((x) => x.id === id);
     if (!m || !S.map) return null;
-    return cmd('light.update', { darkness: m.darkness, tint: m.tint, mood: m.id, fade, label: m.label });
+    // (YE28: a toast names it, with Undo. Review 14 Dec, second walkthrough: it comes in over FXDATA.CHANGE_S, always,
+    // so the toast no longer names a time)
+    return undoable('light.update', { darkness: m.darkness, tint: m.tint, mood: m.id, fade: true, label: m.label }, m.label);
   }
   function moodRadial(x, y) {
     Radial.open(x, y, FXDATA.MOODS.map((m) => ({ icon: m.icon, label: m.label, cls: map().light.mood === m.id ? 'on' : '', run: () => setMood(m.id) })), 'Light');
@@ -2255,20 +2650,26 @@ const Play = (() => {
     ui.wxOpen = null;
   }
   // a dial to set where the weather moves to
-  function compass(get, set) {
+  // calm (14 Dec 2026): for what falls (rain, snow …): the way its arrow shows while nobody has turned it; it then reads
+  // "No wind" (it falls straight in), and a double click takes the wind away again
+  function compass(get, set, calm) {
     const arrow = h('span', { class: 'compass-arrow' });
     const dial = h('div', { class: 'compass', role: 'slider', tabindex: '0', 'aria-label': 'Direction', 'data-tip': 'Drag: where the wind blows' }, arrow, h('i', { class: 'compass-hub' }));
-    const out = h('output');
     const from = (e) => {
       const r = dial.getBoundingClientRect();
       const a = (Math.atan2(e.clientY - (r.top + r.height / 2), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI;
       set(Math.round((((a % 360) + 360) % 360) / 5) * 5);
     };
     dial.addEventListener('pointerdown', (e) => { e.preventDefault(); dial.setPointerCapture(e.pointerId); from(e); dial.onpointermove = from; });
-    dial.addEventListener('pointerup', () => { dial.onpointermove = null; });
+    for (const ev of ['pointerup', 'pointercancel', 'lostpointercapture']) dial.addEventListener(ev, () => { dial.onpointermove = null; }); // (YF16: let go off the window too)
     dial.addEventListener('keydown', (e) => { if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') { e.preventDefault(); set((((get() || 0) + (e.key === 'ArrowRight' ? 15 : -15)) % 360 + 360) % 360); } });
-    bind(() => { const v = get() ?? 90; arrow.style.transform = `rotate(${v}deg)`; out.textContent = `${Math.round(v)}°`; });
-    return h('div', { class: 'ctl compass-row' }, h('span', { class: 'ctl-label' }, 'Direction'), dial, out);
+    const WAYS = ['right', 'down right', 'down', 'down left', 'left', 'up left', 'up', 'up right']; // (YF16: words, as the sun dial; 0° is to the right, on the table)
+    if (calm != null) dial.addEventListener('dblclick', () => set(null));
+    bind(() => { const none = calm != null && get() == null; const v = get() ?? calm ?? 90; arrow.style.transform = `rotate(${v}deg)`; arrow.style.opacity = none ? '0.3' : ''; dial.setAttribute('aria-valuetext', none ? 'No wind' : `Blows ${WAYS[Math.round((((v % 360) + 360) % 360) / 45) % 8]}`); dial.setAttribute('aria-valuenow', String(Math.round(v))); });
+    // (14 Dec 2026, Glinn: the words beside the dial ("Blows up right") go: "it is moving around the dial … it's just
+    // not needed"; the arrow says it, dim while there is no wind; the words stay for a screen reader)
+    if (calm != null) dial.dataset.tip = 'Drag: where the wind blows. Double click: no wind';
+    return h('div', { class: 'ctl compass-row' }, h('span', { class: 'ctl-label' }, 'Direction'), dial);
   }
   // o (Beta 3.13: the Map table uses it for a world map): { map () => the map it works on, cmd, send, refresh, key (where
   // ui keeps which layer is open), plain: no hotbar offers and no "Lightning" button (they are the battlemap's) }
@@ -2281,13 +2682,15 @@ const Play = (() => {
     const presets = h('div', { class: 'tiles wx-presets' });
     // a mix is lit when the weather on the map has exactly its kinds of layers
     const kinds = (ls) => [...new Set(ls.map((l) => l.type))].sort().join('+');
+    // (YF2) a mix with layers is lit only when it is the one chosen (by its name), not an own mix of the same kinds
+    const lit = (p, now) => (p.layers.length ? now !== '' && wmap().weather.name === String(p.label).slice(0, 40) && kinds(p.layers) === now : now === '');
     // (8 Dec 2026, Glinn: the list was too mixed) o.first: () => the ids of this game's mixes (rules().weather). They
     // come first, then a More tile; More opens the others and the GM's own mixes after it (ui.wxMore)
     const MORE = { id: 'more' };
     bind(() => {
       const now = kinds(wxLayers());
       const first = o.first ? o.first() || null : null;
-      const sig = JSON.stringify([own().map((p) => p.name), now, first, first ? !!ui.wxMore : 0]);
+      const sig = JSON.stringify([own().map((p) => p.name), now, wmap().weather.name, first, first ? !!ui.wxMore : 0]);
       if (presets.dataset.sig === sig) return;
       presets.dataset.sig = sig;
       presets.innerHTML = '';
@@ -2297,7 +2700,7 @@ const Play = (() => {
         const top = first.map((id) => WEATHER.find((p) => p.id === id)).filter(Boolean);
         const rest = all.filter((p) => !top.includes(p));
         if (rest.length) list = [...top, MORE, ...(ui.wxMore ? rest : [])];
-        MORE.lit = !ui.wxMore && rest.some((p) => kinds(p.layers) === now); // (the weather on the map is one of those under More)
+        MORE.lit = !ui.wxMore && rest.some((p) => lit(p, now)); // (the weather on the map is one of those under More)
       }
       for (const p of list) {
         if (p === MORE) {
@@ -2306,8 +2709,8 @@ const Play = (() => {
           continue;
         }
         presets.append(offer(h('button', {
-          class: `tile ${kinds(p.layers) === now ? 'on' : ''}`, 'data-tip': p.own ? 'Your own mix. Right-click to delete it' : `${p.layers.length ? p.layers.map((l) => (WT[l.type] || {}).label).join(' + ') : 'No weather'}`,
-          onclick: () => applyWeather(p),
+          class: `tile ${lit(p, now) ? 'on' : ''}`, 'data-tip': p.own ? 'Your own mix. Right-click to delete it' : `${p.layers.length ? p.layers.map((l) => (WT[l.type] || {}).label).join(' + ') : 'No weather'}`,
+          onclick: () => { if (!lit(p, kinds(wxLayers()))) applyWeather(p); }, // (YF2: a click on the lit mix leaves the tuned weather as it is)
           // (UI audit VK7, Glinn: a right-click opens a menu; it deleted the mix at once. VH5: Undo)
           oncontextmenu: p.own ? (e) => { e.preventDefault(); openMenu(e.clientX, e.clientY, [{ header: p.label }, { icon: 'trash', label: 'Delete this mix', danger: true, action: () => { const before = own().slice(); ts.settings({ weatherPresets: before.filter((o) => o.name !== p.label) }); toast(`${p.label} deleted`, { undo: () => ts.settings({ weatherPresets: before }) }); } }]); } : null,
         }, iconEl(p.icon), h('span', {}, p.label)), { kind: 'weather', ref: p.layers, label: p.label, icon: p.own ? 'cloud-rain' : p.icon }, { menu: !p.own }));
@@ -2330,14 +2733,15 @@ const Play = (() => {
         const open = ui[key] === L.id;
         list.append(h('div', { class: `layer-row ${open ? 'open' : ''} ${L.hidden ? 'is-hidden' : ''}` },
           h('button', { class: 'layer-main', onclick: () => { ui[key] = open ? null : L.id; again(); } }, iconEl(def.icon), h('span', { class: 'ellipsis grow' }, def.label), iconEl(open ? 'chevron-up' : 'chevron-down')),
-          h('button', { class: 'icon-btn', 'aria-label': L.hidden ? 'Show' : 'Hide', 'data-tip': L.hidden ? 'Off. Click to show it' : 'Showing. Click to hide it', onclick: () => wcmd('weather.update', { id: L.id, hidden: !L.hidden }) }, iconEl(L.hidden ? 'eye-off' : 'eye')),
-          h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: async () => { const mapId = wmap().id; const r = await wcmd('weather.remove', { id: L.id }); if (r && r.ok) toast(`${def.label} removed`, { undo: () => cmd('history.undo', { mapId }) }); } }, iconEl('trash')))); // H5: with an Undo
+          h('button', { class: 'icon-btn', 'aria-label': L.hidden ? 'Show' : 'Hide', 'data-tip': L.hidden ? 'Hidden' : 'Seen', onclick: () => wcmd('weather.update', { id: L.id, hidden: !L.hidden }) }, iconEl(L.hidden ? 'eye-off' : 'eye')),
+          h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: async () => { const mapId = wmap().id; const r = await wcmd('weather.remove', { id: L.id }); if (r && r.ok) toast(`${def.label} removed`, { undo: () => cmd('history.undo', { mapId, step: r.step }) }); } }, iconEl('trash')))); // H5: with an Undo
         if (open) list.append(wxDetail(L, def, (f) => { details.push(f); f(); }, o));
       }
     });
     // lightning on demand, while the mix has lightning in it
     const strike = row(Hotbar.offer(btn('Lightning', 'bolt', () => { cmd('strike.now', {}); toast('Lightning!', { ms: 1200 }); }, { kind: 'primary wx-strike', tip: 'A lightning flash on the table right now; thunder follows' }), doHot('strike')));
-    bind(() => { strike.hidden = !!o.plain || !wxLayers().some((l) => l.type === 'lightning' && !l.hidden); });
+    // (YF16: in Scene it stands always, greyed without lightning, so the wind below it does not jump)
+    bind(() => { const on = wxLayers().some((l) => l.type === 'lightning' && !l.hidden); strike.hidden = !!o.plain || (!o.parts && !on); const b = strike.querySelector('button'); if (b) b.disabled = !on; });
     // every single layer as a switch: lit while it is in the mix, click again to take it out
     async function toggleLayer(t) {
       const ls = wxLayers().filter((l) => l.type === t.id);
@@ -2346,16 +2750,18 @@ const Play = (() => {
       if (r && r.selected) { ui[key] = r.selected; again(); }
     }
     const save = btn(o.parts ? 'Save mix' : 'Save this mix', o.parts ? 'bookmark' : 'device-floppy', async () => {
-        const ls = wxLayers();
+        const ls = wxLayers().filter((l) => !l.hidden); // (YF16: what the GM switched off stays out)
         if (!ls.length) { toast('Add some weather first.'); return; }
         const name = await askText('Name this weather mix', '', { ok: 'Save', placeholder: 'Storm over the sea' });
         if (!name) return;
         const layers = ls.map(({ type, amount, opacity, size, speed, color, dir, gust, thunder }) => ({ type, amount, opacity, size, speed, color, dir, gust, thunder }));
-        await ts.settings({ weatherPresets: [...own().filter((o) => o.name !== name), { name, layers }] });
-        toast(`${name} saved with your mixes`);
+        const before = own().slice(); const was = before.some((o) => o.name === name);
+        await ts.settings({ weatherPresets: [...before.filter((o) => o.name !== name), { name, layers }] });
+        if (o.first && !ui.wxMore) { ui.wxMore = true; again(); placePop(); } // (YF16: the new mix in sight, under More)
+        toast(was ? `${name} replaced` : `${name} saved with your mixes`, was ? { undo: () => ts.settings({ weatherPresets: before }) } : undefined); // (YF16: replacing one can be undone)
       }, { kind: o.parts ? 'small ghost fx-savemix' : '', tip: 'Keep this mix to use on other maps' });
     // (Beta 3.60) Effects → Scene lays the parts out itself (8 Dec 2026: Save mix in the Weather heading; the layers are
-    // tiles of On this map, Add is the last of them; Changes come in is in the foot)
+    // tiles of On this map, Add is the last of them)
     if (o.parts) return { presets, strike, save, toggleLayer, has: (id) => wxLayers().some((l) => l.type === id) };
     const add = h('div', { class: 'tiles wx-add' }, ...FXDATA.WEATHER_TYPES.map((t) => h('button', {
       class: 'tile', dataset: { v: t.id }, 'aria-label': t.label, onclick: () => toggleLayer(t),
@@ -2364,7 +2770,6 @@ const Play = (() => {
       const on = new Set(wxLayers().map((l) => l.type));
       for (const b of add.children) { const o = on.has(b.dataset.v); b.classList.toggle('on', o); b.dataset.tip = o ? 'In the mix. Click to take it out' : 'Click to add it to the mix'; }
     });
-    const fade = seg({ label: 'Changes come in', options: [{ value: 0, label: 'At once' }, { value: 10, label: 'Over 10 s' }, { value: 60, label: 'Over a minute' }], get: () => wmap().weather.fade ?? 0, set: (v) => wcmd('weather.fade', { fade: v }) });
     return [
       h('div', { class: 'ctl-label' }, 'Mixes'),
       presets,
@@ -2373,7 +2778,6 @@ const Play = (() => {
       h('div', { class: 'ctl-label', 'data-tip': 'Click one to change it' }, 'In this mix'),
       list,
       strike,
-      fade,
       row(save),
     ];
   }
@@ -2382,25 +2786,29 @@ const Play = (() => {
   // Beta 3.66 (Glinn: "Just 'Wind' + slider and Advanced wind setting"): one slider, Still to A storm. It shows the wind
   // as it is (from the weather until it is moved); moving it makes the wind the map's own. Advanced: back to the
   // weather's wind, where it blows from, how the trees take it, and the Storm button (also a hotbar button)
+  const windWord = (s) => (s < 0.5 ? 'Still' : s < 1.3 ? 'A breeze' : s < 1.9 ? 'Windy' : s < 2.35 ? 'A gale' : 'A storm');
   function windSection() {
     const W = () => map().wind || { auto: true };
     const now = () => Trees.windOf(map());
     const set = (patch, key) => (key ? send(key, 'wind.set', patch) : cmd('wind.set', patch));
-    const word = (s) => (s < 0.5 ? 'Still' : s < 1.3 ? 'A breeze' : s < 1.9 ? 'Windy' : s < 2.35 ? 'A gale' : 'A storm');
+    const word = windWord;
     // a change by hand: the wind is the map's own from now on, starting from the wind as it is
     const mine = (patch, key) => { const w = now(); set({ auto: false, storm: false, dir: Math.round(w.dir), strength: round(w.strength, 2), lean: round(w.lean, 2), branches: round(w.branches, 2), rustle: round(w.rustle, 2), ...patch }, key); };
-    const main = slider({ label: 'Wind', min: 0, max: 3, step: 0.05, get: () => now().strength, fmt: word,
+    const main = slider({ label: 'Wind', min: 0, max: 3, step: 0.05, get: () => now().strength, fmt: (v) => (W().auto === false ? `${word(v)} · own` : word(v)), // (YF23: while it does not follow the weather)
       set: (v, k) => { const f = Trees.fromStrength(0, v); mine({ strength: v, lean: round(f.lean, 2), branches: round(f.branches, 2), rustle: round(f.rustle, 2) }, k || 'wind-strength'); } });
     main.classList.add('fx-wind'); main.dataset.flash = 'wind';
+    const back = ib('arrow-back-up', 'Follow the weather', (e) => { e.preventDefault(); cmd('wind.set', { auto: true }); }, { cls: 'wind-back' }); // (YF23: the wind given back to the weather)
+    bind(() => { back.hidden = W().auto !== false; });
+    main.querySelector('.ctl-label').append(back);
     const follow = toggle({ label: 'Follows the weather', get: () => W().auto !== false, set: (v) => { if (v) cmd('wind.set', { auto: true }); else mine({}); } });
     const storm = Hotbar.offer(btn('Storm', 'tornado', () => cmd('wind.storm', {}), { kind: 'small', tip: 'A storm until you click again, whatever the weather' }), doHot('storm'));
     bind(() => storm.classList.toggle('primary', !!W().storm));
     const adv = [
       row(follow, storm),
       compass(() => now().dir ?? 30, (v) => mine({ dir: v }, 'wind-dir')),
-      slider({ label: 'Lean', min: 0, max: 1, step: 0.05, get: () => now().lean ?? 0, set: (v, k) => mine({ lean: v }, k || 'wind-lean'), fmt: pct }),
-      slider({ label: 'Branches', min: 0, max: 3, step: 0.05, get: () => now().branches ?? 1, set: (v, k) => mine({ branches: v }, k || 'wind-branches'), fmt: pct }),
-      slider({ label: 'Leaves', min: 0, max: 3, step: 0.05, get: () => now().rustle ?? 1, set: (v, k) => mine({ rustle: v }, k || 'wind-rustle'), fmt: pct })];
+      slider({ label: 'Lean', def: 0, min: 0, max: 1, step: 0.05, get: () => now().lean ?? 0, set: (v, k) => mine({ lean: v }, k || 'wind-lean'), fmt: pct }),
+      slider({ label: 'Branches', def: 1, min: 0, max: 3, step: 0.05, get: () => now().branches ?? 1, set: (v, k) => mine({ branches: v }, k || 'wind-branches'), fmt: pct }),
+      slider({ label: 'Leaves', def: 1, min: 0, max: 3, step: 0.05, get: () => now().rustle ?? 1, set: (v, k) => mine({ rustle: v }, k || 'wind-rustle'), fmt: pct })];
     return { main, adv };
   }
   function wxDetail(L, def, local, o = {}) {
@@ -2411,8 +2819,9 @@ const Play = (() => {
       const out = h('output');
       const input = h('input', { type: 'range', min, max, step, 'aria-label': label });
       input.addEventListener('input', () => { const v = Number(input.value); out.textContent = fmt(v); set(k)(v); });
-      local(() => { if (document.activeElement !== input) input.value = cur(k, d); out.textContent = fmt(Number(input.value)); });
-      return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, label), input, out);
+      const kit = UI.rangeKit(input, out, { fmt, label, def: k === 'opacity' ? null : d }); // (YS9, YS15; a layer's opacity starts as its kind's own)
+      local(() => { if (document.activeElement !== input) input.value = cur(k, d); out.textContent = fmt(Number(input.value)); kit.sync(); });
+      return h('label', { class: `ctl ctl-slider${kit.back ? ' has-def' : ''}` }, h('span', { class: 'ctl-label' }, label), input, out, kit.back);
     };
     const x = (v) => `${round(v, 2)}×`;
     // speed from lo to hi on an even scale of times (1× in the middle, so slow and fast get the same room)
@@ -2422,8 +2831,9 @@ const Play = (() => {
       const toV = (q) => { const v = lo * (hi / lo) ** (q / 1000); return v < 1 ? round(v, 2) : round(v, 1); };
       const toQ = (v) => Math.round((Math.log(Math.max(lo, Math.min(hi, v)) / lo) / Math.log(hi / lo)) * 1000);
       input.addEventListener('input', () => { const v = toV(Number(input.value)); out.textContent = fmt(v); set(k)(v); });
-      local(() => { const v = cur(k, d); if (document.activeElement !== input) input.value = toQ(v); out.textContent = fmt(document.activeElement === input ? toV(Number(input.value)) : v); });
-      return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, label), input, out);
+      const kit = UI.rangeKit(input, out, { fmt: (q) => fmt(toV(q)), typed: { show: toV, take: toQ }, label, def: toQ(d) }); // (YS9, YS15)
+      local(() => { const v = cur(k, d); if (document.activeElement !== input) input.value = toQ(v); out.textContent = fmt(document.activeElement === input ? toV(Number(input.value)) : v); kit.sync(); });
+      return h('label', { class: 'ctl ctl-slider has-def' }, h('span', { class: 'ctl-label' }, label), input, out, kit.back);
     };
     const box = h('div', { class: 'layer-detail wx-detail' });
     const still = def.still;
@@ -2443,7 +2853,8 @@ const Play = (() => {
       sl(L.type === 'lightning' ? 'Bolt size' : 'Size', 'size', 0.3, 3, 0.05, x));
     if (L.type !== 'lightning') box.append(slLog('Speed', 'speed', 0.1, FXDATA.SPEED_MAX, x));
     if (!still && !def.nogust) box.append(sl('Gusts', 'gust', 0, 1, 0.05, (v) => (v < 0.03 ? 'Steady' : pct(v)), 0));
-    if (!still) box.append(compass(() => cur('dir', def.dir), (v) => set('dir')(v)));
+    const falls = ['rain', 'hail', 'snow', 'ash', 'leaves', 'petals'].includes(L.type); // (fx.js FALL: these come down toward the middle)
+    if (!still) box.append(falls ? compass(() => { const v = cur('dir', null); return v === def.dir ? null : v; }, (v) => set('dir')(v), def.dir ?? 90) : compass(() => cur('dir', def.dir), (v) => set('dir')(v)));
     if (L.type === 'lightning') {
       const th = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('weather.update', { id: L.id, thunder: e.target.checked }) });
       local(() => { th.checked = cur('thunder', true) !== false; });
@@ -2456,7 +2867,7 @@ const Play = (() => {
     for (const col of COLS) {
       sw.append(h('button', { class: `swatch ${col ? '' : 'own'}`, style: col ? `background:${col}` : null, dataset: { v: col || '' }, 'aria-label': col ? UI.colourName(col) : 'Its own colour', 'data-tip': col ? UI.colourName(col) : 'Its own colour', onclick: () => cmd('weather.update', { id: L.id, color: col }) }, col ? null : iconEl('circle-off')));
     }
-    const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => set('color')(e.target.value) });
+    const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => set('color')(e.target.value) });
     const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
     sw.append(pickBox);
     local(() => {
@@ -2483,7 +2894,7 @@ const Play = (() => {
     if (sp.shape === 'aura') return `${sp.size} ${u} ${rules().aura.toLowerCase()}`;
     return `${sp.size} ${u} ${sp.shape}`;
   }
-  const spellMeta = (sp) => (sp.rank != null && rules().rank ? `${FXDATA.rankLabel(sp.rank)} · ${spellDesc(sp)}` : spellDesc(sp)); // (PF2: "Rank 3 · 20 ft burst")
+  const spellMeta = (sp) => (sp.rank != null && rules().rank ? `${FXDATA.rankLabel(sp.rank)} · ${spellDesc(sp)}` : sp.level != null ? `${FXDATA.levelLabel(sp.level)} · ${spellDesc(sp)}` : spellDesc(sp)); // (PF2: "Rank 3 · 20 ft burst"; YI27, 5e: "1st · 15 ft cone")
   const looksOf = () => FXDATA.looksFor(rules().id); // ([id, skin] with the ruleset's names: Ballistic, Explosive … under Cyberpunk RED, the Remaster's under PF2)
   const skinOf = (id) => { const e = looksOf().find((x) => x[0] === id); return e ? e[1] : SKINS[id] || SKINS.arcane; };
   const skinDot = (id) => { const sk = skinOf(id); return h('span', { class: 'skin-dot', style: `--c:${sk.c}` }, iconEl(sk.icon)); };
@@ -2494,7 +2905,11 @@ const Play = (() => {
     refreshPop();
     updateGhost();
   }
-  function pickSpell(sp) { tacToAreas(); setSpell({ name: sp.name, shape: sp.shape, size: sp.size, width: sp.width || rules().grid.cell, skin: sp.skin, mode: sp.mode, rank: sp.rank ?? null }); }
+  // (YI25: another spell starts clean: no rounds, no counting, no screen effect carried over from the last one)
+  // (review 14 Dec 2026, Glinn: after a Burst the tool is Select (YU11); a spell picked in the open panel did nothing
+  // until the panel was closed and opened again) picking a spell in the panel takes Spells in hand again
+  function spellInHand() { if (ui.tool !== 'spell') setTool('spell'); }
+  function pickSpell(sp) { tacToAreas(); const fresh = sp.name !== ui.spell.name ? { count: false, duration: null, impact: null } : {}; setSpell({ name: sp.name, shape: sp.shape, size: sp.size, width: sp.width || rules().grid.cell, skin: sp.skin, mode: sp.mode, rank: sp.rank ?? null, ...fresh }); }
   const SIZES = () => rules().grid.sizes; // (5 Dec 2026: the ruleset's steps: 5 ft or 2 m)
   // how long a spell area lasts, in rounds ("Next round" ends it)
   const DURS = [null, 1, 2, 3, 5, 10, 60, 100];
@@ -2511,6 +2926,7 @@ const Play = (() => {
   // areas' panel as before; every other chip shows its pieces as picture tiles: pick one, click the map, as often as
   // you like. The search finds across all of them. (The map wheel's Netrun here… and Security stay, as a shortcut.)
   const spellToolName = () => (rules().tactical ? rules().tactical.tool : rules().areas.tool);
+  const spellToolIcon = () => (rules().tactical && rules().tactical.icon) || 'wand'; // (audit YJ28: a crosshair under Cyberpunk RED)
   const TAC = [['areas', 'Areas', 'wand'], ['devices', 'Devices', 'device-cctv'], ['traps', 'Traps', 'bomb'], ['cover', 'Cover', 'wall'], ['vehicles', 'Vehicles', 'car'], ['drones', 'Drones', 'spider'], ['net', 'NET', 'plug-connected']];
   const tactical = () => !!(rules().tactical && SECD);
   const tacOn = () => tactical() && !!ui.tac && ui.tac !== 'areas'; // (a chip of pieces, not Areas)
@@ -2539,12 +2955,19 @@ const Play = (() => {
   // the way the piece in hand faces: its own (a beam to the right, the rest down) turned by Ctrl + wheel, which stays
   // for the next one (8 Dec 2026, Glinn: "I cant turn the preview with ctrl scroll")
   const tacAngle = (d) => ((((d && d.beam ? 0 : 90) + (ui.tacTurn || 0)) % 360) + 360) % 360;
+  // (audit YJ24) a piece sits on the squares, as tokens and areas do: on a square's middle, a beam or a piece two
+  // squares long or more on half squares; Alt places it freely
+  function secSnap(sec, pt, free) {
+    const d = SECD && SECD.of(sec); if (free || !d) return pt;
+    return d.beam || SECD.sq(d, Geom.metresPerCell(grid())) >= 2 ? snapHalf(grid(), pt) : Geom.snap(grid(), pt.x, pt.y, 1);
+  }
   // place the piece in hand where the map was clicked; the tool stays, for the next one
-  function placeTac(id, pt) {
+  function placeTac(id, pt, free = false) {
     if (!id) return;
     if (id === 'jack') { Net.addAt(pt); return; }
     if (id.startsWith('drone:')) { const u = new URL(`security/${id.slice(6)}.webp`, location.href); placeToken(decodeURIComponent(u.pathname).replace(/^\/([A-Za-z]:)/, '$1'), pt, { keep: true, rotation: ui.tacTurn || 0 }); return; }
-    cmd('mark.add', { kind: 'sec', sec: id.slice(4), x: round(pt.x, 3), y: round(pt.y, 3), a: tacAngle(SECD.of(id.slice(4))) });
+    const q = secSnap(id.slice(4), pt, free);
+    cmd('mark.add', { kind: 'sec', sec: id.slice(4), x: round(q.x, 3), y: round(q.y, 3), a: tacAngle(SECD.of(id.slice(4))) });
   }
   // the piece in hand under the pointer, drawn as it will lie on the map: its picture at its real size, its cone, both
   // posts of a beam, turned as it will be. None over a token, a door, a jack-in point, the party's marker or an area's
@@ -2576,7 +2999,7 @@ const Play = (() => {
       g.translate(q.x, q.y); g.rotate(((ui.tacTurn || 0) * Math.PI) / 180); g.drawImage(im, -w / 2, -hh / 2, w, hh);
       return;
     }
-    const id = p.id.slice(4); const m = { id: 'tac-ghost', kind: 'sec', sec: id, x: a.x, y: a.y, a: tacAngle(SECD.of(id)), sz: 1 };
+    const id = p.id.slice(4); const sq = secSnap(id, a, e.altKey); const m = { id: 'tac-ghost', kind: 'sec', sec: id, x: sq.x, y: sq.y, a: tacAngle(SECD.of(id)), sz: 1 };
     const o = { k, gm: true, cb, px: Math.hypot(ux, uy), mps: Geom.metresPerCell(grid()), t: 0, now: 0 };
     Security.drawBodies(g, [m], o);
     const segs = (map().walls || []).length ? Vision.blockers(map()) : null;
@@ -2589,8 +3012,8 @@ const Play = (() => {
     bind(() => { for (const b of row.children) { const on = b.dataset.v === (ui.tac || 'areas'); b.classList.toggle('on', on); b.setAttribute('aria-selected', on); } });
     return row;
   }
-  const tacTile = (p, pick) => h('button', { class: 'tile', role: 'option', dataset: { v: p.id }, 'aria-label': p.label, 'data-tip': p.label, onclick: () => pick(p) },
-    p.pic ? h('img', { src: p.pic, alt: '', draggable: false }) : iconEl(p.icon), h('span', {}, p.label));
+  const tacTile = (p, pick) => Hotbar.offer(h('button', { class: 'tile', role: 'option', dataset: { v: p.id }, 'aria-label': p.label, 'data-tip': p.label, onclick: () => pick(p) },
+    p.pic ? h('img', { src: p.pic, alt: '', draggable: false }) : iconEl(p.icon), h('span', {}, p.label)), { kind: 'tac', ref: p.id, label: p.label, icon: p.icon || 'shield' }); // (audit YJ6: a piece onto the hotbar, like an area)
   function buildTacPop() {
     spellSides = null;
     const search = h('input', { class: 'spell-search', type: 'search', placeholder: 'Find: camera, mine, van…', value: ui.tacQuery || '', spellcheck: 'false', 'aria-label': 'Find a piece' });
@@ -2602,16 +3025,26 @@ const Play = (() => {
       const q = (ui.tacQuery || '').trim();
       const list = q ? tacFind(q) : tacPieces(ui.tac);
       for (const p of list) grid.append(tacTile(p, pick));
-      if (!list.length) grid.append(hint('Nothing matches.'));
+      const areas = q ? SPELLS.filter((s) => s.name.toLowerCase().includes(q.toLowerCase()) || skinOf(s.skin).label.toLowerCase().includes(q.toLowerCase())) : []; // (audit YJ28: grenades and smoke too: a click goes to Areas with it in hand)
+      for (const sp of areas) grid.append(h('button', { class: 'spell-row tac-row', role: 'option', onclick: () => { tacToAreas(); spellInHand(); pickSpell(sp); openPop('spell'); } }, skinDot(sp.skin), h('span', { class: 'grow ellipsis' }, sp.name), h('span', { class: 'spell-meta' }, 'Areas')));
+      if (!list.length && !areas.length) grid.append(hint('Nothing matches.'));
       mark();
     };
     search.addEventListener('input', () => { ui.tacQuery = search.value; render(); });
     search.addEventListener('keydown', (e) => { if (e.key === 'Enter') { const f = tacFind(search.value)[0]; if (f) pick(f); search.blur(); } e.stopPropagation(); });
     render();
     bind(mark);
+    // (audit YJ28) the foot counts the pieces of the chip shown (the drones are tokens) and clears them in one undo step
     const count = h('span', { class: 'grow hint' });
-    bind(() => { const n = (map().marks || []).filter((k) => k.kind === 'sec' || k.kind === 'jack').length; count.textContent = n ? `${n} piece${n === 1 ? '' : 's'} on this map` : 'No pieces on this map'; });
-    return h('div', { class: 'stack spell-pop tac-pop' }, tacChips(), search, grid, popFoot(count));
+    const chipMarks = () => { const ids = new Set(tacPieces(ui.tac).map((p) => p.id)); return (map().marks || []).filter((k) => (k.kind === 'sec' && ids.has(`sec:${k.sec}`)) || (k.kind === 'jack' && ids.has('jack'))); };
+    const chipName = () => TAC.find((c) => c[0] === ui.tac)[1];
+    const clear = ui.tac === 'drones' ? null : btn('Clear', 'trash', () => { const ids = chipMarks().map((k) => k.id); if (ids.length) undoable('mark.clear', { ids }, `${chipName()} cleared`); }, { kind: 'small danger sp-clear', tip: `Remove every piece of ${chipName()} from this map` });
+    bind(() => {
+      const n = ui.tac === 'drones' ? map().layers.filter((l) => l.role === 'token' && /security[\\/]drone-/.test(l.url || l.path || '')).length : chipMarks().length;
+      count.textContent = n ? `${n} on this map` : 'None on this map';
+      if (clear) clear.disabled = !n;
+    });
+    return h('div', { class: 'stack spell-pop tac-pop' }, tacChips(), search, grid, popFoot(count, clear));
   }
 
   function buildSpellPop(o = {}) {
@@ -2635,14 +3068,19 @@ const Play = (() => {
           p.pic ? h('img', { class: 'tac-mini', src: p.pic, alt: '', draggable: false }) : iconEl(p.icon), h('span', { class: 'grow ellipsis' }, p.label), h('span', { class: 'spell-meta' }, TAC.find((c) => c[0] === p.cat)[1])));
       }
       for (const sp of items) {
-        list.append(Hotbar.offer(h('button', { class: `spell-row ${ui.spell.name === sp.name ? 'on' : ''}`, role: 'option', dataset: { n: sp.name }, onclick: () => { pickSpell(sp); renderList(); } },
-          skinDot(sp.skin), h('span', { class: 'grow ellipsis' }, sp.name), h('span', { class: 'spell-meta' }, spellMeta(sp))), { kind: 'spell', ref: sp.name, label: sp.name, icon: 'flame' }));
+        list.append(Hotbar.offer(h('button', { class: `spell-row ${ui.spell.name === sp.name ? 'on' : ''}`, role: 'option', dataset: { n: sp.name }, onclick: () => { spellInHand(); pickSpell(sp); renderList(); } },
+          skinDot(sp.skin), h('span', { class: 'grow ellipsis' }, sp.name), h('span', { class: 'spell-meta' }, spellMeta(sp))), { kind: 'spell', ref: sp.name, label: sp.name, icon: skinOf(sp.skin).icon || 'flame' })); // (YJ6: the slot shows its look's icon)
       }
       if (!list.children.length) list.append(hint('No preset matches. Set up your own below.'));
     };
-    search.addEventListener('input', () => { ui.spellQuery = search.value; renderList(); });
+    // (YI36.4) Up / Down move through the matches, Enter takes the lit one (or the first)
+    let hi = -1;
+    const rowsOf = () => [...list.querySelectorAll('.spell-row')];
+    const lightRow = () => rowsOf().forEach((r, i) => { r.classList.toggle('hi', i === hi); if (i === hi) r.scrollIntoView({ block: 'nearest' }); });
+    search.addEventListener('input', () => { ui.spellQuery = search.value; hi = -1; renderList(); });
     search.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter') { const m = matches()[0]; if (m) { pickSpell(m); renderList(); } search.blur(); }
+      if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { const n = rowsOf().length; if (!n) return; e.preventDefault(); hi = clamp(hi + (e.key === 'ArrowDown' ? 1 : -1), 0, n - 1); lightRow(); return; }
+      if (e.key === 'Enter') { const r = hi >= 0 ? rowsOf()[hi] : null; hi = -1; if (r) r.click(); else { const m = matches()[0]; if (m) { spellInHand(); pickSpell(m); renderList(); } } search.blur(); }
     });
     renderList();
     bind(() => { for (const r of list.children) if (r.dataset.n) r.classList.toggle('on', r.dataset.n === ui.spell.name); }); // (a shape of your own: no preset is lit)
@@ -2676,10 +3114,11 @@ const Play = (() => {
     const card = ui.spellFly ? flyCard(`When it is ${A.verbed}`, () => { ui.spellFly = false; openPop('spell'); }, [
       impactCtl(),
       toggle({ label: 'Players see the affected squares', get: () => ui.spell.squares, set: (v) => setSpell({ squares: v }) }),
-      toggle({ label: 'Count rounds', get: () => ui.spell.count || !!ui.spell.duration, set: (v) => setSpell({ count: v, duration: v ? ui.spell.duration : null }) }),
+      toggle({ label: 'Place it hidden', get: () => !!ui.spell.hidden, set: (v) => setSpell({ hidden: v }) }), // (YI26: no TV, no sound, no screen effect; H shows it)
+      toggle({ label: 'Count rounds', get: () => ui.spell.count || !!ui.spell.duration, set: (v) => setSpell({ count: v, duration: v ? ui.spell.duration : null }) }), // (Glinn's rule: the switch and Lasts stay as they were)
       stepper({ name: 'Duration', label: 'Lasts', get: () => ui.spell.duration ?? null, prev: (v) => stepDur(v, -1), next: (v) => stepDur(v, 1), set: (v) => setSpell({ duration: v }), fmt: durText, minusTip: 'Shorter', plusTip: 'Longer' }),
       toggle({ label: `${A.one === 'spell' ? 'Spell' : 'Area'} sounds`, get: () => S.settings && S.settings.sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
-      slider({ label: 'Bursts fade after', min: 2, max: 30, step: 1, get: () => S.settings && S.settings.burstSeconds, set: (v) => settingsLater({ burstSeconds: v }), fmt: (v) => `${v} s` }),
+      slider({ label: 'Bursts fade after', def: 8, min: 2, max: 30, step: 1, get: () => S.settings && S.settings.burstSeconds, set: (v) => settingsLater({ burstSeconds: v }), fmt: (v) => `${v} s` }),
     ]) : null;
     spellSides = { els: [shapes, card] };
     const count = h('span', { class: 'grow hint' });
@@ -2689,7 +3128,7 @@ const Play = (() => {
       ...(tactical() ? [tacChips()] : []), ban, search, list,
       stepper({ name: 'Size', label: () => shapeInfo(ui.spell.shape).sizeLabel, get: () => ui.spell.size, prev: (v) => stepIn(SIZES(), v, -1), next: (v) => stepIn(SIZES(), v, 1), set: (v) => setSpell({ size: v }), fmt: (v) => Geom.dist(v), minusKey: '−', plusKey: '+' }),
       widthBox,
-      seg({ options: [{ value: 'burst', label: 'Burst', icon: 'bolt', tip: 'Plays, then fades after a few seconds' }, { value: 'stay', label: 'Stays', icon: 'hourglass', tip: 'Stays until you remove it' }], get: () => ui.spell.mode, set: (v) => setSpell({ mode: v }) }),
+      seg({ options: [{ value: 'burst', label: 'Burst', icon: 'bolt', tip: 'Plays, then fades after a few seconds' }, { value: 'stay', label: 'Stays', icon: 'hourglass', tip: 'Stays until you remove it' }], get: () => (ui.spell.count || ui.spell.duration ? 'stay' : ui.spell.mode), set: (v) => setSpell(v === 'burst' ? { mode: v, count: false, duration: null } : { mode: v }) }), // (YI4: counted rounds stay; Burst stops counting)
       h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Look'), skins),
       colorSwatches(() => ui.spell.color, (v) => setSpell({ color: v })),
       btn(`When it is ${A.verbed}`, 'adjustments-horizontal', () => { ui.spellFly = !ui.spellFly; openPop('spell'); }, { kind: `wide os-fxset${ui.spellFly ? ' on' : ''}`, tip: 'A screen effect, the squares, counting rounds, sounds' }),
@@ -2739,10 +3178,12 @@ const Play = (() => {
     const type = { layers: 'layer.update', fx: 'fx.update', spells: 'spell.update', marks: 'mark.update', draw: 'draw.update' }[o.kind];
     undoable(type, { id, x: round(p.x, 3), y: round(p.y, 3) }, 'Brought onto the table');
   }
-  function removeOffTable() {
+  async function removeOffTable() {
     const groups = { layers: [], fx: [], spells: [], marks: [], draw: [] };
     for (const [id, o] of offTable()) groups[o.kind].push(id);
-    return undoable('layer.purge', groups);
+    const n = Object.values(groups).reduce((a, g) => a + g.length, 0);
+    if (n > 3 && !(await UI.confirm(`Remove ${n} things off the table?`, null, { ok: 'Remove', icon: 'trash' }))) return null; // (YC23: more than a few ask first)
+    return undoable('layer.purge', groups, `${n} thing${n === 1 ? '' : 's'} off the table removed`);
   }
   // the camera shows everything: the table, the whole map picture, and whatever lies off the table
   function fitAll() {
@@ -2768,6 +3209,7 @@ const Play = (() => {
       const input = h('input', { type: 'range', min: o.min, max: o.max, step: o.step, 'aria-label': o.label });
       const key = prefix + '-' + o.key;
       input.addEventListener('input', () => { const v = Number(input.value); out.textContent = o.fmt(v); o.set(v, key); });
+      UI.rangeKit(input, out, { fmt: o.fmt, label: o.label, set: (v, how) => o.set(v, `${key}-${how}`) }); // (YS9)
       local(() => { const v = o.get(); if (v == null) return; if (document.activeElement !== input) input.value = v; out.textContent = o.fmt(Number(input.value)); });
       return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, o.label), input, out);
     }
@@ -2784,7 +3226,7 @@ const Play = (() => {
       const colOf = (f) => (Fixtures.isOwnColor(f) ? '' : f.color || '');
       const row = h('div', { class: 'swatches color-row' });
       for (const c of FXDATA.COLORS) row.append(h('button', { class: `swatch ${c.hex ? '' : 'own'}`, style: c.hex ? `background:${c.hex}` : null, dataset: { v: c.hex || '' }, 'aria-label': c.label, 'data-tip': c.label, onclick: () => many('fx.lightSet', { color: c.hex || '' }) }, c.hex ? null : iconEl('circle-off')));
-      const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => many('fx.lightSet', { color: e.target.value }, `all-${key}-col`) }); // (one drag in the picker: one undo step)
+      const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => many('fx.lightSet', { color: e.target.value }, `all-${key}-col`) }); // (one drag in the picker: one undo step)
       const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
       row.append(pickBox);
       local(() => {
@@ -2795,13 +3237,14 @@ const Play = (() => {
         if (v && document.activeElement !== pick) pick.value = v;
       });
       box.append(h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), row));
-      box.append(asl({ label: 'Reach', k: 'reach', min: 5, max: 60, step: 5, of: (f) => f.bright || 5, set: (v, k2) => many('fx.lightSet', { bright: v }, k2), fmt: (v) => `${reachWord(v)} bright · ${reachWord(v * 2)} dim` }));
+      box.append(asl({ label: 'Reach', k: 'reach', min: 5, max: 60, step: 5, of: (f) => f.bright || 5, set: (v, k2) => many('fx.lightSet', { bright: v }, k2), fmt: (v) => lightWord(v, v * 2) }));
       box.append(asl({ label: 'Brightness', k: 'intensity', min: 0.1, max: 1, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
       const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => many('fx.update', { flicker: e.target.checked }) });
       local(() => { const f = first(); fl.checked = !!(f && f.flicker); });
       box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Flicker'), fl, h('span', { class: 'switch' })));
     } else {
-      box.append(asl({ label: 'Strength', k: 'intensity', min: 0.1, max: 2, step: 0.05, of: (f) => f.intensity ?? 1, set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
+      const turn = ids.map(fxOf).filter(Boolean).every((f) => f.preset === 'turn'); // (review 14 Dec, second walkthrough: Turning parts: Opacity, up to 100 %)
+      box.append(asl({ label: turn ? 'Opacity' : 'Strength', k: 'intensity', min: 0.1, max: turn ? 1 : 2, step: 0.05, of: (f) => (turn ? Math.min(1, f.intensity ?? 1) : f.intensity ?? 1), set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
       if ((first() || {}).kind === 'emitter') box.append(asl({ label: 'Size', k: 'r', min: 0.1, max: 6, step: 0.05, of: (f) => f.r, set: (v, k2) => many('fx.update', { r: v }, k2), fmt: (v) => `${round(v, 2)}″` }));
     }
     return box;
@@ -2812,14 +3255,8 @@ const Play = (() => {
     let detailRefs = [];
     // (2.4: defined before the list is drawn the first time; a row already open when the panel opened failed here)
     const local = (fn) => { detailRefs.push(fn); fn(); };
-    function sl(o) {
-      const out = h('output');
-      const input = h('input', { type: 'range', min: o.min, max: o.max, step: o.step, 'aria-label': o.label });
-      const key = `ly-${o.key}`;
-      input.addEventListener('input', () => { const v = Number(input.value); out.textContent = o.fmt(v); o.set(v, key); });
-      local(() => { const v = o.get(); if (v == null) return; if (document.activeElement !== input) input.value = v; out.textContent = o.fmt(Number(input.value)); });
-      return h('label', { class: 'ctl ctl-slider' }, h('span', { class: 'ctl-label' }, o.label), input, out);
-    }
+    // (YC35) the shared slider (YS9: the one in ui.js): a typed number, back to its default; refreshed with the row
+    const sl = (o) => slider({ ...o, key: `ly-${o.key}`, bind: local });
     bind(() => {
       const m = map();
       const offs = offTable();
@@ -2829,7 +3266,7 @@ const Play = (() => {
         m.walls.length, m.walls.filter((w) => w.door).length, m.vision.on, ui.lyFold]);
       if (nsig === sig) { for (const f of detailRefs) f(); return; }
       sig = nsig;
-      list.innerHTML = '';
+      list.innerHTML = ''; view.peekLight(null); // (YE30: a row gone takes its ring along)
       detailRefs = [];
       const wls = m.weather.layers.filter((l) => !l.dying);
       const wd = WEATHER.find((w) => w.label === m.weather.name) || (wls[0] && WT[wls[0].type]);
@@ -2850,16 +3287,22 @@ const Play = (() => {
         ['Walls', m.walls.length ? [{
           id: 'walls', icon: 'wall', name: `${m.walls.filter((w) => !w.door).length} walls, ${m.walls.filter((w) => w.door).length} doors${m.vision.on ? '' : ' (line of sight off)'}`, noEye: true,
           main: () => { setTool('walls'); openPop('walls'); },
-          remove: () => undoable('wall.clear', {}),
+          remove: async () => { if (await UI.confirm(`Remove all ${m.walls.length} walls and doors?`, null, { ok: 'Remove all', icon: 'trash' })) undoable('wall.clear', {}); }, // (YC23: not at one click, as a token's bin)
         }] : []],
         ['Assets', m.layers.filter((l) => l.role === 'asset').reverse().map(layerItem)],
         // Beta 3.54: a light is one row: the bulb lights it or puts it out, the eye hides it from the players
-        ['Lights', m.fx.filter((f) => Fixtures.isLight(f)).reverse().map((f) => ({
-          id: f.id, pk: 'fx', kind: fxLabel(f), icon: SceneView.fxIcon(f), name: fxLabel(f), hidden: f.hidden, sel: ui.selFx === f.id,
+        // (YE21: a player token's eyes are the token's, kept by the character card: one plain row, no bulb, eye or bin
+        // that it would undo at once)
+        // (YE30: twelve of one kind are numbered and carry their group's name; pointing at a row rings the light on the map)
+        ['Lights', ((all) => { const n = {}; const nth = new Map(); for (const f of all) if (!f.eye) { const k = fxLabel(f); n[k] = (n[k] || 0) + 1; nth.set(f.id, n[k]); }
+          return all.slice().reverse().map((f) => (f.eye ? {
+          id: f.id, icon: 'eye', name: `Sight · ${((m.layers.find((l) => l.id === f.attachTo) || {}).name) || 'a player token'}`, noEye: true,
+        } : {
+          id: f.id, pk: 'fx', kind: fxLabel(f), icon: SceneView.fxIcon(f), name: `${fxLabel(f)}${n[fxLabel(f)] > 1 ? ` ${nth.get(f.id)}` : ''}${f.group ? ` · ${f.group}` : ''}`, hidden: f.hidden, sel: ui.selFx === f.id, peek: true,
           lit: () => cmd('fx.lit', { id: f.id, on: f.lit === false }), isLit: f.lit !== false,
           eye: () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), remove: () => undoable('fx.remove', { id: f.id }),
           detail: () => fxDetail(f),
-        }))],
+        })); })(m.fx.filter((f) => Fixtures.isLight(f)))],
         ['Atmosphere', [
           ...m.fx.filter((f) => !Fixtures.isLight(f)).reverse().map((f) => ({
             id: f.id, pk: 'fx', kind: fxLabel(f), icon: SceneView.fxIcon(f), name: fxLabel(f), hidden: f.hidden, sel: ui.selFx === f.id,
@@ -2878,6 +3321,9 @@ const Play = (() => {
             eye: () => cmd('draw.update', { id: d.id, hidden: !d.hidden }), remove: () => undoable('draw.remove', { id: d.id }),
           }))]],
       ];
+      // (YC24) what a GM looks for at the table first; walls and weather last
+      const ORDER = ['Tokens', rules().areas.tool, 'Lights', 'Atmosphere', 'Assets', 'Drawings and markers', 'Walls', 'Weather (whole table)'];
+      groups.sort((a, b) => ORDER.indexOf(a[0]) - ORDER.indexOf(b[0]));
       let any = false;
       // things the TV doesn't show (placed beyond its edge, or the map moved away from them)
       if (offs.size) {
@@ -2893,14 +3339,14 @@ const Play = (() => {
       const rowOf = (it, inKind) => {
         const open = ui.expanded === it.id || it.sel;
         const off = offs.get(it.id);
-        list.append(h('div', { class: `layer-row ${inKind ? 'in-kind' : ''} ${open ? 'open' : ''} ${it.hidden ? 'is-hidden' : ''} ${it.broken ? 'broken' : ''} ${off ? 'is-off' : ''}`, dataset: { id: it.id } },
+        list.append(h('div', { class: `layer-row ${inKind ? 'in-kind' : ''} ${open ? 'open' : ''} ${it.hidden ? 'is-hidden' : ''} ${it.broken ? 'broken' : ''} ${off ? 'is-off' : ''}`, dataset: { id: it.id }, ...(it.peek ? { onmouseenter: () => view.peekLight(it.id), onmouseleave: () => view.peekLight(null) } : {}) },
             h('button', { class: 'layer-main', onclick: () => { if (it.main) it.main(); ui.expanded = ui.expanded === it.id ? null : it.id; refreshPop(); } },
               iconEl(it.icon), UI.wrapName(it.name, 'grow'), off ? h('span', { class: 'off-badge', 'data-tip': 'Off the table: the players don\'t see it' }, 'off table') : null),
             off && !off.fixed ? h('button', { class: 'icon-btn off-bring', 'aria-label': `Bring ${it.name} onto the table`, 'data-tip': 'Bring it onto the table', onclick: () => bringHere(it.id, off) }, iconEl('focus-centered')) : null,
             it.lock ? h('button', { class: `icon-btn ${it.locked ? 'on' : ''}`, 'aria-label': it.locked ? 'Unlock' : 'Lock', 'data-tip': it.locked ? 'Locked: clicks go through it. Click to unlock' : 'Lock it in place', onclick: it.lock }, iconEl(it.locked ? 'lock' : 'lock-open')) : null,
             it.lit ? h('button', { class: `icon-btn lt-bulb ${it.isLit ? 'on' : ''}`, 'aria-label': it.isLit ? 'Put it out' : 'Light it', 'data-tip': it.isLit ? 'Lit. Click to put it out' : 'Put out. Click to light it', onclick: it.lit }, iconEl(it.isLit ? 'bulb' : 'bulb-off')) : null,
-            it.noEye ? null : h('button', { class: 'icon-btn', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden from players. Click to show' : 'Visible to players. Click to hide', onclick: it.eye }, iconEl(it.hidden ? 'eye-off' : 'eye')),
-            h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: it.remove }, iconEl('trash'))));
+            it.noEye ? null : h('button', { class: 'icon-btn', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden' : 'Seen', onclick: it.eye }, iconEl(it.hidden ? 'eye-off' : 'eye')),
+            it.remove ? h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: it.remove }, iconEl('trash')) : null));
         if (open && it.detail) list.append(it.detail());
       };
       for (const [title, items] of groups) {
@@ -2924,8 +3370,8 @@ const Play = (() => {
             h('button', { class: 'layer-main', 'aria-expanded': String(open), onclick: () => flip(key) },
               iconEl(open ? 'chevron-down' : 'chevron-right'), iconEl(its[0].icon), UI.wrapName(k, 'grow'), h('span', { class: 'layer-n' }, String(its.length))),
             lights ? h('button', { class: `icon-btn lt-bulb ${anyLit ? 'on' : ''}`, 'aria-label': anyLit ? 'Put them all out' : 'Light them all', 'data-tip': anyLit ? 'Put them all out' : 'Light them all', onclick: litAll }, iconEl(anyLit ? 'bulb' : 'bulb-off')) : null,
-            its.some((it) => it.noEye) ? null : h('button', { class: 'icon-btn', 'aria-label': allHidden ? 'Show them all to players' : 'Hide them all from players', 'data-tip': allHidden ? 'All hidden from players. Click to show them' : 'Click to hide them all from players', onclick: eyeAll }, iconEl(allHidden ? 'eye-off' : 'eye')),
-            h('button', { class: 'icon-btn', 'aria-label': 'Remove them all', 'data-tip': `Remove all ${its.length}`, onclick: removeAll }, iconEl('trash'))));
+            its.some((it) => it.noEye) ? null : h('button', { class: 'icon-btn', 'aria-label': allHidden ? 'Show them all to players' : 'Hide them all from players', 'data-tip': allHidden ? 'All hidden' : 'Seen', onclick: eyeAll }, iconEl(allHidden ? 'eye-off' : 'eye')),
+            h('button', { class: 'icon-btn danger layer-trash-all', 'aria-label': 'Remove them all', 'data-tip': `Remove all ${its.length}`, onclick: removeAll }, iconEl('trash')))); // (YT11.3: it looks dangerous, a little apart)
           if (open && its[0].pk === 'fx') list.append(kindDetail(its, lights, key)); // (XA7: what they share, changed for all of them)
           if (open) for (const it of its) rowOf(it, true);
         }
@@ -2937,17 +3383,20 @@ const Play = (() => {
         id: l.id, pk: 'layers', kind: l.name, icon: ROLE_ICON[l.role], name: l.name + (l.n ? ` ${l.n}` : '') + (view.broken.has(l.id) ? ' (missing)' : ''), hidden: l.hidden, broken: view.broken.has(l.id),
         lock: l.role === 'asset' ? () => cmd('layer.update', { id: l.id, locked: !l.locked }) : null, locked: !!l.locked,
         sel: l.role === 'token' && ui.selected === l.id,
-        main: l.role === 'token' ? () => { if (ui.tool !== 'select') setTool('select'); ui.selected = ui.selected === l.id ? null : l.id; view.setSelected(ui.selected); placeCard(); } : null,
-        eye: () => cmd('layer.update', { id: l.id, hidden: !l.hidden }), remove: () => undoable('layer.remove', { id: l.id }),
+        main: l.role === 'token' ? () => { if (ui.selected === l.id) { ui.selected = null; view.setSelected(null); placeCard(); } else pickPlaced(l.id); } : null, // (YD29: the tool in hand stays, as on the map)
+        eye: () => cmd('layer.update', { id: l.id, hidden: !l.hidden }), remove: () => removeToken(l.id), // (YD24)
         detail: () => layerDetail(l),
       };
     }
     function layerDetail(l) {
       const lr = (k) => { const x = layer(l.id); return x ? x[k] : null; };
       const lsl = (o) => sl({ ...o, key: `${l.id}-${o.k}`, get: () => lr(o.k), set: (v, key) => send(key, 'layer.update', { id: l.id, [o.k]: v }) });
+      // (YC35) one Turn for every row: −180° to 180°, 0 its default
+      const turn = (step) => sl({ label: 'Turn', key: `${l.id}-rotation`, min: -180, max: 180, step, def: 0, fmt: (v) => `${v}°`, get: () => { const r = lr('rotation'); return r == null ? 0 : ((((r + 180) % 360) + 360) % 360) - 180; }, set: (v, key) => send(key, 'layer.update', { id: l.id, rotation: v }) });
+      const tb = tableIn();
       const box = h('div', { class: 'layer-detail' });
       if (l.role === 'overlay') {
-        const sel = h('select', { 'aria-label': 'Blend mode', onchange: (e) => cmd('layer.update', { id: l.id, blend: e.target.value }) }, ...BLENDS.map(([v, t]) => h('option', { value: v }, t)));
+        const sel = UI.pick({ 'aria-label': 'Blend mode', onchange: (e) => cmd('layer.update', { id: l.id, blend: e.target.value }) }, ...BLENDS.map(([v, t]) => h('option', { value: v }, t)));
         local(() => { sel.value = lr('blend'); });
         const fill = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('layer.update', { id: l.id, fill: e.target.checked }) });
         local(() => { fill.checked = !!lr('fill'); });
@@ -2959,26 +3408,34 @@ const Play = (() => {
           anchor,
           h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Blend'), sel),
           lsl({ label: 'Strength', k: 'opacity', min: 0, max: 1, step: 0.01, fmt: pct }),
-          lsl({ label: 'Speed', k: 'rate', min: 0.25, max: 2, step: 0.05, fmt: (v) => `${round(v, 2)}×` }),
+          lsl({ label: 'Speed', k: 'rate', min: 0.25, max: 2, step: 0.05, def: 1, fmt: (v) => `${round(v, 2)}×` }),
           h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, l.anchor === 'table' ? 'Cover the whole table' : 'Cover the whole map'), fill, h('span', { class: 'switch' })));
-        if (!l.fill) box.append(lsl({ label: 'Size', k: 'scale', min: 0.05, max: 1.5, step: 0.01, fmt: pct }), lsl({ label: 'Left', k: 'x', min: -10, max: 60, step: 0.1, fmt: (v) => `${round(v, 1)}″` }), lsl({ label: 'Top', k: 'y', min: -10, max: 40, step: 0.1, fmt: (v) => `${round(v, 1)}″` }));
+        if (!l.fill) box.append(lsl({ label: 'Size', k: 'scale', min: 0.05, max: 1.5, step: 0.01, fmt: pct }), lsl({ label: 'Left', k: 'x', min: -2, max: Math.ceil(tb.w + 2), step: 0.1, fmt: (v) => `${round(v, 1)}″` }), lsl({ label: 'Top', k: 'y', min: -2, max: Math.ceil(tb.h + 2), step: 0.1, fmt: (v) => `${round(v, 1)}″` })); // (YC35: the table's size, not −10 to 60)
       } else if (l.role === 'asset') {
         box.append(
           lsl({ label: 'Size', k: 'w', min: 0.2, max: 24, step: 0.1, fmt: (v) => `${round(v, 1)}″` }),
-          lsl({ label: 'Turn', k: 'rotation', min: -180, max: 180, step: 5, fmt: (v) => `${v}°` }),
-          lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, fmt: pct }),
-          lsl({ label: 'Darken', k: 'dark', min: 0, max: 0.8, step: 0.05, fmt: pct }));
+          turn(5),
+          lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, def: 1, fmt: pct }),
+          lsl({ label: 'Darken', k: 'dark', min: 0, max: 0.8, step: 0.05, def: 0, fmt: pct }));
       } else if (l.role === 'token') {
         box.append(
           // (bug hunt GM5, 30 Nov 2026: the third way to size a token snaps it too, as + / − and the size menu do)
-          sl({ label: 'Size', key: `${l.id}-size`, min: 0.5, max: 6, step: 0.5, fmt: (v) => `${v} ${v === 1 ? 'cell' : 'cells'}`, get: () => lr('size'), set: (v, key) => { const now = layer(l.id) || l; send(key, 'layer.update', { id: l.id, size: v, ...snapFor(now, v) }); } }),
-          lsl({ label: 'Turn', k: 'rotation', min: 0, max: 360, step: 15, fmt: (v) => `${v}°` }),
-          lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, fmt: pct }));
+          // (YD29) through the named sizes of the ruleset, as + / − step (no 1.5 or 2.5 squares)
+          sl({ label: 'Size', key: `${l.id}-size`, min: 0, max: TOKEN_STEPS().length - 1, step: 1, fmt: (i) => sizeName(TOKEN_STEPS()[Math.round(i)] || 1),
+            get: () => { const v = lr('size') || 1; const st = TOKEN_STEPS(); return st.reduce((b, x, i) => (Math.abs(x - v) < Math.abs(st[b] - v) ? i : b), 0); },
+            set: (i, key) => { const v = TOKEN_STEPS()[Math.round(i)]; const now = layer(l.id) || l; if (v && v !== now.size) send(key, 'layer.update', { id: l.id, size: v, ...snapFor(now, v) }); } }),
+          turn(15),
+          lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, def: 1, fmt: pct }));
       } else {
         const mute = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('layer.update', { id: l.id, muted: e.target.checked }) });
         local(() => { mute.checked = !!lr('muted'); });
         box.append(lsl({ label: 'Volume', k: 'volume', min: 0, max: 1, step: 0.01, fmt: pct }),
           h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Muted'), mute, h('span', { class: 'switch' })));
+      }
+      // (YC11) an asset or an overlay goes over or under the others
+      if (l.role === 'asset' || l.role === 'overlay') {
+        box.append(row(btn('To front', 'stack-front', () => cmd('layer.order', { id: l.id, to: 'front' }), { kind: 'small ly-front' }),
+          btn('To back', 'arrow-bar-to-down', () => cmd('layer.order', { id: l.id, to: 'back' }), { kind: 'small ly-back' })));
       }
       return box;
     }
@@ -2988,12 +3445,13 @@ const Play = (() => {
       const fsl = (o) => sl({ ...o, key: `${f.id}-${o.k}`, get: () => fr(o.k), set: (v, key) => send(key, 'fx.update', { id: f.id, [o.k]: v }) });
       const box = h('div', { class: 'layer-detail' });
       if (Fixtures.isLight(f)) { // (Beta 3.54: every light: its reach, dim twice the bright)
-        box.append(sl({ label: 'Reach', key: `${f.id}-reach`, min: 5, max: 60, step: 5, get: () => fr('bright'), set: (v, key) => send(key, 'fx.lightSet', { id: f.id, bright: v }), fmt: (v) => `${reachWord(v)} bright · ${reachWord(v * 2)} dim` }));
+        box.append(sl({ label: 'Reach', key: `${f.id}-reach`, min: 5, max: 60, step: 5, get: () => fr('bright'), set: (v, key) => send(key, 'fx.lightSet', { id: f.id, bright: v }), fmt: (v) => lightWord(v, v * 2) }));
         const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('fx.update', { id: f.id, flicker: e.target.checked }) });
         local(() => { fl.checked = !!fr('flicker'); });
         box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Flicker'), fl, h('span', { class: 'switch' })));
       } else {
-        box.append(fsl({ label: 'Strength', k: 'intensity', min: 0.1, max: 2, step: 0.05, fmt: pct }));
+        if (f.preset === 'turn') box.append(sl({ label: 'Opacity', key: `${f.id}-intensity`, min: 0.1, max: 1, step: 0.05, get: () => Math.min(1, fr('intensity') ?? 1), set: (v, key) => send(key, 'fx.update', { id: f.id, intensity: v }), fmt: pct })); // (review 14 Dec, second walkthrough: Turning parts: Opacity, up to 100 %)
+        else box.append(fsl({ label: 'Strength', k: 'intensity', min: 0.1, max: 2, step: 0.05, fmt: pct }));
         if (f.kind === 'emitter') box.append(fsl({ label: 'Size', k: 'r', min: 0.1, max: 6, step: 0.05, fmt: (v) => `${round(v, 2)}″` }));
       }
       return box;
@@ -3031,33 +3489,24 @@ const Play = (() => {
     const back = ib('arrow-back-up', 'Tilt back to 0°', () => rotateGrid(0, `grid-tilt0-${Date.now()}`), { cls: 'tilt-reset' });
     bind(() => { back.disabled = Math.abs(grid().angle || 0) < 0.05; });
     return h('div', { class: 'slider-reset' },
-      slider({ label: 'Tilt', min: -45, max: 45, step: 0.1, get: () => grid().angle || 0, set: (v, k) => rotateGrid(v, k), fmt: (v) => `${round(v, 1)}°` }), back);
-  }
-  // (8 Dec 2026, Glinn: "Rules + Grid = Scale") how much one square is on this map: the game's (2 m in Cyberpunk RED, 5 ft
-  // in D&D and PF2) unless a map was painted for another. Security pieces, Traffic and Crowd are drawn at their real size
-  // by it (grid.real, in metres; Geom.metresPerCell)
-  function oneSquareSeg() {
-    const m = rules().grid.unit === 'm';
-    const options = m ? [{ value: 'game', label: '2 m' }, { value: '1.5', label: '1.5 m' }, { value: '3', label: '3 m' }]
-      : [{ value: 'game', label: '5 ft' }, { value: '3.048', label: '10 ft' }, { value: '2', label: '2 m' }];
-    return seg({ label: 'One square', options, get: () => (grid().real ? String(grid().real) : 'game'), set: (v) => cmd('grid.update', { real: v === 'game' ? null : Number(v) }) });
+      slider({ label: 'Tilt', def: 0, min: -45, max: 45, step: 0.1, get: () => grid().angle || 0, set: (v, k) => rotateGrid(v, k), fmt: (v) => `${round(v, 1)}°` }), back);
   }
   // (11 Dec 2026, Glinn: "hide parts of the grid. Brush, soft brush, more options for grid visuals. Rework menu", "also
   // add ability to paint grid not only erase"; then "rearrange the menu ... for the workflow", menu B with "Fit at the
   // side, all the way on top") the panel shows what the hand does. Fit, on top of the tools beside it, sets a new map's
-  // grid up: Match the print (a drag on the map, again as often as wanted), then Squares 1 inch; the kind, One square,
+  // grid up: Match the print (a drag on the map, again as often as wanted), then Squares 1 inch; the kind,
   // size, tilt and shifts, and the Look (Glinn: "Put the 'Look' setting into the fit and combine soft and brush"). Brush
   // (with its Softness), Box, Shape and Room paint it off and on: their settings, then By itself. Fit ends with Opacity
   // and the Look row, which opens a card beside the panel (the eight looks, colour, width, over or under)
   let gridSides = null;
-  const GRID_LOOKS = [['lines', 'Lines'], ['dashes', 'Dashes'], ['dots', 'Dots'], ['crosses', 'Crosses'], ['shadow', 'Shadow', 'Lines with a dark edge: they read on light and dark ground'], ['bold5', 'Every 5th', 'Every fifth line bolder: count 25 ft at a glance'], ['ink', 'Hand drawn'], ['neon', 'Neon']];
+  const GRID_LOOKS = [['lines', 'Lines'], ['dashes', 'Dashes'], ['dots', 'Dots'], ['crosses', 'Crosses'], ['shadow', 'Shadow', 'Lines with a dark edge: they read on light and dark ground'], ['bold5', 'Every 5th', () => `Every fifth line bolder: count ${Geom.dist(5 * rules().grid.cell)} at a glance`], ['ink', 'Hand drawn'], ['neon', 'Neon']];
   function gridLookTiles() {
     const wrap = h('div', { class: 'grid-looks' });
     const pics = [];
     for (const [id, label, tip] of GRID_LOOKS) {
       const c = h('canvas', { width: 128, height: 76 });
       pics.push([id, c]);
-      wrap.append(h('button', { class: 'tile grid-look', dataset: { v: id }, 'aria-label': label, 'data-tip': tip || null, onclick: () => cmd('grid.update', { look: id }) }, c, h('span', {}, label)));
+      wrap.append(h('button', { class: 'tile grid-look', dataset: { v: id }, 'aria-label': label, 'data-tip': (typeof tip === 'function' ? tip() : tip) || null, onclick: () => cmd('grid.update', { look: id }) }, c, h('span', {}, label)));
     }
     let drawn = '';
     bind(() => {
@@ -3080,7 +3529,7 @@ const Play = (() => {
     if (v !== 'shape') settleArea();
     const other = (ui.gridShape === 'fit') !== (v === 'fit'); // (Fit and the brushes have panels of their own)
     ui.gridShape = v; view.setRoomPreview(null);
-    if (v === 'fit') armFit(); else if (ui.align && ui.align.fit) stopAlign();
+    if (v === 'fit') { ui.fitRest = false; armFit(); } else if (ui.align && ui.align.fit) stopAlign();
     if (other && popId === 'grid') openPop('grid'); else refreshPop();
     updateBrushCursor(); showToolHint(true);
   }
@@ -3090,12 +3539,20 @@ const Play = (() => {
     if (!(ui.align && ui.align.fit)) { ui.align = { cells: (ui.align && ui.align.cells) || 3, fit: true }; document.body.classList.add('aligning'); renderTopbar(); }
     return true;
   }
+  // (YC2) Grid on Fit, step 1 armed: ready to match the print
+  function fitGridNow() {
+    if (!S || !S.map) return;
+    setTool('grid'); setGridShape('fit');
+    if (popId !== 'grid') openPop('grid');
+  }
+  // (YC1) Opacity or the Look changed: the match lets go, so the next drag only looks around; step 1 arms it again
+  function restFit() { ui.fitRest = true; if (ui.align && ui.align.fit) stopAlign(); }
   const GRID_COLOUR = (c) => (c === 'auto' ? 'Auto' : /^#[0-9a-f]{6}$/i.test(c || '') ? UI.colourName(c) : 'White');
   // the Look row: the grid as it looks now, and what it is set to; a click opens the card beside the panel
   function gridLookRow() {
     const c = h('canvas', { width: 112, height: 64 });
     const sub = h('small');
-    const row = h('button', { class: 'grid-look-row', 'aria-label': 'Look of the grid', onclick: () => { ui.gridLookFly = !ui.gridLookFly; openPop('grid'); } },
+    const row = h('button', { class: 'grid-look-row', 'aria-label': 'Look of the grid', onclick: () => { ui.gridLookFly = !ui.gridLookFly; restFit(); openPop('grid'); } },
       c, h('span', { class: 'grow' }, 'Look', sub), iconEl('chevron-right'));
     let drawn = '';
     bind(() => {
@@ -3126,7 +3583,7 @@ const Play = (() => {
     const fit = ui.gridShape === 'fit';
     // beside the panel: Fit on top, then the brushes
     const shapes = sideTabs([
-      { value: 'fit', label: 'Fit', icon: 'ruler-2', tip: 'Set the grid up: drag across the grid printed on the map, then Squares 1 inch' },
+      { value: 'fit', label: 'Match', icon: 'ruler-2', tip: 'Set the grid up: drag across the grid printed on the map, then Squares 1 inch' },
       { value: 'brush', label: 'Brush', icon: 'brush', tip: 'Paint the grid off or on ([ and ] size the brush)' },
       { value: 'rect', label: 'Box', icon: 'square', tip: 'Drag a box (or hold Shift with the brush)' },
       { value: 'shape', label: 'Shape', icon: 'polygon', tip: 'Click its corners; Enter or a double-click ends it' },
@@ -3136,16 +3593,17 @@ const Play = (() => {
     // the Look card beside the panel
     const sw = h('div', { class: 'swatches' }, ...SW.map((c) => h('button', { class: 'swatch', dataset: { c }, style: { background: c }, 'aria-label': `Grid colour: ${UI.colourName(c)}`, 'data-tip': UI.colourName(c), onclick: () => cmd('grid.update', { color: c }) })), // (UI audit VJ11: a name on hover)
       h('button', { class: 'swatch grid-auto', dataset: { c: 'auto' }, 'aria-label': 'Grid colour: Auto', 'data-tip': 'Auto: light on dark ground, dark on light', onclick: () => cmd('grid.update', { color: 'auto' }) }),
-      h('input', { type: 'color', 'aria-label': 'Custom grid colour', oninput: (e) => send('grid-color', 'grid.update', { color: e.target.value }) }));
+      UI.colour({ 'aria-label': 'Custom grid colour', oninput: (e) => send('grid-color', 'grid.update', { color: e.target.value }) }));
     bind(() => { for (const b of sw.querySelectorAll('.swatch')) b.classList.toggle('on', b.dataset.c === grid().color); const ci = sw.querySelector('input'); if (document.activeElement !== ci && /^#[0-9a-f]{6}$/i.test(grid().color || '')) ci.value = grid().color; });
     const card = fit && ui.gridLookFly ? flyCard('Look', () => { ui.gridLookFly = false; openPop('grid'); }, [
       h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Look'), gridLookTiles()),
       h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), sw),
-      slider({ label: 'Line width', min: 0.5, max: 4, step: 0.25, get: () => grid().width || 1.5, set: (v, k) => send(k, 'grid.update', { width: v }), fmt: (v) => `${round(v, 2)} px` }),
+      slider({ label: 'Line width', def: 1.5, min: 0.5, max: 4, step: 0.25, get: () => grid().width || 1.5, set: (v, k) => send(k, 'grid.update', { width: v }), fmt: (v) => `${round(v, 2)} px` }),
       seg({ label: 'Grid lies', options: [
         { value: 'over', label: 'Over all', tip: 'The grid is drawn over assets and effects' },
         { value: 'under', label: 'Under assets', tip: 'Trees, furniture and painted effects cover the grid lines' }],
       get: () => (grid().under ? 'under' : 'over'), set: (v) => cmd('grid.update', { under: v === 'under' }) })], false) : null;
+    if (card) card._place = () => placeBeside(card, { row: els.pop.querySelector('.grid-look-row') }); // (review 14 Dec, second walkthrough: level with its row, never below the panel)
     if (fit) {
       gridSides = { els: [shapes, card] };
       // 1 · Match the print (in hand while Fit is), 2 · Squares 1 inch
@@ -3162,16 +3620,17 @@ const Play = (() => {
       kinds.classList.add('pop-tiles', 'n3', 'grid-kinds');
       const flat = kinds.querySelector('[data-v="hex-flat"] .i'); if (flat) flat.classList.add('rot90');
       return h('div', { class: 'stack grid-pop' }, show,
+        kinds, // (YC19: the kind first, the match uses it)
         h('div', { class: 'tiles pop-tiles n2 grid-steps' },
-          step(1, 'ruler-2', 'Match the print', 'Drag across the grid printed on the map; only the grid changes', () => { if (ui.align && ui.align.fit) return; armFit(); refreshPop(); }, () => !!(ui.align && ui.align.fit)),
+          step(1, 'ruler-2', 'Match the print', 'Drag across the grid printed on the map; only the grid changes', () => { ui.fitRest = false; if (ui.align && ui.align.fit) return; armFit(); refreshPop(); }, () => !!(ui.align && ui.align.fit)),
           step(2, 'ruler-measure', 'Squares 1 inch', 'Scale the map with everything on it so one cell is one inch on the table', oneInch)),
-        kinds,
-        oneSquareSeg(),
-        slider({ label: 'Cell size on the table', min: 0.3, max: 3, step: 0.01, get: () => grid().size * zoom(), set: (v, k) => scaleGrid(v / zoom(), k), fmt: (v) => `${round(v, 2)}″` }),
+        // (review 14 Dec 2026, Glinn: "we don't need to have this setting. I think it's just confusing": people, cars and
+        // pieces have a size of their own) One square is no longer in the panel
+        slider({ label: 'Grid size', min: 0.3, max: 3, step: 0.01, get: () => grid().size * zoom(), set: (v, k) => scaleGrid(v / zoom(), k), fmt: (v) => `${round(v, 2)}″` }),
         tiltRow(),
         slider({ label: 'Shift sideways', min: 0, max: 1, step: 0.005, get: () => shiftGet('u'), set: (v, k) => shiftSet('u', v, k), fmt: pct }),
         slider({ label: 'Shift up / down', min: 0, max: 1, step: 0.005, get: () => shiftGet('v'), set: (v, k) => shiftSet('v', v, k), fmt: pct }),
-        slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, get: () => grid().opacity, set: (v, k) => send(k, 'grid.update', { opacity: v }), fmt: pct }), // (11 Dec 2026, Glinn: Opacity into Fit, with the Look)
+        slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, get: () => grid().opacity, set: (v, k) => { if (!ui.fitRest) restFit(); send(k, 'grid.update', { opacity: v }); }, fmt: pct }), // (11 Dec 2026, Glinn: Opacity into Fit, with the Look; YC1: and the match lets go)
         gridLookRow());
     }
     gridSides = { els: [shapes] };
@@ -3188,7 +3647,7 @@ const Play = (() => {
       shownIf(brushy, slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.gridIn, set: (v) => { ui.gridIn = v; peekBrush(); }, fmt: (v) => `${v}″` })),
       shownIf(brushy, slider({ label: 'Softness', min: 0, max: 1, step: 0.05, get: () => ui.gridSoft, set: (v) => { ui.gridSoft = v; updateBrushCursor(); }, fmt: pct })), // (11 Dec 2026: Soft and Brush are one)
       h('div', { class: 'pop-two' }, btn('Erase all', 'eraser', eraseAllGrid), btn('Paint all', 'grid-4x4', () => undoable('grid.base', { base: 'all' }))),
-      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'By itself'), h('div', { class: 'chips grid-by' }, by('trees', 'Trees', 'trees'), by('roofs', 'Roofs', 'home'), by('pits', 'Pits', 'arrow-bar-to-down'))));
+      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'No grid on'), h('div', { class: 'chips grid-by' }, by('trees', 'Trees', 'trees'), by('roofs', 'Roofs', 'home'), by('pits', 'Pits', 'arrow-bar-to-down'))));
   }
 
   // ---------- sound popover: everything the table hears ----------
@@ -3199,16 +3658,32 @@ const Play = (() => {
     const chNow = () => chapterOfMap(S.editMapId);
     const sound = () => S.sound || {};
     const pick = (purpose, tab) => Drawer.open({ filter: 'sounds', purpose, back: { pop: 'sound', tab } });
-    const vol = (id, v, label, set) => {
+    const vol = (id, v, label, set, def = 0.6) => {
       const out = h('output');
       const inp = h('input', { type: 'range', class: 'snd-vol', min: 0, max: 1, step: 0.01, value: v, dataset: { id }, 'aria-label': label });
       inp.addEventListener('input', () => { out.textContent = pct(Number(inp.value)); set(Number(inp.value)); });
+      UI.rangeKit(inp, out, { fmt: pct, label }); // (YS9)
       out.textContent = pct(v);
-      return h('label', { class: 'snd-vol2' }, iconEl('volume'), inp, out);
+      // YL10: a typed number and a double-click back, as every other slider
+      const put = (n) => { inp.value = clamp(n, 0, 1); out.textContent = pct(Number(inp.value)); set(Number(inp.value)); };
+      out.classList.add('typed'); out.dataset.tip = 'Click to type it';
+      out.addEventListener('click', (e) => {
+        e.preventDefault(); e.stopPropagation();
+        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(Math.round(Number(inp.value) * 100)), 'aria-label': label, spellcheck: 'false' });
+        let over = false;
+        const done = (take) => { if (over || !field.isConnected) return; over = true; const n = Number(String(field.value).replace(',', '.').replace(/[^0-9.-]/g, '')); field.replaceWith(out); if (take && String(field.value).trim() !== '' && Number.isFinite(n)) put(n / 100); };
+        field.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); done(true); } else if (ev.key === 'Escape') { ev.preventDefault(); done(false); } });
+        field.addEventListener('blur', () => done(true));
+        out.replaceWith(field); field.focus(); field.select();
+      });
+      const ic = iconEl('volume'); ic.dataset.tip = 'Double click: back to how it came';
+      ic.addEventListener('dblclick', (e) => { e.preventDefault(); put(def); });
+      return h('label', { class: 'snd-vol2' }, ic, inp, out);
     };
     const item = (icon, name, o) => h('div', { class: `snd-item ${o.muted ? 'is-muted' : ''}`, dataset: { flash: o.flash || '' } },
       h('div', { class: 'snd-row' }, iconEl(icon), h('span', { class: `ellipsis grow ${o.missing ? 'danger-text' : ''}`, 'data-tip': name }, name + (o.missing ? ' (missing)' : '')), ...(o.acts || [])),
       o.vol);
+    const listen = (x) => (x && x.path && !x.missing ? ib('player-play', `Listen to ${x.name}`, (e) => Drawer.togglePreview({ path: x.path }, e.currentTarget), { tip: 'Listen here on the PC' }) : null); // (YL21: the GM's own speaker, a second click stops)
     const add = (label, icon, run, tip) => h('button', { class: 'snd-add', 'data-tip': tip || null, onclick: run }, iconEl(icon), label);
     const card = (id, icon, title) => {
       const sub = h('span', { class: 'sub ellipsis grow' }); const state = h('span', { class: 'snd-state' });
@@ -3217,25 +3692,53 @@ const Play = (() => {
       return { el, sub, state, body };
     };
     const C = { chapter: card('chapter', 'music', 'Chapter'), map: card('map', 'photo', 'This map'), fight: card('fight', 'swords', 'Fight') };
+    C.table = card('table', 'device-tv', 'On the table'); // (YL4: another map is open: the table's map keeps its mute and volume here)
     // a chapter's track: the ambience, or the fight music
     const track = (ch, kind) => {
       const a = ch[kind]; const cmdName = kind === 'fight' ? 'chapter.fight' : 'chapter.ambience';
       if (!a) return add(kind === 'fight' ? 'Choose fight music' : 'Choose ambience', kind === 'fight' ? 'swords' : 'music', () => pick(kind, kind === 'fight' ? 'combat' : 'chapter'));
-      return item(kind === 'fight' ? 'swords' : 'music', a.name, { flash: kind, missing: a.missing,
-        acts: [ib('refresh', 'Choose another', () => pick(kind, kind === 'fight' ? 'combat' : 'chapter')), ib('trash', kind === 'fight' ? 'Remove the fight music' : 'Remove the ambience', () => { cmd(cmdName, { id: ch.id, path: null }); toast(kind === 'fight' ? 'Fight music removed' : 'Ambience removed', { undo: () => cmd(cmdName, { id: ch.id, path: a.path }) }); })], // (UI audit VH5: Undo)
+      const instead = kind === 'fight' && !!ch.fightMood && !!(S.spotify || {}).linked && Spot.moods().some((m) => m.id === ch.fightMood); // (YL10)
+      const hushed = kind === 'ambience' && (sound().chMuted || []).includes(ch.id); // (YL20: silenced for this session)
+      return item(kind === 'fight' ? 'swords' : 'music', a.name + (instead ? ' (Spotify plays instead)' : ''), { flash: kind, missing: a.missing, muted: instead || hushed,
+        acts: [listen(a), kind === 'ambience' ? ib(hushed ? 'volume-off' : 'volume', hushed ? `Unmute ${a.name}` : `Mute ${a.name}`, () => cmd('chapter.mute', { id: ch.id, on: !hushed })) : null, ib('refresh', 'Choose another', () => pick(kind, kind === 'fight' ? 'combat' : 'chapter')), ib('trash', kind === 'fight' ? 'Remove the fight music' : 'Remove the ambience', () => { cmd(cmdName, { id: ch.id, path: null }); toast(kind === 'fight' ? 'Fight music removed' : 'Ambience removed', { undo: () => cmd(cmdName, { id: ch.id, path: a.path }) }); })], // (UI audit VH5: Undo)
         vol: vol(kind, a.volume, kind === 'fight' ? 'Fight music volume' : 'Ambience volume', (v) => send(kind, cmdName, { id: ch.id, volume: v })) });
     };
     const mapSounds = () => map().layers.filter((l) => l.role === 'audio');
+    // YL32: painted crowds and traffic murmur on the table: a row each, with the map's own mute and volume
+    const murmurs = () => ['crowd', 'traffic'].filter((k) => (map().fx || []).some((f) => f.kind === 'region' && f.preset === k && !f.hidden)).map((k) => ({ k, name: k === 'crowd' ? 'Crowd' : 'Traffic', ...((map().murmur || {})[k]) }));
+    // YL4: the card for the map on the table (only while another map is open and the table is open)
+    const tab = () => (S.table.open && sound().table) || null;
+    const tableSig = () => { const t = tab(); return t && [t.mapId, t.name, t.sounds.map((l) => [l.id, l.name, l.muted, l.missing]), t.video != null, t.ambience && [t.ambience.name, t.ambience.missing]]; };
+    function renderTable() {
+      const t = tab();
+      C.table.el.hidden = !t;
+      if (!t) return;
+      C.table.sub.textContent = t.name || '';
+      C.table.body.replaceChildren(...[
+        ...t.sounds.map((l) => item('music', l.name, { muted: l.muted, missing: l.missing,
+          acts: [ib(l.muted ? 'volume-off' : 'volume', l.muted ? `Unmute ${l.name}` : `Mute ${l.name}`, () => cmd('layer.update', { mapId: t.mapId, id: l.id, muted: !l.muted }))],
+          vol: vol(`t:${l.id}`, l.volume, `Volume of ${l.name}`, (v) => send(`tsnd-${l.id}`, 'layer.update', { mapId: t.mapId, id: l.id, volume: v })) })),
+        t.video != null ? item('movie', 'Video sound', { vol: vol('t:bg', t.video, 'Volume of the video map', (v) => send('tbg-vol', 'bg.update', { mapId: t.mapId, volume: v })) }) : null,
+        t.ambience ? item('music', t.ambience.name, { missing: t.ambience.missing, vol: vol('t:amb', t.ambience.volume, 'Ambience volume', (v) => send('tamb', 'chapter.ambience', { id: t.ambience.chapterId, volume: v })) }) : null,
+      ].filter(Boolean));
+      if (!C.table.body.childNodes.length) C.table.body.append(h('span', { class: 'hint' }, 'No sound'));
+    }
     let sig = '';
     const foot = h('span', { class: 'grow hint snd-now' });
-    const mute = Hotbar.offer(btn('Mute all', 'volume-off', () => cmd('sound.quiet'), { kind: 'small snd-mute' }), doHot('quiet'));
+    const mute = Hotbar.offer(btn('Mute', 'volume', () => cmd('sound.quiet'), { kind: 'small snd-mute' }), doHot('quiet')); // (YL22: one word and icon, as under the preview)
     bind(() => {
       const ch = chNow(); const spo = S.spotify || {}; const sounds = mapSounds(); const bg = map().bg; const video = !!(bg && bg.kind === 'video');
       const nsig = JSON.stringify([ch && [ch.id, ch.name, ch.ambience && [ch.ambience.name, ch.ambience.missing], ch.fight && [ch.fight.name, ch.fight.missing], ch.fightMood], map().id,
-        sounds.map((l) => [l.id, l.name, !!l.muted, !!l.missing]), video, sound().fightNow, spo.linked, (spo.moods || []).map((m) => [m.id, m.name])]);
+        sounds.map((l) => [l.id, l.name, !!l.muted, !!l.missing]), murmurs().map((x) => [x.k, !!x.muted]), video, sound().fightNow, sound().chMuted, spo.linked, (spo.moods || []).map((m) => [m.id, m.name]), tableSig(), !!S.table.open, chapters().length]);
       if (nsig !== sig) {
         sig = nsig;
-        C.chapter.el.hidden = C.fight.el.hidden = !ch;
+        renderTable();
+        C.chapter.el.hidden = !ch;
+        if (!ch) { // YL10: a map outside a chapter says where fight music lives
+          const mid = map().id; const can = chapters().length > 0;
+          C.fight.body.replaceChildren(h('span', { class: 'hint' }, 'Fight music belongs to a chapter.'),
+            can ? btn('Move to chapter …', 'book-2', (e) => { const r = e.currentTarget.getBoundingClientRect(); moveMapMenu(mid, r.left, r.bottom + 4); }, { kind: 'small' }) : null);
+        }
         if (ch) {
           C.chapter.sub.textContent = ch.name;
           C.chapter.body.replaceChildren(track(ch, 'ambience'));
@@ -3244,20 +3747,25 @@ const Play = (() => {
           C.fight.body.replaceChildren(...[track(ch, 'fight'), fm,
             ch.fight || (ch.fightMood && spo.linked) ? Hotbar.offer(btn(on ? 'Stop the fight music' : 'Play it now', on ? 'player-stop' : 'player-play', () => cmd('sound.fight', { on: !on }),
               { kind: 'wide snd-fightnow', tip: S.table.open ? 'Without starting a fight in Initiative' : 'Plays on the table: open the table first' }), doHot('fight')) : null,
-            toggle({ label: 'Start with Initiative', get: () => S.settings.fightAuto !== false, set: (v) => ts.settings({ fightAuto: v }) })].filter(Boolean));
-          C.fight.body.lastChild.dataset.tip = 'The fight music starts and ends with a fight in Initiative';
+            toggle({ label: 'Fight music starts with Initiative', get: () => S.settings.fightAuto !== false, set: (v) => ts.settings({ fightAuto: v }) })].filter(Boolean));
+          C.fight.body.lastChild.dataset.tip = 'For every chapter: the fight music starts and ends with a fight in Initiative'; // (YL10: one label, here and in Settings)
+          const now = C.fight.body.querySelector('.snd-fightnow'); if (now && !on && !S.table.open) now.disabled = true; // (YL10: greyed while the table is closed; its tip says why)
         }
         C.map.body.replaceChildren(...[
           ...sounds.map((l) => item('music', l.name, { flash: l.id, muted: l.muted, missing: l.missing,
-            acts: [ib(l.muted ? 'volume-off' : 'volume', l.muted ? `Unmute ${l.name}` : `Mute ${l.name}`, () => cmd('layer.update', { id: l.id, muted: !l.muted })), ib('trash', `Remove ${l.name}`, () => undoable('layer.remove', { id: l.id }, `${l.name} removed`))],
+            acts: [listen(l), ib(l.muted ? 'volume-off' : 'volume', l.muted ? `Unmute ${l.name}` : `Mute ${l.name}`, () => cmd('layer.update', { id: l.id, muted: !l.muted })), ib('trash', `Remove ${l.name}`, () => undoable('layer.remove', { id: l.id }, `${l.name} removed`))],
             vol: vol(l.id, l.volume ?? 0.6, `Volume of ${l.name}`, (v) => send(`snd-${l.id}`, 'layer.update', { id: l.id, volume: v })) })),
           video ? item('movie', 'Video sound', { flash: 'bgsound', vol: vol('bg', bg.volume || 0, 'Volume of the video map', (v) => send('bg-vol', 'bg.update', { volume: v })) }) : null,
+          ...murmurs().map((x) => item(x.k === 'crowd' ? 'users-group' : 'car', x.name, { muted: x.muted,
+            acts: [ib(x.muted ? 'volume-off' : 'volume', x.muted ? `Unmute ${x.name}` : `Mute ${x.name}`, () => cmd('fx.murmur', { which: x.k, muted: !x.muted }))],
+            vol: vol(`mm:${x.k}`, x.vol ?? 1, `Volume of ${x.name}`, (v) => send(`mm-${x.k}`, 'fx.murmur', { which: x.k, volume: v }), 1) })),
           add('Add a sound', 'plus', () => pick('mapSound', 'map'), 'A sound that plays while this map is on the table')].filter(Boolean));
       } else {
         // the same sounds: only their volumes follow (not the one being dragged)
         for (const inp of els.pop.querySelectorAll('input.snd-vol')) {
           const id = inp.dataset.id; const l = sounds.find((x) => x.id === id);
-          const v = id === 'bg' ? (bg && bg.volume) || 0 : id === 'ambience' ? ch && ch.ambience && ch.ambience.volume : id === 'fight' ? ch && ch.fight && ch.fight.volume : l ? l.volume ?? 0.6 : null;
+          const tl = id.startsWith('t:') && tab(); const tv = tl && (id === 't:bg' ? tl.video : id === 't:amb' ? tl.ambience && tl.ambience.volume : (tl.sounds.find((x) => `t:${x.id}` === id) || {}).volume);
+          const v = tl ? tv : id === 'bg' ? (bg && bg.volume) || 0 : id === 'ambience' ? ch && ch.ambience && ch.ambience.volume : id === 'fight' ? ch && ch.fight && ch.fight.volume : l ? l.volume ?? 0.6 : null;
           if (v != null && document.activeElement !== inp) { inp.value = v; inp.nextSibling.textContent = pct(Number(v)); }
         }
       }
@@ -3266,23 +3774,26 @@ const Play = (() => {
       const fighting = open && !!sound().fighting;
       const own = sounds.filter((l) => !l.hidden);
       const mapOn = open && here && (own.some((l) => !l.muted && !l.missing) || (video && (bg.volume || 0) > 0));
-      const chOn = open && here && !own.length && !!(ch && ch.ambience && !ch.ambience.missing);
-      const st = { fight: fighting ? 'on' : '', map: mapOn ? 'on' : '', chapter: chOn ? (fighting ? 'wait' : 'on') : '' };
+      const chOn = open && here && !own.some((l) => !l.muted) && !!(ch && ch.ambience && !ch.ambience.missing) && !(sound().chMuted || []).includes(ch.id); // (YL19: a muted map sound gives the ambience back; YL20)
+      // (YL10: in a fight both the map and the chapter wait; while Spotify plays they are under it)
+      const under = !fighting && !!(spo.linked && spo.now && spo.now.playing);
+      const murmur = open && here && S.settings.sfxOn !== false ? murmurs().find((x) => !x.muted && (x.vol ?? 1) > 0) : null; // (YL32: a crowd or traffic murmurs)
+      const st = { fight: fighting ? 'on' : '', map: mapOn || murmur ? (fighting ? 'wait' : under ? 'under' : 'on') : '', chapter: chOn ? (fighting ? 'wait' : under ? 'under' : 'on') : '' };
       for (const k of ['chapter', 'map', 'fight']) {
         const v = st[k] ? (quiet ? 'muted' : st[k]) : '';
         if (C[k].state.dataset.s === v) continue;
         C[k].state.dataset.s = v;
         C[k].el.classList.toggle('live', v === 'on');
-        C[k].state.replaceChildren(...(v === 'on' ? [h('i', { class: 'dot' }), 'Playing'] : v === 'wait' ? ['Waits'] : v === 'muted' ? ['Muted'] : []));
+        C[k].state.replaceChildren(...(v === 'on' ? [h('i', { class: 'dot' }), 'Playing'] : v === 'wait' ? ['Waits'] : v === 'under' ? ['Under Spotify'] : v === 'muted' ? ['Muted'] : []));
       }
-      const name = fighting ? (ch && ch.fight && !(ch.fightMood && spo.linked) ? ch.fight.name : 'Fight music') : mapOn ? (own.find((l) => !l.muted) || { name: 'Video sound' }).name : chOn ? ch.ambience.name : '';
+      const name = fighting ? (ch && ch.fight && !(ch.fightMood && spo.linked) ? ch.fight.name : 'Fight music') : mapOn ? (own.find((l) => !l.muted) || { name: 'Video sound' }).name : chOn ? ch.ambience.name : murmur ? murmur.name : '';
       const t = !open ? 'The table is closed' : quiet ? 'Everything is muted' : name || (here ? 'Nothing is playing' : 'Another map is on the table');
       if (foot.textContent !== t) foot.textContent = t;
       foot.classList.toggle('on', open && !quiet && !!name);
       mute.hidden = !open;
-      if (mute.dataset.q !== String(quiet)) { mute.dataset.q = String(quiet); mute.classList.toggle('on', quiet); mute.replaceChildren(iconEl(quiet ? 'volume' : 'volume-off'), quiet ? 'Unmute' : 'Mute all'); mute.dataset.tip = quiet ? 'Bring the table\'s sound back' : 'Fade all table sound out, for talk out of the game'; }
+      if (mute.dataset.q !== String(quiet)) { mute.dataset.q = String(quiet); mute.classList.toggle('on', quiet); mute.replaceChildren(iconEl(quiet ? 'volume-off' : 'volume'), quiet ? 'Unmute' : 'Mute'); mute.dataset.tip = quiet ? 'Bring the table\'s sound back' : 'Fade all table sound out, for talk out of the game'; }
     });
-    return h('div', { class: 'stack sound-pop' }, C.chapter.el, C.map.el, C.fight.el, popFoot(foot, mute));
+    return h('div', { class: 'stack sound-pop' }, C.table.el, C.chapter.el, C.map.el, C.fight.el, popFoot(foot, mute));
   }
 
   function rgbToHex(rgb) {
@@ -3296,26 +3807,40 @@ const Play = (() => {
   // =====================================================================
   let rosterSig = '';
   let rosterEdit = null;
+  let rosterPics = null; // (YB5) the tiles' pictures from the last drawing, by map and picture
   function renderRoster(force) {
     const r = els.roster;
     if (!S || !S.campaign) { r.innerHTML = ''; return; }
     const ch = viewChapter();
     const sig = JSON.stringify([S.campaign.name, chapters().map((c) => [c.id, c.name, c.maps.map((m) => [m.id, m.name, m.bgPath, m.bgKind, m.missing, (m.snaps || []).map((x) => x.name)])]),
-      ch && ch.id, S.editMapId, S.table.liveMapId, ui.rosterCollapsed, S.table.blackout]);
+      ch && ch.id, S.editMapId, S.table.liveMapId, ui.rosterCollapsed, S.table.blackout, chapters().map((c) => c.maps.map((m) => m.floor && [m.floor.stack, m.floor.i, m.floor.n])), !!S.floorBusy]);
     if (!force && sig === rosterSig) return;
     rosterSig = sig;
     // 4.0.1: the strip is drawn again (a map opened, sent to the table …): it keeps where it was scrolled to
     const was = r.querySelector('.roster-strip');
     const keep = was && ch && was.dataset.ch === ch.id ? was.scrollLeft : 0;
+    // (audit YB5) opening, sending or blacking out only changes marks: the tiles keep their pictures, no fade from blank
+    rosterPics = new Map([...r.querySelectorAll('.map-tile[data-pic] .tile-thumb > .thumb')].map((x) => [x.closest('.map-tile').dataset.pic, x]));
     r.innerHTML = '';
     r.classList.toggle('collapsed', ui.rosterCollapsed);
 
     const chapterBtn = h('button', { class: 'chapter-btn', 'data-tip': 'Switch or edit chapters', 'data-tip-side': 'top', onclick: (e) => chapterMenu(e.currentTarget) },
       h('span', { class: 'chapter-camp' }, S.campaign.name),
       h('span', { class: 'chapter-name' }, ch ? ch.name : 'No chapter', iconEl('chevron-up')));
+    // (audit YA9) a map tile dropped on the chapter button: the chapters open, the picked one takes it as its last map
+    chapterBtn.addEventListener('dragover', (e) => { if ([...e.dataTransfer.types].includes('application/x-ts-map') && chapters().length > 1) { e.preventDefault(); chapterBtn.classList.add('drop-ok'); } });
+    chapterBtn.addEventListener('dragleave', () => chapterBtn.classList.remove('drop-ok'));
+    chapterBtn.addEventListener('drop', (e) => {
+      const mid = e.dataTransfer.getData('application/x-ts-map');
+      chapterBtn.classList.remove('drop-ok');
+      if (!mid) return;
+      e.preventDefault(); e.stopPropagation();
+      const b = chapterBtn.getBoundingClientRect();
+      moveMapMenu(mid, b.left, b.top - 8, true);
+    });
     const strip = h('div', { class: 'roster-strip', role: 'list' });
     if (ch) {
-      ch.maps.forEach((m, i) => strip.append(mapTile(m, i, ch)));
+      { let k = 0; ch.maps.forEach((m, i) => { if (floorShown(m, ch)) strip.append(mapTile(m, i, ch, k++)); }); } // (k: its number among the tiles shown, for Alt + number) // (Floors, first try: a stack is one tile, its active floor's)
       const add = h('button', {
         class: 'map-tile add-tile', 'data-tip': 'Add a map to this chapter (or drop picture files here)', 'data-tip-side': 'top',
         onclick: (e) => addMapMenu(e.currentTarget, ch.id),
@@ -3341,6 +3866,7 @@ const Play = (() => {
       onclick: toggleRoster,
     }, iconEl(ui.rosterCollapsed ? 'chevron-up' : 'chevron-down'));
     r.append(chapterBtn, strip, collapse);
+    floorCol();
     if (Hot && Hot.seat) Hot.seat(); // (the hotbar fixed in this strip: back into it, at its end)
     // Prototype 23: the mouse wheel over the maps scrolls them sideways
     strip.addEventListener('wheel', (e) => {
@@ -3374,25 +3900,745 @@ const Play = (() => {
     const r = anchor ? anchor.getBoundingClientRect() : { left: innerWidth / 2 - 100, top: innerHeight / 2, bottom: innerHeight / 2 };
     const items = [
       { icon: 'photo', label: 'From the library', action: () => Drawer.open({ filter: 'maps', purpose: 'newMap', chapterId }) },
-      { icon: 'pencil', label: 'Oldschool map (draw it)', action: () => newOldschool(chapterId) },
+      { icon: 'pencil', label: 'Drawn map (draw it)', action: () => newOldschool(chapterId) },
     ];
-    openMenu(r.left, r.top - 8 - items.length * 38, items);
+    openMenu(r.left, r.top, items, { above: r }); // (YC33: 8 px above its button, measured)
   }
   async function newOldschool(chapterId) {
     const res = await cmd('map.add', { chapterId, oldschool: true });
     if (!res || !res.ok) return;
     // main opens the new map; its state comes a moment later
     for (let i = 0; i < 40 && !(S.map && S.map.id === res.id); i++) await new Promise((ok) => setTimeout(ok, 50));
+    if (ui.os) Object.assign(ui.os, { gTab: false, fx: null, tex: false, tool: 'room' }); // (YH2: a new drawn map opens on Terrain with Box in hand)
     setTool('oldschool');
     openPop('oldschool');
   }
-  function mapTile(m, i, ch) {
-    const live = S.table.liveMapId === m.id;
+  // ---- Floors, first try (14 Dec 2026): a stack of maps is one tile; the control at the right end of the map row ----
+  function floorShown(m, ch) {
+    if (!m.floor) return true;
+    const mates = ch.maps.filter((x) => x.floor && x.floor.stack === m.floor.stack);
+    const act = mates.find((x) => x.id === S.editMapId) || mates.find((x) => x.id === S.table.liveMapId) || mates.reduce((a, b) => (b.floor.i < a.floor.i ? b : a)); // (none open or on the table: the bottom floor; the top one is mostly hole)
+    return act.id === m.id;
+  }
+  // (Floors, 16 Dec 2026: the floor stack) a move between floors on this screen: the floor left is a still of the screen,
+  // the floor you go to is live; the stack moves all of them about the table's middle, as on the TV (FloorBelow.Stack)
+  let floorSeen = 0;
+  function floorOrigin() { const c = view.cam; return `${Math.round(c.tx + (view.W * c.s) / 2)}px ${Math.round(c.ty + (view.H * c.s) / 2)}px`; }
+  let floorRunG = null; // (the move that runs; a newer one takes over)
+  // the open map's holes: open while floors lie under it (during a move: the floors it will have)
+  const floorHoled = () => (floorRunG ? floorRunG.holed : below.on);
+  // while a move between floors runs the map takes no pointer or wheel (its rects are scaled) and the token card is away
+  const floorEat = (e) => { if (!floorRunG) return; e.preventDefault(); e.stopPropagation(); };
+  function floorStill(on) {
+    document.body.classList.toggle('fl-moving', on);
+    for (const k of ['pointerdown', 'pointerup', 'click', 'dblclick', 'contextmenu', 'wheel', 'mousedown']) {
+      if (on) els.viewport.addEventListener(k, floorEat, { capture: true, passive: false }); else els.viewport.removeEventListener(k, floorEat, { capture: true });
+    }
+  }
+  async function floorZoom(mv, left, leftMap, toV) {
+    const up = mv.dir !== 'down';
+    const run = { holed: up || below.floors.length > 1 };
+    floorRunG = run; const mine = () => floorRunG === run;
+    floorStill(true); // (no click, wheel or token card on the map while it is scaled; the "On the table" frame, measured on the screen, is away and fades back at the end)
+    floorAdjust(false, true);
+    below.camera(view.cam, floorOrigin());
+    FloorBelow.hole(view, run.holed);
+    let ok = false; view.whenReady(4000).then(() => { ok = true; }, () => { ok = true; });
+    const arrive = up ? below.still(mv.to) : null; // (a floor been on before: its still comes in, the live floor fades in over it)
+    const wait = up && !arrive ? () => Promise.race([view.whenReady(1500), new Promise((k) => setTimeout(k, 1500))]) : null; // (a floor new to this screen: shown once its picture is there)
+    await below.move({ up, from: mv.from, to: mv.to, left, leftMap, look: mv.look || {}, live: els.live, after: els.live, arrive, arriveV: toV, wait, ready: () => ok && FloorBelow.riseReady(view) });
+    if (!mine()) return;
+    floorRunG = null; FloorBelow.hole(view, below.on);
+    floorStill(false);
+    placeFrame(); placeCard();
+  }
+  // (Floors) this floor alone moved or sized (the Map tool, its wheel, its sliders): the floor below at full size and
+  // sharp, under this map's picture at half strength, to line them up; the stack's look again 0.7 s after the hand is off
+  // (16 Dec 2026: no longer for as long as the Map or Grid tool is in hand: the GM screen then looked nothing like the TV)
+  let flAdjust = false; let flAdjustT = 0;
+  function floorAdjust(on, now = false) {
+    clearTimeout(flAdjustT);
+    if (on) { if (!flAdjust) { flAdjust = true; floorAlign(); } return; }
+    if (!flAdjust) return;
+    if (now) { flAdjust = false; floorAlign(); return; }
+    flAdjustT = setTimeout(() => { flAdjust = false; floorAlign(); }, 700);
+  }
+  function floorAlign() {
+    if (!els.live || typeof below === 'undefined' || !below) return;
+    const on = flAdjust && below.on && !floorRunG;
+    els.live.classList.toggle('fl-align', on);
+    below.align(on);
+  }
+  function editFloor() { for (const c of chapters()) for (const m of c.maps) if (m.id === S.editMapId) return m.floor || null; return null; }
+  // (16 Dec 2026, Glinn: the floor buttons stand in a column left of the table preview, in the grey of the other panels; on a map
+  // without floors only the button for the card, which adds the first floor. The map row has none)
+  function floorSet(side) {
+    if (flCard) requestAnimationFrame(() => placeFloorCard()); // (the row folded or was built anew: the card stays by its button)
+    return h('button', { class: 'fl-set', 'aria-label': 'Floors', 'data-tip': 'Floors', 'data-tip-side': side, 'aria-expanded': flCard ? 'true' : 'false', onclick: (e) => floorCard(e.currentTarget) }, iconEl('stairs')); // (audit MENU-2: one icon for Floors)
+  }
+  function floorCol() {
+    if (!els.tctl) return;
+    const old = $('.fl-col', els.tctl);
+    if (!S || !S.editMapId) { if (old) old.remove(); return; }
+    const f = editFloor();
+    if (!f) { const col = h('div', { class: 'fl-ctl fl-col' }, floorSet('left'), travelSet()); if (old) old.replaceWith(col); else els.tctl.append(col); return; }
+    const go = (dir) => floorGo(dir);
+    const up = h('button', { class: 'fl-arrow up', 'aria-label': 'Floor up', 'data-tip': 'Floor up', 'data-key': 'PgUp', 'data-tip-side': 'left', disabled: f.i >= f.n - 1 ? '' : null, onclick: () => go('up') }, iconEl('chevron-up'));
+    const down = h('button', { class: 'fl-arrow down', 'aria-label': 'Floor down', 'data-tip': 'Floor down', 'data-key': 'PgDn', 'data-tip-side': 'left', disabled: f.i <= 0 ? '' : null, onclick: () => go('down') }, iconEl('chevron-down'));
+    const open = map();
+    const num = h('span', { class: `fl-num${S.editMapId === S.table.liveMapId ? ' live' : ''}`, 'data-tip': open ? open.name : null, 'data-tip-side': 'left' }, h('b', null, String(f.i + 1)), h('small', null, `of ${f.n}`)); // (live: the floor the table shows, in the badge's colour)
+    const busy = S.floorBusy ? ' busy' : ''; // (batch 2: a move runs; a press now waits for its end)
+    if (busy) for (const b of [up, down]) b.setAttribute('aria-busy', 'true');
+    const col = h('div', { class: `fl-ctl fl-col on${busy}` }, up, num, down, floorSet('left'), travelSet());
+    if (old) old.replaceWith(col); else els.tctl.append(col);
+  }
+  // (Floors) up or down a floor: the arrows, PageUp / PageDown, the search and the Hotbar (the card stays)
+  function floorGo(dir) { const f = editFloor(); if (!f || (dir === 'up' ? f.i >= f.n - 1 : f.i <= 0)) return null; return floorCmd({ dir }); }
+  const floorCmd = (p) => cmd('floor.go', p).then((r) => (r && r.noParty ? sentNote(r) : r)); // (audit FLOOR-18: no party tokens on the floor the table went to)
+  // (17 Dec 2026, Glinn's mock-up: "in the app's panel style") Floors and Travel: a panel at the top beside their buttons
+  // (its icon and title, Reset, ?, ✕), what it holds as tiles right in it; a click on a tile opens that tile's card beside
+  // it, at the top. Both stay through clicks, right-clicks and drags on the map; only their ✕ (or their button) closes them
+  function placeTopCard(card, sel) {
+    if (!card) return false;
+    const anchor = document.querySelector(`.fl-ctl ${sel}`); if (!anchor) return false;
+    anchor.setAttribute('aria-expanded', 'true');
+    const col = anchor.closest('.fl-ctl') || anchor;
+    const a = col.getBoundingClientRect(); const st = els.stage.getBoundingClientRect();
+    if (!a.width || !st.width) return false; // (17 Dec 2026, Glinn: "it cannot move all the way to the left": a button not laid out yet)
+    card.style.right = `${Math.max(8, st.right - a.left + 8)}px`; card.style.top = `${Math.max(8, a.top - st.top)}px`; card.style.bottom = '';
+    return true;
+  }
+  function placeSide(side, card) {
+    if (!side || !card || !card.isConnected) return;
+    const st = els.stage.getBoundingClientRect(); const c = card.getBoundingClientRect();
+    side.style.right = `${Math.max(8, st.right - c.left + 8)}px`; side.style.top = `${Math.max(8, c.top - st.top)}px`;
+  }
+  const tpHead = (icon, title, reset, close) => h('div', { class: 'pop-head tp-head' }, iconEl(icon), h('span', { class: 'pop-title' }, title), reset, UI.helpTip(title), close);
+  const tpSide = (title, close, ...kids) => h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': title },
+    h('div', { class: 'os-fly-head' }, h('b', { class: 'ellipsis' }, title), h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: close }, iconEl('x'))), ...kids.filter(Boolean));
+  const tpSec = (icon, title, n) => h('div', { class: 'tp-sec' }, iconEl(icon), h('b', null, title), h('span', { class: 'om-n' }, String(n)));
+
+  let flCard = null; let flSide = null;
+  function closeFloorCard() {
+    if (!flCard) return false;
+    flCard.remove(); flCard = null; if (flSide) { flSide.remove(); flSide = null; } ui.flSel = null;
+    for (const b of document.querySelectorAll('.fl-set[aria-expanded="true"]')) b.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+  function placeFloorCard() { if (placeTopCard(flCard, '.fl-set')) placeSide(flSide, flCard); }
+  function floorCard() {
+    if (closeFloorCard()) return;
+    closeTravelCard();
+    const look = () => (editFloor() || {}).look || { small: 0.07, dim: 0.35, blur: 1.5, move: 3 };
+    // a slider in the hand: this screen shows it at once, the TV by a light message, the command (saved) once, on change
+    const slide = (k) => (v, key) => {
+      const L = { ...look(), [k]: v };
+      if (below.on) below.look(L);
+      if (/-(typed|reset)$/.test(String(key || ''))) { cmd('floor.look', { [k]: v }); return; }
+      send(`fl-${k}`, 'floor.look', { [k]: v, live: true });
+      const T = slide.T || (slide.T = {}); clearTimeout(T[k]); T[k] = setTimeout(() => cmd('floor.look', { [k]: v }), 350); // (audit FLOOR-14: one timer per slider)
+    };
+    const ref = []; const bindF = (fn) => { ref.push(fn); fn(); };
+    const close = h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: () => closeFloorCard() }, iconEl('x'));
+    // (audit P4/P5, 17 Dec 2026) the header's Reset is the panel's own: the look of the floor below and the zoom back to
+    // the defaults. Taking a floor out of its stack is in its card and its right-click menu
+    const flReset = h('button', { class: 'icon-btn fl-reset-all', 'aria-label': 'Reset', 'data-tip': 'Reset', onclick: () => cmd('floor.look', { reset: true }) }, iconEl('restore'));
+    // (15 Dec 2026, Glinn: "give me a slider in the options where I can adjust the zoom in and out speed. That way we can set it to instant")
+    const zoom = UI.slider(bindF, { label: 'Zoom', min: 0, max: 6, step: 0.5, def: 3, get: () => (Number.isFinite(look().move) ? look().move : 3), set: slide('move'), fmt: (v) => (v > 0 ? `${v} s` : 'Instant') });
+    // (audit FLOOR-5) the floor below looks the same from every floor of the stack: its sliders here, folded (complexity by choice)
+    const lowerBody = h('div', { class: 'fl-lower' },
+      UI.slider(bindF, { label: 'Smaller', min: 0, max: 0.3, step: 0.01, def: 0.07, get: () => look().small, set: slide('small'), fmt: (v) => `${Math.round(v * 100)}%` }),
+      UI.slider(bindF, { label: 'Dimmer', min: 0, max: 0.6, step: 0.01, def: 0.35, get: () => look().dim, set: slide('dim'), fmt: (v) => `${Math.round(v * 100)}%` }),
+      UI.slider(bindF, { label: 'Blur', min: 0, max: 6, step: 0.1, def: 1.5, get: () => look().blur, set: slide('blur'), fmt: (v) => `${Math.round(v * 10) / 10}px` }));
+    lowerBody.hidden = !ui.flLower;
+    const lowerRow = h('button', { class: `fold-row fl-lower-row${ui.flLower ? ' open' : ''}`, 'aria-expanded': String(!!ui.flLower), onclick: () => { ui.flLower = !ui.flLower; lowerBody.hidden = !ui.flLower; lowerRow.classList.toggle('open', ui.flLower); lowerRow.setAttribute('aria-expanded', String(ui.flLower)); } },
+      iconEl('stairs'), h('span', { class: 'grow fold-label' }, 'The floor below'), iconEl('chevron-down'));
+    const lookBox = h('div', { class: 'fl-look' }, zoom, lowerRow, lowerBody);
+    const sec = h('div'); const tiles = h('div', { class: 'fx-onmap fl-tiles', role: 'list', 'aria-label': 'Floors' });
+    const card = h('div', { class: 'fl-card tp-card', role: 'dialog', 'aria-label': 'Floors' },
+      tpHead('stairs', 'Floors', flReset, close), h('div', { class: 'tp-body' }, lookBox, sec, tiles));
+    const add = (dir) => () => structural('floor.add', { dir }); // (a toast with Undo; the table stays where it is)
+    let sig = '';
+    const paint = () => {
+      const m0 = map(); const f0 = editFloor();
+      const list = (f0 ? stackOf(m0) : [m0]).filter(Boolean).sort((a, b) => ((b.floor && b.floor.i) || 0) - ((a.floor && a.floor.i) || 0)); // (the top floor first)
+      if (ui.flSel && !list.some((m) => m.id === ui.flSel && m.floor)) ui.flSel = null;
+      const s = JSON.stringify([list.map((m) => [m.id, m.name, m.bgPath, m.drawn, m.floor && m.floor.i, m.floor && m.floor.n]), S.editMapId, S.table.liveMapId, ui.flSel]);
+      if (s !== sig) {
+        sig = s;
+        sec.replaceChildren(tpSec('stairs', 'Floors', list.length));
+        const tile = (m) => {
+          const f = m.floor; const i = f ? f.i : 0; const open = m.id === S.editMapId;
+          const ty = m.id === S.table.liveMapId ? 'On the table' : !f ? '' : i === f.n - 1 ? 'Top floor' : i === 0 ? 'Bottom floor' : '';
+          const pic = h('span', { class: 'om-pic fl-thumb' }, m.bgPath ? Thumbs.img(m.bgPath, m.bgKind, m.drawn ? (window.ts.fileUrl ? window.ts.fileUrl(m.bgPath) : UI.pathToUrl(m.bgPath)) : null) : iconEl(m.drawn ? 'pencil' : 'map-2'),
+            h('span', { class: `om-count${open ? ' open' : ''}` }, open ? `${i + 1} · open` : String(i + 1)));
+          // (Glinn: "a double click goes to that floor") one click: its card beside (audit FLOOR-20: a click picks, no toggle;
+          // Enter goes there); right-click: its menu (MENU-24); drag onto another tile: the floor moves there (D4, Glinn 17 Dec)
+          const goTo = () => { ui.flSel = f ? m.id : null; if (m.id !== S.editMapId && f) floorCmd({ to: m.id }); card.refresh(); };
+          const el = h('div', { class: `om-t fl-t${ui.flSel === m.id ? ' sel' : ''}`, role: 'listitem', draggable: f ? 'true' : 'false', dataset: { id: m.id },
+            ondragstart: (e) => { e.dataTransfer.setData('text/x-ts-floor', m.id); e.dataTransfer.effectAllowed = 'move'; },
+            ondragover: (e) => { if (f && e.dataTransfer.types.includes('text/x-ts-floor')) { e.preventDefault(); el.classList.add('drop'); } },
+            ondragleave: () => el.classList.remove('drop'),
+            ondrop: (e) => { el.classList.remove('drop'); const id = e.dataTransfer.getData('text/x-ts-floor'); if (f && id && id !== m.id) { e.preventDefault(); structural('floor.move', { id, to: m.id }); } },
+            oncontextmenu: (e) => { e.preventDefault(); if (f) floorMenu(m, e.clientX, e.clientY, list); } },
+            h('button', { class: 'om-main', 'aria-label': m.name, 'data-tip': f ? 'Its card · double-click: go there' : null,
+              onclick: () => { if (!f) return; ui.flSel = m.id; card.refresh(); }, ondblclick: goTo,
+              onkeydown: (e) => { if (e.key === 'Enter' && f) { e.preventDefault(); goTo(); } } },
+            pic, h('span', { class: 'om-nm ellipsis' }, m.name), h('span', { class: 'om-ty' }, ty || '\u00a0')));
+          return el;
+        };
+        tiles.replaceChildren(
+          h('button', { class: 'om-t om-add fl-add-wide', 'aria-label': 'Add a floor above', 'data-tip': 'A new empty floor above', onclick: add('above') }, iconEl('arrow-bar-to-up'), h('span', {}, 'Add above')),
+          ...list.map(tile),
+          h('button', { class: 'om-t om-add fl-add-wide', 'aria-label': 'Add a floor below', 'data-tip': 'A new empty floor below', onclick: add('below') }, iconEl('arrow-bar-to-down'), h('span', {}, 'Add below')));
+        floorSide(card);
+      }
+      lookBox.hidden = !f0; flReset.disabled = !f0; // (audit FLOOR-8: no stack, nothing to set; Reset greyed, not gone)
+    };
+    flCard = card; card.stack = editFloor() ? editFloor().stack : null; card.mapId = S.editMapId;
+    card.refresh = () => {
+      const f = editFloor();
+      const same = card.stack ? !!f && f.stack === card.stack : S.editMapId === card.mapId || (!!f && stackOf(map()).some((x) => x.id === card.mapId)); // (a map that became a stack stays in the card)
+      if (!same) { closeFloorCard(); return; }
+      card.stack = f ? f.stack : null; card.mapId = S.editMapId;
+      paint();
+      for (const fn of ref) fn();
+      if (flSide && flSide.refs) for (const fn of flSide.refs) fn();
+    };
+    card.refresh();
+    if (!flCard) return;
+    els.stage.append(card);
+    placeFloorCard();
+  }
+  // (audit MENU-24, FLOOR-6) a floor's right-click menu: the same as its card
+  const floorRename = async (m) => { const n = await askText('Rename this floor', m.name); if (n) cmd('map.rename', { id: m.id, name: n }); };
+  const floorDelete = async (m) => { if (await deleteOk([m.id], m.name)) structural('map.remove', { id: m.id }); };
+  function floorMenu(m, x, y, list) {
+    const k = list.findIndex((q) => q.id === m.id); // (the top floor first)
+    openMenu(x, y, [{ header: m.name },
+      { icon: 'player-play', label: 'Go there', disabled: m.id === S.editMapId, action: () => { if (m.id !== S.editMapId) floorCmd({ to: m.id }); } },
+      { icon: 'pencil', label: 'Rename', action: () => floorRename(m) },
+      { icon: 'arrow-up', label: 'Move up', disabled: k <= 0, action: () => structural('floor.move', { id: m.id, dir: 'up' }) },
+      { icon: 'arrow-down', label: 'Move down', disabled: k >= list.length - 1, action: () => structural('floor.move', { id: m.id, dir: 'down' }) },
+      { icon: 'unlink', label: 'Take out', tip: 'It becomes a map of its own', action: () => structural('floor.out', { id: m.id }) },
+      '-',
+      { icon: 'trash', label: 'Delete', danger: true, key: 'Del', action: () => floorDelete(m) }]);
+  }
+  // a floor's card beside: what can be done with this floor (the look of the floor below is the panel's, the same on every floor)
+  function floorSide(card) {
+    const m = ui.flSel ? (stackOf(map()) || []).find((x) => x.id === ui.flSel) : null;
+    if (!m) { if (flSide) { flSide.remove(); flSide = null; } return; }
+    const el = tpSide(m.name, () => { ui.flSel = null; card.refresh(); },
+      // (16 Dec 2026, Glinn: "we definitely need it there") this floor out of the stack, or gone; the same as its right-click menu
+      h('div', { class: 'fl-out-btns tp-tools' },
+        h('button', { class: 'btn', disabled: m.id === S.editMapId, onclick: () => { if (m.id !== S.editMapId) floorCmd({ to: m.id }); } }, iconEl('player-play'), 'Go there'),
+        h('button', { class: 'btn', onclick: () => floorRename(m) }, iconEl('pencil'), 'Rename'),
+        h('button', { class: 'btn', 'data-tip': 'It becomes a map of its own', onclick: () => structural('floor.out', { id: m.id }) }, iconEl('unlink'), 'Take out'),
+        h('button', { class: 'btn danger', 'data-tip': 'Delete this floor', onclick: () => floorDelete(m) }, iconEl('trash'), 'Delete')));
+    el.refs = [];
+    if (flSide) flSide.replaceWith(el); else els.stage.append(el);
+    flSide = el;
+    requestAnimationFrame(() => placeSide(flSide, card));
+  }
+
+  // ---- Travel maps (16 Dec 2026, Glinn's mock-up and decisions; travel.js) ----
+  // The button under Floors opens its panel the same way: Go / Halt, the way the party goes, the speed a round in the
+  // campaign's unit, the travel assets. In a fight the rounds of the turn order move the ground instead (mapstate round.next)
+  const travelOf = () => { const m = map(); return (m && m.travel) || null; };
+  const travelFight = () => !!(S && S.init && S.init.running && S.init.mapId === S.editMapId);
+  function travelSet() {
+    if (trCard) requestAnimationFrame(() => placeTravelCard());
+    const tr = travelOf();
+    return h('button', { class: `tr-set${tr && tr.go ? ' going' : ''}`, 'aria-label': 'Travel', 'data-tip': 'Travel', 'data-tip-side': 'left', 'aria-expanded': trCard ? 'true' : 'false', onclick: () => travelCard() }, iconEl('route'));
+  }
+  let trCard = null; let trSide = null; let trPick = false; let trSideSig = '';
+  let trPaint = null; // (18 Dec 2026: 'paint' or 'erase' while the area where things spawn is painted on the map)
+  function closeTravelCard() {
+    if (!trCard) return false;
+    trCard.remove(); trCard = null; if (trSide) { trSide.remove(); trSide = null; } trPick = false; ui.trOpen = null; trSideSig = '';
+    trPaint = null; els.stage.classList.remove('tr-painting'); if (view && view.spawnShow) { view.spawnShow = false; view.redrawSoon(); }
+    if (view && view.trHover) view.trHover(null);
+    for (const b of document.querySelectorAll('.tr-set[aria-expanded="true"]')) b.setAttribute('aria-expanded', 'false');
+    return true;
+  }
+  function placeTravelCard() { if (placeTopCard(trCard, '.tr-set')) placeTrSide(trCard); }
+  // (18 Dec 2026, Glinn's mock-up, its third tab) terrain that spawns in. One more asset for its list: its width from
+  // its picture, 256 px a square, as the Assets brush has it
+  function spawnAdd(it) {
+    return new Promise((res) => {
+      const img = new Image(); const go = (nw) => cmd('travel.spawn', { on: true, add: { path: it.path, w: nw ? clamp(Math.round((nw / 256) * 4) / 4, 0.25, 12) : 3 } }).then(res);
+      img.onload = () => go(img.naturalWidth); img.onerror = () => go(0); img.src = it.url || UI.pathToUrl(it.path);
+    });
+  }
+  // the area where they may appear, painted on the map: cells of the map picture's box (half a square each, bigger on a
+  // very big picture), a bit each. The working copy: the map's, or an empty one that fits the picture
+  function spawnMaskOf() {
+    const m = map(); const geo = view && view.spawnGeo ? view.spawnGeo() : null; if (!m || !geo || !geo.box) return null;
+    const g = grid().size || 1; const sw = geo.box.w / g; const sh = geo.box.h / g; const cell = Math.max(0.5, Math.max(sw, sh) / Travel.MASK_MAX);
+    const w = Math.max(1, Math.min(Travel.MASK_MAX, Math.ceil(sw / cell))); const hh = Math.max(1, Math.min(Travel.MASK_MAX, Math.ceil(sh / cell)));
+    const cur = m.spawn && m.spawn.mask; const bits = cur && cur.w === w && cur.h === hh ? Travel.maskBits(cur) : new Uint8Array(Math.ceil((w * hh) / 8));
+    return { w, h: hh, bits, geo, cell: sw / w };
+  }
+  function spawnDab(M, pt, erase) {
+    const b = M.geo.box; let u = (pt.x + M.geo.P[0] - b.x) / b.w; let v = (pt.y + M.geo.P[1] - b.y) / b.h;
+    if (M.geo.rep[0]) u -= Math.floor(u); if (M.geo.rep[1]) v -= Math.floor(v);
+    const R = 1.5 / M.cell; const cx = u * M.w; const cy = v * M.h; let hit = false; // (a brush a square and a half wide each way)
+    for (let y = Math.floor(cy - R); y <= Math.ceil(cy + R); y++) for (let x = Math.floor(cx - R); x <= Math.ceil(cx + R); x++) {
+      if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > R * R) continue;
+      let xx = x; let yy = y;
+      if (M.geo.rep[0]) xx = ((xx % M.w) + M.w) % M.w; else if (xx < 0 || xx >= M.w) continue;
+      if (M.geo.rep[1]) yy = ((yy % M.h) + M.h) % M.h; else if (yy < 0 || yy >= M.h) continue;
+      const i = yy * M.w + xx; const was = M.bits[i >> 3] & (1 << (i & 7));
+      if (erase ? was : !was) { M.bits[i >> 3] ^= 1 << (i & 7); hit = true; }
+    }
+    return hit;
+  }
+  // one stroke: from the press to the release, sent a dozen times a second at the most
+  function spawnStroke(pt) {
+    const M = spawnMaskOf(); if (!M) return;
+    const erase = trPaint === 'erase'; const g = grid().size || 1; let prev = pt; let dirty = spawnDab(M, pt, erase); let last = 0; let timer = 0;
+    const flush = () => { timer = 0; if (!dirty) return; dirty = false; last = performance.now(); cmd('travel.spawn', { mask: Travel.maskPack(M.w, M.h, M.bits), area: 'paint' }); };
+    const soon = () => { if (!timer) timer = setTimeout(flush, Math.max(0, 80 - (performance.now() - last))); };
+    soon();
+    const move = (ev) => {
+      const q = view.toMap(ev.clientX, ev.clientY); const n = Math.max(1, Math.ceil(Math.hypot(q.x - prev.x, q.y - prev.y) / (0.75 * g))); // (no gaps in a quick stroke)
+      for (let i = 1; i <= n; i++) if (spawnDab(M, { x: prev.x + ((q.x - prev.x) * i) / n, y: prev.y + ((q.y - prev.y) * i) / n }, erase)) dirty = true;
+      prev = q; if (dirty) soon();
+    };
+    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); if (timer) { clearTimeout(timer); timer = 0; } flush(); };
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
+  }
+  // (18 Dec 2026, Glinn picked "A · Strips": "when we open the menu, we have our options. And then when you click on
+  // it, the options for that feature pop out, and we can set it. When we don't need it anymore, it goes back") The
+  // Travel card does not grow: a strip for each feature and each travel asset (its name, what it is set to, its
+  // switch). A click puts its settings out beside the card, one at a time (ui.trOpen: 'fly', 'spawn', or 'asset' with
+  // ui.trSel); the cross, Esc or a second click puts them back. A new feature gets a strip, never a longer list
+  const MOTION_W = Travel.MOTION_LABEL; // (audit TRAVEL-30: one list, in travel.js)
+  const GLOW_W = ['Blue', 'Violet', 'Green', 'Gold', 'Ember']; // (the glow's five colours, Travel.GLOW_COLOURS)
+  const trAboard = (m, a) => m.layers.filter((t) => t.role === 'token' && t.ride === a.id && Travel.rides(t)).length;
+  const trSwitch = (cls, label, set) => {
+    const input = h('input', { type: 'checkbox', role: 'switch', class: cls, 'aria-label': label }); input.addEventListener('change', () => set(input.checked));
+    const el = h('label', { class: 'ctl-toggle tr-sw' }, input, h('span', { class: 'switch' })); el.input = input; return el;
+  };
+  // a strip: its lead (an icon or a picture), its name and what it is set to, its switch if it has one, its chevron
+  function trStrip(o) {
+    const nm = h('span', { class: 'nm ellipsis' }, o.name); const st = h('span', { class: 'st ellipsis' });
+    const main = h('button', { class: 'tr-strip-main', 'aria-expanded': 'false', 'data-tip': o.tip || null, onclick: o.open }, o.lead, o.two ? h('span', { class: 'tr-strip-tx' }, nm, st) : nm, o.two ? null : st);
+    const el = h('div', { class: `tr-strip${o.cls ? ` ${o.cls}` : ''}${o.sw ? ' has-sw' : ''}${o.extra ? ' has-x' : ''}`, role: o.role || null }, main, o.sw || null, ...(o.extra || []), iconEl(o.chev || 'chevron-left', 'chev'));
+    el.main = main; el.sw = o.sw || null;
+    el.set = (open, on, text) => { el.classList.toggle('open', !!open); el.classList.toggle('is-on', !!on); main.setAttribute('aria-expanded', String(!!open)); if (st.textContent !== text) st.textContent = text; };
+    return el;
+  }
+  // a part inside the settings: a strip of its own (what it is set to, its switch), its settings below it while it is
+  // open (o.open; o.toggle); o.dim: its settings stand back while it is off
+  function trPart(o) {
+    const strip = trStrip({ name: o.name, lead: iconEl(o.icon), sw: o.sw || null, chev: o.open ? 'chevron-up' : 'chevron-down', open: o.toggle, cls: o.cls });
+    o.bind(() => strip.set(o.open, o.on ? o.on() : false, o.state ? o.state() : ''));
+    const body = o.open ? h('div', { class: `tr-part-body${o.bodyCls ? ` ${o.bodyCls}` : ''}` }, ...o.body().filter(Boolean)) : null;
+    if (body && o.dim) o.bind(() => body.classList.toggle('off', !!o.dim()));
+    return h('div', { class: `tr-part${o.open ? ' open' : ''}`, dataset: { k: o.key } }, strip, body);
+  }
+  const trPopHead = (lead, title, sw, close) => h('div', { class: 'os-fly-head tr-pop-head' }, lead, h('b', { class: 'ellipsis' }, title), sw || null,
+    h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: close }, iconEl('x')));
+  // the travel assets: a strip each (its picture, its name, how it moves, what it leaves, who is aboard; the eye). One
+  // click: its settings beside the card and the asset marked on the map; hover: it is outlined there; right-click:
+  // Duplicate, Not a travel asset, Remove; dragged onto the map: a copy there. Add: the next asset clicked on the map
+  const trAssetSum = (m, a, cell, U) => {
+    const land = Travel.LAND.has(a.tmo); const air = Travel.AIR.has(a.tmo); const n = trAboard(m, a);
+    return [`${a.tmo ? MOTION_W[a.tmo] : 'Still'}${a.tmo && a.tmoOff ? ' (paused)' : ''}`, a.tmo && (a.wake ?? 0.5) > 0 ? (land ? 'dust' : air ? 'trail' : 'wake') : '', a.glow ? 'glow' : '',
+      a.own > 0 ? `own ${Math.round(a.own * cell)} ${U.unit}` : '', n ? `${n} aboard` : ''].filter(Boolean).join(' · ');
+  };
+  function travelTiles(card, box, sec) {
+    const m = map(); const list = m ? m.layers.filter((l) => l.role === 'asset' && l.goes) : [];
+    if (ui.trOpen === 'asset' && !list.some((l) => l.id === ui.trSel)) ui.trOpen = null;
+    const U = Geom.unit(); const cell = U.cell || 5;
+    const sig = JSON.stringify([list.map((a) => [a.id, a.name, a.url, a.hidden]), trPick]);
+    if (box.dataset.sig !== sig) {
+      box.dataset.sig = sig;
+      sec.replaceChildren(tpSec('sailboat', 'Travel assets', list.length));
+      const strip = (a) => {
+        const t = trStrip({ name: a.name || 'Asset', two: true, cls: `tr-t${a.hidden ? ' off' : ''}`, role: 'listitem', tip: 'Its settings · drag onto the map: a copy',
+          lead: h('span', { class: 'tr-th' }, h('img', { src: a.url, alt: '', draggable: 'false' })), open: () => { if (!t.dataset.dragged) travelTileClick(a); },
+          extra: [h('button', { class: 'tr-eye', 'aria-label': a.hidden ? 'Show to players' : 'Hide from players', 'data-tip': a.hidden ? 'Hidden' : 'Seen', onclick: () => cmd('layer.update', { id: a.id, hidden: !a.hidden }) }, iconEl(a.hidden ? 'eye-off' : 'eye'))] });
+        t.dataset.id = a.id;
+        t.addEventListener('mouseenter', () => { if (view && view.trHover) view.trHover(a.id); });
+        t.addEventListener('mouseleave', () => { if (view && view.trHover) view.trHover(null); });
+        t.addEventListener('contextmenu', (e) => { e.preventDefault(); UI.openMenu(e.clientX, e.clientY, [
+          { icon: 'copy', label: 'Duplicate', action: () => travelCopy(a) },
+          { icon: 'sailboat', label: 'Not a travel asset', action: () => travelGoes(a, false) }, '-',
+          { icon: 'trash', label: 'Remove', danger: true, action: () => undoable('layer.remove', { id: a.id }) }]); });
+        travelTileDrag(t, a);
+        return t;
+      };
+      const add = h('button', { class: `tr-strip tr-add${trPick ? ' picking' : ''}`, 'aria-label': 'Add a travel asset', 'data-tip': trPick ? 'Click an asset on the map' : 'A boat or cart from the map', onclick: () => { trPick = !trPick; card.refresh(); } }, iconEl(trPick ? 'pointer' : 'plus'), h('span', {}, trPick ? 'Click an asset' : 'Add'));
+      box.replaceChildren(...list.map(strip), add);
+    }
+    for (const t of box.querySelectorAll('.tr-t')) { const a = list.find((x) => x.id === t.dataset.id); if (a) t.set(ui.trOpen === 'asset' && a.id === ui.trSel, true, trAssetSum(m, a, cell, U)); }
+    travelSide(card);
+  }
+  function travelTileClick(a) {
+    if (ui.trOpen === 'asset' && ui.trSel === a.id) ui.trOpen = null; // (again: its settings go back)
+    else { ui.trSel = a.id; ui.trOpen = 'asset'; if (view && view.trHover) view.trHover(a.id); } // (audit MENU-8: marked on the map; the tool in hand stays)
+    if (trCard) trCard.refresh();
+  }
+  async function travelCopy(a, at) {
+    const r = await cmd('layer.duplicate', { id: a.id, dx: at ? 0 : grid().size, dy: 0 });
+    if (!r || !r.selected) return;
+    if (at) await cmd('layer.update', { id: r.selected, x: at.x, y: at.y }); // (where it was let go: on the table as it is now)
+    ui.trSel = r.selected; if (ui.tool !== 'asset') setTool('asset'); selectAsset(r.selected);
+    if (trCard) trCard.refresh();
+  }
+  // a tile dragged onto the map: a copy of its asset there
+  function travelTileDrag(t, a) {
+    t.addEventListener('pointerdown', (e) => {
+      if (e.button !== 0 || e.target.closest('.tr-eye, .tr-sw')) return;
+      const x0 = e.clientX; const y0 = e.clientY; let ghost = null;
+      const move = (ev) => {
+        if (!ghost && Math.hypot(ev.clientX - x0, ev.clientY - y0) < 6) return;
+        if (!ghost) { ghost = h('img', { class: 'tr-ghost', src: a.url, alt: '', draggable: 'false' }); document.body.append(ghost); t.classList.add('dragging'); }
+        ghost.style.left = `${ev.clientX}px`; ghost.style.top = `${ev.clientY}px`;
+      };
+      const up = (ev) => {
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up);
+        if (!ghost) return;
+        ghost.remove(); t.classList.remove('dragging'); t.dataset.dragged = '1'; setTimeout(() => { delete t.dataset.dragged; }, 0);
+        const over = document.elementFromPoint(ev.clientX, ev.clientY);
+        if (!view || !over || !els.viewport.contains(over) || over.closest('.fl-card')) return;
+        travelCopy(a, view.toMap(ev.clientX, ev.clientY));
+      };
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up);
+    });
+  }
+  // The settings of what is open, beside the card and level with its strip: Flying high, Spawning, or a travel asset.
+  // Built anew only when their make-up changes (a slider in the hand stays); else their controls read the map again
+  function placeTrSide(card) {
+    if (!trSide || !card || !card.isConnected) return;
+    const st = els.stage.getBoundingClientRect(); const c = card.getBoundingClientRect();
+    const strip = card.querySelector('.tr-strip.open'); const s = strip ? strip.getBoundingClientRect() : c;
+    trSide.style.right = `${Math.max(8, st.right - c.left + 8)}px`;
+    trSide.style.top = `${Math.max(8, Math.min(s.top - st.top - 8, st.height - (trSide.offsetHeight || 0) - 8))}px`;
+  }
+  function travelSide(card) {
+    const m = map(); let open = ui.trOpen || null;
+    const sel = open === 'asset' && m ? m.layers.find((l) => l.id === ui.trSel && l.role === 'asset' && l.goes) : null;
+    if (open === 'asset' && !sel) { ui.trOpen = null; open = null; }
+    if (!open || !m) { if (trSide) { trSide.remove(); trSide = null; } trSideSig = ''; return; }
+    const cell = Geom.unit().cell || 5; const sp = m.spawn || Travel.SPAWN;
+    const sig = open === 'asset' ? JSON.stringify(['asset', sel.id, sel.name, sel.url, sel.tmo || '', sel.own > 0, cell, ui.trPart || '', !!(ui.trFine || sel.wox || sel.woy)])
+      : open === 'spawn' ? JSON.stringify(['spawn', sp.list.map((a) => [a.path, a.missing, !!a.tree]), !!(m.bg && m.bg.path), !!ui.trTray, !!ui.trLook]) : 'fly';
+    if (trSide && sig === trSideSig) { for (const fn of trSide.refs) fn(); placeTrSide(card); return; }
+    const same = !!trSide && trSide.dataset.k === open; const top = same ? trSide.scrollTop : 0; // (the same settings made anew: where they were scrolled to, and no coming in again)
+    trSideSig = sig;
+    const refs = []; const bindF = (fn) => { refs.push(fn); fn(); };
+    const shut = () => { ui.trOpen = null; card.refresh(); };
+    const el = open === 'fly' ? travelFlyPop(bindF, shut) : open === 'spawn' ? travelSpawnPop(bindF, shut, card) : travelAssetPop(sel, bindF, shut, card);
+    el.classList.add('tr-side'); if (same) el.classList.add('still'); el.dataset.k = open; el.refs = refs;
+    if (trSide) trSide.replaceWith(el); else els.stage.append(el);
+    trSide = el; el.scrollTop = top;
+    placeTrSide(card); requestAnimationFrame(() => placeTrSide(card));
+  }
+  // (18 Dec 2026, Glinn's mock-up) Flying high: the map seen from far above (sky-gl.js). Ground: the map's own picture,
+  // or a land the app draws (Glinn: "a small selection of landmasses / biomes": one of each, a button for another land)
+  function travelFlyPop(bindF, shut) {
+    const skyOf = () => { const m = map(); return (m && m.sky) || Travel.SKY; };
+    const skySet = (patch) => cmd('travel.sky', patch);
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const sw = trSwitch('tr-sky-on', 'Flying high', (on) => skySet({ on })); bindF(() => { sw.input.checked = !!skyOf().on; });
+    const chip = (key, label) => { const b = h('button', { class: 'chip', onclick: () => skySet({ [key]: !skyOf()[key] }) }, label); bindF(() => { const on = !!skyOf()[key]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
+    const pick = (key, label, list) => h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, label), h('div', { class: 'chips', role: 'radiogroup', 'aria-label': label }, ...list.map(([v, name]) => {
+      const b = h('button', { class: 'chip', role: 'radio', dataset: { v: String(v) }, onclick: () => skySet({ [key]: v }) }, name);
+      bindF(() => { const on = skyOf()[key] === v; b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); }); return b; })));
+    const land = h('div', { class: 'tr-sky-land' },
+      pick('land', 'Land', Travel.SKY_LANDS), pick('biome', 'Biome', Travel.SKY_BIOMES),
+      h('button', { class: 'btn small ghost tr-sky-new', onclick: () => skySet({ seed: (skyOf().seed || 0) + 1 }) }, iconEl('refresh'), 'Another land'));
+    const body = h('div', { class: 'tr-pop-body tr-sky-box' },
+      UI.slider(bindF, { label: 'Height', min: 0, max: 1, step: 0.01, def: Travel.SKY.h, get: () => skyOf().h, set: (v) => skySet({ h: v }), fmt: pct }),
+      UI.slider(bindF, { label: 'Clouds', min: 0, max: 1, step: 0.01, def: Travel.SKY.cover, get: () => skyOf().cover, set: (v) => skySet({ cover: v }), fmt: (v) => (v > 0.005 ? pct(v) : 'None') }),
+      seg({ bind: bindF, label: 'Ground', options: [{ value: 'map', label: 'The map' }, { value: 'gen', label: 'Generated' }], get: () => skyOf().ground, set: (v) => skySet({ ground: v }) }),
+      land,
+      h('div', { class: 'chips' }, chip('haze', 'Haze'), chip('shadow', 'Far shadow'), chip('wisps', 'Wisps'), chip('storm', 'Dark clouds')));
+    bindF(() => { const sk = skyOf(); body.classList.toggle('off', !sk.on); land.hidden = sk.ground !== 'gen'; });
+    return h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': 'Flying high' }, trPopHead(iconEl('cloud'), 'Flying high', sw, shut), body);
+  }
+  // (18 Dec 2026, Glinn's mock-up, its third tab) Spawning: assets scattered over the ground, new ones ahead as the
+  // party travels. Its list: a row for each (Glinn: "5 trees of this kind per minute": how many come past in a minute
+  // at the set Speed), from the library or of the living kinds; where (everywhere on the map's picture, or an area
+  // painted on it); how they look, folded
+  function travelSpawnPop(bindF, shut, card) {
+    const m = map(); const spOf = () => { const mm = map(); return (mm && mm.spawn) || Travel.SPAWN; };
+    const spSet = (patch) => cmd('travel.spawn', patch);
+    const pct = (v) => `${Math.round(v * 100)}%`;
+    const sp = spOf(); const pic = !!(m.bg && m.bg.path); const full = sp.list.length >= Travel.SPAWN_MAX; // (no picture: nothing to paint on, they appear everywhere)
+    const sw = trSwitch('tr-spawn-on', 'Spawning', (on) => spSet({ on })); bindF(() => { sw.input.checked = !!spOf().on; });
+    const row = (a) => {
+      const cur = () => spOf().list.find((x) => x.path === a.path) || a;
+      const st = stepper({ bind: bindF, name: a.name || 'It', label: '', typed: true, min: 0, max: Travel.SPAWN_PER_MAX, minusTip: 'Fewer', plusTip: 'More', get: () => cur().per ?? Travel.SPAWN_PER,
+        set: (v) => spSet({ per: { path: a.path, per: clamp(Math.round(v), 0, Travel.SPAWN_PER_MAX) } }), prev: (v) => (v <= 20 ? v - 1 : v <= 100 ? v - 5 : v - 10), next: (v) => (v < 20 ? v + 1 : v < 100 ? v + 5 : v + 10), fmt: (v) => String(v) }).querySelector('.stepper');
+      return h('div', { class: `tr-sp-t${a.missing ? ' missing' : ''}${a.tree ? ' living' : ''}`, role: 'listitem' },
+        h('span', { class: 'tr-sp-th' }, a.tree ? h('img', { src: a.url, alt: '', draggable: 'false' }) : Thumbs.img(a.path, 'image'), a.tree ? h('span', { class: 'tr-sp-lv', 'data-tip': 'Living' }, iconEl('leaf')) : null),
+        h('span', { class: 'tr-sp-nm ellipsis', 'data-tip': a.name || '' }, a.name || 'Asset'), st, h('span', { class: 'tr-sp-u' }, 'a min'),
+        h('button', { class: 'tr-sp-x', 'aria-label': `Remove ${a.name || 'it'}`, 'data-tip': 'Remove', onclick: () => spSet({ remove: a.path }) }, iconEl('x')));
+    };
+    const lib = h('button', { class: 'btn small tr-sp-add', disabled: full, onclick: () => Drawer.open({ cat: 'assets', purpose: 'spawn' }) }, iconEl('photo'), 'Library');
+    const liv = h('button', { class: `btn small tr-sp-living${ui.trTray ? ' on' : ''}`, 'aria-expanded': String(!!ui.trTray), onclick: () => { ui.trTray = !ui.trTray; card.refresh(); } }, iconEl('leaf'), 'Living');
+    // the living kinds: a click puts one into the list, a second takes it out
+    const tray = ui.trTray ? h('div', { class: 'tr-sp-tray', role: 'group', 'aria-label': 'Living assets' }, ...Trees.groups().flatMap((g) => g.ids).map((id) => {
+      const v = Trees.variant(id); const has = Trees.sizesOf(id); const size = has.includes('medium') ? 'medium' : has[0]; const got = sp.list.find((a) => a.tree && a.tree.v === id);
+      return h('button', { class: `tr-sp-lt${got ? ' on' : ''}`, dataset: { v: id }, 'aria-label': v.label, 'data-tip': v.label, 'aria-pressed': String(!!got), disabled: !got && full,
+        onclick: () => (got ? spSet({ remove: got.path }) : spSet({ on: true, add: { path: Trees.relOf(id, size), w: Trees.squares(id, size) } })) }, h('img', { src: Trees.stillUrl(id, size), alt: '', draggable: 'false' }));
+    })) : null;
+    const paint = (mode) => { trPaint = trPaint === mode ? null : mode; els.stage.classList.toggle('tr-painting', !!trPaint); card.refresh(); };
+    const brush = (mode, icon, label) => { const b = h('button', { class: 'chip', dataset: { m: mode }, onclick: () => paint(mode) }, iconEl(icon), label); bindF(() => { const on = trPaint === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
+    const tools = h('div', { class: 'chips tr-spawn-tools' }, brush('paint', 'brush', 'Paint'), brush('erase', 'eraser', 'Erase'), h('button', { class: 'chip', onclick: () => spSet({ mask: null }) }, 'Clear'));
+    const area = pic ? seg({ bind: bindF, label: 'Where', options: [{ value: 'all', label: 'Everywhere' }, { value: 'paint', label: 'Painted' }], get: () => spOf().area, set: (v) => { if (v !== 'paint' && trPaint) paint(trPaint); spSet({ area: v }); } }) : null;
+    bindF(() => { tools.hidden = !(pic && spOf().area === 'paint'); });
+    const chip = (key, label) => { const b = h('button', { class: 'chip', onclick: () => spSet({ [key]: !spOf()[key] }) }, label); bindF(() => { const on = !!spOf()[key]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
+    const look = trPart({ key: 'look', icon: 'adjustments-horizontal', name: 'Look', cls: 'tr-look-row', bind: bindF, open: !!ui.trLook, toggle: () => { ui.trLook = !ui.trLook; card.refresh(); },
+      state: () => { const s = spOf(); return [pct(s.size), s.mixed ? 'mixed' : '', s.turn ? 'turned' : '', s.shadow ? 'shadow' : ''].filter(Boolean).join(' · '); },
+      body: () => [
+        UI.slider(bindF, { label: 'Size', min: 0.3, max: 2.5, step: 0.01, def: 1, get: () => spOf().size, set: (v) => spSet({ size: v }), fmt: pct }),
+        h('div', { class: 'chips' }, chip('mixed', 'Mixed sizes'), chip('turn', 'Random turn'), chip('shadow', 'Shadow')),
+        h('button', { class: 'btn small ghost tr-sky-new tr-spawn-new', onclick: () => spSet({ seed: (spOf().seed || 0) + 1 }) }, iconEl('arrows-shuffle'), 'Shuffle')] });
+    const body = h('div', { class: 'tr-pop-body tr-spawn-box' },
+      sp.list.length ? h('div', { class: 'tr-spawn-list', role: 'list', 'aria-label': 'What spawns in' }, ...sp.list.map(row)) : null,
+      h('div', { class: 'tr-sp-btns' }, lib, liv), tray, area, tools, look);
+    bindF(() => body.classList.toggle('off', !spOf().on));
+    return h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': 'Spawning' }, trPopHead(iconEl('trees'), 'Spawning', sw, shut), body);
+  }
+  // A travel asset's settings: its speed; then three parts, one open at a time (ui.trPart): Motion (how it moves, when,
+  // how strong, its size, its layer; its switch pauses it), what it leaves behind (a wake on water, dust on land, a
+  // trail in the air; its switch), and a magic glow (its switch). Its usual tools at the foot (All settings: its own card)
+  const trWas = { wake: new Map(), glow: new Map() }; // (switched off: what it was set to, for when it comes back)
+  function travelAssetPop(sel, bindF, shut, card) {
+    const U = Geom.unit(); const cell = U.cell || 5;
+    const up = (patch, key) => cmd('layer.update', { id: sel.id, ...patch, ...(key ? { coalesce: `tra-${key}-${sel.id}` } : {}) });
+    const cur = () => { const mm = map(); return (mm && mm.layers.find((l) => l.id === sel.id)) || sel; };
+    const land = Travel.LAND.has(sel.tmo); const air = Travel.AIR.has(sel.tmo); const water = !!sel.tmo && !land && !air;
+    const ownOf = () => Math.round((cur().own || (travelOf() || {}).sq || 6) * cell);
+    const setOwn = (ft) => { const n = Math.max(cell, Math.min(240 * cell, Math.round(ft / cell) * cell)); cmd('travel.own', { id: sel.id, own: n / cell }); };
+    const pct = (v) => `${Math.round(v * 100)}%`; const num = (v) => String(Math.round(v * 100));
+    const part = (key, o) => trPart({ key, bind: bindF, open: ui.trPart === key, toggle: () => { ui.trPart = ui.trPart === key ? null : key; card.refresh(); }, ...o });
+    // (audit MENU-11, MENU-12, TRAVEL-22) the motions as the app's chips, in three short rows; D7 (Glinn 17 Dec): a motion
+    // picked the first time brings its wake, dust or trail at the default
+    const pick = (k) => up({ tmo: k || null, ...(k && cur().wake == null ? { wake: 0.5 } : {}) });
+    const chip = (k, label) => h('button', { class: `chip${(sel.tmo || '') === k ? ' on' : ''}`, 'aria-pressed': String((sel.tmo || '') === k), onclick: () => pick(k) }, label);
+    const chipRow = (label, keys) => h('div', { class: 'tr-mrow' }, h('span', { class: 'tr-mlab' }, label), h('div', { class: 'chips' }, ...keys.map((k) => chip(k, MOTION_W[k] || k))));
+    const of = (set) => Travel.MOTIONS.filter((k) => set(k));
+    const moSw = sel.tmo ? trSwitch('tr-mo-on', 'Motion', (on) => up({ tmoOff: !on })) : null; if (moSw) bindF(() => { moSw.input.checked = !cur().tmoOff; });
+    const motion = part('motion', { icon: 'wave-sine', name: 'Motion', cls: 'tr-motion-row', sw: moSw, on: () => !!cur().tmo && !cur().tmoOff,
+      state: () => { const c = cur(); return c.tmo ? `${MOTION_W[c.tmo] || c.tmo} · ${c.tmoAll ? 'always' : 'while moving'}` : 'None'; },
+      body: () => [
+        h('div', { class: 'tr-motions' }, h('div', { class: 'chips' }, chip('', 'None')),
+          chipRow('Water', of((k) => !Travel.LAND.has(k) && !Travel.AIR.has(k))), chipRow('Land', of((k) => Travel.LAND.has(k))), chipRow('Air', of((k) => Travel.AIR.has(k)))),
+        sel.tmo ? seg({ bind: bindF, options: [{ value: 'move', label: 'While moving' }, { value: 'all', label: 'Always' }], get: () => (cur().tmoAll ? 'all' : 'move'), set: (v) => up({ tmoAll: v === 'all' }) }) : null,
+        sel.tmo ? UI.slider(bindF, { label: 'Strength', min: 0, max: 2, step: 0.05, def: 1, get: () => cur().tamp ?? 1, set: (v) => up({ tamp: v }, 'amp'), fmt: pct }) : null,
+        air ? UI.slider(bindF, { label: 'Shadow depth', min: 0, max: 1, step: 0.05, def: 0.5, get: () => cur().tsh ?? 0.5, set: (v) => up({ tsh: v }, 'tsh'), fmt: pct }) : null,
+        UI.slider(bindF, { label: 'Size', min: 0.5, max: 40, step: 0.1, def: sel.w || 4, get: () => cur().w || 4, set: (v) => up({ w: v }, 'size'), fmt: (v) => `${Math.round((v / (grid().size || 1)) * cell)} ${U.unit}` }),
+        !land && !air ? seg({ bind: bindF, label: 'Layer', options: [{ value: 'water', label: 'On the water' }, { value: 'over', label: 'Over effects' }], get: () => (cur().tlayer === 'over' ? 'over' : 'water'), set: (v) => up({ tlayer: v === 'over' ? 'over' : null }) }) : null] });
+    // (17 Dec 2026, Glinn's wake mock-up 3: the wake as its shape, its way and its speed make it. The light on it
+    // follows the map's, no setting. In the air, Glinn: where the trail comes from, and how much, down to none)
+    const wkName = land ? 'Dust' : air ? 'Trail' : 'Wake';
+    const wkOn = () => (cur().wake ?? 0.5) > 0;
+    const wkSw = sel.tmo ? trSwitch('tr-wake-on', wkName, (on) => { if (on) up({ wake: trWas.wake.get(sel.id) || 0.5 }); else { trWas.wake.set(sel.id, cur().wake ?? 0.5); up({ wake: 0 }); } }) : null;
+    if (wkSw) bindF(() => { wkSw.input.checked = wkOn(); });
+    const fine = !!(ui.trFine || sel.wox || sel.woy);
+    const trailOf = () => cur().ttrail || (cur().tmo === 'hover' ? 'sparkles' : 'mist');
+    const wake = !sel.tmo ? null : part('wake', { icon: land ? 'grain' : air ? 'wind' : 'ripple', name: wkName, cls: 'tr-wake-row', bodyCls: 'tr-more', sw: wkSw, on: wkOn, dim: () => !wkOn(),
+      state: () => { const c = cur(); return !wkOn() ? '' : water ? `${pct(c.wsz ?? 1)} · foam ${pct(c.wfo ?? 1)}` : air ? `${trailOf()} · ${pct(c.wake ?? 0.5)}` : pct(c.wake ?? 0.5); },
+      body: () => (water ? [
+        UI.slider(bindF, { label: 'Size', min: 0.5, max: 1.6, step: 0.01, def: 1, get: () => cur().wsz ?? 1, set: (v) => up({ wsz: v }, 'wsz'), fmt: pct }),
+        UI.slider(bindF, { label: 'Height', min: 0, max: 1, step: 0.01, def: 0.5, get: () => cur().wake ?? 0.5, set: (v) => up({ wake: v }, 'wake'), fmt: (v) => (v > 0 ? pct(v * 2) : 'None') }),
+        UI.slider(bindF, { label: 'Foam', min: 0, max: 2, step: 0.01, def: 1, get: () => cur().wfo ?? 1, set: (v) => up({ wfo: v }, 'wfo'), fmt: pct }),
+        UI.slider(bindF, { label: 'Width', min: 0, max: 2, step: 0.01, def: 1, get: () => cur().wwd ?? 1, set: (v) => up({ wwd: v }, 'wwd'), fmt: pct }),
+        h('div', { class: 'chips' }, h('button', { class: `chip tr-fine${fine ? ' on' : ''}`, 'aria-pressed': String(fine), onclick: () => { ui.trFine = !fine; if (fine && (cur().wox || cur().woy)) up({ wox: 0, woy: 0 }); card.refresh(); } }, 'Fine-tune its place')),
+        fine ? UI.slider(bindF, { label: 'X', min: -0.5, max: 0.5, step: 0.01, def: 0, get: () => cur().wox ?? 0, set: (v) => up({ wox: v }, 'wox'), fmt: num }) : null,
+        fine ? UI.slider(bindF, { label: 'Y', min: -0.5, max: 0.5, step: 0.01, def: 0, get: () => cur().woy ?? 0, set: (v) => up({ woy: v }, 'woy'), fmt: num }) : null,
+      ] : land ? [
+        UI.slider(bindF, { label: 'Dust', min: 0, max: 1, step: 0.05, def: 0.5, get: () => cur().wake ?? 0.5, set: (v) => up({ wake: v }, 'wake'), fmt: (v) => (v > 0 ? pct(v) : 'None') }),
+      ] : [
+        h('div', { class: 'chips' }, ...Travel.TRAILS.map((k) => { const b = h('button', { class: 'chip', onclick: () => up({ ttrail: k }) }, k[0].toUpperCase() + k.slice(1)); bindF(() => { const on = trailOf() === k; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; })),
+        UI.slider(bindF, { label: 'Trail', min: 0, max: 1, step: 0.05, def: 0.5, get: () => cur().wake ?? 0.5, set: (v) => up({ wake: v }, 'wake'), fmt: (v) => (v > 0 ? pct(v) : 'None') }),
+        UI.slider(bindF, { label: 'Trail from', min: -1, max: 1, step: 0.05, def: -0.6, get: () => cur().tfrom ?? -0.6, set: (v) => up({ tfrom: v }, 'tfrom'), fmt: (v) => (v < -0.33 ? 'Back' : v > 0.33 ? 'Front' : 'Middle') }),
+      ]) });
+    // (18 Dec 2026, Glinn's mock-up, "perfect the way it is") a magic glow round any travel asset: its colour, Strength,
+    // Reach and Pulse, what ripples, motes, the light on the hull
+    const glOf = () => cur().glow || trWas.glow.get(sel.id) || Travel.GLOW; const glSet = (patch, key) => up({ glow: { ...glOf(), ...patch } }, key ? `gl${key}` : null);
+    const glSw = trSwitch('tr-glow-on', 'Glow', (on) => { if (on) up({ glow: { ...glOf() } }); else { if (cur().glow) trWas.glow.set(sel.id, cur().glow); up({ glow: null }); } });
+    bindF(() => { glSw.input.checked = !!cur().glow; });
+    const glChip = (key, label) => { const b = h('button', { class: 'chip', onclick: () => glSet({ [key]: !glOf()[key] }) }, label); bindF(() => { const on = !!glOf()[key]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
+    const glow = part('glow', { icon: 'sparkles', name: 'Glow', cls: 'tr-glow-row', bodyCls: 'tr-more tr-glow', sw: glSw, on: () => !!cur().glow, dim: () => !cur().glow,
+      state: () => { const g = cur().glow; return g ? `${GLOW_W[g.c] || ''}${g.k && g.k !== 'none' ? ` · ${g.k}` : ''}` : ''; },
+      body: () => [
+        h('div', { class: 'swatches' }, ...Travel.GLOW_COLOURS.map((c, i) => { const b = h('button', { class: 'swatch', style: `background:${c}`, 'aria-label': GLOW_W[i], 'data-tip': GLOW_W[i], onclick: () => glSet({ c: i }) }); bindF(() => { const on = glOf().c === i; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; })),
+        UI.slider(bindF, { label: 'Strength', min: 0, max: 2, step: 0.01, def: 1, get: () => glOf().s, set: (v) => glSet({ s: v }, 's'), fmt: pct }),
+        UI.slider(bindF, { label: 'Reach', min: 0.3, max: 2, step: 0.01, def: 1, get: () => glOf().r, set: (v) => glSet({ r: v }, 'r'), fmt: pct }),
+        UI.slider(bindF, { label: 'Pulse', min: 0, max: 2, step: 0.01, def: 1, get: () => glOf().p, set: (v) => glSet({ p: v }, 'p'), fmt: pct }),
+        seg({ bind: bindF, options: [{ value: 'none', label: 'None' }, { value: 'rings', label: 'Rings' }, { value: 'shimmer', label: 'Shimmer' }, { value: 'both', label: 'Both' }], get: () => glOf().k, set: (v) => glSet({ k: v }) }),
+        h('div', { class: 'chips' }, glChip('m', 'Motes'), glChip('rim', 'Lights the hull'))] });
+    const body = h('div', { class: 'tr-pop-body' },
+      seg({ bind: bindF, label: 'Speed', options: [{ value: 'map', label: 'With the map' }, { value: 'own', label: 'Own' }], get: () => (cur().own > 0 ? 'own' : 'map'), set: (v) => (v === 'own' ? setOwn(ownOf()) : cmd('travel.own', { id: sel.id, own: 0 })) }),
+      sel.own > 0 ? stepper({ bind: bindF, name: 'Own speed', label: `Own speed (${U.unit} a round)`, typed: true, min: cell, max: 240 * cell, minusTip: 'Slower', plusTip: 'Faster', get: ownOf, set: setOwn, prev: (v) => v - cell, next: (v) => v + cell, fmt: (v) => String(v) }) : null,
+      motion, wake, glow);
+    return h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': sel.name || 'Asset' },
+      trPopHead(h('span', { class: 'tr-th' }, h('img', { src: sel.url, alt: '', draggable: 'false' })), sel.name || 'Asset', null, shut), body,
+      h('div', { class: 'tr-tools' },
+        h('button', { class: 'icon-btn', 'aria-label': 'Turn 45°', 'data-tip': 'Turn 45°', onclick: () => cmd('layer.update', { id: sel.id, rotation: normAngle((cur().rotation || 0) + 45) }) }, iconEl('rotate-clockwise')),
+        h('button', { class: 'icon-btn', 'aria-label': 'Mirror', 'data-tip': 'Mirror', onclick: () => cmd('layer.update', { id: sel.id, flip: !cur().flip }) }, iconEl('flip-vertical')),
+        h('button', { class: 'icon-btn', 'aria-label': 'All settings', 'data-tip': 'All settings', onclick: () => { if (ui.tool !== 'asset') setTool('asset'); selectAsset(sel.id); } }, iconEl('adjustments')), // (audit MENU-8: only here the Assets tool)
+        h('span', { class: 'grow' }),
+        h('button', { class: 'icon-btn', 'aria-label': 'Not a travel asset', 'data-tip': 'Not a travel asset', onclick: () => travelGoes(cur(), false) }, iconEl('sailboat')),
+        h('button', { class: 'icon-btn danger', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: () => undoable('layer.remove', { id: sel.id }) }, iconEl('trash'))));
+  }
+  function travelPickAt(e, pt) {
+    const m = map(); if (!m || !view) return false;
+    const list = m.layers.filter((l) => l.role === 'asset'); // (audit TRAVEL-17: a locked one too: being a travel asset does not move it)
+    let a = null;
+    for (let i = list.length - 1; i >= 0 && !a; i--) if (view.assetSolidAt(list[i].id, e.clientX, e.clientY)) a = list[i]; // (the top one)
+    if (!a) return false;
+    trPick = false; ui.trSel = a.id;
+    if (!a.goes) travelGoes(a, true);
+    if (ui.tool !== 'asset') setTool('asset');
+    selectAsset(a.id);
+    assetPointerDown(e, pt); // (the press goes on as a drag of it)
+    if (trCard) trCard.refresh();
+    return true;
+  }
+  // (17 Dec 2026, Glinn) a token left behind on the ground: Catch up to a distance from the table's edge (typed, or 5 ft
+  // at a time), or Move to the edge (just inside the table)
+  function travelArrowMenu(e) {
+    const m = map(); const l = m && m.layers.find((x) => x.id === e.id); if (!l || !view) return;
+    const U = Geom.unit(); const cell = U.cell || 5;
+    const put = (ft) => { // (ft: how far past the edge; below 0: inside the table)
+      const s = view.travelShown(l.id); if (!s) return;
+      const at = e.side < 0 ? s.lo - (ft / cell) * s.g : s.hi + (ft / cell) * s.g;
+      const q = s.ax ? { x: s.x, y: at } : { x: at, y: s.y };
+      cmd('travel.layer', { id: l.id, goes: l.goes === true || l.goes === false ? l.goes : null, x: q.x, y: q.y });
+    };
+    let ft = e.ft;
+    const field = h('input', { type: 'text', class: 'tr-speed', inputmode: 'decimal', 'aria-label': 'Distance', spellcheck: 'false', value: String(ft) });
+    const to = (n) => { ft = Math.max(cell, Math.round(n / cell) * cell); field.value = String(ft); put(ft); };
+    const typed = () => { const n = Number(String(field.value).replace(',', '.').replace(/[^0-9.]/g, '')); return String(field.value).trim() && Number.isFinite(n) ? n : null; };
+    field.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); const n = typed(); if (n != null) to(n); UI.closeMenu && UI.closeMenu(); } else if (ev.key === 'Escape') { ev.preventDefault(); field.value = String(ft); UI.closeMenu && UI.closeMenu(); } });
+    field.addEventListener('change', () => { const n = typed(); if (n != null && n !== ft) to(n); }); // (audit TRAVEL-24: a typed distance counts without Enter)
+    const row = h('div', { class: 'menu-row tr-catch' },
+      iconEl('run'), h('span', { class: 'grow' }, 'Catch up'),
+      h('button', { class: 'icon-btn', 'aria-label': 'Closer', 'data-tip': 'Closer', onclick: () => { const n = typed(); to((n != null ? n : ft) - cell); } }, iconEl('minus')), field,
+      h('button', { class: 'icon-btn', 'aria-label': 'Further', 'data-tip': 'Further', onclick: () => { const n = typed(); to((n != null ? n : ft) + cell); } }, iconEl('plus')), h('span', { class: 'tr-unit' }, `${U.unit} away`));
+    UI.openMenu(e.x, e.y, [{ header: `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}` }, { el: row }, { icon: 'arrows-move', label: 'Move to the edge', action: () => put(-0.5 * cell * (l.size || 1)) }]);
+  }
+  async function travelSend(patch) {
+    if (patch.go || patch.fight) await travelRiders(true);
+    return cmd('travel.set', { ...patch, geo: view ? view.travelGeo() : null }); // (17 Dec 2026: for setting the scenery down at a Halt)
+  }
+  function travelCard() {
+    if (closeTravelCard()) return;
+    closeFloorCard();
+    const U = Geom.unit(); const cell = U.cell || 5;
+    const sqOf = (tr) => (tr && Number.isFinite(tr.sq) ? tr.sq : 6);
+    const go = h('button', { class: 'btn primary tr-go', onclick: () => { const tr = travelOf(); travelSend(travelFight() ? { fight: !(tr && tr.fight) } : { go: !(tr && tr.go) }); } });
+    const DIR = [['w', 'arrow-left', 'West'], ['n', 'arrow-up', 'North'], ['s', 'arrow-down', 'South'], ['e', 'arrow-right', 'East']];
+    const dirs = h('div', { class: 'seg tr-dirs', role: 'group', 'aria-label': 'Way' }, ...DIR.map(([d, ic, name]) => h('button', { class: 'seg-btn', dataset: { d }, 'aria-label': name, 'data-tip': name, onclick: () => travelSend({ dir: d }) }, iconEl(ic))));
+    const field = h('input', { type: 'text', class: 'tr-speed', inputmode: 'decimal', 'aria-label': 'Speed', spellcheck: 'false' });
+    const setSpeed = (v) => { const n = clamp(Math.round(v / cell) * cell, 0, 120 * cell); travelSend({ sq: n / cell }); field.value = String(n); };
+    field.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); field.blur(); } else if (e.key === 'Escape') { e.preventDefault(); field.value = String(sqOf(travelOf()) * cell); field.blur(); } });
+    field.addEventListener('change', () => { const n = Number(String(field.value).replace(',', '.').replace(/[^0-9.]/g, '')); if (Number.isFinite(n)) setSpeed(n); else field.value = String(sqOf(travelOf()) * cell); });
+    const minus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': 'Slower', 'data-tip': 'Slower' }, iconEl('minus')), () => setSpeed(sqOf(travelOf()) * cell - cell));
+    const plus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': 'Faster', 'data-tip': 'Faster' }, iconEl('plus')), () => setSpeed(sqOf(travelOf()) * cell + cell));
+    const close = h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: () => closeTravelCard() }, iconEl('x'));
+    // (17 Dec 2026, Glinn: "Back to the start") travel ends; everything back where it was before the first Go
+    const reset = h('button', { class: 'icon-btn tr-reset', 'aria-label': 'Reset', 'data-tip': 'Reset', onclick: async () => { // (audit MENU-3: one word, the restore icon)
+      const m = map(); if (!m || (!m.travel && !m.travelStart)) return;
+      if (!(await UI.confirm('Reset the map?', 'Back to before the first Go.', { ok: 'Reset', icon: 'restore' }))) return; // (audit MENU-17: the verb and Cancel)
+      undoable('travel.reset', {});
+    } }, iconEl('restore'));
+    const sec = h('div'); const tiles = h('div', { class: 'tr-tiles', role: 'list', 'aria-label': 'Travel assets' });
+    // (Glinn, 17 Dec 2026) the map repeats sideways too, across the way it goes: off by default. A strip with only its switch
+    const wide = h('input', { type: 'checkbox', role: 'switch', class: 'tr-wide', 'aria-label': 'Repeat sideways' }); wide.addEventListener('change', () => travelSend({ wide: wide.checked }));
+    const wideRow = h('label', { class: 'tr-strip plain ctl-toggle tr-wide-row' }, iconEl('repeat'), h('span', { class: 'nm' }, 'Repeat sideways'), wide, h('span', { class: 'switch' }));
+    // Flying high and Spawning: a strip each; its switch turns it on right there, a click on it puts its settings out
+    const skyOf = () => { const m = map(); return (m && m.sky) || Travel.SKY; };
+    const spOf = () => { const m = map(); return (m && m.spawn) || Travel.SPAWN; };
+    const openK = (k) => { ui.trOpen = ui.trOpen === k ? null : k; card.refresh(); };
+    const nameOf = (list, v) => (list.find((x) => x[0] === v) || [0, ''])[1];
+    const skySw = trSwitch('tr-sky', 'Flying high', (on) => cmd('travel.sky', { on }));
+    const skyStrip = trStrip({ name: 'Flying high', lead: iconEl('cloud'), sw: skySw, cls: 'tr-sky-row', open: () => openK('fly') });
+    const spSw = trSwitch('tr-spawn', 'Spawning', (on) => cmd('travel.spawn', { on }));
+    const spStrip = trStrip({ name: 'Spawning', lead: iconEl('trees'), sw: spSw, cls: 'tr-spawn-row', open: () => openK('spawn') });
+    const card = h('div', { class: 'fl-card tp-card tr-card', role: 'dialog', 'aria-label': 'Travel' },
+      tpHead('route', 'Travel', reset, close),
+      h('div', { class: 'tp-body' },
+        h('div', { class: 'tr-row' }, go, dirs),
+        h('div', { class: 'tr-row tr-speed-row' }, h('span', { class: 'ctl-label' }, 'Speed'), h('div', { class: 'stepper' }, minus, field, plus), h('span', { class: 'tr-unit' }, `${U.unit} a round`)),
+        h('div', { class: 'tr-strips' }, wideRow, skyStrip, spStrip), sec, tiles));
+    trCard = card;
+    card.refresh = () => {
+      const m = map(); if (!m) { closeTravelCard(); return; }
+      const tr = m.travel; const fight = travelFight(); const floor = !!editFloor();
+      const on = !!(tr && (fight ? tr.fight : tr.go)); // (D6: in a fight Go / Halt says whether the rounds move it)
+      reset.disabled = !(tr || m.travelStart);
+      wide.checked = !!(tr && tr.wide); wideRow.classList.toggle('is-on', wide.checked);
+      const sk = skyOf(); skySw.input.checked = !!sk.on;
+      skyStrip.set(ui.trOpen === 'fly', sk.on, sk.on ? (sk.ground === 'gen' ? `${nameOf(Travel.SKY_LANDS, sk.land)} · ${nameOf(Travel.SKY_BIOMES, sk.biome)}` : 'Over the map') : '');
+      const sp = spOf(); spSw.input.checked = !!sp.on;
+      spStrip.set(ui.trOpen === 'spawn', sp.on, sp.on ? (sp.list.length ? `${sp.list.reduce((s, a) => s + (a.per ?? Travel.SPAWN_PER), 0)} a minute` : 'Nothing yet') : '');
+      // the painted area shows on this screen while Spawning's settings are out; its brush goes with them
+      const painted = ui.trOpen === 'spawn' && !!(m.bg && m.bg.path) && sp.area === 'paint';
+      if (!painted && trPaint) { trPaint = null; els.stage.classList.remove('tr-painting'); }
+      if (view && !!view.spawnShow !== painted) { view.spawnShow = painted; view.redrawSoon(); }
+      travelTiles(card, tiles, sec); // (the strips of the travel assets, and the settings of what is open: travelSide)
+      go.replaceChildren(iconEl(on ? 'hand-stop' : 'player-play'), on ? 'Halt' : 'Go');
+      go.classList.toggle('primary', !on); go.disabled = floor && !on; // (audit FLOOR-2: Halt stays at hand)
+      go.dataset.tip = floor ? 'A floor of a stack does not travel' : fight ? (on ? 'Each round moves it' : 'Each round moves it after Go') : '';
+      const d = (tr && tr.dir) || 'e';
+      for (const b of dirs.children) { b.classList.toggle('on', b.dataset.d === d); b.disabled = floor; }
+      if (document.activeElement !== field) field.value = String(Math.round(sqOf(tr) * cell * 100) / 100);
+    };
+    card.refresh();
+    els.stage.append(card);
+    placeTravelCard();
+    go.focus();
+  }
+  // Which tokens stand on something that goes with the map (on the GM screen, where they are drawn now). A token set by
+  // its right-click keeps that; the rest ride while they stand on a boat or cart. now: before a Go, else a moment later
+  let trRideT = 0;
+  function travelRidersSoon() { clearTimeout(trRideT); const m = map(); if (!m || !m.travel || !m.travel.on) return; trRideT = setTimeout(() => travelRiders(false), 120); }
+  function travelRiders(now) {
+    const m = map(); if (!m || !view || (!now && !(m.travel && m.travel.on))) return null;
+    const boats = m.layers.filter((l) => l.role === 'asset' && l.goes).map((l) => l.id); // (audit TRAVEL-5: hidden too: hiding the boat does not throw its riders off) // (17 Dec 2026: by its picture's solid part, not its box)
+    const list = [];
+    for (const l of m.layers) {
+      if (l.role !== 'token' || l.goes === true || l.goes === false) continue;
+      const r = view.tokenScreen ? view.tokenScreen(l.id) : null; if (!r) continue;
+      const on = boats.find((b) => (view.assetSolidAt ? view.assetSolidAt(b, r.x, r.y) : false)) || false; // (the one it stands on: its own speed takes it along)
+      if (String(on || '') === String(l.ride || '')) continue;
+      const at = view.toMap(r.x, r.y);
+      list.push({ id: l.id, ride: on, x: at.x, y: at.y });
+    }
+    return list.length ? cmd('travel.ride', { list, geo: view.travelGeo() }) : null;
+  }
+  // the right-click's choice: goes with the map, stays on the ground (a token also: by where it stands). It stays where it
+  // is on the table at that moment
+  function travelGoes(l, goes) {
+    const r = l.role === 'token' ? view.tokenScreen(l.id) : null;
+    const b = l.role === 'asset' ? view.assetRect(l.id) : null;
+    const c = r || (b ? { x: (b.left + b.right) / 2, y: (b.top + b.bottom) / 2 } : null);
+    const at = c ? view.toMap(c.x, c.y) : null;
+    const cmdP = { id: l.id, goes, ...(at ? { x: at.x, y: at.y } : {}) };
+    if (l.role === 'asset' && !Travel.rides(l) === !goes) { delete cmdP.x; delete cmdP.y; } // (no change of frame: no new place)
+    return cmd('travel.layer', cmdP);
+  }
+
+  let mapDropAt = 0; // (YC30) when a map tile was last dropped somewhere it moves to
+  function stackOf(m) { if (!m || !m.floor) return [m]; const out = []; for (const c of chapters()) for (const x of c.maps) if (x.floor && x.floor.stack === m.floor.stack) out.push(x); return out; }
+  function mapTile(m, i, ch, shown = i) {
+    const live = stackOf(m).some((x) => x.id === S.table.liveMapId); // (a stack: on the table when any of its floors is)
     const edit = S.editMapId === m.id;
-    const thumb = h('span', { class: 'tile-thumb' }, m.bgPath ? Thumbs.img(m.bgPath, m.bgKind, m.drawn ? (window.ts.fileUrl ? window.ts.fileUrl(m.bgPath) : UI.pathToUrl(m.bgPath)) : null) : iconEl(m.drawn ? 'pencil' : 'map-2')); // (Speed 3, WC3: a drawn map shows its picture itself, as the Map panel does. Its file is new after every edit, and each one got a small picture of its own in the library's cache that nothing ever removed)
-    if (m.drawn && m.bgPath) thumb.append(h('span', { class: 'drawn-chip', 'aria-label': 'Drawn (Oldschool map)' }, iconEl('pencil'))); // (Beta 3.22)
-    if (live) thumb.append(h('span', { class: `tile-badge ${S.table.blackout ? 'black' : ''}` }, S.table.blackout ? 'Blacked out' : 'On table'));
-    if (m.missing) thumb.append(h('span', { class: 'tile-badge warn' }, 'File missing'));
+    const pic = m.bgPath ? `${m.id}|${m.bgPath}` : null;
+    const kept = pic && rosterPics && rosterPics.get(pic);
+    const thumb = h('span', { class: 'tile-thumb' }, kept ? kept : m.bgPath ? Thumbs.img(m.bgPath, m.bgKind, m.drawn ? (window.ts.fileUrl ? window.ts.fileUrl(m.bgPath) : UI.pathToUrl(m.bgPath)) : null) : iconEl(m.drawn ? 'pencil' : 'map-2')); // (Speed 3, WC3: a drawn map shows its picture itself, as the Map panel does. Its file is new after every edit, and each one got a small picture of its own in the library's cache that nothing ever removed)
+    if (m.drawn && m.bgPath) thumb.append(h('span', { class: 'drawn-chip', 'aria-label': 'Drawn map' }, iconEl('pencil'))); // (Beta 3.22)
+    if (live) thumb.append(h('span', { class: `tile-badge ${S.table.blackout ? 'black' : ''}` }, S.table.blackout ? 'Blacked out' : 'On the table')); // (YB15: one set of names)
+    if (m.missing) thumb.append(h('span', { class: 'tile-badge warn', role: 'button', 'data-tip': 'Find missing files', onclick: async (e) => { e.stopPropagation(); if (S.editMapId !== m.id) await cmd('edit.open', { id: m.id }); openMissing(); } }, 'File missing')); // (YC7: a click on it finds them)
     // snapshots: a camera with how many; click opens its timeline
     const snaps = m.snaps || [];
     if (snaps.length) {
@@ -3402,49 +4648,99 @@ const Play = (() => {
     }
     const tile = h('button', {
       class: `map-tile ${edit ? 'is-edit' : ''} ${live ? 'is-live' : ''}`, role: 'listitem', draggable: 'true',
-      'data-tip': m.name, 'data-key': i < 9 ? `Alt ${i + 1}` : null, 'data-tip-side': 'top', // (VB12: Alt + the number opens it; the bare number is the Hotbar)
-      dataset: { id: m.id, index: String(i) },
+      'data-tip': m.name, 'data-key': shown < 9 ? `Alt ${shown + 1}` : null, 'data-tip-side': 'top', // (VB12: Alt + the number opens it; the bare number is the Hotbar)
+      dataset: { id: m.id, index: String(i), ...(pic ? { pic } : {}) },
       onclick: () => cmd('edit.open', { id: m.id }),
-      ondblclick: () => cmd('table.send', { id: m.id }).then(sentNote),
+      // (YC3) a double-click only opens it, as one click does: sending stays on T, the prep bar and the menu
       oncontextmenu: (e) => { e.preventDefault(); mapMenu(m, e.clientX, e.clientY); },
       ondragstart: (e) => { e.dataTransfer.setData('application/x-ts-map', m.id); e.dataTransfer.effectAllowed = 'move'; },
     }, thumb, h('span', { class: 'tile-name' }, m.name));
     tile.addEventListener('dragover', (e) => {
       if (![...e.dataTransfer.types].some((t) => t === 'application/x-ts-map' || t === 'application/x-ts-asset')) return;
+      // (YR16) the map list lights only for maps: a token or a sound dragged over it is turned away
+      const da = UI.DragPic.asset;
+      if (da && !e.dataTransfer.types.includes('application/x-ts-map') && (da.role || ROLE_OF_CAT[da.cat]) !== 'map') { tile.classList.remove('drop-before', 'drop-after'); return; }
       e.preventDefault();
+      if (da) UI.DragPic.say('New map here');
       const r = tile.getBoundingClientRect();
       tile.classList.toggle('drop-before', e.clientX < r.left + r.width / 2);
       tile.classList.toggle('drop-after', e.clientX >= r.left + r.width / 2);
     });
     tile.addEventListener('dragleave', () => tile.classList.remove('drop-before', 'drop-after'));
+    // (YC30) a hurried click that moved a few pixels became a drag and the map did not open: a drag that ends where it began is that click
+    let from = null;
+    tile.addEventListener('dragstart', (e) => { from = { x: e.clientX, y: e.clientY, t: performance.now() }; });
+    tile.addEventListener('dragend', (e) => {
+      const f = from; from = null;
+      if (!f || performance.now() - mapDropAt < 400 || (!e.clientX && !e.clientY)) return;
+      if (Math.hypot(e.clientX - f.x, e.clientY - f.y) < 20 && performance.now() - f.t < 1200) tile.click();
+    });
     tile.addEventListener('drop', (e) => {
       e.preventDefault();
       e.stopPropagation();
       const after = tile.classList.contains('drop-after');
       tile.classList.remove('drop-before', 'drop-after');
-      const index = i + (after ? 1 : 0);
+      const at = ch.maps.map((x, k) => (stackOf(m).includes(x) ? k : -1)).filter((k) => k >= 0); // (Floors: before or after the whole stack, not into it)
+      const index = after ? Math.max(...at) + 1 : Math.min(...at);
       const mid = e.dataTransfer.getData('application/x-ts-map');
-      if (mid) { cmd('map.move', { id: mid, chapterId: ch.id, index }); return; }
+      if (mid === m.id) return; // (YC30) onto itself: no move; the end of the drag may be a shaky click
+      if (mid) { moveMap(mid, ch.id, index); return; }
       const asset = parseAsset(e.dataTransfer);
       if (asset && asset.role === 'map') cmd('map.add', { chapterId: ch.id, path: asset.path, index });
     });
     return tile;
   }
 
+  // (YC4) deleting the map on the table, or one with snapshots, says so in its question; (14 Dec 2026) every other
+  // delete asks too, and keeps its Undo toast
+  function deleteOk(ids, name) {
+    if (ids.includes(S.table.liveMapId)) return UI.confirm(`Delete ${name}?`, ids.length === 1 ? 'It is on the table.' : 'The map on the table is in it.', { ok: 'Delete', icon: 'trash' });
+    const n = ids.reduce((a, id) => { const x = chapters().flatMap((c) => c.maps).find((q) => q.id === id); return a + ((x && x.snaps) || []).length; }, 0);
+    if (n) return UI.confirm(`Delete ${name}?`, `${n} snapshot${n === 1 ? '' : 's'} go with it.`, { ok: 'Delete', icon: 'trash' });
+    return UI.confirm(`Delete ${name}?`, '', { ok: 'Delete', icon: 'trash' }); // (review 14 Dec 2026, Glinn: "Let's add a confirmation to deleting a map": every map delete asks; no line about Ctrl Z: "I don't think we have to add that")
+  }
+  // (YC26) a chapter with maps asks first, naming how many go; an empty one goes at once (with its Undo toast)
+  function chapterDeleteOk(ch) {
+    const n = ch.maps.length;
+    if (!n) return Promise.resolve(true);
+    const live = ch.maps.some((x) => x.id === S.table.liveMapId);
+    return UI.confirm(`Delete ${ch.name}?`, `${n} map${n === 1 ? ' goes' : 's go'} with it${live ? ', the one on the table too' : ''}.`, { ok: 'Delete', icon: 'trash' });
+  }
   function mapMenu(m, x, y) {
     const ch = chapterOfMap(m.id);
     const others = chapters().filter((c) => c.id !== (ch && ch.id));
     openMenu(x, y, [
-      { icon: 'cast', label: 'Send to table', key: 'T', action: () => cmd('table.send', { id: m.id }).then(sentNote) },
-      { icon: 'pencil', label: 'Rename', action: async () => { const n = await askText('Rename map', m.name); if (n) cmd('map.rename', { id: m.id, name: n }); } },
-      { icon: 'copy', label: 'Duplicate', action: () => structural('map.duplicate', { id: m.id }) },
+      // (YC21) in the order a GM needs: send, its snapshots, then name, picture, copies, chapter, hotbar
+      stackOf(m).some((x) => x.id === S.table.liveMapId) ? null : { icon: 'cast', label: 'Send to table', key: 'T', action: () => sendMap(m.id) }, // (YB10: not on the live map)
+      { icon: 'camera', label: 'Snapshots', action: async () => { if (S.editMapId !== m.id) await cmd('edit.open', { id: m.id }); Snaps.openFor(m.id); renderRail(); } }, // (YC21: the timeline with Save, also without snapshots yet)
+      { icon: 'pencil', label: m.floor ? 'Rename this floor' : 'Rename', action: async () => { const n = await askText(m.floor ? 'Rename this floor' : 'Rename map', m.name); if (n) cmd('map.rename', { id: m.id, name: n }); } },
       // A10 (open point): a new picture for this map, from its thumbnail (grid, fog, tokens and effects stay), as in the Map panel
       { icon: 'photo', label: 'Replace the picture …', action: async () => { if (S.editMapId !== m.id) { await cmd('edit.open', { id: m.id }); } Drawer.open({ filter: 'maps', purpose: 'replace' }); } },
+      { icon: 'copy', label: 'Duplicate', action: () => structural('map.duplicate', { id: m.id }) },
+      ...others.map((c) => ({ icon: 'book-2', label: `Move to ${c.name}`, action: () => cmd('map.move', { id: m.id, chapterId: c.id }) })), // (Glinn's rule: one line per chapter, as before; YA9's drop on the chapter button is a second way)
       Hotbar.menuItem({ kind: 'map', ref: m.id, label: m.name, icon: 'map-2' }),
-      ...others.map((c) => ({ icon: 'book-2', label: `Move to ${c.name}`, action: () => cmd('map.move', { id: m.id, chapterId: c.id }) })),
       '-',
-      { icon: 'trash', label: 'Delete map', danger: true, action: () => structural('map.remove', { id: m.id }) },
-    ]);
+      m.floor ? { icon: 'stack-2', label: 'Take out of the floors', action: () => structural('floor.out', { id: m.id }) } : null, // (the floor becomes a map of its own again)
+      { icon: 'trash', label: m.floor ? 'Delete this floor' : 'Delete map', danger: true, action: async () => { if (await deleteOk([m.id], m.name)) structural('map.remove', { id: m.id }); } }, // (YC4: asks when it is on the table or has snapshots)
+    ].filter(Boolean));
+  }
+
+  // (YC25) a map moved to another chapter: a toast says where, with Undo; the open map's bar follows it
+  async function moveMap(id, chapterId, index, back) {
+    mapDropAt = performance.now(); // (YC30)
+    const r = await cmd('map.move', { id, chapterId, index });
+    if (!r || !r.ok) return r;
+    if (r.chapterId && id === S.editMapId) { ui.viewChapterId = r.chapterId; renderRoster(true); }
+    if (r.undo && !back) toast(r.label, { undo: () => moveMap(r.undo.payload.id, r.undo.payload.chapterId, r.undo.payload.index, true) });
+    return r;
+  }
+  // (audit YA9) the chapters a map can move to; the picked one takes it as its last map
+  function moveMapMenu(id, x, y, above) {
+    const from = chapterOfMap(id);
+    const others = chapters().filter((c) => c.id !== (from && from.id));
+    if (!others.length) return;
+    const items = [{ header: 'Move to' }, ...others.map((c) => ({ icon: 'book-2', label: c.name, action: () => moveMap(id, c.id) }))];
+    openMenu(x, above ? y - Math.min(420, items.length * 34) : y, items);
   }
 
   function chapterMenu(anchor) {
@@ -3452,37 +4748,55 @@ const Play = (() => {
     const r = anchor.getBoundingClientRect();
     const items = [{ header: 'Chapters' }];
     for (const c of chapters()) {
-      items.push({ icon: c.id === (ch && ch.id) ? 'check' : null, label: `${c.name}`, checked: c.id === (ch && ch.id), action: () => {
+      items.push({ icon: null, label: `${c.name}`, checked: c.id === (ch && ch.id), action: () => {
         ui.viewChapterId = c.id;
         if (c.maps.length) cmd('edit.open', { id: c.maps.some((m) => m.id === S.table.liveMapId) ? S.table.liveMapId : c.maps[0].id });
-        else renderRoster(true);
+        else { renderRoster(true); renderEmpty(); } // (audit YA39: the "no maps yet" card, not the other chapter's map)
       } });
     }
+    // (YC33) New chapter under the list, then the chapter's own actions; Missing files last, after a line
     items.push('-',
-      { icon: 'file-search', label: 'Missing files…', action: () => openMissing() },
       { icon: 'plus', label: 'New chapter', action: async () => { const n = await askText('Name the new chapter', '', { ok: 'Create chapter', placeholder: 'The ruined chapel' }); if (n) { const res = await cmd('chapter.add', { name: n, after: ch && ch.id }); if (res.ok) ui.viewChapterId = res.id; } } });
     if (ch) {
       items.push(
         { icon: 'pencil', label: `Rename ${ch.name}`, action: async () => { const n = await askText('Rename chapter', ch.name); if (n) cmd('chapter.rename', { id: ch.id, name: n }); } },
-        { icon: 'music', label: 'Chapter ambience', action: () => { const b = els.rail.querySelector('[data-id="sound"]'); openPop('sound', b); } },
-        { icon: 'chevron-up', label: 'Move chapter up', disabled: chapters()[0] === ch, action: () => cmd('chapter.move', { id: ch.id, dir: -1 }) },
-        { icon: 'chevron-down', label: 'Move chapter down', disabled: chapters()[chapters().length - 1] === ch, action: () => cmd('chapter.move', { id: ch.id, dir: 1 }) },
+        { icon: 'music', label: 'Chapter ambience', disabled: !ch.maps.length || (chapterOfMap(S.editMapId) || {}).id !== ch.id, action: () => { const b = els.rail.querySelector('[data-id="sound"]'); openPop('sound', b); } }, // (YB10: never another chapter's ambience)
+        { icon: 'chevron-up', label: 'Move chapter up', disabled: chapters()[0] === ch, action: () => moveChapter(ch.id, -1, r, 'Move chapter up') },
+        { icon: 'chevron-down', label: 'Move chapter down', disabled: chapters()[chapters().length - 1] === ch, action: () => moveChapter(ch.id, 1, r, 'Move chapter down') },
         '-',
-        { icon: 'trash', label: `Delete ${ch.name}`, danger: true, disabled: chapters().length <= 1, action: () => structural('chapter.remove', { id: ch.id }) });
+        { icon: 'trash', label: `Delete ${ch.name}`, danger: true, disabled: chapters().length <= 1, tip: chapters().length <= 1 ? 'A campaign needs at least one chapter' : null, action: async () => { if (await chapterDeleteOk(ch)) structural('chapter.remove', { id: ch.id }); } }); // (YC26) (audit YA39: the greyed line says why)
     }
-    openMenu(r.left, r.top - 8 - Math.min(420, items.length * 34), items);
+    const gone = (S && S.campaign && S.campaign.deleted) || []; // (YT7: deleted since the campaign was opened)
+    if (gone.length) items.push('-', { header: 'Deleted maps' }, ...gone.map((d) => ({ icon: 'arrow-back-up', label: `Restore ${d.name}`, action: () => structural(`${d.kind}.restore`, { id: d.id }).then((x) => { if (x && x.ok) toast(x.label || 'Restored', { ms: 1800 }); }) })));
+    items.push('-', { icon: 'file-search', label: 'Missing files …', action: () => openMissing() });
+    openMenu(r.left, r.top, items, { above: r }); // (YC33: 8 px above its button, measured)
+  }
+  // (audit YA8) the menu stays open on Move up / down: the chapter moves on with each click, the line keeps the focus
+  async function moveChapter(id, dir, rect, label) {
+    const at = () => chapters().findIndex((c) => c.id === id);
+    const was = at();
+    await cmd('chapter.move', { id, dir });
+    for (let i = 0; i < 30 && at() === was; i++) await new Promise((res) => setTimeout(res, 16)); // (the new order is on its way)
+    if (document.querySelector('#menu.on')) return; // (another menu opened meanwhile)
+    chapterMenu({ getBoundingClientRect: () => rect });
+    const lines = [...document.querySelectorAll('#menu.on .menu-item')].filter((x) => !x.disabled);
+    const b = lines.find((x) => x.textContent.trim() === label) || lines.find((x) => /^Move chapter/.test(x.textContent.trim())); // (at the end: the other way)
+    if (b) b.focus({ preventScroll: true });
   }
 
   // =====================================================================
   // Top bar (prep vs live, grid matching, aiming), table controls, frame
   // =====================================================================
+  // (audit YA39) a map without a picture would put an empty grid on the TV: Send to table waits for one (it stays in its place)
+  const noPicSend = (b) => { if (S && S.map && !S.map.bg && !S.map.os) { b.disabled = true; b.dataset.tip = 'Give the map a picture first'; } return b; };
   function renderTopbar() {
     const t = els.topbar;
     // (Speed 9, WI8: it was emptied and built anew on every state, so a press on Send to table that began on the old
     // button and ended on the new one did nothing. Its buttons read what they need when they are pressed, so the bar
     // is built only when what it shows is another thing)
     const sig = JSON.stringify([ui.align ? [!!(S && S.map && Geom.isHex(grid())), ui.align.cells] : 0, ui.momentAim || 0, !!ui.trigPlace, !!ui.trigPick, ui.netPick ? ui.netPick.kind : 0, ui.aimFrom ? [1, ui.spell && ui.spell.name] : 0,
-      S && S.map ? [S.map.id, S.map.name, isLive(), S.table && S.table.liveName] : 0]);
+      S && S.map ? [S.map.id, S.map.name, isLive(), S.table && S.table.liveName, !!(S.map.fog && S.map.fog.enabled), !!(S.map.bg || S.map.os)] : 0,
+      S && S.table ? [!!S.table.open, !!S.table.blackout, S.table.title || '', S.atlas && S.atlas.on || ''] : 0]); // (YU16: what the players see)
     if (t.dataset.sig === sig) return;
     t.dataset.sig = sig;
     t.innerHTML = '';
@@ -3517,7 +4831,7 @@ const Play = (() => {
     }
     if (ui.trigPlace || ui.trigPick) {
       t.append(h('div', { class: 'bar bar-mode' }, iconEl('bolt'), h('span', {}, ui.trigPlace ? 'Click the map where the trigger\'s mark goes' : 'Click on the map what this step is for'),
-        btn('Cancel', null, () => endTrigAim(), { kind: 'ghost', key: 'Esc' })));
+        btn(ui.trigPick ? 'Done' : 'Cancel', null, () => endTrigAim(), { kind: 'ghost', key: 'Esc' }))); // (YG40.3: picking says Done, as the panel does)
       t.classList.add('on');
       return;
     }
@@ -3528,11 +4842,19 @@ const Play = (() => {
     }
     if (!S || !S.map || isLive()) { t.classList.remove('on'); return; }
     const liveName = S.table.liveName;
+    // (YU16.1: the same words as the table status: a blackout, a title, an atlas map or a closed table is what they see)
+    const atlasOn = S.atlas && S.atlas.on ? (S.atlas.maps || []).find((x) => x.id === S.atlas.on) : null;
+    const tb = S.table;
+    const sees = !tb.open ? ' is not on the table. The table is closed.' : tb.blackout ? ' is not on the table. Players see black.' : tb.title ? ` is not on the table. Players see the title ${tb.title}.`
+      : atlasOn ? ` is not on the table. Players see ${atlasOn.name}.` : liveName ? ` is not on the table. Players see ${liveName}.` : ' is not on the table yet.';
     t.append(h('div', { class: 'bar bar-prep' },
       iconEl('eye-off'),
-      h('span', {}, h('b', {}, S.map.name), liveName ? ` is not on the table. Players see ${liveName}.` : ' is not on the table yet.'),
-      Hotbar.offer(btn('Send to table', 'cast', () => cmd('table.send').then(sentNote), { kind: 'primary', key: 'T', tip: 'Crossfade the table to this map' }), doHot('send')),
-      liveName ? btn('Back to the live map', 'arrow-back-up', () => cmd('table.live'), { kind: 'ghost', tip: `Edit ${liveName} again` }) : null));
+      h('span', {}, h('b', {}, S.map.name), sees),
+      Hotbar.offer(noPicSend(btn('Send to table', 'cast', () => sendMap(), { kind: 'primary', key: 'T', tip: 'Show this map on the table' })), doHot('send')), // (YS28: the table style's look plays, not always a fade)
+      liveName ? btn('Back to the live map', 'arrow-back-up', () => cmd('table.live'), { kind: 'ghost', tip: `Edit ${liveName} again` }) : null,
+      // YU1: a map whose fog is off shows all of itself the moment it is sent; the bar says so, with the fog a click away
+      S.map.fog && !S.map.fog.enabled ? h('span', { class: 'prep-fog-off' }, iconEl('eye'), 'Fog off: they see all of it') : null,
+      S.map.fog && !S.map.fog.enabled ? btn('Fog on', 'cloud-fog', () => cmd('fog.enabled', { enabled: true }), { kind: 'ghost', tip: 'Cover the map before it goes on the table' }) : null));
     t.classList.add('on');
   }
 
@@ -3541,16 +4863,26 @@ const Play = (() => {
   async function startFight() {
     const go = async (roll) => {
       const x = await cmd('init.start', roll == null ? { ask: true } : { roll });
-      if (x && x.ask) return ask(x.ask);
-      if (x && x.ok) toast('Round 1. Next turn: Enter'); else if (x && x.error) toast(x.error, { kind: 'error' });
+      if (x && (x.ask || (x.pcs && x.pcs.length))) return ask(x.ask, x.pcs || []);
+      if (x && x.ok) toast('Round 1. Next turn: Enter'); else if (x && x.running) toast(x.error, { ms: 1800 }); else if (x && x.error) toast(x.error, { kind: 'error' }); // (YU13)
     };
-    const ask = (n) => {
-      const dlg = UI.dialog('Roll the remaining enemies?', h('div', { class: 'stack' },
-        h('p', { class: 'hint' }, `${n} ${n === 1 ? 'enemy has' : 'enemies have'} no number yet.`),
+    // YI3: players without a number are named; "Type them" opens the turn order with the keyboard in the first empty field
+    const typeThem = () => {
+      TB.openPanel('init');
+      let n = 0;
+      const look = () => { const f = [...document.querySelectorAll('.fp[data-id="init"] .ini-row.pc .ini-num')].find((x) => x.value === ''); if (f) f.focus(); else if (++n < 20) setTimeout(look, 50); };
+      look();
+    };
+    const ask = (n, pcs) => {
+      const names = pcs.length > 1 ? `${pcs.slice(0, -1).join(', ')} and ${pcs[pcs.length - 1]}` : pcs[0];
+      const dlg = UI.dialog(n ? 'Roll the remaining enemies?' : 'Start the fight?', h('div', { class: 'stack' },
+        n ? h('p', { class: 'hint' }, `${n} ${n === 1 ? 'enemy has' : 'enemies have'} no number yet.`) : null,
+        pcs.length ? h('p', { class: 'hint ini-ask-pcs' }, `${names} ${pcs.length === 1 ? 'has' : 'have'} no number.`) : null,
         h('div', { class: 'modal-actions' },
-          h('button', { class: 'btn ghost ini-ask-no', onclick: () => { dlg.close(); go(false); } }, 'No, start'),
-          h('button', { class: 'btn primary ini-ask-yes', onclick: () => { dlg.close(); go(true); } }, iconEl('dice'), 'Roll and start'))));
-      const yes = dlg.el.querySelector('.ini-ask-yes'); if (yes) yes.focus(); // (Y/n: Enter rolls)
+          pcs.length ? h('button', { class: 'btn primary ini-ask-type', onclick: () => { dlg.close(); typeThem(); } }, iconEl('pencil'), 'Type them') : null,
+          h('button', { class: 'btn ghost ini-ask-no', onclick: () => { dlg.close(); go(false); } }, n ? 'No, start' : 'Start anyway'),
+          n ? h('button', { class: `btn ${pcs.length ? 'ghost' : 'primary'} ini-ask-yes`, onclick: () => { dlg.close(); go(true); } }, iconEl('dice'), 'Roll and start') : null)));
+      const first = dlg.el.querySelector('.ini-ask-type') || dlg.el.querySelector('.ini-ask-yes'); if (first) first.focus(); // (Y/n: Enter rolls; with players missing, Enter goes to their fields)
     };
     return go(null);
   }
@@ -3560,8 +4892,8 @@ const Play = (() => {
     const dlg = UI.dialog('Close the table window?', h('div', { class: 'stack' },
       h('p', { class: 'hint' }, 'The players\' TV shows your desktop until you open it again. Blackout (B) only hides the map.'),
       h('div', { class: 'modal-actions' },
-        h('button', { class: 'btn ghost tc-close-keep', onclick: () => dlg.close() }, 'Cancel'),
-        h('button', { class: 'btn danger tc-close-go', onclick: () => { dlg.close(); if (S.table.open) cmd('table.toggle'); } }, iconEl('device-tv'), 'Close'))));
+        h('button', { class: 'btn tc-close-keep', onclick: () => dlg.close() }, 'Cancel'), // (YT9.1: the way out on the left; YS23.2: always Cancel)
+        h('button', { class: 'btn danger tc-close-go', onclick: () => { dlg.close(); cmd('table.close'); } }, iconEl('device-tv'), 'Close')))); // (YT20: also asked from Options → TV, where S may lag)
     const keep = dlg.el.querySelector('.tc-close-keep'); if (keep) keep.focus(); // (Enter right after the click keeps it open)
   }
 
@@ -3569,16 +4901,15 @@ const Play = (() => {
     const c = els.tctl;
     const t = S.table;
     const atlasOn = S.atlas && S.atlas.on ? S.atlas.maps.find((x) => x.id === S.atlas.on) : null; // (Beta 3.11: a world or regional map lies over the battlemap)
-    const status = !t.open ? 'Table closed' : t.blackout ? 'Blacked out' : atlasOn ? `On the table: ${atlasOn.name}` : t.title ? `Title: ${t.title}` : t.liveName ? `On the table: ${t.liveName}` : 'Table is dark';
+    const status = !t.open ? (t.lost ? 'TV not found' : 'Table closed') : t.blackout ? 'Blacked out' : t.title ? `Title: ${t.title}` : atlasOn ? `On the table: ${atlasOn.name}` : t.loading ? 'Loading on the table …' : t.liveName ? `On the table: ${t.liveName}` : 'Table is dark';
     const cls = !t.open ? 'closed' : t.blackout ? 'black' : t.liveName ? 'live' : 'dark';
     let img = $('#tc-preview', c);
     if (!img) {
       c.innerHTML = '';
-      // click: Options → TV; double-click: a big preview; drag the corner: a bigger or smaller one here
-      let clickT = 0;
-      img = h('img', { id: 'tc-preview', alt: 'What the players see', 'data-tip': 'What the players see. Double-click: big preview',
-        onclick: () => { clearTimeout(clickT); clickT = setTimeout(() => App.openOptions('tv'), 260); },
-        ondblclick: () => { clearTimeout(clickT); bigPreview(); } });
+      // (YB15) click: a big preview at once; right-click: Options → TV; drag the corner: a bigger or smaller one here
+      img = h('img', { id: 'tc-preview', alt: 'What the players see', 'data-tip': 'What the players see. Click: big preview. Right-click: TV settings',
+        onclick: () => bigPreview(),
+        oncontextmenu: (e) => { e.preventDefault(); App.openOptions('tv'); } });
       const grip = h('span', { class: 'tc-grip', 'data-tip': 'Drag to make the preview bigger or smaller', 'aria-label': 'Preview size' }, iconEl('arrows-diagonal'));
       grip.addEventListener('pointerdown', previewDrag);
       c.append(
@@ -3587,7 +4918,7 @@ const Play = (() => {
           h('button', { class: 'icon-btn small tc-title-off', 'aria-label': 'Take the title off the table', 'data-tip': 'Take the title off the table (sending a map does it too)', onclick: () => cmd('title.show', { on: false }) }, iconEl('x'))),
         h('div', { class: 'tc-btns' },
           Hotbar.offer(h('button', { class: 'btn tc-black', 'data-key': 'B', onclick: () => cmd('table.blackout') }, iconEl('screen-share-off'), h('span', {}, 'Blackout')), doHot('blackout')),
-          Hotbar.offer(h('button', { class: 'btn tc-quiet', onclick: () => cmd('sound.quiet') }, iconEl('volume'), h('span', {}, 'Mute')), doHot('quiet')),
+          Hotbar.offer(h('button', { class: 'btn tc-quiet', 'data-key': 'Shift B', onclick: () => cmd('sound.quiet') }, iconEl('volume'), h('span', {}, 'Mute')), doHot('quiet')),
           h('button', { class: 'btn tc-rec', onclick: (e) => recClick(e.currentTarget) }, iconEl('movie'), h('span', {}, 'Record')), // (4 Dec 2026)
           h('button', { class: 'btn tc-open', onclick: () => (S.table.open ? askCloseTable() : cmd('table.toggle')) }, iconEl('device-tv'), h('span', {}, 'Open'))),
         h('div', { class: 'tc-hud' }), // (Beta 3.15: sorted by colour: combat, what is on the TV, the rest; Spotify last)
@@ -3603,22 +4934,24 @@ const Play = (() => {
     $('.tc-title-off', c).hidden = !(t.open && t.title && !t.blackout);
     const black = $('.tc-black', c);
     black.classList.toggle('on', t.blackout);
-    black.dataset.tip = t.blackout ? 'Show the table again' : 'Black out the table instantly';
+    black.dataset.tip = !t.open ? 'Open the table first' : t.blackout ? 'Show the table again' : 'Hide the map; dice and countdowns still show'; // (audit YO4; YS3: greyed, the tip says why)
     black.disabled = !t.open;
+    black.lastChild.textContent = t.blackout ? 'Show' : 'Blackout'; // (YU14.6: while black the button says what it does; the icon stays)
     const quiet = $('.tc-quiet', c);
     const q = !!(S.sound && S.sound.quiet);
-    quiet.hidden = !t.open;
-    if (quiet.dataset.q !== String(q)) {
-      quiet.dataset.q = String(q);
+    quiet.disabled = !t.open; // (YB15: greyed, not gone, while the table is closed: the buttons stay put)
+    if (quiet.dataset.q !== `${q}${t.open}`) {
+      quiet.dataset.q = `${q}${t.open}`;
       quiet.classList.toggle('on', q);
       quiet.replaceChildren(iconEl(q ? 'volume-off' : 'volume'), h('span', {}, q ? 'Unmute' : 'Mute'));
-      quiet.dataset.tip = q ? 'Bring the table\'s sound back' : 'Fade all table sound out, for talk out of the game';
+      quiet.dataset.tip = !t.open ? 'Open the table first' : q ? 'Bring the table\'s sound back' : 'Fade all table sound out, for talk out of the game';
     }
     recSync(t);
     const open = $('.tc-open', c);
-    open.lastChild.textContent = t.open ? 'Close' : 'Open table';
+    open.lastChild.textContent = t.open ? 'Close table' : 'Open table'; // (YU14.6)
     open.dataset.tip = t.open ? 'Close the table window' : 'Open the table window on the TV';
     $('.tc-shot', c).hidden = !t.open;
+    if (!$('.fl-col', c) && S && S.editMapId) floorCol(); // (the box built anew: the floor column back into it)
   }
 
   // ---------- Record a loop of the TV (Glinn, 4 Dec 2026) ----------
@@ -3627,20 +4960,20 @@ const Play = (() => {
   let loopNow = null; // { at, of } while recording
   function recSync(t = S && S.table) {
     const b = document.querySelector('#table-ctl .tc-rec'); if (!b || !t) return;
-    b.hidden = !t.open;
-    b.disabled = !!t.blackout && !loopNow;
+    b.disabled = (!t.open || !!t.blackout) && !loopNow; // (YB15: greyed, not gone, while the table is closed)
     const rec = !!loopNow; const left = rec ? Math.max(0, Math.ceil((loopNow.of || 0) - (loopNow.at || 0))) : 0;
-    const sig = rec ? `r${left}` : 'idle';
+    const sig = rec ? `r${left}` : !t.open ? 'closed' : b.disabled ? 'off' : 'idle'; // (YS3: greyed in a blackout, the tip says why)
     if (b.dataset.sig === sig) return;
     b.dataset.sig = sig;
     b.classList.toggle('on', rec);
     b.replaceChildren(iconEl(rec ? 'player-stop' : 'movie'), h('span', {}, rec ? `${left} s` : 'Record'));
-    b.dataset.tip = rec ? 'Recording what the TV shows. Click to stop' : 'Record a loop of what the TV shows, as a video';
+    b.dataset.tip = rec ? 'Recording what the TV shows. Click to stop' : !t.open ? 'Open the table first' : b.disabled ? 'Not during a blackout' : 'Record a loop of what the TV shows, as a video';
   }
   function recClick(btn) {
     if (loopNow) { cmd('loop.cancel'); return; }
     const r = btn.getBoundingClientRect();
-    openMenu(r.left, r.bottom + 6, [{ header: 'Record a loop' }, ...[10, 20, 30].map((n) => ({ icon: n === 20 ? 'check' : null, label: `${n} seconds`, action: () => startLoop(n) }))]);
+    let last = 20; try { last = Number(localStorage.getItem('loopSeconds')) || 20; } catch {}
+    openMenu(r.left, r.bottom + 6, [{ header: 'Record a loop' }, ...[10, 20, 30].map((n) => ({ label: `${n} seconds`, checked: n === last, action: () => { try { localStorage.setItem('loopSeconds', String(n)); } catch {} startLoop(n); } }))]); // (YB15: the length used last is ticked)
   }
   async function startLoop(n) {
     const r = await cmd('loop.record', { seconds: n });
@@ -3665,19 +4998,28 @@ const Play = (() => {
       if (view.bgNode === node) found = GridDetect.fromImage(node.el, p.nw, p.nh);
     }
     if (!S.map || S.map.id !== m.id || view.bgNode !== node) return; // the map changed meanwhile: it is pinned there
-    if (!found) { cmd('bg.pin', p); return; }
+    if (!found) {
+      const r0 = await cmd('bg.pin', p);
+      if (r0 && r0.lined) return; // (Floors: lined up with a floor of the stack, its grid with it)
+      // (YC2) no grid found in the name or the picture: say so, and offer Fit (not when a walls file brought the grid)
+      const g0 = S.map && S.map.id === m.id ? S.map.grid : null;
+      if (g0 && g0.show && !g0.file) toast('Grid not found', { ms: 8000, action: { label: 'Match the grid', run: fitGridNow } });
+      return;
+    }
     // one square = one inch on the table at the map's zoom; centred, or from its top left when bigger than the table
     const z = m.view.zoom || 1;
     const sc = 1 / z / found.cell;
     const w = p.nw * sc; const hh = p.nh * sc;
     const tr = view.tableRectInMap();
     const x = round(tr.x + Math.max(0, (tr.w - w) / 2), 4); const y = round(tr.y + Math.max(0, (tr.h - hh) / 2), 4);
-    await cmd('bg.pin', { x, y, scale: sc, nw: p.nw, nh: p.nh });
+    const r1 = await cmd('bg.pin', { x, y, scale: sc, nw: p.nw, nh: p.nh });
+    if (r1 && r1.lined) return; // (Floors: lined up with a floor of the stack: its place and grid, no grid of its own, no Real size)
     const g = 1 / z;
-    await cmd('grid.update', { type: 'square', angle: 0, size: round(g, 5), ox: round(x + found.ox * sc, 4), oy: round(y + found.oy * sc, 4) });
+    await cmd('grid.update', { type: 'square', angle: 0, matched: true, size: round(g, 5), ox: round(x + found.ox * sc, 4), oy: round(y + found.oy * sc, 4) });
     ui.realSize = { mapId: m.id, how: found.how, cols: found.cols, rows: found.rows };
-    toast(`Real size: ${found.cols} × ${found.rows} squares, one inch each (${found.how === 'name' ? 'from the file name' : 'from the grid on the map'})`,
-      { ms: 8000, action: { label: 'Fit to table instead', run: () => { const f = fitView(); if (f) cmd('view.update', f); } } });
+    // (YC32) one short line over the hotbar; the rest in the button's tip
+    toast(`Real size: ${found.cols} × ${found.rows} squares`,
+      { ms: 8000, action: { label: 'Fit to table instead', tip: `One inch each, ${found.how === 'name' ? 'from the file name' : 'from the grid on the map'}`, run: fitTable } });
   }
 
   // ---------- the table preview: three sizes here, and a big floating one ----------
@@ -3748,6 +5090,7 @@ const Play = (() => {
     const list = await ts.app('missing.list');
     if (!Array.isArray(list)) return;
     ui.missingCount = list.length;
+    Drawer.renderNav(); // (YR37: the Library's Missing shelf follows)
     const camp = S && S.campaign ? `${S.campaign.id}:${S.campaign.opened}` : null; // (each opening of a campaign tells once)
     if (camp !== toldFor) { toldFor = camp; toldMissing = new Set(); }
     const fresh = list.filter((m) => !toldMissing.has(m.key));
@@ -3794,10 +5137,19 @@ const Play = (() => {
     const fill = async () => {
       const list = await ts.app('missing.list');
       ui.missingCount = list.length;
+      Drawer.renderNav(); // (YR37)
+      const keep = dlg.body.scrollTop; // (YR38: the list keeps its place after a fix)
       dlg.body.innerHTML = '';
       if (!list.length) { dlg.body.append(h('div', { class: 'dlg-row ok' }, h('div', { class: 'dlg-title' }, iconEl('check'), 'Every file this campaign uses is where it should be.'))); return; }
       const used = list.filter((m) => !m.onlyLists); const listed = list.filter((m) => m.onlyLists);
       if (used.length) dlg.body.append(h('div', { class: 'hint' }, 'These files were moved, renamed or deleted. Point each one at the file to use instead.'));
+      // (YR38) after a folder was renamed: every file found once in the library is fixed with one click
+      const sure = list.filter((m) => m.suggest && m.suggest.length === 1);
+      if (sure.length > 1) dlg.body.append(h('div', { class: 'dlg-btns' }, h('button', { class: 'btn small primary miss-all', onclick: async () => {
+        let n = 0;
+        for (const m of sure) { const r = await ts.app('missing.relink', { key: m.key, path: m.suggest[0].path }); if (r && r.ok) n += 1; }
+        toast(`${n} file${n === 1 ? '' : 's'} found again`); fill();
+      } }, iconEl('check'), `Use all found (${sure.length})`)));
       // 4.10.1: the ones only kept on a Ready list (or the Tonight tray) come after, with a button to take them all off
       const rowFor = (m) => {
         const relink = async (p) => { const r = await ts.app('missing.relink', { key: m.key, path: p }); if (r && r.ok) { toast(`${m.file}: ${r.count} use${r.count === 1 ? '' : 's'} fixed`); fill(); } else if (r && r.error) toast(r.error, { kind: 'error' }); };
@@ -3810,6 +5162,7 @@ const Play = (() => {
             m.onlyLists ? h('button', { class: 'btn small ghost', onclick: async () => { await forgetMissing([m.key]); fill(); } }, iconEl('x'), 'Take it off') : null)));
       };
       for (const m of used) rowFor(m);
+      requestAnimationFrame(() => { dlg.body.scrollTop = keep; });
       if (listed.length) {
         dlg.body.append(h('div', { class: 'miss-lists' },
           h('div', { class: 'dlg-title' }, iconEl('bookmarks'), h('span', { class: 'grow' }, `Only on Ready lists (${listed.length})`),
@@ -3829,7 +5182,7 @@ const Play = (() => {
     const live = isLive();
     const kind = !live ? 'prep' : S.table.blackout ? 'black' : S.table.open ? 'live' : 'closed';
     els.frame.className = `on ${kind}`;
-    els.frame.querySelector('.frame-label').textContent = { prep: 'Prep: players can\'t see this', live: 'On the table', black: 'Blacked out', closed: 'On the table (window closed)' }[kind];
+    els.frame.querySelector('.frame-label').textContent = { prep: 'Prep', live: 'On the table', black: 'Blacked out', closed: 'Table closed' }[kind]; // (YB15: the same names everywhere)
   }
   // Beta 3.24 (a test): the TV's frame is grabbed by its tab and moved over the map, as in the Atlas. The map stays
   // where it is on your screen (your view follows the frame), the TV shows the part the frame is moved to.
@@ -3845,7 +5198,7 @@ const Play = (() => {
       if (!moved && Math.hypot(dx, dy) < 3) return;
       moved = true;
       view.setCamera({ tx: cam0.tx + dx, ty: cam0.ty + dy });
-      sendView(key, { x: v0.x - dx * k, y: v0.y - dy * k }, true);
+      sendView(key, { x: v0.x - dx * k, y: v0.y - dy * k }, true, true);
     };
     const up = () => {
       tab.removeEventListener('pointermove', mv); tab.removeEventListener('pointerup', up); tab.removeEventListener('pointercancel', up);
@@ -3857,10 +5210,22 @@ const Play = (() => {
 
   function renderEmpty() {
     const e = els.empty;
-    const m = S && S.map;
-    if (!S || !S.campaign || (m && (m.bg || m.os) && !m.broken)) { e.className = ''; e.innerHTML = ''; return; } // (Beta 3.22: a drawn map has no picture until something is drawn)
+    // (audit YA39) an empty chapter looked at while another chapter's map is open: its "no maps yet" card
+    const vc = S && S.campaign && S.map ? viewChapter() : null;
+    const mc = vc && chapterOfMap(S.map.id);
+    const m = vc && !vc.maps.length && mc && mc.id !== vc.id ? null : S && S.map;
+    const gone = !!(m && m.bg && !m.broken && view && view.broken.has('bg')); // (YC7: the map's picture is not where it was)
+    if (!S || !S.campaign || (m && (m.bg || m.os) && !m.broken && !gone)) { e.className = ''; e.innerHTML = ''; return; } // (Beta 3.22: a drawn map has no picture until something is drawn)
     e.className = 'on';
     e.innerHTML = '';
+    if (gone) {
+      e.append(h('div', { class: 'empty-card broken' },
+        h('h2', {}, iconEl('alert-triangle'), ` ${m.bg.name || 'The picture'} is missing`),
+        h('div', { class: 'ctl-row' },
+          btn('Find missing files', 'file-search', () => openMissing(), { kind: 'primary' }),
+          btn('Pick another picture', 'photo', () => Drawer.open({ filter: 'maps', purpose: 'replace' })))));
+      return;
+    }
     if (m && m.broken) { // Beta 1: the map's file could not be read; nothing is written over it until you decide
       e.append(h('div', { class: 'empty-card broken' },
         h('h2', {}, iconEl('alert-triangle'), m.absent ? ' This map\'s file is not there' : ` ${m.name || 'This map'}: its file is damaged`),
@@ -3869,18 +5234,29 @@ const Play = (() => {
         h('div', { class: 'ctl-row' },
           btn('Backups', 'history', () => Home.earlier({ id: S.campaign.id, name: S.campaign.name }), { kind: 'primary' }),
           btn('Start it over', 'eraser', () => {
-            const dlg = UI.dialog(m.absent ? 'Start this map over?' : `Start ${m.name} over?`, h('div', {}, h('p', { class: 'hint' }, m.absent ? 'An empty map takes its place. If its file still comes later, it is written over.' : 'The damaged file is written over with an empty map. An earlier version of the campaign can still bring it back.'),
-              h('div', { class: 'dlg-btns' }, h('button', { class: 'btn', onclick: () => dlg.close() }, 'Go back'), h('button', { class: 'btn danger', onclick: () => { dlg.close(); cmd('map.reset', { id: m.id }); } }, 'Start over'))));
+            // (YT9.2: the same question as every other: Enter keeps it, Tab starts at Keep it)
+            UI.confirm(m.absent ? 'Start this map over?' : `Start ${m.name} over?`, m.absent ? 'An empty map takes its place. If its file still comes later, it is written over.' : 'The damaged file is written over with an empty map. An earlier version of the campaign can still bring it back.', { ok: 'Start over' })
+              .then((yes) => { if (yes) cmd('map.reset', { id: m.id }); });
           }))));
       return;
     }
     e.append(h('div', { class: 'empty-card' },
-      h('h2', {}, m ? 'This map has no background yet' : 'This chapter has no maps yet'),
+      h('h2', {}, m ? (m.floor ? 'Pick a picture for this floor' : 'This map has no background yet') : 'This chapter has no maps yet'),
       h('p', {}, m ? 'Pick a map from your library, or drop an image or video file here.' : 'Add the first map for this chapter.'),
       h('div', { class: 'ctl-row' },
         m ? btn('Open library', 'photo', () => Drawer.open({ filter: 'maps', purpose: 'replace' }), { kind: 'primary', key: 'L' })
           : btn('Add map', 'plus', (ev) => addMapMenu(ev && ev.currentTarget, viewChapter() && viewChapter().id), { kind: 'primary' }),
-        m ? btn('Choose a file', 'folder', async () => { const mapId = m.id; const r = await ts.library('import', { cat: 'maps' }); if (r && r.ok && r.items[0]) cmd('bg.set', { mapId, path: r.items[0].path }); else if (r && r.error) toast(r.error, { kind: 'error' }); }, { tip: 'Pick a map anywhere on this computer: it is copied into the library' }) : null)));
+        m ? btn('Choose a file', 'folder', async () => { const mapId = m.id; const r = await ts.library('import', { cat: 'maps' }); if (r && r.ok && r.items[0]) cmd('bg.set', { mapId, path: r.items[0].path }); else if (r && r.error) toast(r.error, { kind: 'error' }); }, { tip: 'Pick a map anywhere on this computer: it is copied into the library' }) : null,
+        m ? btn('Draw it', 'pencil', () => drawThisMap(), { kind: 'em-draw', tip: 'Make this a drawn map and draw it' }) : null))); // (YC13)
+  }
+  // (YC13) the empty map itself becomes a drawn one, and Draw opens on it (no second map left behind)
+  async function drawThisMap() {
+    const m = S && S.map;
+    if (!m) return;
+    if (!m.os) { const r = await cmd('os.start', { mapId: m.id }); if (!r || r.ok === false) return; }
+    for (let i = 0; i < 40 && !(S.map && S.map.id === m.id && S.map.os); i++) await new Promise((ok) => setTimeout(ok, 50));
+    setTool('oldschool');
+    openPop('oldschool');
   }
 
   // =====================================================================
@@ -3897,7 +5273,7 @@ const Play = (() => {
     const tok = ui.selected && layer(ui.selected);
     if (tok && tok.role === 'token' && (ui.tool === 'select' || ui.tool === 'token' || ui.pickAny)) return { kind: 'token', item: tok };
     const sm = secOf(ui.selSec); // (8 Dec 2026: a security piece or cover, picked with Select)
-    if (sm && ui.tool === 'select') return { kind: 'sec', item: sm };
+    if (sm && (ui.tool === 'select' || ui.pickAny)) return { kind: 'sec', item: sm };
     const mk = Tools.cardTarget();
     if (mk) return mk.item && mk.item.kind === 'sec' ? { kind: 'sec', item: mk.item } : mk;
     if (ui.tool === 'asset' && ui.selAssets.length > 1) {
@@ -3929,9 +5305,13 @@ const Play = (() => {
     const mv = S.map.view ? `${S.map.view.x},${S.map.view.y},${S.map.view.zoom}` : '';
     return `${t.kind}|${ids}|${pos}|${cam}|${mv}|${Math.round(sr.width)}x${Math.round(sr.height)}|${popId || ''}`;
   }
+  let secMarked = null; // (audit YJ15: the security piece picked with Select has the dashed outline on the map)
   function placeCard() {
     const c = els.card;
     const t = S && S.map ? cardTarget() : null;
+    const secPick = t && t.kind === 'sec' && (ui.tool === 'select' || ui.pickAny) ? t.item.id : null;
+    if (view && view.setSelectedMark && (secPick || (secMarked && view.selectedMark === secMarked))) view.setSelectedMark(secPick);
+    secMarked = secPick;
     // Beta 3.68: a picked token has its sheet instead of the toolbar (5 Dec 2026: the party marker too)
     placeSheet(t && (t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') ? t : null);
     if (!t || t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') { c.classList.remove('on'); c.innerHTML = ''; c.dataset.sig = ''; cardPin = null; return; }
@@ -4012,23 +5392,17 @@ const Play = (() => {
     const el = view.handlesEl.querySelector(`.sv-handle[data-id="${t.item.id}"]`);
     return el ? el.getBoundingClientRect() : null;
   }
-  function sizeMenu(anchor, l) {
+  // (16 Dec 2026, travel maps) a token: rides on what goes with the map (by where it stands), always, or never
+  function travelTokMenu(anchor, l) {
     const r = anchor.getBoundingClientRect();
-    // 4.10: its picture: as Options → Tokens sets it for its size, or a little bigger or smaller (a picture with a wide margin)
-    const own = l.pic || 1;
-    const base = Geom.tokenPic(l.size || 1, tokSet().pic, 1);
-    const pctOf = (k) => `${Math.round(base * k * 100)}%`;
-    const setPic = (k) => cmd('layer.update', { id: l.id, pic: Math.abs(k - 1) < 0.001 ? null : Math.round(k * 100) / 100, stepLabel: 'Picture size' });
-    // (5 Dec 2026: the ruleset's sizes: Pathfinder's Gargantuan is 4 × 4 or more, so a 6 × 6 too; Cyberpunk RED counts squares, no names)
-    openMenu(r.left, r.bottom + 6, [{ header: `Size (${rules().game})` }, ...rules().sizes.map(([v, label]) => ({
-      icon: l.size === v ? 'check' : null, checked: l.size === v, label: rules().squares ? label : `${label} (${v === 0.5 ? 'half a square' : `${v} × ${v}`})`, action: () => cmd('layer.update', { id: l.id, size: v, ...snapFor(l, v) }),
-    })), '-', { header: `Its picture: ${pctOf(own)} of its squares` },
-    { icon: 'minus', label: `Smaller (${pctOf(Math.max(0.5, own - 0.1))})`, action: () => setPic(Math.max(0.5, own - 0.1)) },
-    { icon: 'plus', label: `Bigger (${pctOf(Math.min(2, own + 0.1))})`, action: () => setPic(Math.min(2, own + 0.1)) },
-    { icon: own === 1 ? 'check' : null, checked: own === 1, label: `As set in Tablescape settings → Tokens (${pctOf(1)})`, action: () => setPic(1) }]);
+    const now = l.goes === true ? true : l.goes === false ? false : null;
+    openMenu(r.left, r.bottom + 6, [{ header: 'Travel' },
+      { icon: 'sailboat', checked: now === null, label: 'By where it stands', tip: 'On a boat or cart it goes along', action: () => travelGoes(l, null) },
+      { icon: 'route', checked: now === true, label: 'Goes with the map', action: () => travelGoes(l, true) },
+      { icon: 'map-pin', checked: now === false, label: 'Stays on the ground', action: () => travelGoes(l, false) }]); // (audit MENU-21, TOKEN-16: the same words as its line in More)
   }
   // a token that changes size keeps sitting on the grid
-  const snapFor = (l, size) => Geom.snap(grid(), l.x, l.y, size);
+  const snapFor = (l, size) => { const at = shownAt(l); return Geom.snap(grid(), at.x, at.y, size); }; // (audit TOKEN-2)
   // N5 (open point): Bigger and Smaller step through the D&D sizes (Tiny, Medium, Large, Huge, Gargantuan, then 6 and 8
   // squares) and keep the token on the grid, as the size menu does (half steps left it half a square off)
   const TOKEN_STEPS = () => (rules().squares ? [1, 2, 3, 4, 6, 8] : [0.5, 1, 2, 3, 4, 6, 8]); // (5 Dec 2026: no half square under Cyberpunk RED)
@@ -4043,18 +5417,6 @@ const Play = (() => {
   // ---------- token names: rename one or all copies, and the name tag (Off / Only me / Players too) ----------
   const TAG_LOOK = { off: { label: 'No name tag', icon: 'tag', tip: 'Name tag: off' }, gm: { label: 'Name tag: only me', icon: 'tag', tip: 'Name tag on your screen only' }, all: { label: 'Name tag: players see it', icon: 'tag', tip: 'Name tag on the table too (not while the token is hidden)' } };
   const copiesOf = (l) => (map() ? map().layers.filter((x) => x.role === 'token' && x.path === l.path && !x.named) : []);
-  function nameMenu(anchor, l) {
-    const r = anchor.getBoundingClientRect();
-    const group = l.named ? [] : copiesOf(l);
-    openMenu(r.left, r.bottom + 6, [
-      { icon: 'pencil', label: group.length > 1 ? `Rename this ${l.name} …` : 'Rename …', action: () => renameToken(l) },
-      ...(group.length > 1 ? [{ icon: 'users', label: `Rename all copies (${group.length}) …`, action: () => renameGroup(l, group) }] : []),
-      // Prototype 17: any token can be a player's (a familiar, a summon, an ally): it sees and carries their light
-      ...(((S.chars || []).length && !pcOf(l)) ? ['-', { header: 'Make this a player token' }, ...(S.chars || []).filter((c) => c.here).map((c) => ({ icon: 'user', label: c.name, action: () => cmd('layer.update', { id: l.id, player: c.name, stepLabel: 'Player token' }) }))] : []),
-      '-', { header: 'Name tag' },
-      ...['off', 'gm', 'all'].map((t) => ({ icon: (l.tag || 'off') === t ? 'check' : null, checked: (l.tag || 'off') === t, label: { off: 'Off', gm: 'Only me (my screen)', all: 'Players too' }[t], action: () => cmd('layer.update', { id: l.id, tag: t }) })),
-    ]);
-  }
   async function renameToken(l) {
     const v = await askText(`Rename ${l.name}${l.n ? ` ${l.n}` : ''}`, `${l.name}${l.n ? ` ${l.n}` : ''}`, { ok: 'Rename', placeholder: 'Grimgor the Bold' });
     if (!v) return;
@@ -4077,63 +5439,45 @@ const Play = (() => {
   const carryList = () => lightRules().carry;
   const carryDef = (k) => (k === 'custom' ? { id: 'custom', label: 'Own light', icon: 'bulb' } : carryList().find((c) => c.id === k) || FXDATA.carryOf(k) || { id: 'none', label: 'None', icon: 'circle-off', bright: 0, dim: 0 });
   const carryKey = (k) => (k === 'custom' || FXDATA.carryOf(k) ? k : 'none');
-  const carryTip = (k) => { const d = carryDef(k); return k === 'none' ? 'No light of their own' : k === 'custom' ? 'Their own bright and dim light' : `${d.label}: ${reachWord(d.bright)} bright, light to ${reachWord(d.dim)}`; };
+  const carryTip = (k) => { const d = carryDef(k); return k === 'none' ? 'No light of their own' : k === 'custom' ? 'Their own bright and dim light' : `${d.label}: ${lightWord(d.bright, d.dim)}`; };
   const charSet = (name, patch) => cmd('char.set', { name, patch });
   const menuAt = (e) => { const r = e.currentTarget.getBoundingClientRect(); return [r.left, r.bottom + 6]; };
-  function lightMenu(e, name, c) {
-    openMenu(...menuAt(e), [{ header: `${name} carries` },
-      ...carryList().map((d) => ({ icon: c.carry === d.id ? 'check' : d.icon, checked: c.carry === d.id, label: d.id === 'none' ? 'No light' : `${d.label} · ${pairWord(d.bright, d.dim)}`, action: () => charSet(name, { carry: d.id }) })),
-      '-', { icon: c.carry === 'custom' ? 'check' : 'bulb', checked: c.carry === 'custom', label: `Own light · ${pairWord(c.bright ?? 20, c.dim ?? 40)} (the character card)`, action: () => charSet(name, { carry: 'custom' }) }]);
+  // (YD16) an NPC's light chip: the same carried lights as a player's; the token carries a plain light of that kind
+  const npcCarryOf = (lit) => { if (!lit) return {}; const L = carryList().filter((d) => d.id !== 'none'); const same = (d) => d.bright === lit.bright && d.dim === lit.dim; return L.find((d) => same(d) && d.id === lit.preset) || L.find(same) || L.find((d) => d.id === lit.preset) || {}; };
+  function npcCarry(l, d) {
+    const lit = tokenLight(l.id);
+    if (d.id === 'none') { if (lit) undoable('fx.remove', { id: lit.id }, 'Light taken away'); return; }
+    const own = Fixtures.kindOf('plain', d.id, lightRules()) === d.id; // (a carried light with no plain kind of its own, as Daylight: the steady Light)
+    const p = Fixtures.defOf('plain', own ? d.id : Fixtures.kindOf('plain', 'light', lightRules()));
+    const look = { preset: p.id, bright: d.bright, dim: d.dim, color: p.color, ...(p.cone ? { cone: p.cone, angle: 0 } : { cone: 0 }) };
+    if (lit) { undoable('fx.update', { id: lit.id, ...look }, `${d.label} carried`); return; }
+    undoable('fx.add', { kind: 'light', attachTo: l.id, x: l.x, y: l.y, ...look }, `${d.label} carried`);
+    if (!map().light.darkness) toast('Shows in the dark', { action: { label: 'Night', run: () => setMood('night') } }); // (YD10.6: a button, not a menu path; YE27: it darkens the map right here)
   }
-  function pcMoreMenu(e, l, name) {
-    const tag = l.tag || 'off';
-    openMenu(...menuAt(e), [{ header: `${l.name}${l.n ? ` ${l.n}` : ''} (${name})` },
-      { icon: 'pencil', label: 'Rename the token …', action: () => renameToken(l) },
-      { header: 'Name tag' },
-      ...['off', 'gm', 'all'].map((t) => ({ icon: tag === t ? 'check' : null, checked: tag === t, label: { off: 'Off', gm: 'Only me (my screen)', all: 'Players too' }[t], action: () => cmd('layer.update', { id: l.id, tag: t }) })),
-      '-',
-      { icon: 'user-x', label: 'Not a player token', action: () => cmd('layer.update', { id: l.id, player: false, stepLabel: 'Not a player token' }) }]);
+  // YE6: a player's darkvision on their Sight line, beside their light (as the party marker's sheet has it)
+  function dvChip(name, c) {
+    const dv = c.dark || 0;
+    const tip = dvSwitch() ? 'Sees in the dark or not. Click to change' : 'Darkvision. Click to change';
+    return h('button', { class: `ts-chip ${dv > 0 ? 'on' : ''} ts-dv`, 'data-tip': tip, 'aria-label': tip, onclick: (ev) => openMenu(...menuAt(ev), [{ header: `${name} ${dvSwitch() ? 'in the dark' : 'darkvision'}` },
+      ...(dvSwitch() ? [[0, 'None'], [FXDATA.DARK_FAR, 'Sees in the dark']] : [[0, 'None'], [60, '60 ft'], [120, '120 ft']]).map(([v, label]) => ({ label, checked: dv === v, action: () => charSet(name, { dark: v }) })),
+      '-', { icon: 'id-badge-2', label: 'Character card …', action: () => Characters.openEditor({ state: () => S, name }) }]) },
+    iconEl('moon'), h('span', {}, dv ? dvWord(dv) : dvSwitch() ? 'Not in the dark' : 'No darkvision')); // (as on the party's sheet: the moon and "60 ft")
   }
 
   // (5 Dec 2026: the ruleset's list, fx-data.js CONDS_DND / CONDS_PF2; Pathfinder's valued ones are stored as "Clumsy 2")
   const condsOf = () => FXDATA.condsFor(rules().id);
+  const condCls = (x) => `c-${FXDATA.condParts(x).name.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`; // (YD27: its family colour; Clumsy 2 as Clumsy)
 
   // =====================================================================
-  // Beta 3.68 (Glinn): the token sheet. Lines slide out from behind a picked token, at its edge, the same size at any
-  // zoom: its name, the lines picked under Lines … (as it comes: conditions, sight and light; an NPC: its light), and
-  // More. One place for every setting: the character card holds who a character is (darkvision, how far they see, own
-  // light, speed, AC, max HP), the lines what happens now, the name line the token's name (rename, name tag, player or
-  // not), More what is done with this token; More shows a row only for what no line shows. A right-click opens the
-  // sheet with More open. Only on this screen. It took the place of the token's toolbar, its wheel and the player panel.
+  // Beta 3.68 (Glinn): the token sheet. It slides out from behind a picked token, at its edge, the same size at any
+  // zoom. (17 Dec 2026, Glinn's style A) Two rows: its name, and its parts (a picture and a word each); a click on a part
+  // folds out its choices under them, one at a time. A right-click opens the big list beside the token (tokGrid): what
+  // is done with this token, and the parts again. The character card holds who a character is (darkvision, how far they
+  // see, own light, speed, AC, max HP). Only on this screen.
   // =====================================================================
-  const SHEET_LINES = ['hp', 'ac', 'init', 'conds', 'sight', 'move', 'quick'];
-  const SHEET_DEFAULT = ['conds', 'sight'];
-  const sheetLineName = (k, kind) => ({ hp: 'Hit points', ac: rules().card.acTip, init: 'Turn order', conds: 'Conditions', sight: kind === 'npc' ? 'Light' : 'Sight and light', move: 'Movement', quick: 'Quick buttons' })[k];
-  const sheetKind = (l) => (pcOf(l) ? 'pc' : 'npc');
-  const sheetLinesOf = (kind) => { const s = tokSet().sheet; return (s && Array.isArray(s[kind]) ? s[kind] : SHEET_DEFAULT).filter((k) => kind === 'pc' || k !== 'move'); };
-  function setSheetLines(kind, list) {
-    const cur = tokSet().sheet || {};
-    ts.settings({ tokens: { sheet: { pc: sheetLinesOf('pc'), npc: sheetLinesOf('npc'), ...cur, [kind]: SHEET_LINES.filter((k) => list.includes(k)) } } });
-  }
+  // (D1, Glinn 17 Dec 2026: "We can track HP if wanted in the initiative window") no hit points or AC on a token's sheet
   const tokLabel = (l) => `${l.name}${l.n ? ` ${l.n}` : ''}`;
   const entryOf = (l) => (S.init && (S.init.entries || []).find((q) => (q.tokens || []).includes(l.id))) || null;
-  const initColOf = (kind) => ((S.init && S.init.cols) || []).find((c) => c.kind === kind) || null;
-  // hit points { cur, max } and AC where they live: a player's on the character (from the turn order while in it),
-  // a monster's in the turn order while it is in it, else on its token
-  function hpOf(l) {
-    const pc = pcOf(l);
-    if (pc) { const c = pcCard(pc); return c && c.hp ? c.hp : c && c.maxHp ? { cur: c.maxHp, max: c.maxHp } : null; }
-    const e = entryOf(l); const hc = initColOf('hp');
-    if (e && hc && e.vals && e.vals[hc.id]) return e.vals[hc.id];
-    return l.hp || null;
-  }
-  function acOf(l) {
-    const pc = pcOf(l);
-    if (pc) { const c = pcCard(pc); return c ? c.ac ?? null : null; }
-    const e = entryOf(l); const ac = initColOf('ac');
-    if (e && ac && e.vals && e.vals[ac.id] != null) return e.vals[ac.id];
-    return l.ac ?? null;
-  }
   function parseHp(t) {
     const s = String(t || '').trim().replace('−', '-'); let m;
     if ((m = s.match(/^([+-])\s*(\d+)$/))) return { delta: (m[1] === '-' ? -1 : 1) * Number(m[2]) };
@@ -4141,73 +5485,47 @@ const Play = (() => {
     if ((m = s.match(/^(\d+)$/))) return { cur: Number(m[1]) };
     return null;
   }
-  async function editHp(l) {
-    const hp = hpOf(l); const pc = pcOf(l);
-    const hc = initColOf('hp');
-    const eid = pc ? (pcCard(pc) || {}).entry : (entryOf(l) || {}).id;
-    // (bug hunt GM11, 30 Nov 2026; Glinn: outside a fight a player's line asks for the maximum only. It looked like a
-    // monster's prompt: a plain number became the maximum unasked, and −7 did nothing without a word)
-    const maxOnly = !!pc && !(eid && hc);
-    const t = maxOnly ? await askText(`${pc}: maximum hit points${hp && hp.max != null ? ` (${hp.max})` : ''}`, '', { ok: 'Set', placeholder: '31' })
-      : await askText(`${pc || tokLabel(l)}: hit points${hp ? ` (${hp.cur ?? '–'} / ${hp.max ?? '–'})` : ''}`, '', { ok: 'Set', placeholder: '12, −7, +5 or 12/20' });
-    if (t == null || t === '') return;
-    const v = parseHp(t);
-    if (!v) { toast(maxOnly ? 'Maximum hit points: type a number' : 'Hit points: type 12, −7, +5 or 12/20', { kind: 'error', ms: 2200 }); return; }
-    if (eid && hc) { cmd('init.set', { id: eid, vals: { [hc.id]: v } }); return; }
-    if (pc) { if ('delta' in v) toast('Hit points count in the turn order: outside a fight this sets the maximum', { ms: 3200 }); else if (v.max || v.cur) charSet(pc, { hp: v.max || v.cur }); return; }
-    const old = l.hp || { cur: null, max: null };
-    let max = 'max' in v ? v.max : old.max;
-    let cur = 'delta' in v ? (old.cur ?? max ?? 0) + v.delta : v.cur;
-    if (max == null && !('delta' in v)) max = cur; // (the first number given is the most it has too)
-    if (cur != null && max != null && 'delta' in v) cur = Math.min(cur, max); // (healing stops at the maximum)
-    cmd('layer.update', { id: l.id, hp: { cur, max }, stepLabel: 'Hit points' });
-  }
-  async function editAc(l) {
-    const pc = pcOf(l); const now = acOf(l);
-    if (pc) { Characters.openEditor({ state: () => S, name: pc }); return; } // (a player's AC: on the character card)
-    const t = await askText(`${pc || tokLabel(l)}: ${rules().card.acTip.toLowerCase()}`, now != null ? String(now) : '', { ok: 'Set', placeholder: '15', allowEmpty: true });
-    if (t == null) return;
-    const n = t.trim() === '' ? null : Number(t);
-    if (n != null && !Number.isFinite(n)) return;
-    const e = entryOf(l); const ac = initColOf('ac');
-    if (e && ac) cmd('init.set', { id: e.id, vals: { [ac.id]: n } });
-    else cmd('layer.update', { id: l.id, ac: n, stepLabel: rules().card.acTip });
+  // YD5: a small field in place of a sheet's bar or chip (Enter sets, Esc leaves), as in the turn order
+  const HP_TIP = 'HP: type 12, 12/20 (with the maximum), -7 for damage, +5 for healing'; // (the turn order's words, toolbox.js)
+  function inlineAsk(anchor, value, o = {}) {
+    return new Promise((resolve) => {
+      const inp = h('input', { type: 'text', class: 'ts-in', value: value ?? '', placeholder: o.placeholder || '', 'aria-label': o.label || '', 'data-tip': o.tip || null, inputmode: o.numeric ? 'numeric' : null, spellcheck: 'false' });
+      let done = false;
+      const end = (v) => { if (done) return; done = true; inp.remove(); anchor.style.display = ''; resolve(v); };
+      inp.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); end(inp.value.trim()); } else if (ev.key === 'Escape') { ev.preventDefault(); end(null); } });
+      inp.addEventListener('blur', () => end(null));
+      anchor.style.display = 'none'; anchor.after(inp); inp.focus(); inp.select();
+    });
   }
   function toggleTurn(l) {
     const e = entryOf(l);
-    if (e) return cmd('init.remove', { ids: [e.id] }).then((r) => { if (r && r.ok) toast(r.label, { undo: () => cmd('init.restore') }); });
+    if (e) return cmd('init.remove', { ids: [e.id] }).then((r) => { if (r && r.ok) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); });
     return cmd('init.addToken', { id: l.id }).then((r) => { if (r && r.ok) toast(r.label, { ms: 1800 }); else if (r && r.error) toast(r.error, { kind: 'error' }); });
   }
-  function moreItems(l, anchor) {
-    const pc = pcOf(l); const c = pc ? pcCard(pc) || { name: pc, eye: true, carry: 'none' } : null;
-    const on = sheetLinesOf(pc ? 'pc' : 'npc'); const off = (k) => !on.includes(k);
-    const hp = hpOf(l); const ac = acOf(l); const e = entryOf(l); const lit = tokenLight(l.id);
-    const sh = showItems(l);
-    const mv = pc && ((S.players || {}).moves || {})[pc]; const counting = !!(pc && S.players && S.players.on && mv && mv.moved != null); // (12 Dec 2026: a count, no limit)
-    const carry = pc ? carryKey(c.carry) : null;
-    const rows = [
-      off('hp') ? { icon: 'heart', label: hp ? `Hit points: ${hp.cur ?? '–'} / ${hp.max ?? '–'} …` : 'Hit points …', action: () => editHp(l) } : null,
-      !pc && off('ac') ? { icon: 'shield', label: ac != null ? `${rules().card.acTip}: ${ac} …` : `${rules().card.acTip} …`, action: () => editAc(l) } : null,
-      off('init') ? { icon: 'list-numbers', label: e ? `In the turn order${e.init != null ? ` (${e.init})` : ''}: take it out` : 'Into the turn order', checked: !!e, action: () => toggleTurn(l) } : null,
-      off('conds') ? { icon: 'tags', label: (l.cond || []).length ? `Conditions: ${l.cond.join(', ')} …` : 'Conditions …', action: () => { const r = anchor.getBoundingClientRect(); condPicker(r.right + 140, r.top, l); } } : null,
-      off('sight') && pc ? { icon: c.eye ? 'eye' : 'eye-off', label: c.eye ? 'Sight: on (reveals the fog)' : 'Sight: off', checked: c.eye, action: () => charSet(pc, { eye: !c.eye }) } : null,
-      off('sight') && pc ? { icon: carryDef(carry).icon, label: `Light: ${carry === 'none' ? 'none' : carryDef(carry).label} …`, action: () => lightMenu({ currentTarget: anchor }, pc, c) } : null,
-      off('sight') && !pc ? { icon: 'bulb', label: lit ? 'Put out its light' : 'Carry a light', action: () => toggleTokenLight(l) } : null,
-      off('move') && counting ? { icon: 'walk', label: `Count the turn anew (${mv.moved} / ${mv.speed} ${unit()})`, action: () => ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: counted anew`, { ms: 1600 })) } : null,
-      '-',
-      off('quick') ? { icon: 'arrows-maximize', label: `Size: ${sizeName(l.size)} …`, action: () => sizeMenu(anchor, l) } : null,
-      off('quick') ? { icon: 'target', label: 'Ping', action: () => ts.ping({ mapId: S.editMapId, x: l.x, y: l.y }) } : null,
-      ...(off('quick') ? sh.map((x) => ({ icon: x.icon, label: x.label, action: x.run })) : []),
-      pc ? null : { icon: 'copy', label: 'Duplicate', key: 'Ctrl D', action: () => duplicateToken(l) },
-      '-',
-      pc ? { icon: 'device-mobile', label: `Phone: ${phoneOf(pc) ? phoneOf(pc).name : 'none'} …`, action: () => phoneMenu(anchor, pc) } : null,
-      pc ? { icon: 'id-badge-2', label: 'Character card …', action: () => Characters.openEditor({ state: () => S, name: pc }) } : null,
-      '-',
-      { icon: 'adjustments-horizontal', label: 'Lines …', action: () => linesBox(anchor, sheetKind(l)) },
-      { icon: 'trash', label: 'Remove', danger: true, key: 'Del', action: () => undoable('layer.remove', { id: l.id }) },
-    ].filter(Boolean);
-    // no separator at the start, at the end or twice
-    return rows.filter((x, k) => x !== '-' || (k > 0 && k < rows.length - 1 && rows[k - 1] !== '-'));
+  // (YI33) the sheet's turn-order chip: its number, whose turn, and Take out last; a token not in it goes in with one click
+  function turnMenu(l, anchor) {
+    const e = entryOf(l);
+    if (!e) { toggleTurn(l); return; }
+    const r = anchor.getBoundingClientRect();
+    const setNum = async () => {
+      const t = anchor.isConnected ? await inlineAsk(anchor, e.init != null ? String(e.init) : '', { placeholder: '12', label: `${tokLabel(l)}: turn order`, tip: 'Its number in the turn order', numeric: true })
+        : await askText(`${tokLabel(l)}: turn order`, e.init != null ? String(e.init) : '', { ok: 'Set', placeholder: '12', allowEmpty: true });
+      if (t == null) return;
+      const n = t.trim() === '' ? null : Number(t);
+      if (n != null && !Number.isFinite(n)) return;
+      if (n !== e.init) cmd('init.set', { id: e.id, init: n });
+    };
+    const running = !!(S.init && S.init.running);
+    openMenu(r.left, r.bottom + 4, [{ header: tokLabel(l) },
+      { icon: 'hash', label: `Number: ${e.init ?? '–'}`, action: setNum },
+      running ? { icon: 'player-play', label: 'Make it their turn', disabled: S.init.turn === e.id, action: () => cmd('init.update', { turn: e.id }) } : null,
+      { icon: 'x', label: 'Take out of the turn order', danger: true, action: () => toggleTurn(l) }].filter(Boolean));
+  }
+  // (YI16) a token marked "Not in fights" stays out of the turn order for good; marking one that is in it takes it out
+  function notInFights(l) {
+    const on = !l.noFight; const e = entryOf(l);
+    cmd('layer.update', { id: l.id, noFight: on, stepLabel: on ? 'Not in fights' : 'In fights' });
+    if (on && e && !e.pc && e.tokens.length <= 1) cmd('init.remove', { ids: [e.id] });
   }
   // a player's phone: hand them to one, or take them from it
   const phoneOf = (name) => (((S.players || {}).phones || []).find((d) => d.char === name)) || null;
@@ -4215,11 +5533,11 @@ const Play = (() => {
     const v = S.players || {}; const ph = phoneOf(name);
     const free = (v.phones || []).filter((d) => d.char !== name);
     const r = anchor.getBoundingClientRect();
-    openMenu(r.right + 6, r.top, [{ header: ph ? `On ${ph.name} (${ph.connected ? 'connected' : 'away'})` : `${name}: no phone` },
+    openMenu(r.right + 6, r.top, [{ header: ph ? `Played on ${ph.name} (${ph.connected ? 'connected' : 'away'})` : `${name}: no phone` }, // (audit YM30: "Hand" is for a token in Player phones)
       ...(ph ? [{ icon: 'user-off', label: 'Take it from the phone', action: () => ts.players('assign', { id: ph.id, name: null }) }] : []),
-      ...free.map((d) => ({ icon: 'device-mobile', label: `Hand to ${d.name}${d.char ? ` (now ${d.char})` : ''}`, action: () => ts.players('assign', { id: d.id, name }) })),
+      ...free.map((d) => ({ icon: 'device-mobile', label: `Move to ${d.name}${d.char ? ` (now ${d.char})` : ''}`, action: () => ts.players('assign', { id: d.id, name }) })),
       ...(!free.length && !ph ? [{ header: 'No phone has joined yet' }] : []),
-      ...(!v.on ? ['-', { icon: 'device-gamepad-2', label: 'Player phones …', action: () => TB.openPanel('players') }] : [])]);
+      '-', { icon: 'device-gamepad-2', label: 'Player phones …', action: () => TB.openPanel('players') }]); // (YV21.2: also with moving on)
   }
   // (Glinn) More drops down out of its line: right under it, as wide as the line past its fade, unrolling downwards
   function openMore(l, anchor, items) {
@@ -4227,7 +5545,7 @@ const Play = (() => {
     const host = anchor.parentElement; const hr = host.getBoundingClientRect();
     const r = { left: hr.left + anchor.offsetLeft, top: hr.top + anchor.offsetTop, width: anchor.offsetWidth, bottom: hr.top + anchor.offsetTop + anchor.offsetHeight, right: hr.left + anchor.offsetLeft + anchor.offsetWidth };
     const flip = !!(sheetEl && sheetEl.classList.contains('left')); const FADE = 40;
-    openMenu(r.left, r.bottom - 1, items || moreItems(l, anchor));
+    openMenu(r.left, r.bottom - 1, items || []); // (the party marker and a security piece; a token has its big list, tokGrid)
     const m = document.getElementById('menu');
     m.style.minWidth = `${Math.round(r.width - FADE)}px`;
     const mr = m.getBoundingClientRect();
@@ -4251,130 +5569,226 @@ const Play = (() => {
   // (5 Dec 2026, Glinn's mockup) the party marker's sheet: like a token's. Its name (a click opens the Party panel),
   // then the light it carries, its darkvision and the grid lock as chips; More: hide, another party, the panel, remove.
   // In Select and every Play tool, so the Party tool is only needed to put a party down.
-  function partyLines(f) {
-    const bar = (cls, ...kids) => h('div', { class: `ts-bar ${cls}` }, ...kids.filter(Boolean));
-    const tchip = (icon, text, tip, fn, o = {}) => h('button', { class: `ts-chip ${o.on ? 'on' : ''} ${o.cls || ''}`, 'data-tip': tip, 'aria-label': tip, onclick: fn }, icon ? iconEl(icon) : null, h('span', {}, text));
-    const menuAt = (el, items) => { const r = el.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, items); };
-    const set = (patch) => cmd('fx.update', { id: f.id, ...patch });
+  // (YD25) the one eye on the name line of every sheet: token, security piece, party marker
+  const hideBtn = (hidden, fn) => h('button', { class: `ts-hide ${hidden ? 'on' : ''}`, 'aria-pressed': String(!!hidden), 'aria-label': hidden ? 'Show to players' : 'Hide from players',
+    'data-tip': hidden ? 'Hidden' : 'Seen', 'data-key': 'H', onclick: fn }, iconEl(hidden ? 'eye-off' : 'eye'));
+  // (Glinn, 17 Dec 2026: "apply the same menu logic to the Party function") the party marker's sheet as a token's: its
+  // name and one row of parts (the light it carries, its darkvision, the grid lock); a click on a part folds out its
+  // choices. A right-click opens its big list (partyGrid). In Select and every Play tool, so the Party tool is only
+  // needed to put a party down.
+  function partyParts(f) {
     const carry = Party.carryOf(f) || 'none'; const C = Party.carries().find((c) => c.id === carry) || { ...carryDef(carry), tip: carryTip(carry) }; // (5 Dec 2026: the ruleset's lights; one of another keeps its name)
-    const dv = f.darkvision || 0; const locked = f.snap !== false; const fromCards = Characters.darkvision(S);
-    const out = [];
-    out.push(bar('ts-name', h('button', { class: 'ts-namebtn', 'data-tip': 'The Party marker panel (U): more parties, how far they see', onclick: () => { setTool('party'); openPop('party'); } },
-      h('i', { class: 'ts-dot', style: `background:${f.color || '#ffcf8a'}` }), h('b', {}, f.name || 'Party'), h('small', {}, `${C.label.toLowerCase()}${dv ? (dvSwitch() ? ' · sees in the dark' : ` · darkvision ${dv} ft`) : ''}`)),
-    f.hidden ? h('span', { class: 'ts-hidden', 'data-tip': 'Off the map for now' }, iconEl('eye-off')) : null));
-    out.push(bar('ts-sight grow', h('div', { class: 'ts-chips' }, // (grow: three chips are wider than a bar; cut off, the last got no clicks)
-      tchip(C.icon, C.label, `${C.tip || 'The light they carry'}. Click to change`, (ev) => menuAt(ev.currentTarget, Party.carries().map((c) => ({ icon: c.icon, label: c.label, checked: c.id === carry, action: () => set({ carry: c.id }) }))), { on: carry !== 'none', cls: 'ts-carry' }),
-      tchip('moon', dv ? dvWord(dv) : dvSwitch() ? 'Not in the dark' : 'No darkvision', dvSwitch() ? 'Sees in the dark or not. Click to change' : 'Darkvision. Click to change', (ev) => menuAt(ev.currentTarget, [
-        ...(dvSwitch() ? [[0, 'None'], [FXDATA.DARK_FAR, 'Sees in the dark']] : [[0, 'None'], [60, '60 ft'], [120, '120 ft']]).map(([v, label]) => ({ label, checked: dv === v, action: () => set({ darkvision: v }) })),
-        ...(fromCards && fromCards !== dv ? ['-', { icon: 'id-badge-2', label: `From the character cards: ${dvSwitch() ? 'sees in the dark' : `${fromCards} ft`}`, action: () => set({ darkvision: fromCards }) }] : [])]), { on: dv > 0, cls: 'ts-dv' }),
-      tchip(locked ? 'lock' : 'lock-open', locked ? 'Grid' : 'Free', locked ? 'Locked to the grid: it jumps from square to square. Click to free it' : 'Moves freely. Click to lock it to the grid', () => {
-        const on = !locked; const patch = { snap: on }; if (on) { const q = Geom.snap(grid(), f.x, f.y, 1); patch.x = round(q.x, 3); patch.y = round(q.y, 3); } set(patch);
-      }, { on: locked, cls: 'ts-lock' }))));
-    const more = () => [
-      { icon: f.hidden ? 'eye' : 'eye-off', label: f.hidden ? 'Back on the map: it sees again' : 'Off the map for now: it stops seeing', checked: f.hidden, action: () => set({ hidden: !f.hidden }) },
-      { icon: 'plus', label: 'Another party …', action: () => { setTool('party'); openPop('party'); Party.arm(true); } },
-      { icon: 'users-group', label: 'Party marker panel …', action: () => { setTool('party'); openPop('party'); } },
-      '-', { icon: 'trash', label: 'Remove this party', danger: true, action: () => { selectFx(null); undoable('fx.remove', { id: f.id }, `${f.name || 'Party'} removed`); } }];
-    out.push(h('button', { class: 'ts-bar ts-more', 'data-tip': 'Everything else', onclick: (ev) => clickMore(f, ev.currentTarget, more()) }, iconEl('dots'), h('span', {}, 'More'), iconEl('chevron-right')));
+    const dv = f.darkvision || 0; const locked = f.snap !== false;
+    return [
+      { k: 'light', icon: carry === 'none' ? 'flame' : C.icon || 'flame', word: carry === 'none' ? 'Light' : C.label, on: carry !== 'none', tip: C.tip || 'The light they carry' },
+      { k: 'vision', icon: 'moon', word: dv ? dvWord(dv) : 'Vision', on: dv > 0, tip: dv ? (dvSwitch() ? 'Sees in the dark' : `Darkvision ${dvWord(dv)}`) : dvSwitch() ? 'Not in the dark' : 'No darkvision' },
+      { k: 'lock', icon: locked ? 'lock' : 'lock-open', word: locked ? 'Grid' : 'Free', on: locked, tip: locked ? 'Locked to the grid: it jumps from square to square. Click to free it' : 'Moves freely. Click to lock it to the grid',
+        run: () => { const on = !locked; const patch = { snap: on }; if (on) { const q = Geom.snap(grid(), f.x, f.y, 1); patch.x = round(q.x, 3); patch.y = round(q.y, 3); } cmd('fx.update', { id: f.id, ...patch }); } },
+    ];
+  }
+  function partyFold(f, k) {
+    const set = (patch) => cmd('fx.update', { id: f.id, ...patch });
+    const tiles = (list, cols = 3) => h('div', { class: 'tsf-tiles', style: `grid-template-columns:repeat(${cols},minmax(0,1fr))` },
+      ...list.map((x) => h('button', { class: `tsf-tile ${x.on ? 'on' : ''}`, dataset: { v: String(x.v) }, 'data-tip': x.tip || null, 'aria-pressed': String(!!x.on), onclick: x.run }, iconEl(x.icon), h('span', {}, x.label), x.sub ? h('small', {}, x.sub) : null)));
+    const btn = (icon, label, run) => h('button', { class: 'tsf-btn', onclick: run }, iconEl(icon), h('span', {}, label));
+    if (k === 'name') return [
+      h('button', { class: 'tsf-row tsf-vis', role: 'switch', 'aria-checked': String(!f.hidden), onclick: () => set({ hidden: !f.hidden }) }, h('span', { class: 'grow' }, 'Seen on the map'), h('i', { class: `tsf-sw ${f.hidden ? '' : 'on'}` })),
+      h('div', { class: 'tsf-btns' }, btn('pencil', 'Rename …', () => Party.renameParty(f)), btn('plus', 'Another party …', () => { setTool('party'); openPop('party'); Party.arm(true); }), btn('users-group', 'Party panel …', () => { setTool('party'); openPop('party'); }))];
+    if (k === 'light') { const carry = Party.carryOf(f) || 'none'; return [tiles(Party.carries().map((c) => ({ v: c.id, icon: c.id === 'none' ? 'circle-off' : c.icon || 'flame', label: c.label, tip: c.tip, on: c.id === carry, run: () => set({ carry: c.id }) })))]; }
+    if (k === 'vision') {
+      const dv = f.darkvision || 0; const fromCards = Characters.darkvision(S);
+      const opts = dvSwitch() ? [[0, 'None', 'eye'], [FXDATA.DARK_FAR, 'Sees in the dark', 'moon']] : [[0, 'None', 'eye'], [30, '30 ft', 'moon'], [60, '60 ft', 'moon'], [90, '90 ft', 'moon'], [120, '120 ft', 'moon'], [300, '300 ft', 'moon']];
+      return [tiles(opts.map(([v, label, icon]) => ({ v, icon, label, on: dv === v, run: () => set({ darkvision: v }) })), dvSwitch() ? 2 : 3),
+        fromCards && fromCards !== dv ? h('div', { class: 'tsf-btns' }, btn('id-badge-2', `From the character cards: ${dvSwitch() ? 'sees in the dark' : `${fromCards} ft`}`, () => set({ darkvision: fromCards }))) : null];
+    }
+    return [];
+  }
+  function partyLines(f) {
+    const carry = Party.carryOf(f) || 'none'; const C = Party.carries().find((c) => c.id === carry) || { label: carryDef(carry).label };
+    const rests = !!(S.map && Vision.markersIdle(S.map)); // (YE5: player tokens see for themselves: the marker rests)
+    const open = foldOf(f); const out = [];
+    out.push(h('div', { class: `ts-bar ts-name ${open === 'name' ? 'open' : ''}` }, h('button', { class: 'ts-namebtn', 'data-tip': 'Name, seen or hidden, the Party panel', 'aria-expanded': String(open === 'name'), onclick: () => setFold(f, 'name') },
+      h('i', { class: 'ts-dot', style: `background:${f.color || '#ffcf8a'}` }), h('b', {}, f.name || 'Party'), h('small', {}, C.label.toLowerCase())),
+    rests ? h('span', { class: 'ts-hidden ts-rests', 'data-tip': 'Player tokens see for themselves on this map' }, 'rests') : null,
+    hideBtn(f.hidden, () => cmd('fx.update', { id: f.id, hidden: !f.hidden })))); // (YD25)
+    out.push(h('div', { class: `ts-bar ts-parts ${rests ? 'resting' : ''}` }, ...partyParts(f).map((p) => h('button', { class: `ts-part ts-p-${p.k} ${p.on ? 'on' : ''} ${open === p.k ? 'open' : ''}`, 'data-tip': p.tip || null, 'aria-label': p.tip || p.word, 'aria-expanded': p.run ? null : String(open === p.k), onclick: p.run || (() => setFold(f, p.k)) },
+      iconEl(p.icon), h('span', {}, p.word)))));
+    if (open) out.push(h('div', { class: `ts-bar ts-fold ts-fold-${open}` }, h('div', { class: 'tsf-body' }, ...partyFold(f, open).filter(Boolean))));
     return out;
   }
-  // Lines …: which lines the sheet shows, for players or for NPCs (stays open: several at once; Esc or a click elsewhere)
-  function linesBox(anchor, kind) {
-    const old = document.getElementById('sheet-lines'); if (old) old.remove();
-    let list = sheetLinesOf(kind);
-    const rows = h('div', { class: 'sl-rows' });
-    const paint = () => { for (const b of rows.querySelectorAll('[data-v]')) { const on = list.includes(b.dataset.v); b.classList.toggle('on', on); b.setAttribute('aria-checked', String(on)); } };
-    rows.append(h('div', { class: 'sl-row fixed' }, h('span', { class: 'grow' }, 'Name'), h('i', { class: 'sl-sw on' })));
-    for (const k of SHEET_LINES) {
-      if (kind === 'npc' && k === 'move') continue;
-      rows.append(h('button', { class: 'sl-row', role: 'switch', dataset: { v: k }, onclick: () => { list = list.includes(k) ? list.filter((x) => x !== k) : [...list, k]; paint(); setSheetLines(kind, list); } },
-        h('span', { class: 'grow' }, sheetLineName(k, kind)), h('i', { class: 'sl-sw' })));
+  // the party marker's right-click: its big list
+  function partyGrid(f) {
+    closeTokGrid(); closeTokCard();
+    const box = view.handlesEl.querySelector(`.sv-handle.party[data-id="${f.id}"]`); // (looked up now: picking it draws the handles anew)
+    const foldTo = (k) => () => { selectFx(f.id); sheetHold = null; sheetFold = { id: f.id, k }; placeCard(); };
+    const locked = f.snap !== false;
+    showGrid(box, f.name || 'Party', [h('i', { class: 'ts-dot', style: `background:${f.color || '#ffcf8a'}` }), h('b', {}, f.name || 'Party')], [
+      gridTile('flame', 'Light', foldTo('light')),
+      gridTile('moon', 'Vision', foldTo('vision')),
+      gridTile(locked ? 'lock-open' : 'lock', locked ? 'Free' : 'Grid', () => { const on = !locked; const patch = { snap: on }; if (on) { const q = Geom.snap(grid(), f.x, f.y, 1); patch.x = round(q.x, 3); patch.y = round(q.y, 3); } cmd('fx.update', { id: f.id, ...patch }); }, { tip: locked ? 'Moves freely' : 'Locked to the grid' }),
+      gridTile(f.hidden ? 'eye' : 'eye-off', f.hidden ? 'Show' : 'Hide', () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), { tip: 'Off the map for now: it stops seeing' }),
+      gridTile('pencil', 'Rename', () => Party.renameParty(f)), // (YD30)
+      gridTile('plus', 'Another party', () => { setTool('party'); openPop('party'); Party.arm(true); }),
+      gridTile('users-group', 'Party panel', () => { setTool('party'); openPop('party'); }),
+      gridTile('trash', 'Remove', () => { selectFx(null); undoable('fx.remove', { id: f.id }, `${f.name || 'Party'} removed`); }, { danger: true, key: 'Del' })]);
+  }
+  // (Glinn, 17 Dec 2026: style A of his click-through mock-up) a token's sheet is two rows: its name, and one row of
+  // parts, a picture and a word each (what is set now). A click on a part folds out only that part, under its row; a
+  // click on the name folds out the name's. A right-click opens the big list (tokGrid), whose parts fold out the same.
+  let sheetFold = null; // { id, k }: the part folded out
+  const foldOf = (l) => (sheetFold && sheetFold.id === l.id ? sheetFold.k : null);
+  function setFold(l, k) { sheetFold = foldOf(l) === k ? null : { id: l.id, k }; placeCard(); }
+  const shortSize = (n) => { const s = String(sizeName(n)).split(' / ').pop(); return s.length > 8 ? `${s.slice(0, 4)}.` : s; };
+  function sheetParts(l) {
+    const pc = pcOf(l); const c = pc ? pcCard(pc) || { name: pc, eye: true, carry: 'none' } : null;
+    const carry = pc ? carryKey(c.carry) : null; const lit = pc ? null : tokenLight(l.id); const nd = lit ? npcCarryOf(lit) : null;
+    const e = entryOf(l); const list = l.cond || []; const first = list.length ? FXDATA.condParts(list[0]).name : '';
+    const mv = pc && ((S.players || {}).moves || {})[pc]; const counting = !!(pc && S.players && S.players.on && mv && mv.moved != null);
+    const fl = !!l.fightLook;
+    return [
+      pc ? { k: 'sight', icon: 'eye-check', word: c.eye ? 'Sight' : 'No sight', on: !!c.eye, tip: c.eye ? 'Sight: reveals the fog by their own eyes' : 'Sight off' } : null,
+      { k: 'light', icon: pc ? carryDef(carry).icon : lit ? nd.icon || 'flame' : 'flame', word: pc ? (carry === 'none' ? 'Light' : carryDef(carry).label) : lit ? nd.label || 'Light' : 'Light', on: pc ? carry !== 'none' : !!lit, tip: pc ? carryTip(carry) : lit ? nd.label || 'Carries a light' : 'No light' },
+      pc && (c.card || {}).dark !== false ? { k: 'vision', icon: 'moon', word: c.dark ? dvWord(c.dark) : 'Vision', on: (c.dark || 0) > 0, tip: c.dark ? (dvSwitch() ? 'Sees in the dark' : `Darkvision ${dvWord(c.dark)}`) : dvSwitch() ? 'Not in the dark' : 'No darkvision' } : null,
+      pc && c.fight ? { k: 'look', icon: fl ? 'swords' : 'user', word: fl ? 'Fight' : 'Normal', on: fl, tip: fl ? 'The fight picture. Click: the normal one' : 'The normal picture. Click: the fight one', run: () => cmd('layer.update', { id: l.id, look: fl ? 'normal' : 'fight', stepLabel: fl ? 'Normal look' : 'Fight look' }) } : null, // (11 Dec 2026, Glinn: a hand switch: one click)
+      { k: 'conds', icon: 'tags', word: !list.length ? 'Conditions' : list.length === 1 ? first : `${first} +${list.length - 1}`, cls: list.length ? `ts-cond ${condCls(list[0])}` : '', tip: list.length ? list.join(', ') : 'No conditions' },
+      { k: 'size', icon: 'arrows-maximize', word: shortSize(l.size || 1), tip: `Size: ${sizeName(l.size || 1)}` },
+      { k: 'turn', icon: 'list-numbers', word: e ? (e.init != null ? `Turn ${e.init}` : 'In turn') : 'Turn', on: !!e, tip: e ? 'In the turn order' : 'Not in the turn order' },
+      counting ? { k: 'move', icon: 'walk', word: `${mv.moved}/${mv.speed}`, on: true, tip: `${unit() === 'm' ? 'Metres' : 'Feet'} walked this turn` } : null,
+    ].filter(Boolean);
+  }
+  // what a part folds out
+  function foldBody(l, k, anchor) {
+    const pc = pcOf(l); const c = pc ? pcCard(pc) || { name: pc, eye: true, carry: 'none' } : null;
+    const tiles = (list, cols = 3) => h('div', { class: 'tsf-tiles', style: `grid-template-columns:repeat(${cols},minmax(0,1fr))` },
+      ...list.map((t) => h('button', { class: `tsf-tile ${t.on ? 'on' : ''}`, dataset: { v: String(t.v) }, 'data-tip': t.tip || null, 'aria-pressed': String(!!t.on), onclick: t.run }, t.pre || (t.icon ? iconEl(t.icon) : null), h('span', {}, t.label), t.sub ? h('small', {}, t.sub) : null)));
+    const sw = (label, on, run, cls = '') => h('button', { class: `tsf-row ${cls}`, role: 'switch', 'aria-checked': String(!!on), onclick: run }, h('span', { class: 'grow' }, label), h('i', { class: `tsf-sw ${on ? 'on' : ''}` }));
+    const btn = (icon, label, run, cls = '') => h('button', { class: `tsf-btn ${cls}`, onclick: run }, iconEl(icon), h('span', {}, label));
+    const step = (val, down, up, dl, ul) => h('div', { class: 'stepper tsf-step' }, h('button', { class: 'icon-btn', 'aria-label': 'Less', disabled: dl ? '' : null, onclick: down }, iconEl('minus')), h('span', {}, val), h('button', { class: 'icon-btn', 'aria-label': 'More', disabled: ul ? '' : null, onclick: up }, iconEl('plus')));
+    const row = (...kids) => h('div', { class: 'tsf-line' }, ...kids);
+    if (k === 'name') {
+      const group = l.named ? [] : copiesOf(l); const tag = l.tag || 'off';
+      const here = (S.chars || []).filter((x) => x.here);
+      return [
+        sw('Seen on the map', !l.hidden, () => cmd('layer.update', { id: l.id, hidden: !l.hidden }), 'tsf-vis'),
+        h('div', { class: 'tsf-cap' }, 'Name tag'),
+        tiles(['off', 'gm', 'all'].map((t) => ({ v: t, label: { off: 'Off', gm: 'Only me', all: 'Players too' }[t], on: tag === t, tip: { off: null, gm: 'Under the token on your screen', all: 'On the table as well' }[t], run: () => cmd('layer.update', { id: l.id, tag: t }) }))),
+        h('div', { class: 'tsf-btns' }, btn('pencil', group.length > 1 ? `Rename this ${l.name} …` : 'Rename …', () => renameToken(l)),
+          group.length > 1 ? btn('users', `Rename all ${group.length} …`, () => renameGroup(l, group)) : null,
+          pc ? btn('user-x', 'Not a player token', () => cmd('layer.update', { id: l.id, player: false, stepLabel: 'Not a player token' })) : null),
+        // Prototype 17: any token can be a player's (a familiar, a summon, an ally): it sees and carries their light
+        !pc && here.length ? h('div', { class: 'tsf-cap' }, 'A player token for') : null,
+        !pc && here.length ? tiles(here.map((x) => ({ v: x.name, icon: 'user', label: x.name, run: () => cmd('layer.update', { id: l.id, player: x.name, stepLabel: 'Player token' }) }))) : null,
+      ];
     }
-    const back = h('button', { class: 'sl-row sl-back', onclick: () => { list = SHEET_DEFAULT.slice(); paint(); setSheetLines(kind, list); } }, iconEl('arrow-back-up'), h('span', { class: 'grow' }, 'As it came'));
-    const box = h('div', { id: 'sheet-lines', class: 'sheet-lines', role: 'dialog', 'aria-label': 'Lines' },
-      h('div', { class: 'menu-head' }, kind === 'pc' ? 'Lines · players' : 'Lines · NPCs'), rows, h('div', { class: 'sl-sep' }), back);
-    document.body.append(box);
-    paint();
-    const r = anchor.getBoundingClientRect(); const b = box.getBoundingClientRect();
-    box.style.left = `${Math.max(4, Math.min(r.right + 6, innerWidth - b.width - 4))}px`;
-    box.style.top = `${Math.max(4, Math.min(r.top - b.height / 2, innerHeight - b.height - 4))}px`;
-    const off = (ev) => { if (!box.contains(ev.target)) close(); };
-    const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
-    function close() { box.remove(); document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', key, true); }
-    setTimeout(() => { document.addEventListener('pointerdown', off, true); document.addEventListener('keydown', key, true); }, 0);
+    if (k === 'sight') return [sw('Reveals the fog by their own eyes', c.eye, () => charSet(pc, { eye: !c.eye }))];
+    if (k === 'light') {
+      const carry = pc ? carryKey(c.carry) : null; const lit = pc ? null : tokenLight(l.id);
+      const cur = pc ? carry : lit ? npcCarryOf(lit).id : 'none';
+      const list = carryList().map((d) => ({ v: d.id, icon: d.id === 'none' ? 'circle-off' : d.icon || 'flame', label: d.id === 'none' ? 'No light' : d.label, sub: d.id === 'none' ? null : lightWord(d.bright, d.dim), on: cur === d.id, run: () => (pc ? charSet(pc, { carry: d.id }) : npcCarry(l, d)) }));
+      if (pc) list.push({ v: 'custom', icon: 'bulb', label: 'Own light', sub: lightWord(c.bright ?? 20, c.dim ?? 40), on: carry === 'custom', run: () => charSet(pc, { carry: 'custom' }) });
+      return [tiles(list)];
+    }
+    if (k === 'vision') {
+      const dv = c.dark || 0;
+      const opts = dvSwitch() ? [[0, 'None', 'eye'], [FXDATA.DARK_FAR, 'Sees in the dark', 'moon']] : [[0, 'None', 'eye'], [30, '30 ft', 'moon'], [60, '60 ft', 'moon'], [90, '90 ft', 'moon'], [120, '120 ft', 'moon'], [300, '300 ft', 'moon']];
+      return [h('div', { class: 'tsf-cap' }, dvSwitch() ? 'In the dark' : 'Darkvision'), tiles(opts.map(([v, label, icon]) => ({ v, icon, label, on: dv === v, run: () => charSet(pc, { dark: v }) })), dvSwitch() ? 2 : 3)];
+    }
+    if (k === 'conds') {
+      const box = h('div', { class: 'tc-conds' }); const cp = condPicker(null, l, null, box);
+      return [box, (l.cond || []).length ? h('div', { class: 'tsf-btns' }, btn('eraser', 'Clear', () => cp.clear())) : null];
+    }
+    if (k === 'size') {
+      const own = l.pic || 1;
+      const base = l.ring ? 1 : Geom.tokenPic(l.size || 1, tokSet().pic, 1);
+      const setPic = (x) => cmd('layer.update', { id: l.id, pic: Math.abs(x - 1) < 0.001 ? null : Math.round(x * 100) / 100, stepLabel: 'Picture size' });
+      const sizes = rules().sizes; const most = Math.max(...sizes.map(([v]) => v));
+      return [
+        tiles(sizes.map(([v, label]) => { const px = Math.round(8 + 22 * Math.sqrt(v / most)); return { v, pre: h('span', { class: 'tsf-sq', style: `width:${px}px;height:${px}px` }), label: shortSize(v), tip: label, on: (l.size || 1) === v, run: () => cmd('layer.update', { id: l.id, size: v, ...snapFor(l, v) }) }; }), Math.min(5, sizes.length)),
+        row(h('span', { class: 'grow' }, 'Its picture'), step(`${Math.round(base * own * 100)} %`, () => setPic(Math.max(0.5, own - 0.1)), () => setPic(Math.min(2, own + 0.1)), own <= 0.5 + 1e-6, own >= 2 - 1e-6)),
+        ((l.rotation || 0) % 360) ? h('div', { class: 'tsf-btns' }, btn('arrow-back-up', 'Straight', () => cmd('layer.update', { id: l.id, rotation: 0, stepLabel: 'Straight' }))) : null, // (YD29)
+      ];
+    }
+    if (k === 'turn') {
+      const e = entryOf(l);
+      return [
+        e ? row(h('span', { class: 'grow' }, e.init != null ? `In the turn order · ${e.init}` : 'In the turn order'), h('button', { class: 'tsf-btn', onclick: (ev) => turnMenu(l, ev.currentTarget) }, iconEl('list-numbers'), h('span', {}, 'Its turn …')))
+          : h('div', { class: 'tsf-btns' }, btn('list-numbers', 'Into the turn order', () => toggleTurn(l), 'primary')),
+        e ? h('div', { class: 'tsf-btns' }, btn('x', 'Take it out', () => toggleTurn(l))) : null,
+        pc ? null : sw('Never joins a fight by itself', !!l.noFight, () => notInFights(l)), // (YI16: a shopkeeper, a horse)
+      ];
+    }
+    if (k === 'move') {
+      const mv = ((S.players || {}).moves || {})[pc] || {};
+      return [row(h('span', { class: 'grow' }, `${mv.moved} of ${mv.speed} ${unit()} walked this turn`), h('button', { class: 'tsf-btn', onclick: () => ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: counted anew`, { ms: 1600 })) }, iconEl('refresh'), h('span', {}, 'Count anew')))];
+    }
+    return [];
   }
   function sheetLines(l) {
     const pc = pcOf(l); const c = pc ? pcCard(pc) || { name: pc, eye: true, carry: 'none' } : null;
-    const kind = pc ? 'pc' : 'npc';
-    const on = sheetLinesOf(kind);
-    const bar = (cls, ...kids) => h('div', { class: `ts-bar ${cls}` }, ...kids.filter(Boolean));
-    const ibtn = (icon, tip, fn, o = {}) => h('button', { class: `ts-ib ${o.on ? 'on' : ''} ${o.cls || ''}`, 'data-tip': tip, 'aria-label': tip, onclick: fn }, iconEl(icon));
-    const tchip = (icon, text, tip, fn, o = {}) => h('button', { class: `ts-chip ${o.on ? 'on' : ''} ${o.cls || ''}`, 'data-tip': tip, 'aria-label': tip, onclick: fn }, icon ? iconEl(icon) : null, h('span', {}, text));
+    const open = foldOf(l); const copies = l.named ? 0 : copiesOf(l).length;
+    const fold = (k) => h('div', { class: `ts-bar ts-fold ts-fold-${k}` }, h('div', { class: 'tsf-body' }, ...[].concat(foldBody(l, k)).filter(Boolean)));
     const out = [];
-    // 1 the name (a click: rename and the name tag; a player: their menu)
-    const copies = l.named ? 0 : copiesOf(l).length;
-    out.push(bar('ts-name', h('button', { class: 'ts-namebtn', 'data-tip': pc ? 'Rename, name tag, not a player token' : 'Rename, name tag, make it a player token', onclick: (e) => (pc ? pcMoreMenu(e, l, pc) : nameMenu(e.currentTarget, l)) },
+    // 1 the name, its eye; a click on the name folds out the name's part (seen or hidden, the name tag, rename)
+    out.push(h('div', { class: `ts-bar ts-name ${open === 'name' ? 'open' : ''}` }, h('button', { class: 'ts-namebtn', 'data-tip': 'Name, name tag, seen or hidden', 'aria-expanded': String(open === 'name'), onclick: () => setFold(l, 'name') },
       pc ? h('i', { class: 'ts-dot', style: c.color ? `background:${c.color}` : '' }) : null, h('b', {}, pc || tokLabel(l)),
       pc ? (c.player ? h('small', {}, c.player) : null) : copies > 1 ? h('small', {}, `of ${copies}`) : null),
-    // (9 Dec 2026, Glinn) Hide and show on the name line, on every token's sheet: one click
-    h('button', { class: `ts-hide ${l.hidden ? 'on' : ''}`, 'aria-pressed': String(!!l.hidden), 'aria-label': l.hidden ? 'Show to players' : 'Hide from players',
-      'data-tip': l.hidden ? 'Hidden from players. Click to show it (H)' : 'Players see it. Click to hide it (H)', onclick: () => cmd('layer.update', { id: l.id, hidden: !l.hidden }) },
-    iconEl(l.hidden ? 'eye-off' : 'eye'))));
-    // (11 Dec 2026, Glinn: a hand switch) a player whose card has a fight picture: Normal or Fight. Start fight and The
-    // fight is over set it again (main.js tokLooks)
-    if (pc && c.fight) {
-      const fl = !!l.fightLook;
-      out.push(bar('ts-look', h('div', { class: 'ts-chips' },
-        tchip('user', 'Normal', fl ? 'Click: the normal picture' : 'The normal picture', () => cmd('layer.update', { id: l.id, look: 'normal', stepLabel: 'Normal look' }), { on: !fl, cls: 'ts-look-n' }),
-        tchip('swords', 'Fight', fl ? 'The fight picture' : 'Click: the fight picture', () => cmd('layer.update', { id: l.id, look: 'fight', stepLabel: 'Fight look' }), { on: fl, cls: 'ts-look-f' }))));
-    }
-    // the lines picked under Lines …
-    if (on.includes('hp')) {
-      const hp = hpOf(l); const down = hp && hp.cur != null && hp.cur <= 0;
-      const p = hp && hp.max ? Math.max(0, Math.min(1, (hp.cur ?? hp.max) / hp.max)) : 0;
-      out.push(bar('ts-hp', h('button', { class: 'ts-hpbtn', 'data-tip': 'Hit points: 12, −7, +5 or 12/20', onclick: () => editHp(l) },
-        iconEl(down ? 'skull' : 'heart'), h('span', { class: 'ts-hpbar' }, h('i', { style: `width:${Math.round(p * 100)}%` })),
-        hp ? h('b', {}, `${hp.cur ?? '–'}`, h('small', {}, ` / ${hp.max ?? '–'}`)) : h('small', { class: 'ts-none' }, 'Set')),
-      pc && down && c.ds && rules().card.ds ? h('span', { class: 'ts-ds', 'data-tip': 'Death saves' }, ...[0, 1, 2].map((i) => h('i', { class: i < c.ds.s ? 's' : '' })), h('span', { class: 'ts-ds-gap' }), ...[0, 1, 2].map((i) => h('i', { class: i < c.ds.f ? 'f' : '' }))) : null));
-    }
-    if (on.includes('ac')) { const ac = acOf(l); const C = rules().card; out.push(bar('ts-ac', tchip('shield', ac != null ? `${C.ac} ${ac}` : `${C.ac} –`, pc ? `${C.acTip}: on the character card` : `${C.acTip}. Click to change`, () => editAc(l)))); }
-    if (on.includes('init')) {
-      const e = entryOf(l);
-      out.push(bar('ts-init', tchip('list-numbers', e ? (e.init != null ? `Turn order · ${e.init}` : 'In the turn order') : 'Not in the turn order', e ? 'In the turn order. Click to take it out' : 'Click to add it to the turn order', () => toggleTurn(l), { on: !!e })));
-    }
-    if (on.includes('conds')) {
-      const list = l.cond || [];
-      out.push(bar(`ts-conds ${list.length > 2 ? 'grow' : ''}`, h('div', { class: 'ts-chips' }, ...(list.length ? list.map((x) => h('button', { class: `ts-cond c-${x.toLowerCase().replace(/[^a-z0-9]+/g, '-')}`, 'data-tip': 'Click to take it off', onclick: () => cmd('layer.update', { id: l.id, cond: list.filter((y) => y !== x), stepLabel: 'Conditions' }) }, x))
-        : [h('span', { class: 'ts-none' }, 'No conditions')])),
-      h('button', { class: 'ts-add', 'data-tip': 'Conditions', 'aria-label': 'Add a condition', onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); condPicker(r.right + 120, r.top + 60, l); } }, iconEl('plus'))));
-    }
-    if (on.includes('sight')) {
-      if (pc) {
-        const carry = carryKey(c.carry);
-        out.push(bar('ts-sight', h('div', { class: 'ts-chips' },
-          tchip(c.eye ? 'eye' : 'eye-off', 'Sight', c.eye ? 'Sees for themselves and reveals the fog. Click: sight off' : 'Sight off. Click to switch it on', () => charSet(pc, { eye: !c.eye }), { on: c.eye, cls: 'ts-eye' }),
-          tchip(carryDef(carry).icon, carry === 'none' ? 'No light' : carryDef(carry).label, `${carryTip(carry)}. Click to change`, (ev) => lightMenu(ev, pc, c), { on: carry !== 'none', cls: 'ts-carry' }))));
-      } else {
-        const lit = tokenLight(l.id);
-        out.push(bar('ts-sight', h('div', { class: 'ts-chips' }, tchip(lit ? 'flame' : 'circle-off', lit ? 'Carries a light' : 'No light', lit ? 'Carries a light. Click to put it out' : `Carry a light (${plainDef().label.toLowerCase()})`, () => toggleTokenLight(l), { on: !!lit, cls: 'ts-carry' }))));
-      }
-    }
-    if (pc && on.includes('move')) {
-      const mv = ((S.players || {}).moves || {})[pc]; const phones = !!(S.players && S.players.on);
-      const txt = mv ? (phones && mv.moved != null ? `${mv.moved} / ${mv.speed} ${unit()}` : `${mv.speed} ${unit()}`) : `${c.speed || 30} ${unit()}`;
-      out.push(bar('ts-move', tchip('walk', txt, phones && mv && mv.moved != null ? `${unit() === 'm' ? 'Metres' : 'Feet'} walked this turn. Click: count anew` : 'Speed', () => (phones && mv && mv.moved != null ? ts.players('resetChar', { name: pc }).then((r) => r && r.ok && toast(`${pc}: counted anew`, { ms: 1600 })) : Characters.openEditor({ state: () => S, name: pc })))));
-    }
-    if (on.includes('quick')) {
-      const sh = showItems(l)[0];
-      out.push(bar('ts-quick', h('div', { class: 'ts-acts' },
-        ibtn('target', 'Ping', () => ts.ping({ mapId: S.editMapId, x: l.x, y: l.y })),
-        sh ? ibtn(sh.icon, sh.label, sh.run) : null,
-        h('button', { class: 'ts-size', 'data-tip': `${sizeName(l.size)}. Click to change the size`, onclick: (ev) => sizeMenu(ev.currentTarget, l) }, sizeShort(l.size)))));
-    }
-    // last: More
-    const more = h('button', { class: 'ts-bar ts-more', 'data-tip': 'Everything else', onclick: (ev) => clickMore(l, ev.currentTarget) }, iconEl('dots'), h('span', {}, 'More'), iconEl('chevron-right'));
-    out.push(more);
+    hideBtn(l.hidden, () => cmd('layer.update', { id: l.id, hidden: !l.hidden })))); // (9 Dec 2026, Glinn: one click)
+    // 2 the parts
+    out.push(h('div', { class: 'ts-bar ts-parts' }, ...sheetParts(l).map((p) => h('button', { class: `ts-part ts-p-${p.k} ${p.on ? 'on' : ''} ${open === p.k ? 'open' : ''} ${p.cls || ''}`, 'data-tip': p.tip || null, 'aria-label': p.tip || p.word, 'aria-expanded': p.run ? null : String(open === p.k), onclick: p.run || (() => setFold(l, p.k)) },
+      iconEl(p.icon), h('span', {}, p.word)))));
+    if (open) out.push(fold(open)); // (the name's too: every fold comes out under the parts)
     return out;
+  }
+  // ---------- the right-click: the big list, a picture and a word each ----------
+  let gridEl = null;
+  const tokGridOpen = () => !!gridEl;
+  const gridOff = (e) => { if (gridEl && !gridEl.contains(e.target)) closeTokGrid(); };
+  function closeTokGrid() { if (!gridEl) return; gridEl.remove(); gridEl = null; document.removeEventListener('pointerdown', gridOff, true); }
+  function tokGrid(l) {
+    closeTokGrid(); closeTokCard();
+    const pc = pcOf(l); const c = pc ? pcCard(pc) || {} : null;
+    const at = (r) => ({ isConnected: true, getBoundingClientRect: () => r }); // (the tile is gone when its menu opens: its place stays)
+    const foldTo = (k) => () => { sheetHold = null; sheetFold = { id: l.id, k }; placeCard(); };
+    const tile = (icon, label, run, o = {}) => h('button', { class: `tg-t ${o.danger ? 'danger' : ''}`, 'data-tip': o.tip || null, 'data-key': o.key || null, disabled: o.disabled ? '' : null, onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); closeTokGrid(); run(at(r)); } }, iconEl(icon), h('span', {}, label));
+    const fromItem = (x) => tile(x.icon, x.label, (a) => x.action(a), { disabled: x.disabled, danger: x.danger, tip: x.tip });
+    const groups = [
+      ['In play', [
+        tile('list-numbers', 'Turn order', foldTo('turn')),
+        tile('tags', 'Conditions', foldTo('conds')),
+        tile('flame', 'Light', foldTo('light')),
+        pc && (c.card || {}).dark !== false ? tile('moon', 'Vision', foldTo('vision')) : null,
+        pc ? tile('eye-check', 'Sight', foldTo('sight')) : null]],
+      ['On the table', [
+        tile('target', 'Ping', () => { const p = shownAt(l); ts.ping({ mapId: S.editMapId, x: p.x, y: p.y }); }),
+        ...showItems(l).map((x) => tile(x.icon, x.label, () => x.run(), { disabled: x.disabled, tip: x.tip || x.hint })),
+        ...floorSend(l, null).filter(Boolean).map((x) => tile(x.icon, x.label.replace(/^To the floor /, 'Floor ').replace(/ …$/, ''), (a) => { if (/Send to floor/.test(x.label)) { const f = floorSend(l, a).find((y) => y && /Send to floor/.test(y.label)); if (f) f.action(); } else x.action(); })),
+        travelOf() ? tile('route', 'Travel', (a) => travelTokMenu(a, l)) : null]],
+      ['This token', [
+        tile('arrows-maximize', 'Size', foldTo('size')),
+        l.path && typeof TokenRing === 'object' ? tile('circle-dashed', 'Middle and ring', () => { sheetHold = null; sheetFold = null; placeCard(); ringCard(l); }) : null,
+        pc ? null : tile('copy', 'Duplicate', () => duplicateToken(l), { key: 'Ctrl D' }),
+        tile('pencil', 'Name', foldTo('name'))]],
+      pc ? ['Player', [
+        tile('device-mobile', 'Phone', (a) => phoneMenu(a, pc)),
+        tile('id-badge-2', 'Character card', () => Characters.openEditor({ state: () => S, name: pc }))]] : null,
+    ].filter(Boolean);
+    const n = view.nodes && view.nodes.get(l.id); const b = n && (n.box || n.el);
+    showGrid(b, tokLabel(l), [pc ? h('i', { class: 'ts-dot', style: c.color ? `background:${c.color}` : '' }) : null, h('b', {}, pc || tokLabel(l))],
+      [...groups.flatMap(([, list]) => list.filter(Boolean)), tile('trash', 'Remove', () => removeToken(l.id), { danger: true, key: 'Del' })]); // (YD24; Glinn: in the grid, bottom right, no divider)
+  }
+  const gridTile = (icon, label, run, o = {}) => h('button', { class: `tg-t ${o.danger ? 'danger' : ''}`, 'data-tip': o.tip || null, 'data-key': o.key || null, disabled: o.disabled ? '' : null,
+    onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); closeTokGrid(); run({ isConnected: true, getBoundingClientRect: () => r }); } }, iconEl(icon), h('span', {}, label));
+  // the big list beside what was right-clicked (its box on the screen), on the side with room, its top level with it
+  function showGrid(b, label, head, tiles) {
+    gridEl = h('div', { id: 'tok-grid', class: 'tok-grid', role: 'menu', 'aria-label': label }, h('div', { class: 'tg-head' }, ...head.filter(Boolean)), h('div', { class: 'tg-tiles' }, ...tiles.filter(Boolean)));
+    document.body.append(gridEl);
+    const r = b ? b.getBoundingClientRect() : { left: innerWidth / 2, right: innerWidth / 2, top: innerHeight / 3 };
+    const w = gridEl.offsetWidth; const hh = gridEl.offsetHeight;
+    let x = r.right + 10; if (x + w > innerWidth - 8) x = r.left - 10 - w;
+    gridEl.style.left = `${Math.round(clamp(x, 8, innerWidth - w - 8))}px`;
+    gridEl.style.top = `${Math.round(clamp(r.top - 6, 8, innerHeight - hh - 8))}px`;
+    setTimeout(() => document.addEventListener('pointerdown', gridOff, true), 0);
+    const f = gridEl.querySelector('.tg-t:not([disabled])'); if (f) f.focus({ preventScroll: true });
   }
   // (Glinn: open only on a click, not when dragging) a token pressed while its sheet is shut keeps it shut until the
   // press ends without moving; a drag leaves it shut (the token stays picked). 5 Dec 2026: a drag shuts an open sheet too
@@ -4395,26 +5809,56 @@ const Play = (() => {
     return null;
   }
   function selectSec(id) { ui.selSec = id || null; placeCard(); }
-  async function editSecHp(m) {
+  // (audit YJ25) a piece's sheet with another tool in hand: like a token's, the tool stays and the next click closes it
+  function pickSec(id) {
+    if (ui.tool === 'mark') { Tools.selectMark(id); return; }
+    ui.pickAny = ui.tool !== 'select';
+    if (ui.selected) { ui.selected = null; view.setSelected(null); }
+    if (ui.selSpell) selectSpell(null);
+    sheetHold = null; selectSec(id);
+  }
+  async function editSecHp(m, anchor) { // (YD5: typed in the bar, as a token's)
     const d = SECD.of(m.sec) || {};
-    const t = await askText(`${d.label || 'Piece'}: hit points (${m.hp ?? '–'} / ${m.hpMax ?? '–'})`, '', { ok: 'Set', placeholder: '12, −7, +5 or 12/20' });
-    if (t == null || t === '') return;
+    const now = `${m.hp ?? ''}${m.hpMax != null ? `/${m.hpMax}` : ''}`;
+    const t = anchor ? await inlineAsk(anchor, now, { placeholder: '–', label: `HP of ${d.label || 'Piece'}`, tip: HP_TIP })
+      : await askText(`${d.label || 'Piece'}: hit points (${m.hp ?? '–'} / ${m.hpMax ?? '–'})`, '', { ok: 'Set', placeholder: '12, −7, +5 or 12/20' });
+    if (t == null || t === '' || t === now) return;
     const v = parseHp(t);
-    if (!v) { toast('Hit points: type 12, −7, +5 or 12/20', { kind: 'error', ms: 2200 }); return; }
+    if (!v) { toast('HP: a number, 12/20, -7 or +5', { kind: 'error', ms: 2200 }); return; }
     const max = 'max' in v && v.max != null ? v.max : m.hpMax ?? 0;
     const cur = 'delta' in v ? (m.hp ?? max) + v.delta : v.cur ?? max;
     cmd('mark.update', { id: m.id, hpMax: max, hp: Math.max(0, Math.min(max, cur)) });
   }
+  // a copy of a piece one square to the right, picked (More → Duplicate, Ctrl D)
+  function dupSec(m) {
+    const k = grid().size || 1;
+    return cmd('mark.add', { kind: 'sec', sec: m.sec, x: round(m.x + k, 3), y: round(m.y, 3), a: m.a, hidden: m.hidden, st: m.st, mat: m.mat, thick: m.thick, len: m.len, sz: m.sz, weapon: m.weapon }).then((r) => { if (r && r.selected) selectSec(r.selected); });
+  }
   function secMore(m) {
     const d = SECD.of(m.sec) || {}; const set = (patch) => cmd('mark.update', { id: m.id, ...patch });
-    const k = grid().size || 1;
     return [
       d.weapons ? { icon: 'swords', label: `Weapon: ${(SECD.WEAPONS.find(([w]) => w === m.weapon) || SECD.WEAPONS[0])[1]} …`, action: () => { const r = sheetEl.querySelector('.ts-more').getBoundingClientRect(); openMenu(r.right + 6, r.top, SECD.WEAPONS.map(([w, label]) => ({ label, checked: m.weapon === w, action: () => set({ weapon: w }) }))); } } : null,
-      d.group === 'cover' ? { icon: 'stack-2', label: `Material: ${SECD.matOf(m.mat).label} …`, action: () => { const r = sheetEl.querySelector('.ts-more').getBoundingClientRect(); openMenu(r.right + 6, r.top, SECD.MATS.map((x) => ({ label: `${x.label}  ${x.thick} / ${x.thin} HP`, checked: m.mat === x.id, action: () => set({ mat: x.id }) }))); } } : null,
+      d.group === 'cover' ? { icon: 'stack-2', label: `Material: ${SECD.matOf(m.mat).label} …`, action: () => { const r = sheetEl.querySelector('.ts-more').getBoundingClientRect(); openMenu(r.right + 6, r.top, SECD.MATS.map((x) => ({ label: `${x.label}  ${x.thick} / ${x.thin} HP`, checked: m.mat === x.id, action: () => set({ mat: x.id }) }))); } } : null, // (Glinn's rule: it stays in More too, as well as in its bar, YJ29)
+      { icon: 'refresh', label: 'Another piece …', action: () => { const r = sheetEl.querySelector('.ts-more').getBoundingClientRect(); openMenu(r.right + 6, r.top, SECD.pieces.filter((x) => x.group === d.group && !x.veh === !d.veh).map((x) => ({ icon: x.icon, label: x.label, checked: x.id === m.sec, action: () => set({ sec: x.id }) }))); } }, // (YD30: from the name bar)
       { icon: 'target', label: 'Ping', action: () => ts.ping({ mapId: S.editMapId, x: m.x, y: m.y }) },
-      { icon: 'copy', label: 'Duplicate', action: () => cmd('mark.add', { kind: 'sec', sec: m.sec, x: round(m.x + k, 3), y: round(m.y, 3), a: m.a, hidden: m.hidden, st: m.st, mat: m.mat, thick: m.thick, len: m.len, sz: m.sz, weapon: m.weapon }).then((r) => { if (r && r.selected) selectSec(r.selected); }) },
+      { icon: 'copy', label: 'Duplicate', key: 'Ctrl D', action: () => dupSec(m) }, // (YD28: the key too)
       '-', { icon: 'trash', label: 'Remove', danger: true, key: 'Del', action: () => { selectSec(null); undoable('mark.remove', { id: m.id }, `${d.label || 'Piece'} removed`); } },
     ].filter(Boolean);
+  }
+  // (audit YJ29) Shorter / Longer or Smaller / Bigger with the value between them ("4 m", "×1.6"); each greys at its end
+  // (mapstate.js secSet: a beam 0.5 to 12 squares, a size 0.4 to 3)
+  function secSize(m, d, ibtn, set) {
+    const off = (b) => { b.disabled = true; return b; };
+    if (d.beam) {
+      const len = m.len ?? d.beam.len;
+      return [len <= 0.5 ? off(ibtn('minus', 'Shorter', null)) : ibtn('minus', 'Shorter', () => set({ len: len - 0.5 })),
+        h('span', { class: 'ts-read' }, `${Math.round(len * Geom.metresPerCell(grid()) * 10) / 10} m`),
+        len >= 12 ? off(ibtn('plus', 'Longer', null)) : ibtn('plus', 'Longer', () => set({ len: len + 0.5 }))];
+    }
+    const sz = m.sz || 1;
+    return [sz <= 0.4 ? off(ibtn('minus', 'Smaller', null)) : ibtn('minus', 'Smaller', () => set({ sz: sz / 1.25 })),
+      h('span', { class: 'ts-read' }, `×${Math.round(sz * 10) / 10}`),
+      sz >= 3 ? off(ibtn('plus', 'Bigger', null)) : ibtn('plus', 'Bigger', () => set({ sz: sz * 1.25 }))];
   }
   function secLines(m) {
     const d = SECD.of(m.sec) || { label: 'Piece', states: [] };
@@ -4426,9 +5870,9 @@ const Play = (() => {
     const cover = d.group === 'cover'; const out = [];
     const sub = cover ? `${d.veh ? 'vehicle · ' : ''}${SECD.matOf(m.mat).label.toLowerCase()} · ${m.thick ? 'thick' : 'thin'}` : d.group === 'trap' ? 'trap' : 'security';
     const dot = m.st === 'hacked' ? '#2ee6ff' : m.st === 'off' || m.st === 'broken' || m.st === 'disarmed' ? '#777' : cover ? '#b9ad96' : '#ff2e3a';
-    out.push(bar('ts-name', h('button', { class: 'ts-namebtn', 'data-tip': 'Another piece', onclick: (ev) => menuAt(ev.currentTarget, SECD.pieces.filter((x) => x.group === d.group && !x.veh === !d.veh).map((x) => ({ icon: x.icon, label: x.label, checked: x.id === m.sec, action: () => set({ sec: x.id }) }))) },
+    out.push(bar('ts-name', h('button', { class: 'ts-namebtn', 'data-tip': 'Another piece', onclick: (ev) => menuAt(ev.currentTarget, SECD.pieces.filter((x) => x.group === d.group && !x.veh === !d.veh).map((x) => ({ icon: x.icon, label: x.label, checked: x.id === m.sec, action: () => set({ sec: x.id }) }))) }, // (Glinn's rule: the name stays the Another piece button; More has it too, YD30)
       h('i', { class: 'ts-dot', style: `background:${dot}` }), h('b', {}, d.label), h('small', {}, sub)),
-    m.hidden ? h('span', { class: 'ts-hidden', 'data-tip': 'Hidden from players' }, iconEl('eye-off')) : null));
+    hideBtn(m.hidden, () => set({ hidden: !m.hidden })))); // (YD25)
     if (d.states && d.states.length) {
       out.push(bar(`ts-sec-st ${d.states.length > 3 ? 'grow' : ''}`, h('div', { class: 'ts-chips' }, ...d.states.map((st) => tchip(null, SECD.STATE[st] || st, SECD.STATE[st] || st, () => set({ st }), { on: m.st === st, cls: `st-${st}` })))));
     } else if (cover) {
@@ -4438,21 +5882,22 @@ const Play = (() => {
     }
     if (m.hpMax != null) {
       const p = m.hpMax ? Math.max(0, Math.min(1, (m.hp ?? m.hpMax) / m.hpMax)) : 0;
-      out.push(bar('ts-hp', h('button', { class: 'ts-hpbtn', 'data-tip': 'Hit points: 12, −7, +5 or 12/20', onclick: () => editSecHp(m) },
+      out.push(bar('ts-hp', h('button', { class: 'ts-hpbtn', 'data-tip': HP_TIP, onclick: (ev) => editSecHp(m, ev.currentTarget) },
         iconEl(m.hp === 0 ? 'skull' : cover ? 'shield' : 'heart'), h('span', { class: 'ts-hpbar' }, h('i', { style: `width:${Math.round(p * 100)}%` })),
         h('b', {}, `${m.hp ?? '–'}`, h('small', {}, ` / ${m.hpMax}`)))));
     }
     const beam = !!d.beam; const turn = (by) => set({ a: (m.a || 0) + by });
     out.push(bar('ts-quick', h('div', { class: 'ts-acts' },
-      ibtn(m.hidden ? 'eye-off' : 'eye', m.hidden ? 'Hidden. Click to show players' : 'Seen by players. Click to hide', () => set({ hidden: !m.hidden }), { on: m.hidden }),
-      d.fire ? ibtn('flame', 'Fire: a shot on both screens', () => set({ fire: true }), { cls: 'ts-fire' }) : null,
+      ibtn(m.hidden ? 'eye-off' : 'eye', m.hidden ? 'Hidden' : 'Seen', () => set({ hidden: !m.hidden }), { on: m.hidden }),
+      d.fire ? (m.st === 'off' || m.st === 'broken' // (audit YJ16: off or broken it cannot fire, and says so; hidden, the shot shows it to the players)
+        ? h('button', { class: 'ts-ib ts-fire', 'aria-disabled': 'true', 'data-tip': `Fire: it is ${SECD.STATE[m.st].toLowerCase()}`, 'aria-label': `Fire: it is ${SECD.STATE[m.st].toLowerCase()}` }, iconEl('flame'))
+        : ibtn('flame', m.hidden ? 'Fire: shows it and its shot on both screens' : 'Fire: a shot on both screens', () => set(m.hidden ? { fire: true, hidden: false } : { fire: true }), { cls: 'ts-fire' })) : null,
       ibtn('rotate', 'Turn left', () => turn(-45)), ibtn('rotate-clockwise', 'Turn right', () => turn(45)),
-      beam ? ibtn('minus', 'Shorter', () => set({ len: (m.len ?? d.beam.len) - 0.5 })) : ibtn('minus', 'Smaller', () => set({ sz: (m.sz || 1) / 1.25 })),
-      beam ? ibtn('plus', 'Longer', () => set({ len: (m.len ?? d.beam.len) + 0.5 })) : ibtn('plus', 'Bigger', () => set({ sz: (m.sz || 1) * 1.25 })))));
-    out.push(h('button', { class: 'ts-bar ts-more', 'data-tip': 'Everything else', onclick: (ev) => clickMore(m, ev.currentTarget, secMore(m)) }, iconEl('dots'), h('span', {}, 'More'), iconEl('chevron-right')));
+      ...secSize(m, d, ibtn, set))));
+    out.push(h('button', { class: 'ts-bar ts-more', 'data-tip': 'More', onclick: (ev) => clickMore(m, ev.currentTarget, secMore(m)) }, iconEl('dots'), h('span', {}, 'More'), iconEl('chevron-right')));
     return out;
   }
-  let sheetEl = null; let sheetFor = null; let slideT = 0; let sheetHold = null;
+  let sheetEl = null; let sheetFor = null; let slideT = 0; let sheetHold = null; let closeT = 0;
   function placeSheet(t) { // (a token, or the party marker: { kind: 'party', item })
     if (!sheetEl) { sheetEl = h('div', { id: 'token-sheet', 'aria-label': 'Token' }); els.stage.append(sheetEl); }
     const party = !!(t && t.kind === 'party'); const sec = !!(t && t.kind === 'sec'); let l = t ? t.item : null;
@@ -4460,16 +5905,38 @@ const Play = (() => {
     if (l && sheetHold === l.id) l = null;
     const n = !party && !sec && l && view.nodes && view.nodes.get(l.id);
     const box = party ? l && view.handlesEl.querySelector(`.sv-handle.party[data-id="${l.id}"]`) : sec ? l && view.annoEl.querySelector(`.sv-mark[data-id="${l.id}"]`) : n && (n.box || n.el);
-    if (!l || !box) { sheetEl.classList.remove('on', 'slide'); sheetEl.replaceChildren(); sheetEl.dataset.sig = ''; sheetFor = null; return; }
+    if (!l || !box) {
+      // (YD10.9) it tucks back quickly (0.2 s, all bars at once) instead of vanishing in one frame; faded by a drag: at once
+      const tuck = sheetEl.classList.contains('on') && !sheetEl.classList.contains('moving') && !!sheetEl.querySelector('.ts-bars');
+      sheetEl.classList.remove('on', 'slide'); sheetEl.dataset.sig = ''; sheetFor = null;
+      sheetFold = null; // (Glinn: it always opens small; a part folded out closes with the sheet)
+      if (tuck) { sheetEl.classList.add('closing'); clearTimeout(closeT); closeT = setTimeout(() => { sheetEl.classList.remove('closing'); if (!sheetEl.classList.contains('on')) sheetEl.replaceChildren(); }, 200); }
+      else if (!sheetEl.classList.contains('closing')) sheetEl.replaceChildren();
+      closeTokCard();
+      return;
+    }
+    if (sheetEl.classList.contains('closing')) { clearTimeout(closeT); sheetEl.classList.remove('closing'); sheetEl.replaceChildren(); }
     const pc = party || sec ? null : pcOf(l);
-    const sig = sec ? JSON.stringify(['sec', { ...l, x: 0, y: 0, fireAt: 0 }]) : party ? JSON.stringify(['party', l, Characters.darkvision(S)]) : JSON.stringify([l, pc ? [pcCard(pc), ((S.players || {}).moves || {})[pc], !!(S.players && S.players.on)] : 0, !!tokenLight(l.id), entryOf(l), initColOf('hp'), initColOf('ac'),
-      tokSet().sheet, showItems(l).map((x) => x.label), l.named ? 0 : copiesOf(l).length]);
+    const sig = sec ? JSON.stringify(['sec', { ...l, x: 0, y: 0, fireAt: 0 }]) : party ? JSON.stringify(['party', l, Characters.darkvision(S), !!(S.map && Vision.markersIdle(S.map)), foldOf(l)]) : JSON.stringify([l, pc ? [pcCard(pc), ((S.players || {}).moves || {})[pc], !!(S.players && S.players.on)] : 0, (({ preset, bright, dim } = {}) => [preset, bright, dim])(tokenLight(l.id) || {}), entryOf(l),
+      foldOf(l), showItems(l).map((x) => `${x.label}${x.disabled ? '-' : ''}`), l.named ? 0 : copiesOf(l).length]);
     const fresh = sheetFor !== l.id;
     if (sheetEl.dataset.sig !== sig) {
       sheetEl.dataset.sig = sig;
       const bars = h('div', { class: `ts-bars ${fresh ? '' : 'still'}` }, ...(sec ? secLines(l) : party ? partyLines(l) : sheetLines(l))); // (a change on the same token: no slide again)
       [...bars.children].forEach((b, i) => b.style.setProperty('--k', i));
+      // YD9: a change on the same token keeps the keyboard where it was, and the HP bar drains from where it stood
+      const was = fresh ? null : sheetEl.querySelector('.ts-hpbar > i');
+      const fo = !fresh && sheetEl.contains(document.activeElement) ? document.activeElement : null;
+      const foBar = fo && fo.closest('.ts-bar');
+      const foAt = foBar ? [...foBar.querySelectorAll('button, input, [tabindex]')].indexOf(fo) : -1;
       sheetEl.replaceChildren(bars);
+      const now = was && bars.querySelector('.ts-hpbar > i');
+      if (now && was.style.width !== now.style.width) { const w = now.style.width; now.style.width = was.style.width; void now.offsetWidth; now.style.width = w; }
+      if (foBar) {
+        const nb = [...bars.children].find((b) => b.className === foBar.className);
+        const t = nb && (nb.querySelectorAll('button, input, [tabindex]')[foAt] || nb.querySelector('button, input, [tabindex]'));
+        if (t) t.focus({ preventScroll: true });
+      }
     }
     // (Glinn: a left and a right click slid out at different speeds: the slide was switched off on the next redraw,
     // which comes sooner after a right-click; it now always runs to its end)
@@ -4480,22 +5947,23 @@ const Play = (() => {
     const sr = els.stage.getBoundingClientRect(); const r = box.getBoundingClientRect();
     const cx = r.left - sr.left + r.width / 2; const cy = r.top - sr.top + r.height / 2;
     const T = Math.round(r.width / 2 + 1); const H = Math.round(r.height / 2);
-    sheetEl.style.setProperty('--T', `${T}px`);
     sheetEl.style.setProperty('--H', `${H}px`);
+    sheetEl.classList.add('on'); // (shown before it is measured: a hidden sheet is 0 wide)
     const bars = sheetEl.querySelector('.ts-bars');
     const bw = bars ? bars.offsetWidth : 260; const bh = bars ? bars.offsetHeight : 150;
-    sheetEl.classList.toggle('left', cx + T + bw > sr.width - 12 && cx - T - bw > 12);
+    // (YD26) the side with room; when neither has (a token at the edge, a big one zoomed in): the side with more,
+    // and the bars come over the token as far as needed to stay inside the window
+    const roomR = sr.width - 12 - cx - T - bw; const roomL = cx - T - bw - 12;
+    const left = roomR < 0 && (roomL >= 0 || roomL > roomR);
+    const fit = left ? cx - bw - 12 : sr.width - 12 - bw - cx;
+    const least = left ? cx - sr.width + 12 : 12 - cx; // (the bars' own start inside the window too)
+    sheetEl.style.setProperty('--T', `${Math.round(Math.max(least, Math.min(T, fit)))}px`);
+    sheetEl.classList.toggle('left', left);
     sheetEl.style.left = `${Math.round(cx)}px`;
     sheetEl.style.top = `${Math.round(clamp(cy, H + 8, Math.max(H + 8, sr.height - (bh - H) - 12)))}px`;
     sheetEl.classList.toggle('moving', !!(drag && (drag.kind === 'token' || drag.kind === 'fxmove' || drag.kind === 'secmove') && drag.id === l.id));
     sheetEl.classList.add('on');
-  }
-  // the More bar of the open sheet (a right-click opens it)
-  function sheetMore(l) {
-    sheetHold = null;
-    placeCard();
-    const m = sheetEl && sheetEl.querySelector('.ts-more');
-    if (m) openMore(l, m);
+    refreshTokCard(); // (audit TOKEN-11: the card beside it follows)
   }
   function spellCard(sp) {
     return [
@@ -4510,12 +5978,12 @@ const Play = (() => {
       ib('plus', 'One round more', () => cmd('spell.update', { id: sp.id, rounds: (sp.rounds ?? 0) + 1 })),
       ib('clock', sp.duration ? `Lasts ${durText(sp.duration)}. Click to change` : 'How long it lasts (ends by itself on Next round)', (e) => {
         const r = e.currentTarget.getBoundingClientRect();
-        openMenu(r.left, r.bottom + 6, DURS.map((d) => ({ icon: (sp.duration ?? null) === d ? 'check' : null, checked: (sp.duration ?? null) === d, label: durText(d), action: () => cmd('spell.update', { id: sp.id, duration: d, ...(d ? { mode: 'stay' } : {}) }) })));
+        openMenu(r.left, r.bottom + 6, DURS.map((d) => ({ icon: null, checked: (sp.duration ?? null) === d, label: durText(d), action: () => cmd('spell.update', { id: sp.id, duration: d, ...(d ? { mode: 'stay' } : {}) }) })));
       }, { on: !!sp.duration }),
       cardSep(),
-      ib('hourglass', sp.mode === 'stay' ? 'Stays until removed. Click to let it fade' : 'Fades after a few seconds. Click to keep it', () => cmd('spell.update', { id: sp.id, mode: sp.mode === 'stay' ? 'burst' : 'stay' }), { on: sp.mode === 'stay' }),
+      ib('hourglass', sp.mode === 'stay' ? 'Stays until removed. Click: Burst' : 'Burst: fades after a few seconds. Click: Stays', () => cmd('spell.update', { id: sp.id, mode: sp.mode === 'stay' ? 'burst' : 'stay' }), { on: sp.mode === 'stay' }),
       ib('grid-4x4', sp.squares ? 'Players see the affected squares. Click to hide them' : 'Affected squares hidden. Click to show', () => cmd('spell.update', { id: sp.id, squares: !sp.squares }), { on: sp.squares }),
-      ib(sp.hidden ? 'eye-off' : 'eye', sp.hidden ? 'Hidden. Click to show players' : 'Hide from players', () => cmd('spell.update', { id: sp.id, hidden: !sp.hidden }), { on: sp.hidden, key: 'H' }),
+      ib(sp.hidden ? 'eye-off' : 'eye', sp.hidden ? 'Show to players' : 'Hide from players', () => cmd('spell.update', { id: sp.id, hidden: !sp.hidden }), { on: sp.hidden, key: 'H', tip: sp.hidden ? 'Hidden' : 'Seen' }),
       ib('trash', 'Remove', () => undoable('spell.remove', { id: sp.id }), { danger: true, key: 'Del' }),
     ].filter(Boolean);
   }
@@ -4534,7 +6002,7 @@ const Play = (() => {
       out.push(
         ib(f.lit === false ? 'bulb-off' : 'bulb', f.lit === false ? 'Put out. Click to light it' : 'Lit. Click to put it out', () => cmd('fx.lit', { id: f.id, on: f.lit === false }), { on: f.lit !== false }),
         ib('minus', 'Less light', () => cmd('fx.lightSet', { id: f.id, bright: Math.max(5, (f.bright || 5) - 5) })),
-        h('span', { class: 'card-size wide', 'data-tip': 'Bright / dim light' }, pairWord(f.bright || 0, f.dim || 0, '/')),
+        h('span', { class: 'card-size wide', 'data-tip': lightWord(f.bright || 0, f.dim || 0) }, pairWord(f.bright || 0, Math.max(0, (f.dim || 0) - (f.bright || 0)), '+')),
         ib('plus', 'More light', () => cmd('fx.lightSet', { id: f.id, bright: Math.min(LIGHT_REACH_MAX, (f.bright || 0) + 5) })));
     } else if (f.kind === 'emitter') {
       out.push(
@@ -4547,7 +6015,7 @@ const Play = (() => {
     }
     out.push(cardSep(),
       f.attachTo ? ib('user-circle', 'Carried by a token. Click to leave it here', () => { const p = view.fxPos(f); cmd('fx.update', { id: f.id, attachTo: null, x: p.x, y: p.y }); }, { on: true }) : null,
-      ib(f.hidden ? 'eye-off' : 'eye', f.hidden ? 'Hidden. Click to show players' : 'Hide from players', () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), { on: f.hidden, key: 'H' }),
+      ib(f.hidden ? 'eye-off' : 'eye', f.hidden ? 'Show to players' : 'Hide from players', () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), { on: f.hidden, key: 'H', tip: f.hidden ? 'Hidden' : 'Seen' }),
       ib('trash', 'Remove', () => { selectFx(null); undoable('fx.remove', { id: f.id }); }, { danger: true, key: 'Del' }));
     return out.filter(Boolean);
   }
@@ -4561,24 +6029,51 @@ const Play = (() => {
       ib('adjustments-horizontal', lights ? 'Colour, reach and more, for all of them' : 'Strength and more, for all of them', () => openPop('fx')),
       ...(lights ? [
         ib(out ? 'bulb-off' : 'bulb', out ? 'All put out. Click to light them' : 'Click to put them all out', () => many('fx.lit', { on: out }), { on: !out }),
-        ib('minus', 'Less light', () => cmd('fx.many', { cmd: 'fx.lightSet', ids, patch: { bright: Math.max(5, Math.min(...items.map((f) => f.bright || 5)) - 5) } })),
-        ib('plus', 'More light', () => cmd('fx.many', { cmd: 'fx.lightSet', ids, patch: { bright: Math.min(LIGHT_REACH_MAX, Math.max(...items.map((f) => f.bright || 0)) + 5) } })),
+        // (YE30: each light a step smaller or bigger from its own reach, not all set to one)
+        ib('minus', 'Less light', () => cmd('fx.many', { cmd: 'fx.lightSet', patches: items.map((f) => ({ id: f.id, bright: Math.max(5, (f.bright || 5) - 5) })) })),
+        ib('plus', 'More light', () => cmd('fx.many', { cmd: 'fx.lightSet', patches: items.map((f) => ({ id: f.id, bright: Math.min(LIGHT_REACH_MAX, (f.bright || 0) + 5) })) })),
       ] : []),
       cardSep(),
-      ib(hidden ? 'eye-off' : 'eye', hidden ? 'Hidden. Click to show players' : 'Hide from players', () => many('fx.update', { hidden: !hidden }), { on: hidden, key: 'H' }),
+      ib(hidden ? 'eye-off' : 'eye', hidden ? 'Show to players' : 'Hide from players', () => many('fx.update', { hidden: !hidden }), { on: hidden, key: 'H', tip: hidden ? 'Hidden' : 'Seen' }),
       ib('trash', 'Remove', () => { setFxSelection([]); undoable('fx.many', { cmd: 'fx.remove', ids }); }, { danger: true, key: 'Del' }),
     ];
   }
-  async function duplicateToken(l) {
-    const r = await cmd('layer.duplicate', { id: l.id, dx: grid().size, dy: 0 });
-    if (r.selected) { ui.selected = r.selected; view.setSelected(r.selected); placeCard(); }
+  // (YD24) a token removed: what it carried (a light, an aura) stays where it stood; the note says so, with a button
+  // that takes that away too. (Whether carried lights should simply go with the token is Glinn's to say.)
+  async function removeToken(id, label) {
+    const l = layer(id); const m = map();
+    const left = l && l.role === 'token' && m ? [...m.fx.filter((f) => f.attachTo === id && !f.eye), ...m.spells.filter((s) => s.attachTo === id)] : [];
+    if (!left.length) return undoable('layer.remove', { id }, label);
+    const r = await cmd('layer.remove', { id });
+    if (!r || !r.ok) return r;
+    const isSp = (x) => m.spells.includes(x);
+    const word = (x) => String(isSp(x) ? x.name : fxLabel(x) || 'light').toLowerCase();
+    const fxIds = left.filter((x) => !isSp(x)).map((x) => x.id); const spIds = left.filter(isSp).map((x) => x.id);
+    toast(`${label || r.label || 'Removed'}: ${left.length === 1 ? `its ${word(left[0])} stays` : `${left.length} things it carried stay`}`, {
+      ms: 7000, undo: () => cmd('history.undo', { mapId: r.mapId }),
+      action: { label: left.length === 1 ? `Remove the ${word(left[0])} too` : 'Remove them too', run: async () => {
+        if (fxIds.length) await cmd('fx.many', { cmd: 'fx.remove', ids: fxIds });
+        for (const sid of spIds) await cmd('spell.remove', { id: sid });
+      } },
+    });
+    return r;
   }
-  function toggleTokenLight(l) {
-    const lit = tokenLight(l.id);
-    if (lit) { cmd('fx.remove', { id: lit.id }); return; }
-    const d = plainDef(); // (Beta 3.54: the Light panel's Just light; 5 Dec 2026: the ruleset's, a flashlight under Cyberpunk RED)
-    cmd('fx.add', { kind: 'light', preset: d.id, attachTo: l.id, x: l.x, y: l.y, bright: d.bright, dim: d.dim, color: d.color, ...(d.cone ? { cone: d.cone, angle: 0 } : {}) });
-    if (!map().light.darkness) toast(`${l.name} carries a ${d.label.toLowerCase()}. It shows once the map is dark (Effects → Scene → Darkness).`);
+  // (D5, Glinn 17 Dec 2026) a token (or the picked group) to the floor above or below, on the same spot of the table
+  function floorSend(l, anchor) {
+    const f = editFloor(); if (!f || !(f.n > 1)) return [];
+    const ids = [l.id, ...groupOf(l.id).map((x) => x.id)]; const many = ids.length > 1 ? ` (${ids.length})` : '';
+    // (Glinn, 17 Dec 2026) Send to floor …: every floor of the stack, the top one first, this one marked
+    const pickFloor = () => {
+      const r = anchor && anchor.isConnected ? anchor.getBoundingClientRect() : { left: innerWidth / 2 - 100, bottom: innerHeight / 2 };
+      const list = stackOf(S.map).filter(Boolean).sort((a, b) => ((b.floor && b.floor.i) || 0) - ((a.floor && a.floor.i) || 0));
+      setTimeout(() => openMenu(r.left, r.bottom - 1, [{ header: `Send to floor${many}` }, ...list.map((m) => ({ icon: 'stairs', label: m.name || 'Floor', checked: m.id === S.editMapId, action: () => { if (m.id !== S.editMapId) go(null, m.id); } }))]), 0);
+    };
+    const go = (dir, to) => cmd('token.floor', { ids, dir, to }).then((r) => { if (r && r.ok === false) toast(r.error || 'That did not work', { kind: 'error' }); else if (r) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : { ms: 2600 }); });
+    return [f.i < f.n - 1 ? { icon: 'arrow-bar-up', label: `To the floor above${many}`, action: () => go('up') } : null, f.i > 0 ? { icon: 'arrow-bar-down', label: `To the floor below${many}`, action: () => go('down') } : null, f.n > 2 ? { icon: 'stairs', label: `Send to floor …${many}`, action: pickFloor } : null].filter(Boolean);
+  }
+  async function duplicateToken(l) {
+    const r = await cmd('layer.duplicate', { id: l.id, dx: Math.max(1, Math.round(Number(l.size) || 1)) * grid().size, dy: 0 }); // (audit TOKEN-8: beside it, as wide as it is: a Large copy no longer overlaps)
+    if (r.selected) { ui.selected = r.selected; view.setSelected(r.selected); placeCard(); }
   }
   function selectSpell(id) {
     ui.selSpell = id;
@@ -4634,7 +6129,8 @@ const Play = (() => {
     if (f && Fixtures.isLight(f) && ui.lightTab !== 'sources') { ui.lightTab = 'sources'; if (ui.fxMode === 'light' && popId === 'fx') { openPop('fx'); return; } }
     if (f && ui.tool === 'fx' && lookGroup(f) && lookGroup(f) !== ui.fxMode) { ui.fxMode = lookGroup(f); if (popId === 'fx') openPop('fx'); else refreshPop(); return; }
     // (Beta 3.60) Elements: the panel is the picked effect's card, or the tiles again; let go, the effect in hand is back
-    if (!f && was && was.kind === 'emitter' && DAY.includes(was.preset) && ui.fxMode === 'place') { const sel = ui.fxSel; armDaylight(was.preset); ui.fxSel = sel; } // (Beta 3.64: a daylight let go: Lights → Daylight stays; bug hunt GM6: and so does Select, or the next click placed a new one)
+    if (f && ui.tool === 'fx' && DAY.includes(f.preset) && (f.kind === 'emitter' || f.kind === 'region')) ui.dayFly = true; // (review 14 Dec 2026: a daylight picked shows its card)
+    if (!f && was && (was.kind === 'emitter' || was.kind === 'region') && DAY.includes(was.preset) && (ui.fxMode === 'place' || ui.fxMode === 'paint')) { const sel = ui.fxSel; armDaylight(was.preset); ui.fxSel = sel; } // (Beta 3.64: a daylight let go: Lights → Daylight stays; bug hunt GM6: and so does Select, or the next click placed a new one)
     else if (!f && was && !Fixtures.isLight(was) && (ui.fxMode === 'place' || ui.fxMode === 'paint') && !(ui.fxMode === 'paint' && ui.region === 'roof')) armElement(ui.fxEl);
     if (popId === 'fx' && (ui.fxMode === 'place' || ui.fxMode === 'paint') && (was ? was.id : null) !== (f ? f.id : null)) { openPop('fx'); return; }
     // (Beta 3.54: the Light panel shows other rows with a light picked: made again when that changes)
@@ -4649,7 +6145,7 @@ const Play = (() => {
   // (8 Dec 2026) the wheel's Security: what watches, what shoots, the laser grid, traps, cover and drones
   function secWheel(pt, x, y) {
     if (!SECD) return;
-    const add = (sec) => cmd('mark.add', { kind: 'sec', sec, x: round(pt.x, 3), y: round(pt.y, 3) }).then((r) => { if (r && r.selected && ui.tool === 'select') { sheetHold = null; selectSec(r.selected); } });
+    const add = (sec) => { const q = secSnap(sec, pt); return cmd('mark.add', { kind: 'sec', sec, x: round(q.x, 3), y: round(q.y, 3), a: tacAngle(SECD.of(sec)) }).then((r) => { if (r && r.selected) pickSec(r.selected); }); }; // (YJ24: on the squares; YJ25: its sheet opens, whatever tool is in hand)
     const wheel = (ids, title) => Radial.open(x, y, ids.map((id) => SECD.of(id)).map((d) => ({ icon: d.icon, label: d.label, run: () => add(d.id) })), title);
     const drone = (d) => { const u = new URL(`security/${d.file}.webp`, location.href); placeToken(decodeURIComponent(u.pathname).replace(/^\/([A-Za-z]:)/, '$1'), pt); };
     const vehicles = () => { // (8 Dec 2026: 18 of them: a list, the wrecks under their own heading)
@@ -4663,7 +6159,7 @@ const Play = (() => {
       { icon: 'wall', label: 'Cover', keep: true, run: () => wheel(SECD.pieces.filter((d) => d.group === 'cover' && !d.veh).map((d) => d.id), 'Cover') },
       { icon: 'car', label: 'Vehicles', run: vehicles },
       { icon: 'spider', label: 'Drones', keep: true, run: () => Radial.open(x, y, SECD.DRONES.map((d) => ({ icon: 'spider', label: d.label, run: () => drone(d) })), 'Drones') },
-    ], 'Security');
+    ], 'Tactical');
   }
   function openRadial(clientX, clientY, target) {
     const pt = view.toMap(clientX, clientY);
@@ -4671,12 +6167,20 @@ const Play = (() => {
     if (markEl && markEl.classList.contains('kind-jack') && Net.radial(markEl.dataset.id, clientX, clientY)) return; // (6 Dec 2026)
     if (markEl && Tools.markRadial(markEl.dataset.id, clientX, clientY)) return;
     const handle = target && target.closest && target.closest('.sv-handle');
-    if (handle) { fxRadial(fxOf(handle.dataset.id), clientX, clientY); return; }
+    if (handle) {
+      const hf = fxOf(handle.dataset.id);
+      if (hf && hf.preset === 'party' && ui.tool !== 'fx' && ui.tool !== 'party') { // (YD12; 17 Dec 2026: the party marker's big list, as a token's)
+        selectFx(hf.id); sheetHold = hf.id; placeCard(); // (Glinn, 17 Dec 2026: its big list, as a token's; the sheet stays shut)
+        partyGrid(hf);
+        return;
+      }
+      fxRadial(hf, clientX, clientY); return;
+    }
     { // (8 Dec 2026) a security piece or cover under a right-click, a token not on it: its sheet, with More open
       const onTok = document.elementsFromPoint(clientX, clientY).some((e) => e.classList && e.classList.contains('sv-token'));
-      const sm = !onTok && (ui.tool === 'select' || ui.tool === 'mark') ? secAt(pt) : null;
+      const sm = !onTok ? secAt(pt) : null; // (audit YJ25: under every tool, as a token)
       if (sm) {
-        if (ui.tool === 'mark') Tools.selectMark(sm.id); else selectSec(sm.id);
+        pickSec(sm.id);
         sheetHold = null; placeCard();
         const mb = sheetEl && sheetEl.querySelector('.ts-more');
         if (mb) openMore(sm, mb, secMore(sm));
@@ -4698,82 +6202,167 @@ const Play = (() => {
     const area = areaAt(pt); const room = area ? null : roomAt(pt); // a marked area wins over the walled room
     // (9 Dec 2026, Glinn: only what plays on the map: the fog, an area, Ping, the ruler, what is placed, the light; Effect,
     // Send to table and Undo left it) the fog where it was clicked: still covered there, Reveal; open there, Cover
-    const fogOp = (mode) => (area ? { icon: mode === 'reveal' ? 'polygon' : 'eye-off', label: `${mode === 'reveal' ? 'Reveal' : 'Cover'} ${area.name}`, run: () => revealRings(area.rings, mode, pt, area.name) }
+    const fogOp = (mode) => (area ? { icon: mode === 'reveal' ? 'polygon' : 'eye-off', label: `${mode === 'reveal' ? 'Reveal' : 'Cover'} ${area.name}`, run: () => revealRings(area.rings, mode, pt, area.name, area.id) }
       : room ? { icon: mode === 'reveal' ? 'door' : 'eye-off', label: mode === 'reveal' ? 'Reveal room' : 'Cover room', run: () => revealRings(room.rings, mode, pt) }
         : { icon: mode === 'reveal' ? 'eye' : 'eye-off', label: mode === 'reveal' ? 'Reveal here' : 'Cover here', run: () => cmd('fog.op', { mode, shape: 'circle', x: pt.x, y: pt.y, r: roomR }) });
     Radial.open(clientX, clientY, [
       fogOp(view.fogCoveredAt(clientX, clientY) === false ? 'cover' : 'reveal'),
-      { icon: 'wand', label: rules().areas.one === 'spell' ? 'Cast spell' : 'Area', keep: true, run: () => castRadial(pt, clientX, clientY) },
+      { icon: spellToolIcon(), label: rules().areas.one === 'spell' ? 'Cast spell' : 'Area', keep: true, run: () => castRadial(pt, clientX, clientY) },
       { icon: 'target', label: 'Ping', run: () => ts.ping({ mapId: S.editMapId, ...pt }) },
       { icon: 'ruler-measure', label: 'Ruler', hint: 'From here to where you click next', run: () => Tools.rulerFrom(pt) },
       { icon: 'map-pin', label: 'Place', keep: true, run: () => placeRadial(pt, clientX, clientY) },
       { icon: 'sun-moon', label: 'Light', keep: true, run: () => moodRadial(clientX, clientY) },
     ], 'Here');
   }
-  // Beta 3.68: a right-click on a token opens its sheet with More open (the wheel it had before is in More)
+  // (Glinn, 17 Dec 2026, style A) a right-click on a token opens the big list beside it (tokGrid)
   // VA5: the tool in hand stays in hand (Fog went to Select without a word, and the next drag did not paint). With
   // another tool the sheet is like a menu: the next click on the map, or Esc, only closes it.
   function tokenRadial(l) {
     if (ui.selSpell) { ui.selSpell = null; view.selectSpell(null); }
     ui.pickAny = ui.tool !== 'select' && ui.tool !== 'token';
     ui.selected = l.id; view.setSelected(l.id);
-    sheetMore(l);
+    sheetHold = l.id; placeCard(); // (the list alone: the sheet stays shut until a click)
+    tokGrid(l);
   }
-  const strayPick = () => !!(ui.pickAny && (ui.selected || ui.selSpell));
+  const strayPick = () => !!(ui.pickAny && (ui.selected || ui.selSpell || secOf(ui.selSec)));
   function dropStrayPick() {
     ui.pickAny = false;
+    ui.selSec = null; // (YJ25)
     if (ui.selected) { ui.selected = null; view.setSelected(null); }
     if (ui.selSpell) { ui.selSpell = null; view.selectSpell(null); }
     placeCard();
   }
   // a token's conditions from a small grid that stays open (several at once); Esc or a click elsewhere closes it
-  function condPicker(x, y, l) {
+  // (YD14) it opens touching the button that opened it (a rect), on the far side of the sheet from the token
+  // (YI23: save given: a turn-order row's own list (rows without a token too); the same grid)
+  // ---------- (Glinn, 17 Dec 2026: audit TOKEN-11) a token's choices as one card beside its sheet, in the panel look ----------
+  // Conditions, Size, Light, Middle and ring: the head (icon, title, Reset, ?, X), the body built afresh when the token
+  // changes; it goes with the sheet (another token, a click on the map), with Esc and with its X
+  let tcard = null;
+  const tokCardOpen = () => !!tcard;
+  function closeTokCard() { if (!tcard) return; const t = tcard; tcard = null; if (t.ring) t.ring.close(); t.el.remove(); }
+  function tokCard(l, kind, icon, title, build, reset) {
+    const again = tcard && tcard.id === l.id && tcard.kind === kind; closeTokCard(); if (again) return; // (its line again: shut)
+    const close = h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: () => closeTokCard() }, iconEl('x'));
+    const rs = reset ? h('button', { class: 'icon-btn', 'aria-label': 'Reset', 'data-tip': 'Reset', onclick: () => { const m = tokOf(); if (m) reset(m); } }, iconEl('restore')) : null;
+    const body = h('div', { class: 'tp-body' });
+    const el = h('div', { class: `fl-card tp-card ts-card ts-card-${kind}`, role: 'dialog', 'aria-label': title }, tpHead(icon, title, rs, close), body);
+    els.stage.append(el);
+    tcard = { el, body, id: l.id, kind, build, sig: null };
+    refreshTokCard();
+  }
+  const tokOf = () => (tcard && S && S.map ? S.map.layers.find((x) => x.id === tcard.id) : null);
+  function refreshTokCard() {
+    if (!tcard) return;
+    const l = tokOf();
+    if (!l || sheetFor !== tcard.id || !sheetEl || !sheetEl.classList.contains('on')) { closeTokCard(); return; }
+    const sig = JSON.stringify([l, tcard.kind === 'light' ? [tokenLight(l.id), pcOf(l) && pcCard(pcOf(l))] : 0]);
+    if (tcard.sig !== sig) { tcard.sig = sig; const kids = tcard.build(l, tcard); if (kids) tcard.body.replaceChildren(...[].concat(kids).filter(Boolean)); }
+    // beside the sheet's lines, on the side it opens to; the other side when there is no room; inside the window
+    const bars = sheetEl.querySelector('.ts-bars'); if (!bars) return;
+    const sr = els.stage.getBoundingClientRect(); const b = bars.getBoundingClientRect(); const w = tcard.el.offsetWidth; const hh = tcard.el.offsetHeight;
+    let x = sheetEl.classList.contains('left') ? b.left - sr.left - 10 - w : b.right - sr.left + 10;
+    if (x + w > sr.width - 8) x = b.left - sr.left - 10 - w; else if (x < 8) x = b.right - sr.left + 10;
+    tcard.el.style.left = `${Math.round(clamp(x, 8, Math.max(8, sr.width - w - 8)))}px`;
+    tcard.el.style.top = `${Math.round(clamp(b.top - sr.top, 8, Math.max(8, sr.height - hh - 8)))}px`;
+  }
+  // its bodies
+  function ringCard(l) {
+    tokCard(l, 'ring', 'circle-dashed', 'Middle and ring', (m, t) => {
+      if (t.ringOn) return null; // (built once: it saves as you go)
+      t.ringOn = true;
+      const box = h('div', { class: 'tc-ring' });
+      TokenRing.open({ path: m.path, url: m.fightLook ? null : m.url, kind: m.kind, name: m.name }, { into: box, done: () => closeTokCard() }).then((r) => { if (tcard === t) t.ring = r; else if (r) r.close(); });
+      return box;
+    });
+  }
+  function condPicker(at, l, save, into) { // (into: a token card's body, audit TOKEN-11; it returns its Clear)
     const old = document.getElementById('cond-pick');
     if (old) old.remove();
     let list = [...(l.cond || [])];
-    const grid = h('div', { class: 'cond-grid' });
+    // (review 14 Dec 2026) two headings, Debuffs and Buffs, each over its own grid A to Z; a ruleset without buffs: one grid
+    const all = condsOf(); const buffs = all.filter((c) => FXDATA.condBuff(rules().id, c));
+    const blocks = buffs.length ? [['Debuffs', all.filter((c) => !buffs.includes(c))], ['Buffs', buffs]] : [[null, all]];
+    const grids = blocks.map(() => h('div', { class: 'cond-grid' }));
+    const chipsOf = () => grids.flatMap((g) => [...g.children]);
     // (5 Dec 2026: a valued condition (Clumsy, Frightened … under Pathfinder) counts: a tap turns it on at 1, each tap raises it, at 4 a tap turns it off)
     const valued = (c) => FXDATA.condValued(rules().id, c);
     const valueOf = (c) => { const e = list.find((q) => FXDATA.condParts(q).name === c); return e ? (valued(c) ? FXDATA.condParts(e).value || 1 : 1) : 0; };
-    const paint = () => { for (const b of grid.children) { const v = valueOf(b.dataset.v); b.classList.toggle('on', v > 0); b.setAttribute('aria-pressed', String(v > 0)); const s = b.querySelector('.cond-val'); if (s) s.textContent = v ? String(v) : ''; } };
-    for (const c of condsOf()) {
-      grid.append(h('button', { class: 'cond-chip', dataset: { v: c }, 'data-tip': valued(c) ? 'Click: 1, then 2, 3, 4, then off' : null, onclick: () => {
+    const paint = () => { for (const b of chipsOf()) { const v = valueOf(b.dataset.v); b.classList.toggle('on', v > 0); b.setAttribute('aria-pressed', String(v > 0)); const s = b.querySelector('.cond-val'); if (s) s.textContent = v ? String(v) : ''; } };
+    blocks.forEach(([, names], i) => { for (const c of names) {
+      grids[i].append(h('button', { class: `cond-chip ${condCls(c)}`, dataset: { v: c }, 'data-tip': valued(c) ? 'Click: 1, then 2, 3, 4, then off · Shift + click: one lower' : null, onclick: (ev) => {
         const v = valueOf(c); const rest = list.filter((q) => FXDATA.condParts(q).name !== c);
-        list = !v ? [...list, valued(c) ? `${c} 1` : c] : valued(c) && v < FXDATA.COND_MAX ? [...rest, `${c} ${v + 1}`] : rest;
+        if (ev.shiftKey && valued(c)) { if (!v) return; list = v > 1 ? [...rest, `${c} ${v - 1}`] : rest; } // (audit YJ12: it drops each turn; 1 goes off)
+        else list = !v ? [...list, valued(c) ? `${c} 1` : c] : valued(c) && v < FXDATA.COND_MAX ? [...rest, `${c} ${v + 1}`] : rest;
         paint();
-        cmd('layer.update', { id: l.id, cond: list, stepLabel: 'Conditions' });
+        if (save) save(list); else cmd('layer.update', { id: l.id, cond: list, stepLabel: 'Conditions' });
       } }, c, valued(c) ? h('span', { class: 'cond-val' }) : null));
+    } });
+    // (YD27) Clear: the token without any
+    const clearNow = () => { if (!list.length) return; list = []; paint(); if (save) { save(list); return; } undoable('layer.update', { id: l.id, cond: [], stepLabel: 'Conditions' }, 'Conditions cleared'); };
+    if (into) {
+      into.replaceChildren(...blocks.flatMap(([head], i) => [head ? h('div', { class: 'cond-sub' }, head) : null, grids[i]]).filter(Boolean));
+      paint();
+      // the same keys as the floating one: a letter jumps to the next condition with it, Enter or Space sets it
+      into.addEventListener('keydown', (ev) => {
+        if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+        const chips = chipsOf(); const i0 = chips.indexOf(document.activeElement);
+        if (ev.key === 'Enter' || ev.key === ' ') { if (i0 >= 0) { ev.preventDefault(); ev.stopPropagation(); chips[i0].click(); } return; }
+        if (/^[a-z]$/i.test(ev.key)) { ev.preventDefault(); ev.stopPropagation(); const k = ev.key.toLowerCase(); const n = chips.length; for (let i = 1; i <= n; i++) { const b = chips[(i0 + i + n) % n]; if (b.dataset.v.toLowerCase().startsWith(k)) { b.focus(); break; } } }
+      });
+      const first = chipsOf()[0]; if (first) setTimeout(() => { if (into.isConnected && !into.contains(document.activeElement)) first.focus({ preventScroll: true }); }, 0);
+      return { clear: clearNow, sync: (m) => { list = [...(m.cond || [])]; paint(); } }; // (built once; the token's list painted in)
     }
+    const clear = h('button', { class: 'cond-clear', onclick: clearNow }, 'Clear');
     const box = h('div', { id: 'cond-pick', class: 'cond-pick', role: 'dialog', 'aria-label': `Conditions of ${l.name}` },
-      h('div', { class: 'menu-head' }, `${l.name}${l.n ? ` ${l.n}` : ''}`), grid);
+      h('div', { class: 'menu-head' }, h('span', { class: 'ellipsis' }, `${l.name}${l.n ? ` ${l.n}` : ''}`), clear),
+      ...blocks.flatMap(([head], i) => [head ? h('div', { class: 'cond-sub' }, head) : null, grids[i]]));
     document.body.append(box);
     paint();
     const r = box.getBoundingClientRect();
-    box.style.left = `${Math.max(4, Math.min(x - r.width / 2, innerWidth - r.width - 4))}px`;
-    box.style.top = `${Math.max(4, Math.min(y - r.height / 2, innerHeight - r.height - 4))}px`;
+    const sr = sheetEl && sheetEl.isConnected ? sheetEl.getBoundingClientRect() : at;
+    const flip = !!(sheetEl && sheetEl.classList.contains('left')); // (the sheet sits left of its token: the picker goes left too)
+    let x = flip ? Math.min(at.left, sr.left) - 4 - r.width : Math.max(at.right, sr.right) + 4;
+    if (x + r.width > innerWidth - 4) x = Math.min(at.left, sr.left) - 4 - r.width; else if (x < 4) x = Math.max(at.right, sr.right) + 4;
+    box.style.left = `${Math.max(4, Math.min(x, innerWidth - r.width - 4))}px`;
+    box.style.top = `${Math.max(4, Math.min(at.top, innerHeight - r.height - 4))}px`;
     const off = (ev) => { if (!box.contains(ev.target)) close(); };
-    const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); close(); } };
+    // (YD27) it takes the keyboard: a letter jumps to the next condition starting with it, Enter or Space sets it
+    const key = (ev) => {
+      if (ev.key === 'Escape') { ev.stopPropagation(); close(); return; }
+      if (ev.ctrlKey || ev.altKey || ev.metaKey) return;
+      const chips = chipsOf(); const at = chips.indexOf(document.activeElement);
+      if ((ev.key === 'Enter' || ev.key === ' ') && box.contains(document.activeElement)) { ev.preventDefault(); ev.stopPropagation(); document.activeElement.click(); return; }
+      if (/^[a-z]$/i.test(ev.key)) {
+        ev.preventDefault(); ev.stopPropagation();
+        const k = ev.key.toLowerCase(); const n = chips.length;
+        for (let i = 1; i <= n; i++) { const b = chips[(at + i + n) % n]; if (b.dataset.v.toLowerCase().startsWith(k)) { b.focus(); break; } }
+      }
+    };
     function close() { box.remove(); document.removeEventListener('pointerdown', off, true); document.removeEventListener('keydown', key, true); }
     setTimeout(() => { document.addEventListener('pointerdown', off, true); document.addEventListener('keydown', key, true); }, 0);
+    const first = chipsOf()[0]; if (first) first.focus({ preventScroll: true });
   }
   // Beta 3.2: show a token to the table (table-show.js): only for the map on the table. While one turns, more join it.
   function showItems(l) {
-    if (!S || !S.table || S.table.liveMapId !== S.editMapId) return [];
+    if (!S || !S.table) return [];
+    if (S.table.liveMapId !== S.editMapId) return [{ icon: 'rotate-360', label: 'Spotlight', disabled: true, tip: 'Only for the map on the table', run: () => {} }]; // (YG41.1: greyed, it says why)
     const sh = S.show && S.show.phase === 'show' && S.show.mapId === S.editMapId ? S.show : null;
     if (sh && sh.ids.includes(l.id)) return [{ icon: 'rotate-360', label: 'Bring back', run: () => cmd('show.end') }];
     const go = (reveal) => cmd('show.start', { id: l.id, reveal }).then((r) => { if (r && !r.ok && r.error) toast(r.error, { kind: 'error' }); });
-    const items = [{ icon: 'rotate-360', label: sh ? 'Add to show' : 'Show', hint: sh ? 'Add it to the show on the TV' : 'Show it to the table: big in the middle of the TV', run: () => go(false) }];
-    if (l.hidden) items.push({ icon: 'eye-check', label: sh ? 'Add and reveal' : 'Show and reveal', run: () => go(true) });
+    const items = [{ icon: 'rotate-360', label: sh ? 'Add to spotlight' : 'Spotlight', hint: sh ? 'Add it to the spotlight on the TV' : 'Big in the middle of the TV', run: () => go(false) }]; // (YG30: not the eye's Show to players)
+    if (l.hidden) items.push({ icon: 'eye-check', label: sh ? 'Add and reveal' : 'Spotlight and reveal', run: () => go(true) });
     return items;
   }
   function spellRadial(sp, pt, x, y) {
     ui.pickAny = ui.tool !== 'spell' && ui.tool !== 'select'; // (VA5: the tool stays in hand)
     selectSpell(sp.id);
+    // (YI36.1: Burst / Stays as in the card; Glinn's rule: the wheel keeps its order from before the audit night)
     Radial.open(x, y, [
       { icon: 'bolt', label: rules().areas.one === 'spell' ? 'Cast again' : 'Play again', run: () => cmd('spell.burst', { id: sp.id }) },
       { icon: 'plus', label: 'Round +1', run: () => cmd('spell.update', { id: sp.id, rounds: (sp.rounds ?? 0) + 1 }) },
       { icon: sp.hidden ? 'eye' : 'eye-off', label: sp.hidden ? 'Unhide' : 'Hide', run: () => cmd('spell.update', { id: sp.id, hidden: !sp.hidden }) },
-      { icon: 'hourglass', label: sp.mode === 'stay' ? 'Let it fade' : 'Keep it', run: () => cmd('spell.update', { id: sp.id, mode: sp.mode === 'stay' ? 'burst' : 'stay' }) },
+      { icon: 'hourglass', label: sp.mode === 'stay' ? 'Burst' : 'Stays', run: () => cmd('spell.update', { id: sp.id, mode: sp.mode === 'stay' ? 'burst' : 'stay' }) },
       { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('spell.remove', { id: sp.id }) },
       { icon: 'grid-4x4', label: sp.squares ? 'Hide squares' : 'Show squares', run: () => cmd('spell.update', { id: sp.id, squares: !sp.squares }) },
       { icon: 'target', label: 'Ping', run: () => ts.ping({ mapId: S.editMapId, ...pt }) },
@@ -4788,23 +6377,24 @@ const Play = (() => {
       // N9 (open point): the same words and limits as the effect's card: a painted area is Stronger / Weaker, a placed one
       // Bigger / Smaller between 0.1 and 8
       { icon: 'plus', label: light ? 'More light' : f.kind === 'region' ? 'Stronger' : 'Bigger', run: () => (light ? cmd('fx.lightSet', { id: f.id, bright: Math.min(LIGHT_REACH_MAX, (f.bright || 0) + 5) }) : cmd('fx.update', f.kind === 'region' ? { id: f.id, intensity: round(Math.min(2, (f.intensity ?? 1) + 0.2), 2) } : { id: f.id, r: round(Math.min(8, f.r * 1.25), 3) })) },
-      { icon: f.hidden ? 'eye' : 'eye-off', label: f.hidden ? 'Unhide' : 'Hide', run: () => cmd('fx.update', { id: f.id, hidden: !f.hidden }) },
+      { icon: f.hidden ? 'eye' : 'eye-off', label: f.hidden ? 'Show' : 'Hide', run: () => cmd('fx.update', { id: f.id, hidden: !f.hidden }) }, // (YF15: Hide / Show everywhere)
       light ? { icon: f.lit === false ? 'bulb' : 'bulb-off', label: f.lit === false ? 'Light it' : 'Put it out', run: () => cmd('fx.lit', { id: f.id, on: f.lit === false }) } : null,
-      f.attachTo
+      f.preset === 'party' ? null : f.attachTo // (YD12: never a second party from the wheel)
         ? { icon: 'user-circle', label: 'Leave here', run: () => { const p = view.fxPos(f); cmd('fx.update', { id: f.id, attachTo: null, x: p.x, y: p.y }); } }
-        : { icon: 'copy', label: 'Duplicate', disabled: f.kind === 'region', run: () => cmd('fx.duplicate', { id: f.id, dx: grid().size, dy: 0 }) },
+        : { icon: 'copy', label: 'Duplicate', disabled: f.kind === 'region', hint: f.kind === 'region' ? 'Only for placed effects' : null, run: () => cmd('fx.duplicate', { id: f.id, dx: grid().size, dy: 0 }) },
       { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('fx.remove', { id: f.id }) },
       { icon: 'minus', label: light ? 'Less light' : f.kind === 'region' ? 'Weaker' : 'Smaller', run: () => (light ? cmd('fx.lightSet', { id: f.id, bright: Math.max(5, (f.bright || 5) - 5) }) : cmd('fx.update', f.kind === 'region' ? { id: f.id, intensity: round(Math.max(0.1, (f.intensity ?? 1) - 0.2), 2) } : { id: f.id, r: round(Math.max(0.1, f.r / 1.25), 3) })) },
     ].filter(Boolean), fxLabel(f));
   }
   function castRadial(pt, x, y) {
     const A = rules().areas; // (5 Dec 2026: the ruleset's own first seven)
-    const names = [...ui.recent, ...A.recent.filter((n) => !ui.recent.includes(n))].slice(0, 7);
+    const mine = ui.recent.filter((n) => SPELLS.find((s) => s.name === n)); // (YJ3: this game's, before the seven are cut)
+    const names = [...mine, ...A.recent.filter((n) => !mine.includes(n))].slice(0, 7);
     const items = names.map((n) => SPELLS.find((s) => s.name === n)).filter(Boolean).map((sp) => ({
       icon: skinOf(sp.skin).icon, label: sp.name, cls: `skin-${sp.skin}`, run: () => castAt(sp, pt),
     }));
-    items.push({ icon: 'dots', label: `More ${A.many}`, run: () => { setTool('spell'); openPop('spell'); } });
-    Radial.open(x, y, items, A.one === 'spell' ? 'Cast' : 'Place');
+    items.push({ icon: 'dots', label: `More ${A.many}`, run: () => { tacToAreas(); setTool('spell'); openPop('spell'); } }); // (audit YJ13: always the areas, not the pieces last used)
+    Radial.open(x, y, items, A.one === 'spell' ? 'Cast' : 'Area'); // (audit YJ27: Place is the other wheel's name)
   }
   // the chapter's Ready list, ready to drop where the GM right-clicked (Prototype 26: it was the "Tonight" tray)
   const trayItems = () => Ready.all().filter((t) => !t.missing && t.cat !== 'maps');
@@ -4822,15 +6412,19 @@ const Play = (() => {
     if (!cp && !ready.length && !party.length) { Radial.close(); lib.run(); return; }
     Radial.open(x, y, [
       ...party,
-      ...(cp ? [{ icon: 'device-cctv', label: 'Security', keep: true, stay: true, run: () => secWheel(pt, x, y) }] : []),
+      ...(cp ? [{ icon: 'device-cctv', label: 'Tactical', keep: true, stay: true, run: () => secWheel(pt, x, y) }] : []), // (audit YJ27: the rail's name for these pieces)
       ...ready, lib,
       ...(cp ? [{ icon: 'plug-connected', label: 'Netrun here…', run: () => Net.addAt(pt) }] : []),
     ], 'Place');
   }
-  function placeEmitter(d, pt) {
+  // (YF12) a placed element a token can carry, as a light: not what is fixed to the ground or turned to a wall
+  const NO_CARRY = new Set(['falls', 'whirl', 'geyser', 'devil', 'shaft', 'window', 'flare', 'glass', 'sunpatch']);
+  const carriable = (d) => !!d && !d.light && !d.turn && !NO_CARRY.has(d.id);
+  function placeEmitter(d, pt, tok) {
     const L = ui.look;
+    if (tok) pt = { x: tok.x, y: tok.y };
     return cmd('fx.add', {
-      kind: 'emitter', preset: d.id, x: pt.x, y: pt.y, r: round(d.r * (L.size || 1) * cellK(), 4), color: L.color || d.color || null,
+      kind: 'emitter', preset: d.id, x: pt.x, y: pt.y, attachTo: tok ? tok.id : null, r: round(d.r * (L.size || 1) * cellK(), 4), color: L.color || d.color || null,
       intensity: L.intensity, density: L.density, speed: L.speed, flicker: L.flicker,
       bright: d.light ? d.light.bright : 0, dim: d.light ? d.light.dim : 0,
       sat: L.sat ?? (L.color ? 0.7 : 0.25),
@@ -4986,6 +6580,7 @@ const Play = (() => {
     const base = { name: s.name, shape: s.shape, size: s.size, width: s.width, skin: s.skin, mode: s.mode, squares: s.squares, color: s.color || null,
       ...(s.shape === 'cone' && rules().cone === 'quarter' ? { cone: 'quarter' } : {}), ...(s.rank != null && rules().rank ? { rank: s.rank } : {}) }; // (5 Dec 2026: the PF2 cone and rank go with the area)
     if (s.shape === 'aura' && o.token) return { ...base, x: o.token.x, y: o.token.y, attachTo: o.token.id, angle: 0 };
+    if (s.shape === 'aura') return null; // (YI28: an aura is cast on a token, never loose on the ground)
     if (o.origin && (o.moved || ui.aimFrom)) {
       const angle = directional(s.shape) ? aimAngle(o.origin, p, o.shift) : 0;
       if (directional(s.shape)) return { ...base, x: o.origin.x, y: o.origin.y, angle };
@@ -4999,26 +6594,31 @@ const Play = (() => {
     if (ui.tool !== 'spell' || !S || !S.map || !p || tacOn()) { if (view && view.map) view.setGhost(null); return; }
     ghostState = { p, o };
     const sp = spellFromPointer(p, { ...o, origin: ui.aimFrom || (o && o.origin) });
+    if (!sp) { view.setGhost(null); return; } // (YI28: an aura beside a token: no ghost)
     if (sp.attachTo) { const t = layer(sp.attachTo); view.setGhost(sp, { x: t.x, y: t.y }, ((t.size || 1) * grid().size) / 2); } else view.setGhost(sp);
   }
   // a screen moment as the spell lands (an explosion for a fireball, holy light for a blessing)
   function impactCtl() {
-    const A = rules().areas; const sel = h('select', { 'aria-label': `Screen effect when ${A.verbed}`, onchange: (e) => setSpell({ impact: e.target.value || null }) },
+    const A = rules().areas; const sel = UI.pick({ 'aria-label': `Screen effect when ${A.verbed}`, onchange: (e) => setSpell({ impact: e.target.value || null }) },
       h('option', { value: '' }, 'None'), ...Moments.LIST.filter((d) => d.dur).map((d) => h('option', { value: d.id }, d.label + (d.spot ? '' : ' (whole table)'))));
     bind(() => { if (document.activeElement !== sel) sel.value = ui.spell.impact || ''; });
     return h('label', { class: 'ctl', 'data-tip': `Plays a screen effect where the ${A.one} lands (Toolbox → Screen effects)` }, h('span', { class: 'ctl-label' }, `Screen effect when ${A.verbed}`), sel);
   }
   async function cast(sp) {
     if (directional(sp.shape)) ui.spellAngle = sp.angle;
-    const r = await cmd('spell.add', { ...sp, rounds: ui.spell.count || ui.spell.duration ? 1 : null, duration: ui.spell.duration || null });
-    if (r && r.ok && ui.spell.impact && Moments.BY[ui.spell.impact]) {
+    const counted = !!(ui.spell.count || ui.spell.duration);
+    const r = await cmd('spell.add', { ...sp, ...(counted ? { mode: 'stay' } : {}), rounds: counted ? 1 : null, duration: ui.spell.duration || null, hidden: !!ui.spell.hidden }); // (YI4: an area with rounds stays for them; YI26: placed hidden)
+    if (r && r.ok && !ui.spell.hidden && ui.spell.impact && Moments.BY[ui.spell.impact]) {
       const tpl = Geom.template(grid(), sp, null, 0);
       cmd('moment.play', { id: ui.spell.impact, x: tpl.cx, y: tpl.cy, mapId: S.editMapId });
     }
     if (r && r.ok) {
       const preset = SPELLS.find((x) => x.name === sp.name);
-      if (preset) { ui.recent = [sp.name, ...ui.recent.filter((n) => n !== sp.name)].slice(0, 7); savePrefs(); }
+      if (preset) { ui.recent = [sp.name, ...ui.recent.filter((n) => n !== sp.name)].slice(0, 28); savePrefs(); } // (YJ3: room for every game's seven)
       if (r.selected && ui.tool === 'spell') selectSpell(r.selected);
+      // (YU11) a Burst is cast once: back to Select, so the next press on a token moves it instead of a second
+      // Fireball; an area that stays (or counts rounds) keeps Spells in hand
+      if (ui.tool === 'spell' && !counted && (sp.mode || ui.spell.mode) !== 'stay') setTool('select');
     }
     return r;
   }
@@ -5032,7 +6632,11 @@ const Play = (() => {
       updateGhost(pt, {});
       return;
     }
-    const sp = spellFromPointer(pt, {});
+    // (YI28: an aura from the wheel goes on the token under its point, or the nearest one)
+    const toks = preset.shape === 'aura' ? map().layers.filter((l) => l.role === 'token') : [];
+    const token = toks.length ? toks.reduce((a, b) => (Math.hypot(b.x - pt.x, b.y - pt.y) < Math.hypot(a.x - pt.x, a.y - pt.y) ? b : a)) : null;
+    const sp = spellFromPointer(pt, { token });
+    if (!sp) { toast(`${shapeLabel('aura')}: no token on this map`, { kind: 'error' }); return; }
     cast(sp);
   }
 
@@ -5046,15 +6650,15 @@ const Play = (() => {
     return {
       token: 'pick it up, the next click on the map places it (or drag the slot onto the map)', asset: 'use it as the asset brush (or drag the slot onto the map)',
       portrait: 'into the conversation and out again', handout: 'show it on the table, again to put it away', overlay: 'on this map, again to take it off',
-      sound: isSfx(r) ? 'play it once on the table' : 'play it on this map, again to stop it', mood: 'play this Spotify mood, again to pause it',
+      sound: r.pad ? ((S && S.settings && S.settings.soundPads || {})[r.pad] || {}).loop ? 'loop it on the table, again to stop it' : 'play it on the table' : isSfx(r) ? 'play it once on the table' : 'play it on this map, again to stop it', mood: 'play this Spotify mood, again to pause it',
       moment: 'play it on the table', cue: 'play the cue', wheel: 'spin it on the table', roll: 'roll it on the table', death: 'a death save on the table',
-      spell: `${rules().areas.verb} it: the next click on the map`, weather: 'this weather, again for none', light: 'this light', map: 'send it to the table', panel: 'open or close the panel',
+      spell: `${rules().areas.verb} it: the next click on the map`, element: 'take it in hand: the next click or drag on the map makes it', weather: 'this weather, again for none', light: 'this light', map: 'send it to the table', panel: 'open or close the panel',
       snap: r === 'next' ? 'the next snapshot of the map on the table' : 'play the snapshot (its transition, onto the table)',
       lights: ({ follow: 'room lights follow the table', room: 'normal room light', off: 'the lamps switch off', release: 'Tablescape lets go of the lamps', dim: 'the lamps 20 % darker', bright: 'the lamps 20 % brighter (while they are off: on again at 20 %)' })[r] || 'this lamp scene (again: back to the table)',
       tool: typeof r === 'string' && (r.includes(':') || (railItem(r) || {}).tool) ? 'switch to this tool (again: its panel)' : 'open or close it',
       door: 'open or close this door',
       do: doValue(r) ? doValue(r).def.what : ({ send: 'send this map to the table', blackout: 'blackout on or off', quiet: 'all table sound out, again to bring it back', next: 'next turn (no fight: next round)', fight: 'fight music on or off',
-        strike: 'a lightning flash on the table', 'stop-moments': 'stop the screen effects that are on', 'close-panels': 'close every Toolbox panel that is open', grid: 'the grid on or off', fit: 'fit your view to the table', again: 'movement again for every phone', join: 'the players\' join code on the TV, again to take it off',
+        strike: 'a lightning flash on the table', 'stop-moments': 'stop the screen effects that are on', 'close-panels': 'close every Toolbox panel that is open', 'floor-up': 'the floor above', 'floor-down': 'the floor below', travel: 'the ground slides on, or halts', grid: 'the grid on or off', fit: 'fit your view to the table', again: 'movement again for every phone', join: 'the players\' join code on the table, again to take it off',
         'fight-start': 'round 1 begins with the first in the list', 'fight-end': 'end the fight', prev: 'back one turn', 'roll-enemies': `d${rules().turn.die} + bonus for every enemy without a number`, 'init-sort': 'highest first',
         'sp-toggle': 'pause Spotify, again to go on', 'sp-next': 'the next song', 'sel-hide': 'hide what is selected, again to show it', 'sel-lock': 'lock the selected assets, again to unlock',
         'sel-dup': 'a copy of the selected token or asset', 'page-next': 'the next page of this hotbar', 'page-prev': 'the page before' })[r] || '',
@@ -5072,7 +6676,7 @@ const Play = (() => {
       case 'handout': return (S.handouts || []).some((x) => x.path === r.path);
       case 'trigger': return (S.trigOn || []).includes(r.id); // (XA2: on: the next click takes it back)
       case 'overlay': return !!(m && m.layers.some((l) => l.role === 'overlay' && l.path === r.path));
-      case 'sound': return !isSfx(r) && !!(m && m.layers.some((l) => l.role === 'audio' && l.path === r.path));
+      case 'sound': if (r.pad) return !!(TB.padPlaying && TB.padPlaying(r.pad)); return !isSfx(r) && !!(m && m.layers.some((l) => l.role === 'audio' && l.path === r.path)); // (YL1: a Soundboard pad lights as the pad does)
       case 'mood': return !!(S.spotify && S.spotify.playingMood === r && S.spotify.now && S.spotify.now.playing);
       case 'moment': return (S.moments || []).some((x) => x.id === r && !x.stop && Moments.alive(x, Date.now()));
       case 'weather': return !!(m && m.weather.name === it.label && m.weather.layers.some((l) => !l.dying));
@@ -5080,16 +6684,21 @@ const Play = (() => {
       case 'map': return S.table.liveMapId === r;
       case 'panel': return !!(Floats && Floats.isOpen(r));
       case 'lights': { const L = S.lights; if (!L || !L.started || r === 'dim' || r === 'bright') return false; return ['follow', 'room', 'off', 'release'].includes(r) ? L.mode === r : L.mode === 'scene' && L.sceneId === r; }
-      case 'spell': return ui.tool === 'spell' && ui.spell.name === r;
+      case 'spell': return ui.tool === 'spell' && !tacOn() && ui.spell.name === r;
+      case 'tac': return ui.tool === 'spell' && tacOn() && ui.tacPiece === r;
+      case 'element': return ui.tool === 'fx' && !ui.fxSel && fxGroup() === 'elements' && !!ui.fxEl && elKey(ui.fxEl) === r; // (YF10)
       case 'tool': return toolLive(r);
       case 'door': { const w = m && r && r.map === m.id && (m.walls || []).find((x) => x.id === r.id); return !!(w && (w.door ? w.open : !w.shut)); } // (Beta 3.1: a window, open)
       case 'do': return r === 'blackout' ? !!S.table.blackout : r === 'quiet' ? !!(S.sound && S.sound.quiet) : r === 'fight' ? !!(S.sound && S.sound.fightNow) : r === 'grid' ? !!(m && m.grid.show)
         : r === 'storm' ? !!(m && m.wind && m.wind.storm)
         : r === 'join' ? !!(S.players && S.players.join) // (F1: lit while the join code is on the TV)
+        : r === 'pause' ? !!(S.players && S.players.pace === 'paused') // (audit YM22: lit while the phones are paused)
+        : r === 'fight-start' ? !!(S.init && S.init.running) // (YU13: lit while the fight is on)
         : r === 'sp-toggle' ? !!(S.spotify && S.spotify.now && S.spotify.now.playing)
-        : doValue(r) ? (doValue(r).key === 'timer' ? !!S.timer : doValue(r).key === 'break' ? !!S.brk : doValue(r).key === 'dark' ? !!(m && Math.round((m.light.darkness || 0) * 100) === doValue(r).v) : false) : false;
+        : doValue(r) ? (doValue(r).key === 'timer' ? ownTimer(r) : doValue(r).key === 'break' ? !!S.brk : doValue(r).key === 'dark' ? !!(m && Math.round((m.light.darkness || 0) * 100) === doValue(r).v) : false) : false;
       case 'snap': { const lm = allMaps().find((x) => x.id === S.table.liveMapId); return r !== 'next' && !!(lm && (lm.snaps || []).some((x) => x.id === r && x.at)); }
       case 'fog':
+        if (m && r && typeof r === 'object') return r.map === m.id && (m.areas || []).some((x) => x.id === r.area && x.open); // (YE14: an open area lights)
         if (!m || typeof r !== 'string') return false;
         if (r === 'toggle') return !!m.fog.enabled;
         if (r === 'reveal' || r === 'cover') return ui.tool === 'fog' && ui.fogMode === r;
@@ -5100,7 +6709,7 @@ const Play = (() => {
   }
   // the fog tools on the hotbar (offered in the Fog menu: drag them onto a slot, or right-click)
   const FOG_HOT = {
-    toggle: { label: 'Fog on/off', icon: 'cloud-fog' }, reveal: { label: 'Reveal', icon: 'eye' }, cover: { label: 'Cover', icon: 'eye-off' },
+    toggle: { label: 'Fog on/off', icon: 'cloud-fog' }, reveal: { label: 'Reveal', icon: 'eye' }, cover: { label: 'Cover', icon: 'cloud-fog' },
     brush: { label: 'Fog: brush', icon: 'brush' }, rect: { label: 'Fog: rectangle', icon: 'square' }, room: { label: 'Fog: room', icon: 'door' },
     'reveal-all': { label: 'Reveal all', icon: 'sun' }, 'cover-all': { label: 'Cover all', icon: 'cloud' },
   };
@@ -5132,35 +6741,48 @@ const Play = (() => {
   const HOT_RENAMED = { Moments: 'Screen effects', Talk: 'Conversation', Portraits: 'Conversation', /* (Prototype 30) */ 'Phone & tablet': 'Gamemaster remote', Remote: 'Gamemaster remote', 'Players\' phones': 'Player phones', Characters: 'Character cards', 'Fog brush': 'Fog: brush',
     'Fog rectangle': 'Fog: rectangle', Quiet: 'Mute', 'Stop moments': 'Stop effects', Party: 'Party marker', Sound: 'Ambience', Keys: 'Guide' };
   const DO_HOT = {
-    send: { label: 'Send to table', icon: 'cast' }, blackout: { label: 'Blackout', icon: 'screen-share-off' }, quiet: { label: 'Mute', icon: 'volume-off' },
-    next: { label: 'Next turn', icon: 'player-track-next' }, fight: { label: 'Fight music', icon: 'swords' }, strike: { label: 'Lightning', icon: 'bolt' },
+    send: { label: 'Send to table', icon: 'cast' }, blackout: { label: 'Blackout', icon: 'screen-share-off' }, quiet: { label: 'Mute', icon: 'volume' },
+    next: { label: 'Next turn', icon: 'player-track-next' }, fight: { label: 'Fight music', icon: 'swords' }, strike: { label: 'Lightning strike', icon: 'cloud-storm' },
     'stop-moments': { label: 'Stop effects', icon: 'player-stop' }, grid: { label: 'Grid on/off', icon: 'grid-4x4' }, fit: { label: 'Fit the view', icon: 'zoom-scan' },
+    'floor-up': { label: 'Floor up', icon: 'chevron-up' }, 'floor-down': { label: 'Floor down', icon: 'chevron-down' }, // (Floors)
+    travel: { label: 'Travel: Go or Halt', icon: 'route' }, // (16 Dec 2026, travel maps)
     'close-panels': { label: 'Close all panels', icon: 'arrows-minimize' }, // (UI audit VH1: every Toolbox panel at once; in the search and for the Hotbar)
     join: { label: 'Join code', icon: 'qrcode' }, // (F1: the players' code on the TV, again: off)
+    pause: { label: 'Pause phones', icon: 'player-pause' }, // (audit YM22: the Player phones panel's Paused, in one key)
     storm: { label: 'Storm in the trees', icon: 'tornado' }, // (Beta 3.20: the living trees; again: the storm passes)
+    'talk-end': { label: 'End the conversation', icon: 'player-stop' }, 'ho-clear': { label: 'Clear the handouts', icon: 'x' }, // (YN11: for the phone's deck, and the hotbar)
     // fight (the Initiative panel's buttons)
     'fight-start': { label: 'Start the fight', icon: 'swords' }, 'fight-end': { label: 'End the fight', icon: 'player-stop' }, prev: { label: 'Previous turn', icon: 'player-skip-back' },
     'roll-enemies': { label: 'Roll enemies', icon: 'dice' }, 'init-sort': { label: 'Sort initiative', icon: 'sort-descending' },
     // Spotify
-    'sp-toggle': { label: 'Spotify play/pause', icon: 'player-play' }, 'sp-next': { label: 'Spotify next song', icon: 'player-track-next' },
+    'sp-toggle': { label: 'Spotify play/pause', icon: 'player-play' }, 'sp-next': { label: 'Spotify next song', icon: 'playlist' },
     // what is selected on the map
     'sel-hide': { label: 'Hide/show selected', icon: 'eye-off' }, 'sel-lock': { label: 'Lock/unlock asset', icon: 'lock' }, 'sel-dup': { label: 'Duplicate selected', icon: 'copy' },
     // the hotbar itself
     'page-next': { label: 'Next hotbar page', icon: 'chevron-down' }, 'page-prev': { label: 'Previous hotbar page', icon: 'chevron-up' },
   };
-  const DO_GROUPS = [['Table', ['send', 'blackout', 'quiet', 'join', 'strike', 'storm', 'stop-moments', 'grid', 'fit', 'close-panels']], ['Fight', ['fight-start', 'next', 'prev', 'roll-enemies', 'init-sort', 'fight-end', 'fight']],
+  const DO_GROUPS = [['Table', ['send', 'blackout', 'quiet', 'join', 'pause', 'strike', 'storm', 'stop-moments', 'grid', 'fit', 'close-panels', 'floor-up', 'floor-down', 'travel', 'talk-end', 'ho-clear']], ['Fight', ['fight-start', 'next', 'prev', 'roll-enemies', 'init-sort', 'fight-end', 'fight']],
     ['Selection', ['sel-hide', 'sel-lock', 'sel-dup']], ['Spotify', ['sp-toggle', 'sp-next']], ['Hotbar', ['page-next', 'page-prev']]];
   // H: hide or show what is selected (a token, a marker, assets, a spell area, an effect)
   // VB10: T says what it sent, and takes it back while another map was on the table before
-  function sendByKey() {
+  function sendByKey(quick) {
     if (!S.map) return;
-    if (isLive()) { toast('Already on the table', { ms: 1400 }); return; }
-    const before = S.table.liveMapId && S.table.liveMapId !== S.editMapId ? S.table.liveMapId : null;
-    const name = S.map.name || 'This map';
-    cmd('table.send').then((r) => {
-      if (r && r.ok === false) { if (r.error) toast(r.error, { kind: 'error' }); return; }
-      if (r && r.noParty) { sentNote(r, before ? { undo: () => cmd('table.send', { id: before }) } : {}); return; }
-      toast(`On the table: ${name}`, before ? { undo: () => cmd('table.send', { id: before }) } : { ms: 2200 });
+    sendMap(undefined, quick);
+  }
+  // (audit YO3) every way of sending a map (T, the map bar, a tile's menu, the hotbar) says what it did, with Undo
+  // (audit YO19) quick: a plain fade instead of the map cover (Shift+T); the Undo of a send fades back the same way
+  function sendMap(id, quick) {
+    const target = id || S.editMapId;
+    if (!target) return Promise.resolve(null);
+    if (target === S.table.liveMapId) { if (S.table.open && S.view && S.view.windowed) cmd('table.open'); toast('Already on the table', { ms: 1400 }); return Promise.resolve(null); } // (YV10: a table window hidden behind comes to the front)
+    const before = S.table.liveMapId || null;
+    const m = chapters().flatMap((c) => c.maps).find((q) => q.id === target);
+    const name = (target === S.editMapId && S.map && S.map.name) || (m && m.name) || 'This map';
+    return cmd('table.send', { id: target, fade: !!quick }).then((r) => {
+      if (r && r.ok === false) { if (r.error) toast(r.error, { kind: 'error' }); return r; }
+      if (r && r.noParty) { sentNote(r, before ? { undo: () => cmd('table.send', { id: before, fade: true }) } : {}); return r; }
+      toast(r && r.dark ? `On the table (blacked out): ${name}. B shows it` : `On the table: ${name}`, before ? { undo: () => cmd('table.send', { id: before, fade: true }) } : { ms: 2200 });
+      return r;
     });
   }
   // YV11 (UX audit, 12 Dec 2026): a map sent while the phones move and none of the party's tokens are on it: the GM
@@ -5184,8 +6806,20 @@ const Play = (() => {
     let v = ui[k] || null;
     Object.defineProperty(ui, k, { enumerable: true, get: () => v, set: (x) => { const was = !!v; v = x || null; if (was !== !!v) { try { renderTopbar(); } catch { /* (not built yet) */ } } } });
   }
+  // (YB12: the rail's Undo, Ctrl Z and Ctrl Y say the same: what was undone, or that there was nothing)
+  function undoStep(dir) {
+    const what = S && S.history ? S.history[`${dir}Label`] : null;
+    return cmd(`history.${dir}`).then((r) => {
+      if (r && r.ok) toast(`${dir === 'undo' ? 'Undone' : 'Redone'}: ${what || 'last change'}`, { ms: 1800 });
+      else toast(dir === 'undo' ? 'Nothing to undo' : 'Nothing to redo', { ms: 1400 });
+      return r;
+    });
+  }
   function toggleSelHidden() {
-    if (ui.selected) { const l = layer(ui.selected); if (l) cmd('layer.update', { id: l.id, hidden: !l.hidden }); }
+    if (ui.selected) { // (YB12: a token shown or hidden says so, with Undo)
+      const l = layer(ui.selected);
+      if (l) { const hid = !l.hidden; const name = `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`; cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) toast(`${name}: ${hid ? 'hidden' : 'shown'}`, { undo: () => cmd('history.undo', { mapId: r.mapId }) }); }); }
+    }
     else if (ui.selMark) Tools.toggleSelectedHidden();
     else if (ui.selSec && ui.tool === 'select' && secOf(ui.selSec)) { const m = secOf(ui.selSec); cmd('mark.update', { id: m.id, hidden: !m.hidden }); } // (8 Dec 2026)
     else if (ui.selAssets.length > 1) { const ls = ui.selAssets.map(layer).filter(Boolean); const hid = !ls.every((l) => l.hidden); cmd('layer.many', { patches: ls.map((l) => ({ id: l.id, hidden: hid })) }); }
@@ -5247,45 +6881,62 @@ const Play = (() => {
     dark: { label: 'Darkness …', icon: 'moon', ask: 'Darkness of the map: 0 to 100 %', start: '60', parse: (t) => { const n = Math.round(parseFloat(t)); return n >= 0 && n <= 100 ? n : null; }, name: (v) => `Darkness ${v} %`, what: 'set the map\'s darkness to this' },
     spvol: { label: 'Spotify volume …', icon: 'brand-spotify', ask: 'Spotify volume: 0 to 100 %', start: '40', parse: (t) => { const n = Math.round(parseFloat(t)); return n >= 0 && n <= 100 ? n : null; }, name: (v) => `Spotify ${v} %`, what: 'set Spotify to this volume' },
   };
-  const doValue = (r) => { const m = typeof r === 'string' && /^([a-z]+):(\d+)$/.exec(r); return m && DO_VALUES[m[1]] ? { key: m[1], v: Number(m[2]), def: DO_VALUES[m[1]] } : null; };
+  // (YG18) a countdown slot keeps how it was set up: timer:300:dramatic:right:1:<label>; an old timer:300 follows the panel
+  const doValue = (r) => { const m = typeof r === 'string' && /^([a-z]+):(\d+)(?::(.*))?$/.exec(r); return m && DO_VALUES[m[1]] ? { key: m[1], v: Number(m[2]), def: DO_VALUES[m[1]], more: m[3] || null } : null; };
+  const timerOfSlot = ({ v, more }) => {
+    if (!more) return { mode: ui.timer.mode, seconds: v, label: '', sound: ui.timer.sound, side: ui.timer.side || 'right' };
+    const [mode, side, snd, label] = more.split(':');
+    let l = ''; try { l = decodeURIComponent(label || ''); } catch { l = ''; }
+    return { mode: mode === 'dramatic' ? 'dramatic' : 'normal', seconds: v, label: l, sound: snd !== '0', side: side || 'right' };
+  };
+  const hotTimers = new Map(); // slot ref -> the countdown it started
+  const ownTimer = (r) => { const t = S && S.timer; if (!t) return false; if (hotTimers.get(r) === t.id) return true; const o = timerOfSlot(doValue(r)); return t.mode === o.mode && (t.label || '') === o.label && t.total === o.seconds; };
   async function askDoValue(key) {
     const def = DO_VALUES[key];
     const t = await askText(def.ask, def.start);
     if (t == null || !String(t).trim()) return null;
     const v = def.parse(String(t));
     if (v == null) { toast('That number does not fit', { kind: 'error' }); return null; }
-    return { kind: 'do', ref: `${key}:${v}`, label: def.name(v), icon: def.icon };
+    return { kind: 'do', ref: key === 'timer' ? `timer:${v}:${ui.timer.mode}:${ui.timer.side || 'right'}:${ui.timer.sound ? 1 : 0}:` : `${key}:${v}`, label: def.name(v), icon: def.icon }; // (YG18: keeps the mode it was made in)
   }
-  async function doValueRun({ key, v }) {
+  async function doValueRun(val, ref) {
+    const { key, v } = val;
     const m = S && S.map;
-    if (key === 'timer') { if (S.timer) cmd('timer.stop'); else cmd('timer.start', { mode: ui.timer.mode, seconds: v, label: '', sound: ui.timer.sound, side: ui.timer.side || 'right' }); }
+    if (key === 'timer') { if (S.timer && ownTimer(ref)) cmd('timer.stop'); else cmd('timer.start', timerOfSlot(val)).then((x) => { if (x && x.id) hotTimers.set(ref, x.id); }); } // (YG18: its own stops, another one is replaced)
     else if (key === 'break') { if (S.brk) cmd('break.end'); else cmd('break.start', { minutes: v }); }
-    else if (key === 'dark') { if (m) cmd('light.update', { darkness: v / 100, fade: ui.moodFade, label: `Darkness ${v} %` }); }
-    else if (key === 'spvol') { const x = await window.ts.spotify('control', { action: 'volume', volume: v }); if (x && x.error) toast(x.error, { kind: 'error' }); else window.ts.settings({ spotify: { volume: v } }); }
+    else if (key === 'dark') { if (m) cmd('light.update', { darkness: v / 100, fade: true, label: `Darkness ${v} %` }); }
+    else if (key === 'spvol') { const x = await window.ts.spotify('control', { action: 'volume', volume: v }); if (x && x.error) refuse(x.error, { kind: 'error' }); else window.ts.settings({ spotify: { volume: v } }); }
   }
+  // YN1: what a key could not do, said in a plain sentence: toasted here, and handed back to the phone that pressed it
+  let hotNo = null;
+  const refuse = (msg, o) => { hotNo = msg; toast(msg, o); };
   async function doRun(r) {
     const m = S && S.map;
     const val = doValue(r);
-    if (val) { await doValueRun(val); return; }
+    if (val) { await doValueRun(val, r); return; }
     switch (r) {
-      case 'send': { if (isLive()) break; const x = await cmd('table.send'); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); else sentNote(x); break; }
-      case 'blackout': if (S.table.open) cmd('table.blackout'); else toast('The table is closed', { ms: 1600 }); break;
+      case 'send': { if (isLive()) break; const x = await sendMap(); if (x && x.ok === false && x.error) hotNo = x.error; break; } // (YO3 with YN1: sendMap says it, the phone's key hears the refusal)
+      case 'blackout': if (S.table.open) cmd('table.blackout'); else refuse('The table is closed', { ms: 1600 }); break;
       case 'quiet': cmd('sound.quiet'); break;
       case 'next': Tools.nextRound(); break;
       case 'fight': cmd('sound.fight', {}); break;
       case 'strike': cmd('strike.now', {}); toast('Lightning!', { ms: 1200 }); break;
-      case 'storm': { if (!m) break; const x = await cmd('wind.storm', {}); if (x && x.label) toast(m.layers.some((l) => l.tree) ? x.label : `${x.label} (this map has no living trees)`, { ms: 1800 }); break; }
-      case 'stop-moments': cmd('moment.stop', {}); break;
+      case 'storm': { if (!m) { refuse('No map is open', { ms: 1600 }); break; } const x = await cmd('wind.storm', {}); if (x && x.label) toast(m.layers.some((l) => l.tree) ? x.label : `${x.label} (this map has no living trees)`, { ms: 1800 }); break; }
+      case 'stop-moments': Show.stopAll(); break; // (YG6: with its message and Undo)
+      case 'talk-end': cmd('talk.off'); break; // (YN11)
+      case 'ho-clear': cmd('handout.hide', {}); break;
       case 'close-panels': if (Floats) Floats.closeAll(); break;
-      case 'grid': if (m) cmd('grid.update', { show: !m.grid.show }); break;
+      case 'floor-up': case 'floor-down': if (!editFloor()) refuse('This map has no floors', { ms: 1600 }); else floorGo(r === 'floor-up' ? 'up' : 'down'); break; // (Floors)
+      case 'travel': if (editFloor()) refuse('A floor of a stack does not travel', { ms: 1600 }); else { const tr = travelOf(); travelSend(travelFight() ? { fight: !(tr && tr.fight) } : { go: !(tr && tr.go) }); } break; // (travel maps)
+      case 'grid': if (m) { cmd('grid.update', { show: !m.grid.show }); toast(m.grid.show ? 'Grid off' : 'Grid on', { ms: 1200 }); } else refuse('No map is open', { ms: 1600 }); break; // (YB12)
       case 'fit': view.fit(); break;
       case 'fight-start': startFight(); break;
-      case 'fight-end': { const x = await cmd('init.end'); if (x && x.ok) toast(x.label, { undo: () => cmd('init.restore') }); break; }
+      case 'fight-end': await Tools.endFight(); break; // (YI30)
       case 'prev': cmd('init.prev'); break;
-      case 'roll-enemies': { const x = await cmd('init.roll', {}); if (x && !x.ok && x.error) toast(x.error); break; }
-      case 'init-sort': cmd('init.sort'); break;
-      case 'sp-toggle': { const n = (S.spotify && S.spotify.now) || {}; const x = await (n.playing ? window.ts.spotify('stop', {}) : window.ts.spotify('control', { action: 'resume' })); if (x && x.error) toast(x.error, { kind: 'error' }); break; }
-      case 'sp-next': { const x = await window.ts.spotify('control', { action: 'next' }); if (x && x.error) toast(x.error, { kind: 'error' }); break; }
+      case 'roll-enemies': { const x = await cmd('init.roll', {}); if (x && !x.ok && x.error) refuse(x.error); else if (x && x.ok) toast(x.label, { undo: () => cmd(x.undo.type, x.undo.payload) }); break; }
+      case 'init-sort': { const x = await cmd('init.sort'); if (x && x.ok) toast(x.label, { undo: () => cmd(x.undo.type, x.undo.payload) }); break; } // (YI7)
+      case 'sp-toggle': { const n = (S.spotify && S.spotify.now) || {}; const x = await (n.playing ? window.ts.spotify('stop', {}) : window.ts.spotify('control', { action: 'resume' })); if (x && x.error) refuse(x.error, { kind: 'error' }); break; }
+      case 'sp-next': { const x = await window.ts.spotify('control', { action: 'next' }); if (x && x.error) refuse(x.error, { kind: 'error' }); break; }
       case 'sel-hide': if (!toggleSelHidden()) toast('Select something on the map first', { ms: 1600 }); break;
       case 'sel-lock': {
         const ls = (ui.selAssets.length ? ui.selAssets : ui.selAsset ? [ui.selAsset] : []).map(layer).filter(Boolean);
@@ -5303,7 +6954,13 @@ const Play = (() => {
       }
       case 'page-next': Hot.setPage(Hot.page() + 1); break;
       case 'page-prev': Hot.setPage(Hot.page() - 1); break;
-      case 'join': { const x = await window.ts.players('join', {}); if (x && x.error) toast(x.error, { kind: 'error', ms: 4000 }); break; } // (F1: shows the code, again takes it off)
+      case 'pause': { const on = !(S.players && S.players.pace === 'paused'); await window.ts.players('set', { pace: on ? 'paused' : 'free' }); toast(on ? 'Phones paused' : 'Phones go on', { ms: 1400 }); break; } // (audit YM22)
+      case 'join': { // (F1: shows the code, again takes it off; YV1: with moving by phone off it says so, with Switch on)
+        const x = await window.ts.players('join', {});
+        if (x && x.error) refuse(x.error, { kind: 'error', ms: 4000 });
+        else if (x && x.shown && !(S.players && S.players.on)) toast('Phones can\'t move their tokens', { ms: 8000, action: { label: 'Switch on', run: () => window.ts.players('set', { on: true }) } });
+        break;
+      }
 
       default: break;
     }
@@ -5311,15 +6968,15 @@ const Play = (() => {
   function fogRun(r) {
     const m = S && S.map;
     if (!m) return;
-    if (r && typeof r === 'object') { // a marked area: reveal it
+    if (r && typeof r === 'object') { // a marked area: reveal it; open already, cover it again (YE14, as a door's slot)
       const a = r.map === m.id ? (m.areas || []).find((x) => x.id === r.area) : null;
       if (!a) { const mm = allMaps().find((x) => x.id === r.map); toast(mm && r.map !== m.id ? `That area is on ${mm.name}: open it first` : 'This area is gone', { kind: mm ? null : 'error' }); return; }
       const r0 = a.rings[0]; let x = 0; let y = 0;
       for (let i = 0; i < r0.length; i += 2) { x += r0[i]; y += r0[i + 1]; }
-      revealRings(a.rings, 'reveal', { x: x / (r0.length / 2), y: y / (r0.length / 2) }, a.name);
+      revealRings(a.rings, a.open ? 'cover' : 'reveal', { x: x / (r0.length / 2), y: y / (r0.length / 2) }, a.name, a.id);
       return;
     }
-    if (r === 'toggle') { cmd('fog.enabled', { enabled: !m.fog.enabled }).then((x) => { if (x && x.label) toast(x.label, { ms: 1400 }); }); return; }
+    if (r === 'toggle') { fogSwitch(!m.fog.enabled, true); return; }
     if (r === 'reveal-all') { revealAll(); return; }
     if (r === 'cover-all') { undoable('fog.base', { base: 'cover' }); return; }
     if (r === 'reveal' || r === 'cover') ui.fogMode = r;
@@ -5327,15 +6984,28 @@ const Play = (() => {
     setTool('fog');
     toast(`Fog: ${ui.fogMode === 'cover' ? 'cover' : 'reveal'}, ${ui.fogShape === 'rect' ? 'rectangles' : ui.fogShape === 'room' ? 'a room at a click' : 'brush'}`, { ms: 1400 });
   }
+  // YG4: a roll from the Hotbar or search says its result when it lands (on the TV the reel stops then)
+  function rollSaid(x) {
+    if (x && x.ok === false && x.error) { toast(x.error, { kind: 'error' }); return x; }
+    const o = x && x.ok && !x.again && x.roll;
+    if (!o) return x;
+    const text = o.kind === 'death' ? `Death save: ${o.value}, ${o.good ? 'success' : 'failure'}`
+      : o.kind === 'wheel' ? `${o.title}: ${o.label}`
+      : `${o.label}: ${o.total}${o.crit === 'nat20' ? ', natural 20' : o.crit === 'nat1' ? ', natural 1' : ''}`;
+    setTimeout(() => toast(text, { ms: 4000 }), Math.max(0, (o.t0 || Date.now()) + (o.reveal || 0) - Date.now()));
+    return x;
+  }
   async function hotRun(it) {
     const r = it.ref;
     const m = S && S.map;
-    const said = (x) => { if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); else if (x && x.closed) toast('The table is closed: only you see it', { ms: 2600 }); };
+    const said = rollSaid;
+    hotNo = null;
+    if (!m && (['token', 'asset', 'overlay', 'weather', 'light', 'tac', 'spell', 'element', 'fog', 'door'].includes(it.kind) || (it.kind === 'tool' && typeof r === 'string' && r.includes(':')) || (it.kind === 'sound' && r && !r.pad && !isSfx(r)))) { toast('No map open', { ms: 1600 }); return; } // (YB14: the hotbar is there before the first map)
     switch (it.kind) {
       case 'token': Tools.setTokenBrush(libItem(it)); break;
       case 'asset': setBrush(libItem(it)); break;
-      case 'portrait': await TB.talkToggle(libItem(it)); break;
-      case 'handout': { const x = await cmd('handout.show', { path: r.path }); if (x && x.ok) toast(x.shown ? `${it.label} is on the table` : `${it.label} put away`, { ms: 1800 }); break; }
+      case 'portrait': await TB.bringIn(libItem(it)); break; // (YK3: like a click in Conversation: never out)
+      case 'handout': { const x = await cmd('handout.show', { path: r.path }); if (x && x.ok) toast(x.undo ? x.label : x.shown ? `${it.label} is on the table` : `${it.label} put away`, x.undo ? { undo: () => cmd(x.undo.type, x.undo.payload) } : { ms: 1800 }); break; } // (YK6: what it swept away comes back with Undo)
       case 'overlay': {
         if (!m) break;
         const l = m.layers.find((y) => y.role === 'overlay' && y.path === r.path);
@@ -5343,6 +7013,7 @@ const Play = (() => {
         break;
       }
       case 'sound': {
+        if (r.pad && TB.playPadKey && TB.playPadKey(r.pad)) break; // (YL1: as the pad: another file, its Loop and volume; again stops a loop)
         if (isSfx(r)) { cmd('sound.play', { path: r.path }); break; }
         if (!m) break;
         const l = m.layers.find((y) => y.role === 'audio' && y.path === r.path);
@@ -5351,15 +7022,32 @@ const Play = (() => {
       }
       case 'mood': Spot.toggleMood(r); break;
       case 'moment': Show.play(r); break;
-      case 'cue': { const cq = Show.cues().find((x) => x.id === r); if (cq) Show.playCue(cq); else toast('This cue is gone', { kind: 'error' }); break; }
+      case 'cue': { const cq = Show.cues().find((x) => x.id === r); if (cq) Show.playCue(cq); else refuse('This cue is gone', { kind: 'error' }); break; }
       case 'wheel': said(await cmd('wheel.spin', { id: r })); break;
       case 'roll': said(await cmd('dice.roll', r || {})); break;
       case 'death': said(await cmd('death.roll', {})); break;
+      case 'tac': { // (audit YJ6) a Tactical piece in hand, as a click on its tile does; a click on the map places it
+        const p = tactical() && typeof r === 'string' ? tacAll().find((x) => x.id === r) : null;
+        if (!p) { toast(`${it.label}: not in this game`, { kind: 'error' }); break; }
+        tacGo(p.cat, p.id);
+        toast(`${it.label}: click on the map to place it`, { ms: 1800 });
+        break;
+      }
       case 'spell': {
         const sp = SPELLS.find((x) => x.name === r);
-        if (sp) pickSpell(sp); else if (it.spell) { tacToAreas(); setSpell(it.spell); }
+        if (!sp && !it.spell) { toast(`Not in ${rules().game || rules().label}`, { kind: 'error' }); break; } // (audit YJ33: nothing picked, so no tool change)
+        if (sp) pickSpell(sp); else { tacToAreas(); setSpell(it.spell); }
         if (ui.tool !== 'spell') setTool('spell');
         toast(`${it.label}: click on the map to ${rules().areas.one === 'spell' ? 'cast' : 'place'} it`, { ms: 1800 });
+        break;
+      }
+      case 'element': { // (YF10: as a click on its tile in Effects → Elements: it is in hand)
+        const e = FXDATA.ELEMENTS.find((x) => x.key === r);
+        if (!e) { toast(`${it.label} is gone`, { kind: 'error' }); break; }
+        if (ui.tool !== 'fx') setTool('fx');
+        armElement(e); ui.fxSel = false; if (ui.paintShape === 'erase') ui.paintShape = 'box';
+        if (ui.selFx || ui.selFxs.length) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
+        openPop('fx'); updateBrushCursor(); showToolHint();
         break;
       }
       case 'weather':
@@ -5367,7 +7055,7 @@ const Play = (() => {
         if (hotLive(it)) cmd('weather.preset', { name: 'None', layers: [] }); else applyWeather({ label: it.label, layers: Array.isArray(r) ? r : [] });
         break;
       case 'light': setMood(r); break;
-      case 'map': { const x = await cmd('table.send', { id: r }); if (x && x.ok === false && x.error) toast(x.error, { kind: 'error' }); else sentNote(x); break; }
+      case 'map': { const x = await sendMap(r); if (x && x.ok === false && x.error) hotNo = x.error; break; } // (YO3 with YN1)
       case 'panel': TB.togglePanel(r); break;
       case 'lights': { // Room lights: a mode, or a scene (pressed again while it shows: back to the table)
         if (r === 'dim' || r === 'bright') { // 4.5: −20 % / +20 % (+ while Off: on again at 20 %)
@@ -5399,6 +7087,7 @@ const Play = (() => {
       default: break;
     }
     Hot.render();
+    return hotNo; // (YN1: the phone's key shakes and says this; null when it worked)
   }
 
   // =====================================================================
@@ -5407,15 +7096,24 @@ const Play = (() => {
   // Weather-like overlays stay fixed to the table; everything else moves with the map.
   const anchorFor = (name) => (/rain|snow|storm|weather|blizzard|hail|leaves|ash|sleet|wind/i.test(name || '') ? 'table' : 'map');
   function parseAsset(dt) {
-    try { const raw = dt.getData('application/x-ts-asset'); return raw ? JSON.parse(raw) : null; } catch { return null; }
+    let a = null;
+    try { const raw = dt.getData('application/x-ts-asset'); a = raw ? JSON.parse(raw) : null; } catch { return null; }
+    if (a && !a.role && a.cat) a.role = ROLE_OF_CAT[a.cat]; // (YR6: a panel's list sends its category only; the drop did nothing)
+    return a;
   }
-  // o.keep: the tool stays (Tactical's drones, one after the other); o.rotation: turned so (degrees)
+  const ROLE_OF_CAT = { maps: 'map', tokens: 'token', party: 'token', assets: 'asset', overlays: 'overlay', sounds: 'sound', portraits: 'portrait', handouts: 'handout', tiles: 'tile' };
+  // o.keep: nothing is picked (Tactical's drones, one after the other); o.rotation: turned so (degrees)
   async function placeToken(path, at, o = {}) {
-    const p = Geom.snap(grid(), at.x, at.y, 1);
-    const r = await cmd('layer.add', { path, role: 'token', x: p.x, y: p.y, tag: (ui.tok && ui.tok.tag) || 'off' });
+    const r = await cmd('layer.add', { path, role: 'token', ...Tools.tokenProps(at, path) }); // YD1: as the Tokens tool would place it (YD22: at its own size)
     if (r && r.selected && o.rotation) await cmd('layer.update', { id: r.selected, rotation: normAngle(o.rotation) });
-    if (r && r.selected && !o.keep) { setTool('select'); ui.selected = r.selected; view.setSelected(r.selected); placeCard(); }
+    if (r && r.selected && !o.keep) pickPlaced(r.selected);
     return r;
+  }
+  // (YD11) a token just placed is picked with its sheet open; the tool in hand stays in hand (as tokenRadial, VA5)
+  function pickPlaced(id) {
+    if (ui.selSpell) { ui.selSpell = null; view.selectSpell(null); }
+    ui.pickAny = ui.tool !== 'select' && ui.tool !== 'token';
+    ui.selected = id; view.setSelected(id); placeCard();
   }
   // an asset at a point, at its natural size (256 pixels per square)
   function placeAsset(it, at) {
@@ -5429,13 +7127,33 @@ const Play = (() => {
   const Drawer = LibraryDrawer.create({
     ui, get els() { return els; }, cmd, undoable, ready: Ready,
     state: () => S, closePop: () => closePop(), renderRail: () => renderRail(), viewChapter: () => viewChapter(),
-    viewCenter: () => viewCenter(), anchorFor, placeToken, placeAsset, setBrush: (it) => setBrush(it), setTokenBrush: (it) => Tools.setTokenBrush(it),
+    viewCenter: () => viewCenter(), anchorFor, placeToken, placeAsset, spawnAdd: (it) => spawnAdd(it), setBrush: (it) => setBrush(it), setTokenBrush: (it) => Tools.setTokenBrush(it),
     useTile: (it) => OS.useTile(it), // (Beta 3.22)
     setGround: (it, kind) => setGround(it, kind), // (9 Dec 2026)
     atlasAsset: (it, at) => AtlasP.addAsset(it, at), // Beta 3.12
-    talkToggle: (it) => TB.talkToggle(it),
+    talkToggle: (it) => TB.bringIn(it), // (YK3: the Library brings in, never takes out)
     returnTo: (back, key) => returnTo(back, key),
+    replaceBg: (path) => replaceBg(path), // (YC8)
+    openMissing: () => openMissing(), // (YR37: the Library's Missing shelf)
+    classifyCat: async (p) => { const k = kindOfName(p); return k ? ROLE_CAT[await classify(p, k, p.split(/[\\/]/).pop(), false)] || null : null; }, // (YR20: the Library's drop guesses as the map's)
   });
+  // (YC8) a new picture for this map keeps the old one's place and width; another shape may not fit: it says so
+  async function replaceBg(path) {
+    const m = S && S.map; if (!m) return null;
+    const ob = m.bg; const was = ob && ob.nw && ob.nh ? ob.nh / ob.nw : null; const mapId = m.id; const old = view.bgNode;
+    const r = await undoable('bg.set', { path, keepBox: true }, 'Background replaced');
+    if (!r || r.ok === false || !was) return r;
+    for (let i = 0; i < 60; i++) {
+      if (!S || S.editMapId !== mapId) return r;
+      const n = view.bgNode;
+      if (n && n !== old && n.nw && n.nh) {
+        if (Math.abs(n.nh / n.nw - was) > 0.02 * was) toast('The picture changed shape: walls and tokens may not fit', { ms: 8000, undo: () => cmd('history.undo', { mapId, step: r.step }) });
+        return r;
+      }
+      await new Promise((res) => setTimeout(res, 150));
+    }
+    return r;
+  }
   // after picking something in the library: the menu that asked for it opens again, the new thing lit for a moment
   function returnTo(back, key) {
     if (back && back.options) { App.openOptions(back.options, key); return; } // 4.3: picked for Options → Sound
@@ -5477,6 +7195,7 @@ const Play = (() => {
     get Drawer() { return Drawer; }, get Radial() { return Radial; },
     dragging: () => !!drag, updateCursor: () => updateBrushCursor(),
     startTokenDrag: (id, pt) => startTokenDrag(id, pt),
+    holdSheet: (id) => { sheetHold = id; }, sheetFor: () => sheetFor, // (YD2, YD3)
     openToolbox: (id) => TB.openPanel(id), tick: () => { if (popTicker) popTicker(); },
     togglePanel: (def) => { Floats.toggle(def); renderRail(); }, showPanel: (def) => { Floats.show(def); renderRail(); }, panelOpen: (id) => !!(Floats && Floats.isOpen(id)), // 4.7: Tokens → List
     // a spot on the map moved to the middle of this screen (a note from the Notes list)
@@ -5487,7 +7206,8 @@ const Play = (() => {
   const TB = Toolbox.create({
     doHot, toolHot, // Prototype 24: actions and tools on the hotbar
     get Trig() { return Trig; },
-    ui, cmd, state: () => S, ready: Ready, ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, sideTabs, ctlLabel: (t) => h('div', { class: 'ctl-label' }, t) }, // (sideTabs: the groups at the side of the Handouts window)
+    ui, cmd, state: () => S, ready: ShowReady, ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, sideTabs, ctlLabel: (t) => h('div', { class: 'ctl-label' }, t) }, // (sideTabs: the groups at the side of the Handouts window)
+    condPicker: (x, y, l, save) => condPicker({ left: x, right: x, top: y, bottom: y }, l, save), // (YI23)
     refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), closePop: () => closePop(), get Drawer() { return Drawer; }, get Tools() { return Tools; }, get Show() { return Show; }, get Spot() { return Spot; }, get Lights() { return Lights; }, get Remote() { return Remote; }, get Players() { return PlayersP; }, get Atlas() { return AtlasP; }, get Chars() { return Chars; }, get Dice() { return Dice; },
     setTick: (fn) => { popTicker = fn; }, nextTurn: () => Tools.nextRound(), startFight: () => startFight(),
     showPanel: (def) => Floats.show(def), togglePanel: (def) => Floats.toggle(def), panelOpen: (id) => Floats.isOpen(id),
@@ -5532,11 +7252,14 @@ const Play = (() => {
     get Drawer() { return Drawer; },
     withBinds: (list, fn) => { const keep = refreshers; refreshers = list; try { return fn(); } finally { refreshers = keep; } }, // (Beta 3.12: the Map table's side changes with its tool)
     get Radial() { return Radial; }, weatherPanel: (o) => weatherPanel(o), // (Beta 3.13: its right-click menu; the battlemap's weather for a world map)
-    undoToast: (res) => { if (res && res.undo) toast(res.label || 'Done', { action: { label: 'Undo', run: () => cmd(res.undo.type, res.undo.payload) } }); },
+    undoToast: (res) => { if (res && res.undo) toast(res.label || 'Done', { undo: () => cmd(res.undo.type, res.undo.payload) }); }, // (YT10.5: with the arrow, as every Undo)
   });
   // Players' phones (players-panel.js, Prototype 1), opened from the Toolbox
   const PlayersP = PlayersPanel.create({
     doHot, toolHot, // Prototype 24: actions and tools on the hotbar
+    // (YV3) a phone's character without a token on the map: its card token in hand (as a click in the Party group); no
+    // token picture on the card: the card opens
+    placeChar: (name) => { const c = (S.chars || []).find((x) => x.name === name); if (c && c.token) Tools.setTokenBrush({ path: c.token.path, name: c.name, kind: 'image', url: c.token.url }); else Characters.openEditor({ state: () => S, name }); },
     state: () => S, ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib },
     refresh: () => { refreshPop(); renderRail(); },
   });
@@ -5557,6 +7280,7 @@ const Play = (() => {
     refresh: () => { refreshPop(); renderRail(); if (Floats) Floats.refresh(); },
     hotAdd: (it) => Hot && Hot.add(it),
     hasAlpha: (it) => TB.hasAlpha(it),
+    get Drawer() { return Drawer; }, // (YG11: a step's sound or handout is picked in the library)
   });
   const Snaps = Snapshots.create({
     ui, cmd, state: () => S, get Show() { return Show; },
@@ -5567,9 +7291,9 @@ const Play = (() => {
   });
   // I3 (Glinn): Command search (search.js): one line at the top of the GM screen; every action goes through what the
   // buttons and the Hotbar use
-  const railItems = () => RAIL.flatMap((g) => g.items || []).filter((it) => it.id && it.label && !['build', 'undo', 'redo'].includes(it.id));
+  const railItems = () => RAIL.flatMap((g) => g.items || []).filter((it) => it.id && it.label && !it.pin && !['build', 'undo', 'redo'].includes(it.id) && !(it.id === 'oldschool' && !(S && S.map && S.map.os))); // (YK25: Handouts on the rail is a panel, found as one; YH29: Draw only on a drawn map, as on the rail)
   const Search = CommandSearch.create({
-    state: () => S, cmd, hot: (it) => hotRun(it),
+    state: () => S, cmd, hot: (it) => hotRun(it), rollSaid,
     selectToken: (id) => {
       if (ui.tool !== 'select' && ui.tool !== 'token') setTool('select');
       ui.selected = id; view.setSelected(id); placeCard();
@@ -5579,13 +7303,14 @@ const Play = (() => {
       if (popId === 'layers') refreshPop();
     },
     toggleTurn: (l) => toggleTurn(l),
-    removeToken: (l) => undoable('layer.remove', { id: l.id }, `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''} removed`),
+    removeToken: (l) => removeToken(l.id, `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''} removed`), // (YD24)
     runTrigger: (id) => Trig.run(id, null, 'search'),
     spells: () => SPELLS.all(), areasWord: () => rules().areas.tool, rules: () => rules(), // (5 Dec 2026: 'Spells' or 'Areas'; the review: the ruleset for the search's words)
     armEffect: (e) => { setTool('fx'); armElement({ kind: e.kind, id: e.id }); openPop('fx'); updateBrushCursor(); showToolHint(true); toast(`${e.label}: ${e.kind === 'region' ? 'paint it on the map' : 'click on the map to place it'}`, { ms: 1800 }); },
     boardPads: () => (TB.boardPads ? TB.boardPads() : []), playPad: (p) => TB.playPad(p),
     place: (x, role) => { const v = els.viewport.getBoundingClientRect(); const pt = view.toMap(v.left + v.width / 2, v.top + v.height / 2); return dropAsset(x.path, x.kind, role, pt, x.name); },
-    talk: (x) => TB.talkToggle(x),
+    talk: (x) => TB.bringIn(x), // (YK3)
+    libActs: (x) => Drawer.actionsOf(x), ready: Ready, showInLibrary: (x) => Drawer.open({ cat: x.cat, query: x.name }), // (YR19: the Library's own verbs)
     panels: () => TB.PANELS || [], openPanel: (id) => TB.openPanel(id),
     tools: railItems, pressRail: (id) => { const it = railItems().find((x) => x.id === id); const b = els.rail.querySelector(`.rail-btn[data-id="${id}"]`) || { blur() {} }; if (it) railClick(it, b); },
     doActions: () => DO_HOT,
@@ -5675,7 +7400,7 @@ const Play = (() => {
   const Party = PartyTool.create({
     ui, cmd, undoable, send, pending, state: () => S, view: () => view,
     ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib },
-    refreshPop: () => refreshPop(), reopen: () => { if (popId === 'party') openPop('party'); }, viewCenter: () => viewCenter(),
+    refreshPop: () => refreshPop(), reopen: () => { if (popId === 'party') openPop('party'); }, viewCenter: () => viewCenter(), isLive: () => isLive(), // (YE22)
   });
   // Beta 3.22: the Draw tool of Oldschool maps
   const OS = OldschoolTool.create({
@@ -5683,6 +7408,8 @@ const Play = (() => {
     ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib },
     refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), setTool: (t) => setTool(t),
     // (Beta 3.54) Structure → Light: the Light panel of Effects → Light → Light sources, and the next light it sets
+    foldTake: () => foldTake(), foldDrop: () => foldDrop(), // (review 14 Dec, point 8: the light's More card)
+    placeBeside: (wrap, o) => placeBeside(wrap, o), // (review 14 Dec, second walkthrough: Draw's cards follow the one rule)
     lightPanel: (o) => lightPanel(o), placeLight: (pt) => placeLightAt(pt, null), lightDef: () => ltDef(), lightNext: () => ui.lt, lightTurned: (q) => ltTurned(q),
 
     openLibrary: () => Drawer.open({ cat: 'tiles', purpose: 'tile', back: { pop: 'oldschool', tool: 'oldschool' } }),
@@ -5690,21 +7417,29 @@ const Play = (() => {
     groundSet: (p) => undoable('ground.set', p, 'Ground set'), setGround: (it, kind, extra) => setGround(it, kind, extra),
     pickGround: (kind) => { ui.groundBelow = 'ground'; Drawer.open({ cat: kind === 'tile' ? 'tiles' : 'maps', purpose: kind === 'tile' ? 'groundTile' : 'groundPic', back: { pop: 'oldschool', tool: 'oldschool' } }); },
     togglePanel: (def) => { Floats.toggle(def); renderRail(); }, panelOpen: (id) => !!(Floats && Floats.isOpen(id)), // (Beta 3.35: Draw → Tiles → List)
+    hidePanel: (id) => { if (Floats && Floats.isOpen(id)) { Floats.hide(id); renderRail(); } }, // (YH27: Draw's lists close with Draw)
   });
   const Walls = WallsTool.create({
     ui, cmd, undoable, send, pending, state: () => S, view: () => view, popId: () => popId,
     ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, sideTabs, popFold, popFoot },
     refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), setTool: (t) => setTool(t),
-    get Radial() { return Radial; }, viewCenter: () => viewCenter(),
+    get Radial() { return Radial; }, viewCenter: () => viewCenter(), hint: () => showToolHint(false),
   });
-  function startTokenDrag(id, pt) {
+  // a press on a token: it is picked, its sheet waits for the release (opens on a click, not on a drag), and the drag
+  // starts from where it shows (travelling: not where it is kept), with x0, y0 (put back on its square: no undo step) and
+  // the picked group (D5). One builder for Select and the Tokens tool (audit TOKEN-14: the two had drifted apart)
+  function startTokenDrag(id, pt, e) {
     const l = layer(id);
     if (!l) return null;
     ui.selected = l.id; view.setSelected(l.id);
     if (ui.selSpell) { ui.selSpell = null; view.selectSpell(null); }
+    const quiet = !!(e && e.shiftKey); // (Glinn, 17 Dec 2026: a Shift-click picks for the group; no sheet opens)
+    if (sheetFor !== l.id || quiet) sheetHold = l.id;
     placeCard();
     if (popId === 'layers') refreshPop();
-    return { kind: 'token', id: l.id, dx: l.x - pt.x, dy: l.y - pt.y, size: l.size, sx: lastPointer ? lastPointer.x : null, sy: lastPointer ? lastPointer.y : null, moved: false, key: `tok-${l.id}-${Date.now()}` };
+    const at = shownAt(l);
+    const sx = e ? e.clientX : lastPointer ? lastPointer.x : null; const sy = e ? e.clientY : lastPointer ? lastPointer.y : null;
+    return { kind: 'token', id: l.id, group: groupDrag(l.id, at), dx: at.x - pt.x, dy: at.y - pt.y, x0: at.x, y0: at.y, size: l.size, sx, sy, moved: false, quiet, key: `tok-${l.id}-${Date.now()}` };
   }
 
   // =====================================================================
@@ -5787,6 +7522,21 @@ const Play = (() => {
     if (ltGhost.parentNode !== view.marks) view.marks.appendChild(ltGhost);
     ltGhost.replaceChildren();
     const m = S && S.map ? map() : null;
+    if (pt && m && !ui.align && ui.tool === 'fx' && ui.fxMode === 'place' && !ui.fxSel && !drag) { // (YF19: a click effect in hand: a ring where and how big it lands, a tick for its facing)
+      const d = EMITTERS.find((x) => x.id === ui.emitter); if (!d || !(d.r > 0)) return;
+      const tok = carriable(d) ? tokenUnder(clientX, clientY) : null; const at = tok ? { x: tok.x, y: tok.y } : pt;
+      const p0 = view.mapToPx(0, 0); const px = view.mapToPx(1, 0); const py = view.mapToPx(0, 1);
+      const thin = 1.5 / ((Math.hypot(px.x - p0.x, px.y - p0.y) || 1) * (view.cam.s || 1));
+      const root = el('g', { transform: `matrix(${px.x - p0.x} ${px.y - p0.y} ${py.x - p0.x} ${py.y - p0.y} ${p0.x} ${p0.y})` });
+      ltGhost.append(root);
+      const r = d.r * (ui.look.size || 1) * cellK(); const col = [ui.look.color, d.color].find((c) => /^#[0-9a-f]{6}$/i.test(c || '')) || '#f0b44a';
+      root.append(el('circle', { class: 'lt-ghost-ring fx-ghost-ring', cx: at.x, cy: at.y, r, fill: 'none', stroke: col, 'stroke-width': thin, 'stroke-dasharray': `${thin * 6} ${thin * 4}` }));
+      if (d.turn || d.cone) {
+        const a = ((ui.look.angle ?? defaultAngle(d)) * Math.PI) / 180;
+        root.append(el('line', { class: 'fx-ghost-tick', x1: at.x + Math.cos(a) * r * 0.7, y1: at.y + Math.sin(a) * r * 0.7, x2: at.x + Math.cos(a) * (r + thin * 10), y2: at.y + Math.sin(a) * (r + thin * 10), stroke: col, 'stroke-width': thin * 2, 'stroke-linecap': 'round' }));
+      }
+      return;
+    }
     if (!pt || !m || ui.align || ui.tool !== 'fx' || ui.fxMode !== 'light' || ui.lightTab !== 'sources' || ui.fxSel || drag) return;
     if (Fixtures.under(m, pt)) return;
     const d = ltDef(); if (!d) return;
@@ -5861,13 +7611,17 @@ const Play = (() => {
       // a counter's − and + work in every tool
       const cbtn = e.target.closest('.sv-counter-btn');
       if (cbtn) { Tools.counterStep(cbtn.closest('.sv-mark').dataset.id, Number(cbtn.dataset.d)); return; }
+      // (17 Dec 2026, Glinn: "clicking on my boat just doesn't do anything") Travel → Add: the asset under the click, by its
+      // picture, in any tool and under a token too; it becomes a travel asset, stays picked and can be dragged at once
+      if (trPick) { if (!travelPickAt(e, pt)) toast('Click an asset', { ms: 1400 }); return; } // (audit TRAVEL-17: a miss does not reach the tool in hand)
+      if (trPaint) { spawnStroke(pt); return; } // (18 Dec 2026: the area where things spawn in)
       if (ui.momentAim) {
         const id = ui.momentAim;
         aimMoment(null);
         cmd('moment.play', { id, x: round(pt.x, 3), y: round(pt.y, 3), mapId: S.editMapId }).then((r) => { if (r && r.closed) toast('The table is closed, so only you see it', { ms: 2500 }); });
         return;
       }
-      if (ui.align || (ui.tool === 'grid' && ui.gridShape === 'fit' && armFit())) { // (11 Dec 2026: Fit in hand matches again after Esc)
+      if (ui.align || (ui.tool === 'grid' && ui.gridShape === 'fit' && !ui.fitRest && armFit())) { // (11 Dec 2026: Fit in hand matches again after Esc)
         const line = h('div', { class: 'align-line' });
         view.marks.appendChild(line);
         drag = { kind: 'align', p0: pt, line };
@@ -5883,7 +7637,7 @@ const Play = (() => {
         // Beta 3.49: a light asks the same way before it is lit or put out. Beta 3.54: every placed light, and only with
         // the Select tool (a fog stroke, a token or a spell that starts on a torch does its own job)
         const lamp = ui.tool === 'select' && !e.target.closest('.sv-token') ? Fixtures.under(map(), pt) : null;
-        if (lamp) { Fixtures.askLit(map(), lamp, cmd, e.clientX, e.clientY); return; }
+        if (lamp) { const lp = view.mapToScreen(lamp.x, lamp.y); Fixtures.askLit(map(), lamp, cmd, lp.x, lp.y); return; } // (YD28: over the light, as the door's ask)
         const pEl = ui.tool !== 'select' && ui.tool !== 'party' ? e.target.closest('.sv-handle.party') : null;
         const pf = pEl && fxOf(pEl.dataset.id);
         if (!pf && ui.tool !== 'select' && ui.tool !== 'party' && ui.tool !== 'fx' && ui.selFx && (fxOf(ui.selFx) || {}).preset === 'party') selectFx(null); // (5 Dec 2026: the marker's sheet goes on a press elsewhere)
@@ -5910,12 +7664,8 @@ const Play = (() => {
           const tokEl = e.target.closest('.sv-token');
           if (tokEl) {
             const l = layer(tokEl.dataset.id);
-            ui.selected = l.id; view.setSelected(l.id);
-            if (ui.selSpell) { ui.selSpell = null; view.selectSpell(null); }
-            if (sheetFor !== l.id) sheetHold = l.id; // (its sheet opens when the press ends without a drag)
-            placeCard();
-            drag = { kind: 'token', id: l.id, dx: l.x - pt.x, dy: l.y - pt.y, x0: l.x, y0: l.y, size: l.size, sx: e.clientX, sy: e.clientY, moved: false, key: `tok-${l.id}-${Date.now()}` };
-            if (popId === 'layers') refreshPop();
+            if (e.shiftKey && !ui.pickAny) { const out = groupToggle(l); if (out) { ui.selected = out; view.setSelected(out); sheetHold = out; placeCard(); break; } } // (D5; no sheet on a Shift-click)
+            drag = startTokenDrag(l.id, pt, e);
             break;
           }
           const sm = secAt(pt); // (8 Dec 2026: a security piece or cover; its sheet opens when the press ends without a drag)
@@ -5924,7 +7674,7 @@ const Play = (() => {
             if (ui.selSpell) selectSpell(null);
             if (sheetFor !== sm.id) sheetHold = sm.id;
             selectSec(sm.id);
-            drag = { kind: 'secmove', id: sm.id, dx: sm.x - pt.x, dy: sm.y - pt.y, sx: e.clientX, sy: e.clientY, moved: false, key: `sec-${sm.id}-${Date.now()}` };
+            drag = { kind: 'secmove', id: sm.id, sec: sm.sec, dx: sm.x - pt.x, dy: sm.y - pt.y, sx: e.clientX, sy: e.clientY, moved: false, key: `sec-${sm.id}-${Date.now()}` };
             break;
           }
           if (ui.selSec) selectSec(null);
@@ -5949,15 +7699,15 @@ const Play = (() => {
           if (ui.fogShape === 'area') { addAreaPoint(pt); break; }
           if (ui.fogShape === 'room') {
             const r = roomAt(pt);
-            if (!r) { toast((map().walls || []).length ? 'No room here: this spot is not closed in by walls and doors.' : 'Rooms need walls: draw them with W or load a map with walls.', { ms: 4000 }); break; }
-            if (e.shiftKey) markArea(r.rings, null); else revealRings(r.rings, mode, pt);
+            if (!r) { const walls = (map().walls || []).length; toast(walls ? 'No room here: this spot is not closed in by walls and doors.' : 'No walls yet', { ms: 4000, action: walls ? null : { label: 'Draw walls (W)', run: () => { setTool('walls'); if (popId !== 'walls') openPop('walls'); } } }); break; } // (YE16)
+            if (e.shiftKey || ui.markRoom) { ui.markRoom = false; markArea(r.rings, `Room ${(map().areas || []).filter((a) => /^Room \d+$/.test(a.name)).length + 1}`); refreshPop(); } else revealRings(r.rings, mode, pt); // (YE16: a room is called Room n; YE25: or after "Mark a room")
             view.setRoomPreview(null);
             break;
           }
           if (e.shiftKey || ui.fogShape === 'rect') {
             const pre = h('div', { class: `rect-preview ${mode}` });
             view.marks.appendChild(pre);
-            const a = e.altKey ? pt : paintSnap(pt); // (UI audit VF3: the box snaps to half squares as the Effects box does; Alt: free)
+            const a = e.altKey ? pt : paintSnap(pt); // (UI audit VF3: the box snaps to half squares; Alt: free)
             drag = { kind: 'rect', mode, x0: a.x, y0: a.y, rect: pre };
             updateRect(drag, a);
           } else {
@@ -5968,6 +7718,7 @@ const Play = (() => {
           break;
         }
         case 'grid': { // (11 Dec 2026) the grid painted off or on: Brush (its Softness), Box, Shape, Room (Alt: the other way)
+          if (ui.gridShape === 'fit') { drag = { kind: 'lpan', x: e.clientX, y: e.clientY }; break; } // (YC1: Fit at rest: a drag looks around)
           const mode = gridModeOf(e);
           if (ui.gridShape === 'shape') { if (!ui.areaPts) ui.areaMode = mode; addAreaPoint(pt); break; }
           if (ui.gridShape === 'room') {
@@ -5979,7 +7730,7 @@ const Play = (() => {
           if (e.shiftKey || ui.gridShape === 'rect') {
             const pre = h('div', { class: `rect-preview ${mode === 'paint' ? 'reveal' : 'cover'}` });
             view.marks.appendChild(pre);
-            const a = e.altKey ? pt : paintSnap(pt);
+            const a = pt; // (14 Dec 2026, Glinn: the Grid's Box lies where the mouse is, as an effect's box does; no half squares)
             drag = { kind: 'grect', mode, x0: a.x, y0: a.y, rect: pre };
             updateRect(drag, a);
           } else {
@@ -6007,7 +7758,7 @@ const Play = (() => {
         case 'spell': {
           if (tacOn()) { // (Tactical: the piece in hand goes where you click, on another piece too; a token wins)
             const tk = e.target.closest && e.target.closest('.sv-token');
-            if (!tk) placeTac(ui.tacPiece, pt);
+            if (!tk) placeTac(ui.tacPiece, pt, e.altKey);
             break;
           }
           const o = { origin: ui.aimFrom || castOrigin(pt, e.altKey), alt: e.altKey, shift: e.shiftKey, token: ui.spell.shape === 'aura' ? tokenUnder(e.clientX, e.clientY) : null };
@@ -6058,6 +7809,7 @@ const Play = (() => {
         if (drag.moved) { // (VA4: a click is not a move: nothing is sent, no undo step, and a token placed freely stays where it is)
           send(drag.key, 'layer.update', { id: drag.id, x: pt.x + drag.dx, y: pt.y + drag.dy, drag: true }); // (Prototype 14: only the place goes to the TV)
           view.dragLive(drag.id, pt.x + drag.dx, pt.y + drag.dy, false); // (Prototype 23: on your screen the token sticks to the mouse)
+          for (const g of drag.group || []) { send(`${drag.key}-${g.id}`, 'layer.update', { id: g.id, x: pt.x + drag.dx + g.ox, y: pt.y + drag.dy + g.oy, drag: true, coalesce: drag.key }); view.dragLive(g.id, pt.x + drag.dx + g.ox, pt.y + drag.dy + g.oy, false); } // (D5)
           showLanding(drag, pt, e.altKey); // (VK9)
         }
       } else if (drag.kind === 'map') {
@@ -6072,7 +7824,7 @@ const Play = (() => {
           });
         }
       } else if (drag.kind === 'rect' || drag.kind === 'grect') {
-        updateRect(drag, e.altKey ? pt : paintSnap(pt)); // (VF3)
+        updateRect(drag, drag.kind === 'grect' || e.altKey ? pt : paintSnap(pt)); // (VF3: the Fog's box snaps to half squares; the Grid's box is free)
       } else if (drag.kind === 'fxrect') {
         updateFxRect(drag, pt, e.shiftKey);
       } else if (drag.kind === 'align') {
@@ -6096,7 +7848,7 @@ const Play = (() => {
         if (drag.moved) send(drag.key, 'fx.sign', { id: drag.id, q: signAt(drag, pt) });
       } else if (drag.kind === 'secmove') { // (8 Dec 2026)
         if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) { drag.moved = true; placeCard(); }
-        if (drag.moved) send(drag.key, 'mark.update', { id: drag.id, x: round(pt.x + drag.dx, 3), y: round(pt.y + drag.dy, 3) });
+        if (drag.moved) { const q = secSnap(drag.sec, { x: pt.x + drag.dx, y: pt.y + drag.dy }, e.altKey); send(drag.key, 'mark.update', { id: drag.id, x: round(q.x, 3), y: round(q.y, 3) }); } // (YJ24)
       } else if (drag.kind === 'fxmove') {
         if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
         if (drag.moved) { const q = fxDropAt(drag, pt); send(drag.key, 'fx.update', { id: drag.id, x: q.x, y: q.y, ...(drag.attached ? { attachTo: null } : {}) }); }
@@ -6145,6 +7897,7 @@ const Play = (() => {
         if (ui.tool === 'walls' && Walls.chainActive()) Walls.endChain(); // right-click ends a line of walls
         else if (ui.tool === 'oldschool' && OS.rightClick()) { /* (Beta 3.22) right-click closes a shape */ }
         else if (ui.tool === 'fx' && fxPolySettle()) { /* (11 Dec 2026) and a Shape of Paint effect */ }
+        else if ((ui.tool === 'grid' || ui.tool === 'fog') && ui.areaPts && finishArea()) { /* (YC16) and a half-drawn Shape of Grid or Fog */ }
         else openRadial(e.clientX, e.clientY, d.target);
       } else if (Tools.owns(d.kind)) Tools.pointerUp(d, e, pt);
       else if (Walls.owns(d.kind)) Walls.pointerUp(d, e, pt);
@@ -6153,7 +7906,7 @@ const Play = (() => {
       else if (d.kind === 'token') {
         pending.delete(d.key);
         if (!d.moved) { // (VA4) a click: the sheet opens, the token stays exactly where it is
-          if (sheetHold === d.id && e.type === 'pointerup') { sheetHold = null; placeCard(); }
+          if (sheetHold === d.id && e.type === 'pointerup' && !d.quiet) { sheetHold = null; placeCard(); }
           view.hold(d.id, null);
         } else {
           const free = tokSet().snap === false ? !e.altKey : e.altKey; // (4.10: Options → Tokens can turn snapping off; Alt does the other)
@@ -6161,7 +7914,8 @@ const Play = (() => {
           view.dragLive(d.id, p.x, p.y, false);
           // (bug hunt GM10, 30 Nov 2026: put back where it was picked up, the move never happened: its undo step goes)
           const back = Number.isFinite(d.x0) && Math.abs(p.x - d.x0) < 1e-6 && Math.abs(p.y - d.y0) < 1e-6;
-          cmd('layer.update', { id: d.id, x: p.x, y: p.y, coalesce: d.key, final: true }).then(() => (back ? cmd('history.cancel', { key: d.key }) : null)).finally(() => view.hold(d.id, null));
+          const gs = (d.group || []).map((g) => { pending.delete(`${d.key}-${g.id}`); const q = free ? { x: p.x + g.ox, y: p.y + g.oy } : Geom.snap(grid(), p.x + g.ox, p.y + g.oy, g.size); view.dragLive(g.id, q.x, q.y, false); return cmd('layer.update', { id: g.id, x: q.x, y: q.y, coalesce: d.key, final: true }).finally(() => view.hold(g.id, null)); }); // (D5: the group, in the same undo step)
+          cmd('layer.update', { id: d.id, x: p.x, y: p.y, coalesce: d.key, final: true }).then(() => Promise.all(gs)).then(() => (back ? cmd('history.cancel', { key: d.key }) : null)).finally(() => view.hold(d.id, null));
           if (sheetFor === d.id) { sheetHold = d.id; placeCard(); } // (Glinn, 5 Dec 2026: a drag shuts its sheet; the next click opens it again)
         }
       } else if (d.kind === 'rect') {
@@ -6174,16 +7928,17 @@ const Play = (() => {
         flushGridBrush(d); updateBrushCursor();
       } else if (d.kind === 'grect') {
         d.rect.remove();
-        const r = rectOf(d, e.altKey ? pt : paintSnap(pt));
+        const r = rectOf(d, pt);
         if (r.w * zoom() > 0.1 && r.h * zoom() > 0.1) gridRings([[r.x, r.y, r.x + r.w, r.y, r.x + r.w, r.y + r.h, r.x, r.y + r.h]], d.mode);
         updateBrushCursor();
       } else if (d.kind === 'fxrect') { // (Beta 3.41) a box or a round of the effect, or of what goes
         const hold = holdsPaint(d.preset, d.erase); // (10 Dec 2026: a cliff's box stays until the cliff shows)
         const r = updateFxRect(d, pt, e.shiftKey);
+        if (Math.hypot(e.clientX - d.sx, e.clientY - d.sy) < 3) r.w = r.h = 0; // (review 14 Dec, point 5: unsnapped, a click that shook a pixel would make a speck)
         if (hold && r.w > 0 && r.h > 0) cliffsLoad(d.rect); else d.rect.remove();
         updateBrushCursor();
         if (r.w > 0 && r.h > 0) {
-          if (d.erase) cmd('fx.cut', { sid: d.sid, shape: d.round ? 'round' : 'rect', x: r.x, y: r.y, w: r.w, h: r.h });
+          if (d.erase) cmd('fx.cut', { sid: d.sid, shape: d.round ? 'round' : 'rect', x: r.x, y: r.y, w: r.w, h: r.h, roof: d.preset === 'roof' }); // (YF18)
           else cmd('fx.shape', { id: d.id, preset: d.preset, sid: d.sid, shape: d.round ? 'round' : 'rect', ...r, ...shapeLook(d.preset) }); // (second-water-works)
         }
       } else if (d.kind === 'paint') {
@@ -6201,7 +7956,8 @@ const Play = (() => {
       } else if (d.kind === 'secmove') { // (8 Dec 2026)
         if (d.moved) {
           pending.delete(d.key);
-          cmd('mark.update', { id: d.id, x: round(pt.x + d.dx, 3), y: round(pt.y + d.dy, 3), coalesce: d.key });
+          const q = secSnap(d.sec, { x: pt.x + d.dx, y: pt.y + d.dy }, e.altKey); // (YJ24)
+          cmd('mark.update', { id: d.id, x: round(q.x, 3), y: round(q.y, 3), coalesce: d.key });
           if (sheetFor === d.id) sheetHold = d.id; // (a drag shuts its sheet, as a token's)
           placeCard();
         } else if (sheetHold === d.id && e.type === 'pointerup') { sheetHold = null; placeCard(); }
@@ -6226,7 +7982,7 @@ const Play = (() => {
       } else if (d.kind === 'assetbox') {
         d.rect.remove();
         const r = rectOf(d, pt);
-        const inside = map().layers.filter((l) => l.role === 'asset' && !l.locked && l.x >= r.x && l.x <= r.x + r.w && l.y >= r.y && l.y <= r.y + r.h).map((l) => l.id);
+        const inside = map().layers.filter((l) => { if (l.role !== 'asset' || l.locked) return false; const at = shownAt(l); return at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h; }).map((l) => l.id); // (audit TRAVEL-29)
         setAssetSelection([...d.add, ...inside]);
       } else if (d.kind === 'fxbox') { // (XA7)
         d.rect.remove();
@@ -6238,7 +7994,7 @@ const Play = (() => {
         d.o.shift = e.shiftKey;
         const sp = spellFromPointer(pt, { ...d.o, origin: ui.aimFrom || d.o.origin });
         if (ui.aimFrom) { ui.aimFrom = null; renderTopbar(); }
-        cast(sp);
+        if (sp) cast(sp); // (YI28: an aura beside a token: nothing)
         updateGhost(pt, { alt: e.altKey });
       }
       updateBrushCursor();
@@ -6280,7 +8036,7 @@ const Play = (() => {
     const d = lookDef();
     if (!d || !(d.turn || d.cone)) return false;
     const a = stepTurn(f ? f.angle ?? defaultAngle(d) : ui.look.angle ?? defaultAngle(d), dir, step);
-    if (f) send(`turn-${f.id}`, 'fx.update', { id: f.id, angle: a }); else { ui.look.angle = a; refreshPop(); }
+    if (f) send(`turn-${f.id}`, 'fx.update', { id: f.id, angle: a }); else { ui.look.angle = a; refreshPop(); updateBrushCursor(); } // (YF19: the ring's tick turns)
     showReadout(e, a);
     return true;
   }
@@ -6374,18 +8130,40 @@ const Play = (() => {
   }
   // UI audit VK9: while a token is dragged, the square it will land on and how far that is from where it stood
   let landEl = null;
+  // where a token shows on the table now (on a travelling map not where it is kept)
+  // (D5, Glinn 17 Dec 2026) Shift-click picks several tokens; they are dragged, nudged and sent to another floor together
+  const groupOf = (lead) => { const g = view && view.selToks; if (!g || g.size < 2 || !g.has(lead)) return []; return [...g].filter((id) => id !== lead).map(layer).filter((l) => l && l.role === 'token'); };
+  function groupToggle(l) { // → the token to show as picked when l itself left the group
+    const sel = ui.selected && layer(ui.selected);
+    const g = new Set(view.selToks && view.selToks.size ? view.selToks : sel && sel.role === 'token' ? [sel.id] : []);
+    if (g.has(l.id) && g.size > 1) { g.delete(l.id); view.setTokenGroup(g.size > 1 ? [...g] : []); return [...g][g.size - 1]; }
+    g.add(l.id); view.setTokenGroup([...g]); return null;
+  }
+  const groupDrag = (lead, at) => groupOf(lead).map((o) => { const a = shownAt(o); return { id: o.id, ox: a.x - at.x, oy: a.y - at.y, size: o.size }; });
+  // a token one square on (audit TOKEN-3: on a hex grid the next hex, a straight line zig-zagging between two columns)
+  function nudgeTo(g, at, ax, ay) {
+    if (!Geom.isHex(g)) { const { u, v } = Geom.toLocal(g, at.x, at.y); return Geom.fromLocal(g, u + ax * g.size, v + ay * g.size); }
+    let { q, r } = Geom.hexAt(g, at.x, at.y); const p = (n) => ((n % 2) + 2) % 2;
+    if (g.type === 'hex-pointy') { if (ax) q += ax; else if (ay < 0) { q += p(r); r -= 1; } else if (ay > 0) { q += p(r) - 1; r += 1; } }
+    else if (ay) r += ay; else if (ax > 0) { r -= p(q); q += 1; } else if (ax < 0) { r += 1 - p(q); q -= 1; }
+    return Geom.hexCenter(g, q, r);
+  }
+  function shownAt(l) { const sh = view && view.trv && view.travelShown ? view.travelShown(l.id) : null; return sh ? { x: sh.x, y: sh.y } : { x: l.x, y: l.y }; }
   function showLanding(d, pt, alt) {
     const g = grid();
     if (!g || Geom.isHex(g) || g.angle) { hideLanding(); return; }
     const free = tokSet().snap === false ? !alt : alt;
     const p = free ? { x: pt.x + d.dx, y: pt.y + d.dy } : Geom.snap(g, pt.x + d.dx, pt.y + d.dy, d.size);
-    if (d.x0 == null) { const l = layer(d.id); d.x0 = l ? l.x : p.x; d.y0 = l ? l.y : p.y; }
+    if (d.x0 == null) { const l = layer(d.id); const at = l ? shownAt(l) : p; d.x0 = at.x; d.y0 = at.y; }
     if (!landEl) landEl = h('div', { class: 'land-square' }, h('span', {}));
     if (landEl.parentNode !== view.marks) view.marks.appendChild(landEl);
     const side = Math.max(1, Number(d.size) || 1) * g.size; const k = view.ppi * zoom();
     const a = view.mapToPx(p.x - side / 2, p.y - side / 2);
     Object.assign(landEl.style, { display: '', left: `${a.x}px`, top: `${a.y}px`, width: `${side * k}px`, height: `${side * k}px`, borderWidth: `${2 / view.cam.s}px` });
-    const m = Geom.measure(g, { x: d.x0, y: d.y0 }, p, (ui.point && ui.point.rule) || rules().diag || 'phb', false); // (5 Dec 2026: PF2 counts diagonals 5-10-5)
+    // (audit TOKEN-6) an even-sized token's middle lies on a corner: both ends half a square in, onto a square's middle
+    const ev = !free && (Math.round(Number(d.size) || 1) % 2 === 0) ? g.size / 2 : 0;
+    const inr = (q) => { if (!ev) return q; const { u, v } = Geom.toLocal(g, q.x, q.y); return Geom.fromLocal(g, u - ev, v - ev); };
+    const m = Geom.measure(g, inr({ x: d.x0, y: d.y0 }), inr(p), (ui.point && ui.point.rule) || rules().diag || 'phb', false); // (5 Dec 2026: PF2 counts diagonals 5-10-5)
     landEl.firstChild.textContent = m.ft ? `${m.ft} ${m.unit}` : '';
     landEl.firstChild.style.fontSize = `${12 / view.cam.s}px`;
   }
@@ -6400,23 +8178,40 @@ const Play = (() => {
 
   // Beta 3.60: the area new strokes of a painted effect join: one of the same kind and look (the one painted last, if
   // it still fits). Another colour, strength, amount or speed starts a new area by itself ("Start a new area" is gone).
-  function areaFor(preset, lastId) {
+  // (YF4) and only one the new stroke starts in or within a square of: two pools painted apart stay two areas
+  function areaFor(preset, lastId, pt) {
+    { const gs = pt && view && Travel.inBox({ kind: 'region', preset }) ? view.groundShift() : null; if (gs) pt = { x: pt.x + gs[0], y: pt.y + gs[1] }; } // (travel maps: the picture's own painted effects lie in the ground's frame)
     const L = ui.look; const near = (a, b) => Math.abs((a ?? 1) - (b ?? 1)) < 0.005;
+    const close = (f) => {
+      if (!pt) return true;
+      const g = (grid() && grid().size) || 1; let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+      for (const st of f.strokes || []) { if (st.cut || !st.pts) continue; const r = st.r || 0; for (let i = 0; i < st.pts.length; i += 2) { x0 = Math.min(x0, st.pts[i] - r); x1 = Math.max(x1, st.pts[i] + r); y0 = Math.min(y0, st.pts[i + 1] - r); y1 = Math.max(y1, st.pts[i + 1] + r); } }
+      return x1 >= x0 && pt.x >= x0 - g && pt.x <= x1 + g && pt.y >= y0 - g && pt.y <= y1 + g;
+    };
     const fits = (f) => !!f && f.kind === 'region' && f.preset === preset && !f.os && !f.sign && !f.hidden && (f.color || null) === (L.color || null) && near(f.intensity, L.intensity) && near(f.density, L.density) && near(f.speed, L.speed) && (f.variant || null) === kindNext(preset) && (preset !== 'rise' || ((f.rise || 20) === riseNext().rise && (f.face || 'cliff') === riseNext().face && ((f.face || 'cliff') === 'slope' || (f.mat || 'cliff') === riseNext().mat))); // (second-water-works: and of the same kind; 10 Dec 2026: a Rise of the same look)
     const last = fxOf(lastId);
-    if (fits(last)) return last.id;
-    const other = map().fx.slice().reverse().find(fits);
+    if (fits(last) && close(last)) return last.id;
+    const other = map().fx.slice().reverse().find((f) => fits(f) && close(f));
     return other ? other.id : uid('r');
   }
   // 7 Dec 2026: a Neon sign of letters. A click with Text asks for the text and lays the sign there, flat, its letters
   // one square high; then it is picked, with its four corners to pull
   async function placeSign(pt) {
     const mapId = S.editMapId;
-    const text = NeonText.clean((await askText('Neon sign', '', { ok: 'Place', placeholder: 'OPEN 24 HOURS' })) || '');
-    if (!text || S.editMapId !== mapId) return;
+    const raw = (await askText('Neon sign', '', { ok: 'Place', placeholder: 'OPEN 24 HOURS' })) || '';
+    const text = NeonText.clean(raw);
+    const know = 'Neon signs know A-Z, 0-9 and . , ! ?'; const lost = NeonText.unknown(raw); // (audit YJ31: say which letters, not silently nothing)
+    if (!text) { if (raw.trim()) toast(know, { ms: 4000 }); return; }
+    if (S.editMapId !== mapId) return;
     const L = ui.look; const id = uid('r');
     const r = await cmd('fx.sign', { id, text, q: NeonText.flat(text, pt.x, pt.y, grid().size), color: L.color, intensity: L.intensity, density: L.density, speed: L.speed, variant: kindNext('neon'), ...neonLook() });
-    if (r && r.ok) selectFx(id);
+    placedToast(r && r.ok ? { ...r, selected: id } : r, 'Neon sign', lost.length ? `Neon sign placed without ${lost.join(' ')}. ${know}` : ''); // (YF5: the Text tool stays in hand; Adjust picks it, with its corners)
+  }
+  // (YF5) after a placement the tool stays in hand: "<Name> placed" with Undo, and Adjust, which picks the new one
+  function placedToast(r, name, said) {
+    if (!r || !r.ok) return;
+    const id = r.selected;
+    toast(said || `${name} placed`, { ms: 3000, undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }), action: id ? { label: 'Adjust', run: () => { if (fxOf(id)) selectFx(id); } } : null });
   }
   // a sign of letters in the hand: one corner (i: 0 – 3; the other three stay) or the whole sign (i: -1)
   const signDrag = (f, e, pt, i) => ({ kind: 'sign', id: f.id, i, q: f.sign.q.slice(), last: f.sign.q.slice(), p0: pt, sx: e.clientX, sy: e.clientY, moved: false, key: `sg-${f.id}-${Date.now()}` });
@@ -6468,18 +8263,21 @@ const Play = (() => {
       return;
     }
     if (ui.fxMode === 'place') {
-      placeEmitter(EMITTERS.find((x) => x.id === ui.emitter) || PLACE[0], pt); // (a flame from the hotbar still comes this way)
+      const d = EMITTERS.find((x) => x.id === ui.emitter) || PLACE[0];
+      const tok = carriable(d) && !e.altKey ? tokenUnder(e.clientX, e.clientY) : null; // (YF12: on a token, it rides along)
+      placeEmitter(d, pt, tok).then((r) => placedToast(r, d.label, tok ? `${tok.name || 'The token'} carries ${d.label.toLowerCase()}` : null)); // (a flame from the hotbar still comes this way)
     } else if (ui.fxMode === 'paint') {
       if (ui.paintShape === 'text' && textTool() && !e.altKey) { placeSign(pt); return; } // (7 Dec 2026: a sign of letters)
       const k = `${S.editMapId}:${ui.region}`;
       const erase = ui.paintShape === 'erase' || e.altKey; // (Beta 3.41: Alt erases with the shape in hand)
       if (ui.paintShape === 'shape' && polyTool()) { fxPolyClick(pt, erase); return; } // (11 Dec 2026)
-      if (!erase) ui.regionIds[k] = areaFor(ui.region, ui.regionIds[k]);
+      if (!erase) ui.regionIds[k] = areaFor(ui.region, ui.regionIds[k], pt);
       if (ui.paintShape === 'box' || ui.paintShape === 'round') {
         const round = ui.paintShape === 'round';
-        const pre = h('div', { class: `rect-preview fx ${round ? 'round' : ''} ${erase ? 'erase' : ''}` });
+        const el = elOf('region', ui.region); const tint = ui.look.color || (REGIONS.find((x) => x.id === ui.region) || {}).color || (el && (FXDATA.FAMILIES.find((x) => x.id === el.family) || {}).color) || null; // (YF14: in the effect's colour)
+        const pre = h('div', { class: `rect-preview fx ${round ? 'round' : ''} ${erase ? 'erase' : ''}`, style: tint ? `--fc:${tint}` : null });
         view.marks.appendChild(pre);
-        const a = paintSnap(pt);
+        const a = { x: pt.x, y: pt.y }; // (review 14 Dec, point 5: an effect's box starts where the mouse is, not on the grid)
         drag = { kind: 'fxrect', round, erase, id: ui.regionIds[k], preset: ui.region, sid: uid('w'), x0: a.x, y0: a.y, rect: pre, sx: e.clientX, sy: e.clientY };
         updateFxRect(drag, pt, e.shiftKey);
         updateBrushCursor();
@@ -6492,14 +8290,14 @@ const Play = (() => {
       const d = ltDef();
       const tok = d.group === 'plain' ? tokenUnder(e.clientX, e.clientY) : null;
       if (tok) {
-        const old = tokenLight(tok.id);
-        if (old) cmd('fx.remove', { id: old.id });
-        placeLightAt(pt, tok);
-        toast(`${tok.name} carries a ${d.label.toLowerCase()}`);
+        // (YE30: the old light out and the new one on are one undo step, and the toast undoes it)
+        const old = tokenLight(tok.id); const said = `${tok.name} carries a ${d.label.toLowerCase()}`;
+        const step = { coalesce: uid('tl'), stepLabel: said };
+        (old ? cmd('fx.remove', { id: old.id, ...step }) : Promise.resolve()).then(() => placeLightAt(pt, tok, step)).then((r) => { if (r && r.ok) toast(said, { ms: 1400, undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) }); });
       } else {
-        placeLightAt(pt, null).then((r) => { if (r && r.ok) toast(r.label || `${d.label} placed`, { ms: 1400, undo: () => cmd('history.undo', { mapId: r.mapId }) }); });
+        placeLightAt(pt, null).then((r) => { if (r && r.ok) toast(r.label || `${d.label} placed`, { ms: 1400, undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) }); });
       }
-      if (!map().light.darkness && d.group === 'plain') toast('Lights show once the map is dark: Effects → Scene → Darkness.');
+      if (!map().light.darkness && d.group === 'plain') toast('Lights show once the map is dark', { action: { label: 'Night', run: () => setMood('night') } }); // (YE27: the button darkens the map)
     }
   }
 
@@ -6671,7 +8469,7 @@ const Play = (() => {
       if (e.shiftKey) { setAssetSelection(ui.selAssets.includes(a.id) ? ui.selAssets.filter((x) => x !== a.id) : [...ui.selAssets, a.id]); return; }
       if (!ui.selAssets.includes(a.id)) selectAsset(a.id);
       const ids = ui.selAssets.slice();
-      const from = Object.fromEntries(ids.map((id) => { const l = layer(id); return [id, { x: l.x, y: l.y }]; }));
+      const from = Object.fromEntries(ids.map((id) => { const l = layer(id); return [id, shownAt(l)]; })); // (audit TRAVEL-7: from where it shows)
       drag = { kind: 'assetmove', ids, from, p0: pt, sx: e.clientX, sy: e.clientY, moved: false, key: `as-${a.id}-${Date.now()}` };
       return;
     }
@@ -6799,7 +8597,7 @@ const Play = (() => {
     const x = e.currentTarget ? e.currentTarget.getBoundingClientRect().left : e.clientX;
     const y = e.currentTarget ? e.currentTarget.getBoundingClientRect().bottom + 6 : e.clientY;
     openMenu(x, y, [{ header: items.length === 1 ? 'Level' : `Level of ${items.length} assets` },
-      ...ASSET_LEVELS.map((L) => ({ icon: cur === L.id ? 'check' : L.icon, checked: cur === L.id, label: L.label, tip: L.tip,
+      ...ASSET_LEVELS.map((L) => ({ icon: L.icon, checked: cur === L.id, label: L.label, tip: L.tip,
         action: () => (items.length === 1 ? cmd('layer.update', { id: items[0].id, ...L.patch, stepLabel: L.label }) : cmd('layer.many', { patches: items.map((a) => ({ id: a.id, ...L.patch })), stepLabel: L.label })) }))]);
   }
   function assetCard(a) {
@@ -6821,7 +8619,7 @@ const Play = (() => {
       ib('arrow-bar-to-down', 'Send to the back', () => cmd('layer.order', { id: a.id, to: 'back' })),
       ib('stack-front', `${ASSET_LEVELS.find((x) => x.id === levelOf(a)).label}. Click to change`, (e) => levelMenu(e, [a]), { on: levelOf(a) !== 'under' }), // Prototype 18 / 23
       ib('lock', 'Lock it in place (clicks go through it)', () => lockAssets([a])),
-      ib(a.hidden ? 'eye-off' : 'eye', a.hidden ? 'Hidden. Click to show players' : 'Hide from players', () => cmd('layer.update', { id: a.id, hidden: !a.hidden }), { on: a.hidden, key: 'H' }),
+      ib(a.hidden ? 'eye-off' : 'eye', a.hidden ? 'Show to players' : 'Hide from players', () => cmd('layer.update', { id: a.id, hidden: !a.hidden }), { on: a.hidden, key: 'H', tip: a.hidden ? 'Hidden' : 'Seen' }),
       ib('trash', 'Remove', () => undoable('layer.remove', { id: a.id }), { danger: true, key: 'Del' }),
     ].filter(Boolean);
   }
@@ -6841,7 +8639,7 @@ const Play = (() => {
       opacityRange(items),
       cardSep(),
       ib('lock', 'Lock them in place', () => lockAssets(items)),
-      ib(hidden ? 'eye-off' : 'eye', hidden ? 'Hidden. Click to show players' : 'Hide from players', () => many({ hidden: !hidden }), { on: hidden, key: 'H' }),
+      ib(hidden ? 'eye-off' : 'eye', hidden ? 'Show to players' : 'Hide from players', () => many({ hidden: !hidden }), { on: hidden, key: 'H', tip: hidden ? 'Hidden' : 'Seen' }),
       ib('trash', 'Remove', () => { undoable('layer.removeMany', { ids: items.map((a) => a.id) }); setAssetSelection([]); }, { danger: true, key: 'Del' }),
     ].filter(Boolean);
   }
@@ -6867,7 +8665,7 @@ const Play = (() => {
       if (key) send(key, 'layer.many', { patches }); else cmd('layer.many', { patches });
     };
     const lockBox = h('div', {}, toggle({ label: 'Locked (clicks go through it)', get: () => false, set: (v) => { if (v) lockAssets(sel()); } }));
-    const turn = slider({ label: 'Turn', min: -180, max: 180, step: 5,
+    const turn = slider({ label: 'Turn', def: 0, min: -180, max: 180, step: 5,
       get: () => { const list = sel(); return list.length ? (list[0].rotation || 0) : ui.assetRot; },
       set: (v, k) => { const list = sel(); if (list.length) send(k, 'layer.many', { patches: list.map((a) => ({ id: a.id, rotation: v })) }); else { ui.assetRot = v; updateAssetGhost(); } }, fmt: (v) => `${v}°` });
     bind(() => { turn.hidden = !sel().length && ui.assetTab === 'living'; });
@@ -6876,7 +8674,7 @@ const Play = (() => {
     // quarter to four times the picture's own height, with 100 % in the middle; the frame's sides go further.
     // (Beta 3.20: not for living trees: they keep their shape, are never mirrored and bring their own shadows)
     const shape = h('div', { class: 'stack' },
-      slider({ label: 'Height', min: -2, max: 2, step: 0.05, get: () => round(Math.log2(clamp(get('stretch', 1) || 1, 0.25, 4)), 2),
+      slider({ label: 'Height', def: 0, min: -2, max: 2, step: 0.05, get: () => round(Math.log2(clamp(get('stretch', 1) || 1, 0.25, 4)), 2),
         set: (u, k) => set('stretch', Math.abs(u) < 0.04 ? 1 : round(2 ** u, 3), k), fmt: (u) => pct(Math.abs(u) < 0.04 ? 1 : 2 ** u),
         typed: { show: (u) => Math.round((Math.abs(u) < 0.04 ? 1 : 2 ** u) * 100), take: (n) => Math.log2(clamp(n, 25, 400) / 100) } }), // (GM8: typed as the percent it shows)
       toggle({ label: 'Shadow', get: () => get('shadow', false), set: (v) => set('shadow', v) }),
@@ -6886,13 +8684,34 @@ const Play = (() => {
     const another = row(btn('Another look', 'arrows-shuffle', () => { const ids = sel().filter((a) => a.tree).map((a) => a.id); if (ids.length) cmd('layer.reroll', { ids }); }, { tip: 'A different tree of the same kind' }));
     bind(() => { another.hidden = !sel().some((a) => a.tree); });
     return h('div', { class: `stack ${o.head === false ? 'as-look' : 'look'}` }, head, another,
-      slider({ label: 'Opacity', min: 0.1, max: 1, step: 0.05, get: () => get('opacity', 1), set: (v, k) => set('opacity', v, k), fmt: pct }),
-      slider({ label: 'Darken', min: 0, max: 0.8, step: 0.05, get: () => get('dark', 0), set: (v, k) => set('dark', v, k), fmt: (v) => (v < 0.01 ? 'Off' : pct(v)) }),
+      slider({ label: 'Opacity', def: 1, min: 0.1, max: 1, step: 0.05, get: () => get('opacity', 1), set: (v, k) => set('opacity', v, k), fmt: pct }),
+      slider({ label: 'Darken', def: 0, min: 0, max: 0.8, step: 0.05, get: () => get('dark', 0), set: (v, k) => set('dark', v, k), fmt: (v) => (v < 0.01 ? 'Off' : pct(v)) }),
       // Beta 3.10: its colours turned round the colour wheel (a red banner made blue, green leaves made autumn)
-      slider({ label: 'Hue', min: -180, max: 180, step: 5, get: () => get('hue', 0) || 0, set: (v, k) => set('hue', v, k), fmt: (v) => (v ? `${v > 0 ? '+' : ''}${v}°` : 'Off') }),
+      slider({ label: 'Hue', def: 0, min: -180, max: 180, step: 5, get: () => get('hue', 0) || 0, set: (v, k) => set('hue', v, k), fmt: (v) => (v ? `${v > 0 ? '+' : ''}${v}°` : 'Off') }),
       turn,
       shape,
       lockBox);
+  }
+  // (review 14 Dec 2026, point 17, Glinn: "make a button somewhere that just says 'Special effects', and inside the
+  // special effects, we have motion, we have the settings for the motion") the picked assets' one row for it, a fold
+  // whose card stands beside the panel. Motion: None or Bob, and Bob's Strength. Not for living trees (they are drawn
+  // another way and move in the wind already): the row goes when only trees are picked, and they are left out of it.
+  function assetSpecial(sel) {
+    const own = () => sel().filter((a) => !a.tree);
+    const patch = (q) => own().map((a) => ({ id: a.id, ...q }));
+    const motion = seg({ label: 'Motion', cls: 'as-motion', options: [
+      { value: 'none', label: 'None', tip: 'It stands still' },
+      { value: 'bob', label: 'Bob', tip: 'A gentle rock and drift, as a boat on the water' }],
+    get: () => { const l = own(); return l.length && l.every((a) => a.motion === 'bob') ? 'bob' : 'none'; },
+    set: (v) => { const ps = patch({ motion: v === 'bob' ? 'bob' : null }); if (ps.length) cmd('layer.many', { patches: ps, stepLabel: v === 'bob' ? 'Bob' : 'Motion off' }); } });
+    const strength = slider({ label: 'Strength', def: 0.5, min: 0.1, max: 1, step: 0.05,
+      get: () => { const a = own()[0]; const k = a ? Number(a.motionK) : NaN; return Number.isFinite(k) ? k : 0.5; },
+      set: (v, k) => { const ps = patch({ motionK: v }); if (ps.length) send(k, 'layer.many', { patches: ps }); }, fmt: pct });
+    bind(() => { strength.hidden = !own().some((a) => a.motion === 'bob'); });
+    const fxRow = popFold('asFx', 'Special effects', motion, strength);
+    const card = foldNow && foldNow.row === fxRow ? foldNow.card : null;
+    bind(() => { const no = !own().length; fxRow.hidden = no; if (card) card.hidden = no; });
+    return fxRow;
   }
   function setAsVideo(a, on) {
     cmd('layer.update', { id: a.id, asVideo: !!on });
@@ -6906,10 +8725,11 @@ const Play = (() => {
       { icon: a.hidden ? 'eye' : 'eye-off', label: a.hidden ? 'Unhide' : 'Hide', run: () => cmd('layer.update', { id: a.id, hidden: !a.hidden }) },
       { icon: 'stack-front', label: 'Level …', run: () => levelMenu({ clientX: x, clientY: y }, [a]) }, // Prototype 18 / 23
       { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('layer.remove', { id: a.id }) },
-      { icon: 'plus', label: 'Bigger', run: () => cmd('layer.update', { id: a.id, w: round(a.w * 1.25, 3) }) },
-      { icon: 'minus', label: 'Smaller', run: () => cmd('layer.update', { id: a.id, w: round(a.w / 1.25, 3) }) },
+      { icon: 'plus', label: 'Bigger', run: () => cmd('layer.update', { id: a.id, w: round(a.w * ASSET_STEP, 3) }) }, // (YD28: the card's and the keys' step)
+      { icon: 'minus', label: 'Smaller', run: () => cmd('layer.update', { id: a.id, w: round(a.w / ASSET_STEP, 3) }) },
       a.tree ? { icon: 'arrows-shuffle', label: 'Another look', run: () => cmd('layer.reroll', { id: a.id }) } : { icon: 'flip-vertical', label: 'Mirror', run: () => cmd('layer.update', { id: a.id, flip: !a.flip }) },
       { icon: 'arrow-bar-to-down', label: 'To back', run: () => cmd('layer.order', { id: a.id, to: 'back' }) },
+      (a.goes || travelOf()) ? { icon: 'sailboat', label: a.goes ? 'Not a travel asset' : 'Travel asset', hint: a.goes ? 'In Travel' : 'A boat or cart: it goes with the map', run: () => travelGoes(a, !a.goes) } : null, // (audit MENU-20: only on a map that travels) // (16 Dec 2026, travel maps; 17 Dec: Travel asset, one with Goes with the map)
       a.kind === 'video' ? { icon: 'movie', label: a.asVideo ? 'Prepared frames' : 'Sharp video', run: () => setAsVideo(a, !a.asVideo) } : null, // 4.8
     ].filter(Boolean), a.name);
   }
@@ -6964,7 +8784,7 @@ const Play = (() => {
         cap.replaceChildren(h('b', { class: 'ellipsis' }, list.length === 1 ? list[0].name : `${list.length} assets`), 'on the map · drag to move');
         ban.replaceChildren(Thumbs.img(list[0].path, list[0].kind), h('span', { class: 'fx-ban-tag' }, 'picked'), cap);
       });
-      return h('div', { class: 'stack asset-pop' }, ban, assetLookSection({ head: false }),
+      return h('div', { class: 'stack asset-pop' }, ban, assetLookSection({ head: false }), assetSpecial(sel),
         row(btn('All assets', 'arrow-left', () => setAssetSelection([]), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' })), unlock, foot);
     }
     const how = () => (ui.assetMode === 'scatter' ? 'scatter' : 'a stamp');
@@ -6998,11 +8818,13 @@ const Play = (() => {
         if (fine.dataset.m === String(mixed) && fine.firstChild) return;
         fine.dataset.m = String(mixed);
         fine.replaceChildren(mixed
-          ? slider({ label: 'Size', min: 0.5, max: 2, step: 0.05, get: () => ui.living.scale, set: (v) => { ui.living.scale = v; updateAssetGhost(); refreshPop(); }, fmt: pct })
+          ? slider({ label: 'Scale', min: 0.5, max: 2, step: 0.05, get: () => ui.living.scale, set: (v) => { ui.living.scale = v; updateAssetGhost(); refreshPop(); }, fmt: pct }) // (YF29: Scale, a percent of each one's own size, not squares)
           : slider({ label: 'Size', min: 0.25, max: 8, step: 0.25, get: () => round(livingCells() * 4, 0) / 4,
             set: (v) => { const L = livingPick(); ui.living.scale = v / Trees.squares(L.v, L.size); updateAssetGhost(); refreshPop(); }, fmt: sq }));
       });
-      return h('div', { class: 'stack asset-pop' }, ban, livingPicker(), sizes, fine, scatterBox, lookBtn, unlock, foot);
+      const wind = btn('', 'wind', () => { setTool('fx'); setFxGroup('scene'); }, { kind: 'small ghost living-wind', tip: 'Effects → Scene' }); // (YF24: the wind of the living trees, one click away)
+      bind(() => { const t = `Wind: ${windWord(Trees.windOf(map()).strength)} ›`; if (wind.lastChild.textContent !== t) wind.lastChild.replaceWith(t); });
+      return h('div', { class: 'stack asset-pop' }, ban, livingPicker(), sizes, fine, scatterBox, lookBtn, row(wind), unlock, foot);
     }
     bind(() => {
       const b = ui.brush;
@@ -7102,16 +8924,17 @@ const Play = (() => {
         document.body.appendChild(el);
       }
       clearTimeout(hideT); hideT = 0; place();
-      el.classList.remove('done', 'out'); if (!maid.src.endsWith('maid-run.webp')) maid.src = 'maid-run.webp';
+      el.classList.remove('done', 'out', 'failed'); if (!maid.src.endsWith('maid-run.webp')) maid.src = 'maid-run.webp';
       text.textContent = 'Drawing cliffs'; paint(); el.hidden = false; on = true;
     };
-    const hide = (ms) => { clearTimeout(hideT); hideT = setTimeout(() => { el.classList.add('out'); hideT = setTimeout(() => { el.hidden = true; on = false; el.classList.remove('out', 'done'); }, 500); }, ms); };
+    const hide = (ms) => { clearTimeout(hideT); hideT = setTimeout(() => { el.classList.add('out'); hideT = setTimeout(() => { el.hidden = true; on = false; el.classList.remove('out', 'done', 'failed'); }, 500); }, ms); };
     return {
       start(wait) { k = 0.3; clearTimeout(showT); if (on) show(); else showT = setTimeout(show, cliffPillNow ? 0 : Math.max(0, wait)); },
       progress(v) { if (on) place(); if (v > k) { k = v; if (on) paint(); } },
-      end(ok) {
+      end(ok, failed) {
         clearTimeout(showT); showT = 0;
         if (!on) return;
+        if (ok && failed) { k = 1; paint(); el.classList.add('failed'); maid.src = 'maid-worried.webp'; text.textContent = 'Cliffs could not be drawn'; hide(4000); return; } // (YF21: failed or timed out)
         if (ok) { k = 1; paint(); el.classList.add('done'); maid.src = 'maid.webp'; text.textContent = 'Cliffs drawn ✓'; }
         hide(ok ? 900 : 0);
       },
@@ -7132,19 +8955,21 @@ const Play = (() => {
   function cliffsTick() {
     const w = cliffWait; if (!w) return;
     const st = (view && view.stats.living) || {}; const now = performance.now();
-    let done = !view || !S || !S.map;
+    let done = !view || !S || !S.map; let failed = false;
     if (!w.seen && (st.keyN || 0) !== w.n0) { w.seen = true; cliffPill.start(300 - (now - w.first)); }
     if (!done && !w.seen) done = now - w.t0 > 600;
     else if (!done) {
       const part = (x) => !x || !x.rich || !x.baking; // (the quick look shows the new map at once; the full look when its last strip is in)
       const read = st.state === 'ready' || /^failed/.test(st.state || '') || (!st.on && !st.state);
       cliffPill.progress(read ? 0.7 : 0);
-      done = (read && (!st.drop || (part(st.drop) && part(st.drop.both)))) || now - w.t0 > 20000;
+      const ready = read && (!st.drop || (part(st.drop) && part(st.drop.both)));
+      failed = /^failed/.test(st.state || '') || (!ready && now - w.t0 > 20000); // (YF21)
+      done = ready || now - w.t0 > 20000;
     }
     if (!done) { requestAnimationFrame(cliffsTick); return; }
     cliffWait = null;
     for (const el of w.els) { el.classList.add('out'); setTimeout(() => el.remove(), 300); }
-    cliffPill.end(w.seen);
+    cliffPill.end(w.seen, failed);
   }
   function flushPaint(d = drag) {
     if (d && d.hold && d.pts) { growTint(d); d.buf = d.pts; d.pts = null; } // (a held stroke: all of it now)
@@ -7153,21 +8978,24 @@ const Play = (() => {
     d.buf = [];
     const L = ui.look;
     if (d.erase) { // (Beta 3.41) Erase: the stroke goes out in pieces, each beginning where the one before ended
-      cmd('fx.cut', { sid: d.sid, n: d.n++, r: d.r, pts: d.tail ? [...d.tail, ...pts] : pts, coalesce: d.sid });
+      cmd('fx.cut', { sid: d.sid, n: d.n++, r: d.r, pts: d.tail ? [...d.tail, ...pts] : pts, coalesce: d.sid, roof: d.preset === 'roof' });
       d.tail = pts.slice(-2);
       return;
     }
     cmd('fx.stroke', { id: d.id, preset: d.preset, sid: d.sid, r: d.r, pts, coalesce: d.sid, soft: true, /* (Speed 5, WE1: the new piece of the stroke goes to the windows, not the map) */ color: L.color, intensity: L.intensity, density: L.density, speed: L.speed, variant: kindNext(d.preset), ...beastLook(d.preset), ...(d.preset === 'rise' ? riseNext() : {}), ...(L.spin === -1 && (FXDATA.REGIONS.find((x) => x.id === d.preset) || {}).spin ? { spin: -1 } : {}) }); // (second-water-works: its kind)
   }
-  // Beta 3.41: a box or a round of a painted effect snaps to the grid's lines and half squares (a grid that is not
-  // turned); Shift makes it a square or a circle. Returns the box in map units
+  // Beta 3.41: a box snaps to the grid's lines and half squares (a grid that is not turned). Since 14 Dec 2026 (review,
+  // point 5; Glinn: "not tied to the grid, so I can accurately place them") only the Fog and Grid boxes: an effect's
+  // Box, Round and Shape follow the mouse exactly
   function paintSnap(p) {
     const G = grid(); const st = (G.size || 1) / 2;
     if (G.angle || (G.type && G.type !== 'square')) return { x: p.x, y: p.y };
     return { x: (G.ox || 0) + Math.round((p.x - (G.ox || 0)) / st) * st, y: (G.oy || 0) + Math.round((p.y - (G.oy || 0)) / st) * st };
   }
+  // a box or a round of a painted effect, where the mouse is; Shift makes it a square or a circle. Returns the box in
+  // map units
   function updateFxRect(d, p, square) {
-    const b = paintSnap(p);
+    const b = p;
     let w = b.x - d.x0; let hh = b.y - d.y0;
     if (square) { const m = Math.max(Math.abs(w), Math.abs(hh)); w = (w < 0 ? -1 : 1) * m; hh = (hh < 0 ? -1 : 1) * m; }
     const r = { x: Math.min(d.x0, d.x0 + w), y: Math.min(d.y0, d.y0 + hh), w: Math.abs(w), h: Math.abs(hh), dx: Math.sign(w) || 1, dy: Math.sign(hh) || 1 }; // (dx, dy: which way it was dragged)
@@ -7178,10 +9006,10 @@ const Play = (() => {
   // the look a box, a round or a Shape of a painted effect is made with
   function shapeLook(preset) {
     const L = ui.look;
-    return { color: L.color, intensity: L.intensity, density: L.density, speed: L.speed, variant: kindNext(preset), ...beastLook(preset), ...(preset === 'rise' ? riseNext() : {}), ...(L.spin === -1 && (FXDATA.REGIONS.find((x) => x.id === preset) || {}).spin ? { spin: -1 } : {}) };
+    return { color: L.color, intensity: L.intensity, density: L.density, speed: L.speed, variant: kindNext(preset), ...beastLook(preset), ...(preset === 'rise' ? riseNext() : {}), ...(L.spin === -1 && (FXDATA.REGIONS.find((x) => x.id === preset) || {}).spin ? { spin: -1 } : {}), ...(preset === 'turn' && L.blend != null ? { blend: L.blend } : {}), ...(preset === 'turn' && L.edge != null ? { edge: L.edge } : {}) }; // (review 14 Dec, point 15: a Box's Blend; second walkthrough: its Soft edges)
   }
   // 11 Dec 2026 (Glinn: "we need the shape tool for Drop and Rise"): Shape in Paint effect, as Draw's. A click puts a
-  // corner (snapped as a box's corners are); a click on the first again, Enter, a double click or a right-click closes
+  // corner (where the mouse is, since 14 Dec 2026); a click on the first again, Enter, a double click or a right-click closes
   // it; Backspace or Ctrl Z takes the last corner back, Esc lets it go. Alt at the first corner: what it covers goes.
   // Another tool or effect closes it from three corners (fewer: it goes and says why). Until Drop's or Rise's walls
   // show, the closed shape stays as an outline, as a box does.
@@ -7192,7 +9020,7 @@ const Play = (() => {
     const el = (tag, at) => { const x = document.createElementNS(NS, tag); for (const k in at) x.setAttribute(k, String(at[k])); return x; };
     if (!d.svg) d.svg = el('svg', { class: `fx-poly${d.erase ? ' erase' : ''}` });
     if (d.svg.parentNode !== view.marks) view.marks.appendChild(d.svg);
-    const q = d.pts.slice(); if (pt && !d.closed) { const s = paintSnap(pt); q.push(s.x, s.y); }
+    const q = d.pts.slice(); if (pt && !d.closed) q.push(pt.x, pt.y);
     const px = []; for (let i = 0; i < q.length; i += 2) { const a = view.mapToPx(q[i], q[i + 1]); px.push(`${a.x.toFixed(1)},${a.y.toFixed(1)}`); }
     const w = 2 / ((view.cam && view.cam.s) || 1);
     const kids = [];
@@ -7202,17 +9030,17 @@ const Play = (() => {
     d.svg.replaceChildren(...kids);
   }
   function fxPolyClick(pt, erase) {
-    const q = paintSnap(pt);
+    const q = { x: pt.x, y: pt.y }; // (review 14 Dec, point 5: the corner where the mouse is)
     if (!fxPoly) {
       const k = `${S.editMapId}:${ui.region}`;
-      if (!erase) ui.regionIds[k] = areaFor(ui.region, ui.regionIds[k]);
+      if (!erase) ui.regionIds[k] = areaFor(ui.region, ui.regionIds[k], q);
       fxPoly = { erase, id: ui.regionIds[k], preset: ui.region, mapId: S.editMapId, sid: uid(erase ? 'e' : 'w'), pts: [q.x, q.y], at: pt };
       fxPolyDraw(fxPoly, pt);
       return;
     }
     const P = fxPoly.pts; const n = P.length;
     if (n >= 6 && Math.hypot(q.x - P[0], q.y - P[1]) < (grid().size || 1) * 0.3) { fxPolyClose(); return; }
-    if (Math.hypot(q.x - P[n - 2], q.y - P[n - 1]) > 1e-3) P.push(q.x, q.y); // (the second click of a double click puts none)
+    if (Math.hypot(q.x - P[n - 2], q.y - P[n - 1]) > (grid().size || 1) * 0.05) P.push(q.x, q.y); // (the second click of a double click puts none, if the hand shook a little too)
     fxPoly.at = pt; fxPolyDraw(fxPoly, pt);
   }
   function fxPolyClose() {
@@ -7225,7 +9053,7 @@ const Play = (() => {
     }
     if (holdsPaint(d.preset, d.erase)) { d.closed = true; fxPolyDraw(d, null); cliffsLoad(d.svg); } else if (d.svg) d.svg.remove();
     const pts = d.pts.map((v) => round(v, 3));
-    if (d.erase) cmd('fx.cut', { sid: d.sid, shape: 'poly', pts });
+    if (d.erase) cmd('fx.cut', { sid: d.sid, shape: 'poly', pts, roof: d.preset === 'roof' });
     else cmd('fx.shape', { id: d.id, preset: d.preset, sid: d.sid, shape: 'poly', pts, ...shapeLook(d.preset) });
     updateBrushCursor();
     return true;
@@ -7284,7 +9112,7 @@ const Play = (() => {
     if (ui.align && ui.align.fit) view.setGridPreview(null); else stopAlign(); // (Fit in hand: it stays, for another try)
     if (Math.hypot(p1.x - p0.x, p1.y - p0.y) * zoom() < 0.2) return;
     const g = alignGrid(p0, p1, n);
-    await cmd('grid.update', { type: g.type, size: g.size, angle: g.angle, ox: g.ox, oy: g.oy, show: true, coalesce: `align-${Date.now()}` });
+    await cmd('grid.update', { type: g.type, size: g.size, angle: g.angle, ox: g.ox, oy: g.oy, show: true, matched: true, coalesce: `align-${Date.now()}` });
     const phys = g.size * zoom();
     toast(`Grid matched${Math.abs(g.angle) > 0.2 ? ` (tilted ${round(g.angle, 1)}°)` : ''}. One cell is ${round(phys, 2)}″ on the table${Math.abs(phys - 1) > 0.05 ? ': use "Squares 1 inch" for miniatures' : ''}.`, { undo: () => cmd('history.undo', { mapId: alignMap }), ms: 8000 });
   }
@@ -7298,6 +9126,10 @@ const Play = (() => {
     UI.DragPic.zone({
       test: (e) => !!(view && view.root.contains(e.target)),
       move: (e, a) => {
+        // (YR16) the drag picture says what the drop does: the map's picture goes, or the sound plays here
+        const role = a && (a.role || ROLE_OF_CAT[a.cat]);
+        if (S && S.map && role === 'map') UI.DragPic.say(S.map.bg ? "Replaces this map's picture" : 'The picture of this map');
+        if (S && S.map && role === 'sound') UI.DragPic.say('Plays on this map');
         if (!S || !S.map || !a || (a.role !== 'asset' && a.role !== 'token') || (a.kind !== 'image' && a.kind !== 'video')) return false;
         dropGhost = { asset: a, x: e.clientX, y: e.clientY };
         updateAssetGhost();
@@ -7321,6 +9153,7 @@ const Play = (() => {
       e.preventDefault();
       vp.classList.remove('drop-ok');
       document.body.classList.remove('dragging-asset');
+      if (S && !S.map) { dropNoMap(e); return; } // (YR43: it said nothing)
       if (!S || !S.map) return;
       const pt = view.toMap(e.clientX, e.clientY);
       const mid = e.dataTransfer.getData('application/x-ts-moment');
@@ -7338,29 +9171,46 @@ const Play = (() => {
         const kind = kindOfName(p);
         if (!kind) { toast(`${f.name} is not an image, video or sound file.`, { kind: 'error' }); continue; }
         const first = needBg && (kind === 'image' || kind === 'video');
-        const role = first ? 'map' : await classify(p, kind, f.name);
+        const role = first ? 'map' : await classify(p, kind, f.name, !needBg); // (audit YB2: a map that has its picture keeps it)
         if (first) needBg = false;
         // a copy goes into the library first, so the map keeps working when the original is moved
-        const lp = await toLibrary(p, role);
+        const got = {};
+        const lp = await toLibrary(p, role, got);
         if (!S || S.editMapId !== mapId) { // another map was opened meanwhile
           if (role === 'map') { cmd('bg.set', { mapId, path: lp }); toast(`${f.name} is the picture of the map it was dropped on`); }
           else toast(`${f.name} is in the library now. It was not placed: another map was opened meanwhile`, { ms: 6000 });
           continue;
         }
-        dropAsset(lp, kind, role, pt, f.name);
+        const put = await dropAsset(lp, kind, role, pt, f.name, true);
+        // (YB2, YR20) a guess can be wrong: the word names it, its chips turn it into another kind (the library copy moves along)
+        if (kind === 'image' || kind === 'video') dropSaid(f.name, lp, kind, role, put, pt, mapId, !!got.copied);
+        else if (got.copied) toast(`${f.name} copied into ${got.where}`, { ms: 3500 });
       }
     };
+    // (YR43) with no map open: the first picture or video from the Explorer becomes a new map in the open chapter;
+    // anything else says why nothing happened
+    async function dropNoMap(e) {
+      const ch = viewChapter();
+      const files = [...((e.dataTransfer && e.dataTransfer.files) || [])].map((f) => ({ f, p: ts.pathForFile(f) })).filter((x) => x.p);
+      const pic = files.find((x) => ['image', 'video'].includes(kindOfName(x.p)));
+      if (!ch || !pic) { toast('Open a map first', { ms: 2200 }); return; }
+      const got = {};
+      const lp = await toLibrary(pic.p, 'map', got);
+      const r = await cmd('map.add', { chapterId: ch.id, path: lp });
+      if (r && r.ok) toast(`${pic.f.name} added as a new map${got.copied ? ` (copied into ${got.where})` : ''}`); else toast((r && r.error) || "That didn't work", { kind: 'error' });
+    }
     // dropping files anywhere else should never navigate the window away
     window.addEventListener('dragover', (e) => e.preventDefault());
     window.addEventListener('drop', (e) => e.preventDefault());
   }
   // a file from outside the library: copied into the right folder (a walls file with the same name comes along)
   const ROLE_CAT = { map: 'maps', token: 'tokens', asset: 'assets', overlay: 'overlays', sound: 'sounds', portrait: 'portraits', handout: 'handouts' };
-  async function toLibrary(p, role) {
+  async function toLibrary(p, role, out) {
     try {
       const r = await ts.library('import', { files: [p], cat: ROLE_CAT[role] || 'maps' });
       if (r && r.ok && r.items[0]) {
-        if (r.copied) toast(`${r.items[0].name} copied into ${r.items[0].rel.split('/').slice(0, -1).join('/')}`, { ms: 3500 });
+        const where = LibraryDrawer.whereOf(r.items[0]); // (YR45: as the Library shows it, Tokens › Goblins)
+        if (out) { out.copied = !!r.copied; out.where = where; } else if (r.copied) toast(`${r.items[0].name} copied into ${where}`, { ms: 3500 }); // (YR20: a drop on the map says it in its own word)
         return r.items[0].path;
       }
     } catch {}
@@ -7368,24 +9218,45 @@ const Play = (() => {
     toast(`${String(p).split(/[\\/]/).pop()} could not be copied into the library: it is used where it lies`, { kind: 'error' });
     return p;
   }
-  async function dropAsset(path, kind, role, pt, name) {
+  // YR20: a picture dropped on the map says what it became; a chip makes it another kind (the copy in the library moves to that folder)
+  const DROP_AS = { token: ['a token', 'Token'], asset: ['an asset', 'Asset'], overlay: ['an overlay', 'Overlay'], map: ['the map picture', 'Map picture'] };
+  const dropDir = (as, kind) => ({ token: 'Tokens', asset: 'Assets', overlay: 'Effects/Overlays', map: kind === 'video' ? 'Maps/Animated' : 'Maps/Static' })[as];
+  function dropSaid(name, path, kind, role, put, pt, mapId, ours) {
+    if (!DROP_AS[role]) return;
+    const turn = (as) => async () => {
+      if (!S || S.editMapId !== mapId) return;
+      if (put && put.selected) await cmd('layer.remove', { mapId, id: put.selected }); else await cmd('history.undo', { mapId });
+      let p = path;
+      if (ours) { const r = await ts.library('move', { path, folder: dropDir(as, kind) }); if (r && r.ok) p = r.path; }
+      const again = await dropAsset(p, kind, as, pt, name, true);
+      dropSaid(name, p, kind, as, again, pt, mapId, ours);
+    };
+    toast(`${name} placed as ${DROP_AS[role][0]}`, { ms: 8000, actions: Object.keys(DROP_AS).filter((k) => k !== role).map((k) => ({ label: DROP_AS[k][1], run: turn(k) })) });
+  }
+  // (YR45) "<name> added", with Undo of that very step
+  function addedSaid(name, r) {
+    if (!r || r.ok === false) return;
+    const n = String(name).split(/[\\/]/).pop().replace(/\.[a-z0-9]+$/i, '');
+    toast(`${n} added`, { undo: r.step != null ? () => cmd('history.undo', { mapId: r.mapId, step: r.step }) : undefined });
+  }
+  async function dropAsset(path, kind, role, pt, name, quiet) {
     if (role === 'map') { if (S.map.bg) await undoable('bg.set', { path }, 'Background replaced'); else await cmd('bg.set', { path }); return; }
     if (role === 'token') {
-      const p = Geom.snap(grid(), pt.x, pt.y, 1);
-      const r = await cmd('layer.add', { path, role: 'token', x: p.x, y: p.y, tag: (ui.tok && ui.tok.tag) || 'off' });
-      if (r.selected) { setTool('select'); ui.selected = r.selected; view.setSelected(r.selected); placeCard(); }
-      return;
+      const r = await cmd('layer.add', { path, role: 'token', ...Tools.tokenProps(pt, path) }); // YD1: size, hidden, numbers, snap as the Tokens panel says (YD22: the picture's own size)
+      if (r && r.selected) pickPlaced(r.selected); // (YD11)
+      if (!quiet) addedSaid(name || path, r); // (YR45)
+      return r;
     }
-    if (role === 'asset') { await placeAsset({ path, kind, name }, pt); return; }
+    if (role === 'asset') return placeAsset({ path, kind, name }, pt);
     if (role === 'overlay') {
       const a = anchorFor(name || path);
-      await cmd('layer.add', { path, role: 'overlay', anchor: a });
-      toast(a === 'table' ? 'Weather overlay added (fixed to the table)' : 'Overlay added');
-      return;
+      const r = await cmd('layer.add', { path, role: 'overlay', anchor: a });
+      if (!quiet) addedSaid(name || path, r); // (YR45: one word with Undo, as everywhere)
+      return r;
     }
-    if (role === 'sound') { await cmd('layer.add', { path, role: 'audio' }); toast('Sound added to this map'); }
-    if (role === 'portrait') await TB.talkToggle({ path, kind, name });
-    if (role === 'handout') { const r = await cmd('handout.show', { path }); if (r && r.error) toast(r.error, { kind: 'error' }); } // (a text too long is refused with a word)
+    if (role === 'sound') { const r = await cmd('layer.add', { path, role: 'audio' }); addedSaid(name || path, r); }
+    if (role === 'portrait') await TB.bringIn({ path, kind, name }); // (YK3)
+    if (role === 'handout') { const r = await cmd('handout.show', { path }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); } // (YK6) // (a text too long is refused with a word)
   }
   function kindOfName(p) {
     const ext = p.slice(p.lastIndexOf('.')).toLowerCase();
@@ -7396,7 +9267,7 @@ const Play = (() => {
     return null;
   }
   // Smart default for files dropped from outside the library.
-  async function classify(path, kind, name) {
+  async function classify(path, kind, name, hasBg) {
     if (kind === 'audio') return 'sound';
     if (kind === 'text') return 'handout';
     // (UI audit VJ1: whole words only: "light" in Lighthouse and "ray" in Gray are no hint)
@@ -7407,7 +9278,7 @@ const Play = (() => {
     if (!info) return kind === 'video' ? 'map' : 'token';
     if (kind === 'video') return info.alpha ? 'overlay' : 'map';
     if (info.alpha) return Math.max(info.w, info.h) <= 1400 ? 'token' : 'overlay';
-    return Math.max(info.w, info.h) >= 1000 ? 'map' : 'token';
+    return Math.max(info.w, info.h) >= 1000 && !hasBg ? 'map' : 'token'; // (YB2: on a map with a picture, a token; the toast offers "As map")
   }
   function probe(path, kind) {
     return new Promise((resolve) => {
@@ -7451,10 +9322,13 @@ const Play = (() => {
     // (only Enter: it may close the field while you keep typing; Esc or a click is leaving on purpose and ends it)
     window.addEventListener('keydown', (e) => { if (e.key === 'Escape') typedAt = 0; else if (isField(e.target) && e.key === 'Enter') typedAt = Date.now(); }, true);
     window.addEventListener('pointerdown', () => { typedAt = 0; }, true);
+    // YI7: after a click in the Initiative panel, Ctrl Z takes back the last turn-order step (not a map step)
+    let inInit = false;
+    window.addEventListener('pointerdown', (e) => { inInit = !!(e.target && e.target.closest && e.target.closest('.fp[data-id="init"]')); }, true);
     // UI audit VB1: a button clicked with the mouse lets go of the keyboard afterwards, so Enter is the next turn and never
     // "that button again" (Blackout, Mute, a Hotbar slot, a pad). Reached with the keyboard, a button keeps its Enter.
     const letsGo = (x) => !!x && x !== document.body && !!x.matches && x.matches('button, [role="button"], [role="switch"], [role="tab"], input[type="checkbox"], input[type="radio"], summary');
-    const KEEPS = '.modal-back, .snap-keep-back, .tr-back, #menu, .door-ask, #cond-pick, #sheet-lines, #radial';
+    const KEEPS = '.modal-back, .snap-keep-back, .tr-back, #menu, .door-ask, #cond-pick, #tok-grid, #radial';
     window.addEventListener('click', (e) => {
       if (e.detail < 1 || document.body.dataset.screen !== 'play') return; // (detail 0: pressed with the keyboard)
       setTimeout(() => {
@@ -7490,13 +9364,19 @@ const Play = (() => {
         if (Walls.key('escape')) return;
         if (Party.cancel()) return;
         if (ui.areaPts) { cancelArea(); return; }
+        if (ui.tool === 'fog' && ui.fogShape === 'area') { setFogShape(ui.fogShapeBefore || 'brush'); return; }
+        if (ui.markRoom) { ui.markRoom = false; refreshPop(); return; } // (YE25) // (YE23: with no corners, back to the shape that was in hand)
         if (fxPolyCancel()) return; // (11 Dec 2026: a Shape of Paint effect half clicked goes)
         if (endTrigAim()) return; // (VD5) a trigger waiting for a click on the map
         if (Net.cancel()) return; // (6 Dec 2026) the Netrun panel waiting for a click on the map
-        // VD4: an Esc that only closes a wheel, a menu or something being aimed leaves the Spotlight on the TV on
-        const small = Radial.isOpen || menuOpen() || App.helpOpen() || !!ui.momentAim || !!ui.align || !!ui.aimFrom || strayPick();
+        if (trPaint) { trPaint = null; els.stage.classList.remove('tr-painting'); if (trCard) trCard.refresh(); return; } // (18 Dec 2026: the brush for where things spawn in is put down)
+        if (ui.drawer && ui.drawer.purpose === 'spawn') { if (!Drawer.closeLook()) Drawer.cancel(); return; } // (the library open beside the Travel card: it goes first)
+        // VD4, YU15.3: an Esc that closes anything leaves the Spotlight on the TV on; it has its own rung below
         if (Radial.isOpen) Radial.close();
         else if (menuOpen()) closeMenu();
+        else if (tokGridOpen()) closeTokGrid(); // (the right-click's list)
+        else if (tokCardOpen()) closeTokCard(); // (audit TOKEN-11: the card beside the sheet, before the sheet)
+        else if (sheetFold && sheetFor === sheetFold.id) { sheetFold = null; placeCard(); } // (a part folded out: Esc folds it back, the sheet stays)
         else if (App.helpOpen()) App.toggleHelp(false);
         else if (ui.momentAim) aimMoment(null);
         else if (ui.align) stopAlign();
@@ -7504,16 +9384,25 @@ const Play = (() => {
         else if (Tools.routeEnd()) { /* (Beta 3.11) the route being drawn ends here */ }
         else if (strayPick()) dropStrayPick(); // (VA5: a sheet opened by right-click with another tool in hand)
         else if (Floats && mouseAt && Floats.at(mouseAt.x, mouseAt.y)) Floats.hide(Floats.at(mouseAt.x, mouseAt.y)); // (UI audit VH1, Glinn: Esc closes a Toolbox panel only while the mouse is over it)
+        else if (flCard && flSide) { ui.flSel = null; flCard.refresh(); } // (audit MENU-13: a floor's card goes first, the panel stays)
+        else if (trCard && trSide) { ui.trOpen = null; trCard.refresh(); } // (and what the Travel card has put out beside it: Esc puts it back)
+        else if (closeFloorCard()) { /* (Floors) the card of the floors closes first */ }
+        else if (closeTravelCard()) { /* (travel maps) and the card of travel */ }
         else if (popId === 'fx' && (ui.selFx || ui.selFxs.length)) selectFx(null); // (VD3: a picked effect is let go first, as its tip says; the panel stays)
+        else if (popId === 'oldschool' && ui.os && ui.os.lightSel) { OS.leaveTool(); openPop('oldschool'); } // (YH18: in Draw too a picked light is let go first; the panel stays)
+        else if (popId === 'fx' && (ui.fxFly || ui.wxOpen) && document.querySelector('.fx-fly')) { ui.fxFly = false; ui.wxOpen = null; openPop('fx'); } // (YF15: an open settings card goes first)
+        else if (popId && foldNow && els.pop.querySelector('.fold-fly:not(.out)')) foldShut(); // (review 14 Dec, point 8: a fold's card goes first)
         else if (popId) closePop();
+        else if (ui.drawer && Drawer.closeLook()) { /* (YR1) the big look at a file closes first */ }
         else if (ui.drawer) Drawer.cancel();
         else if (ui.selected) { ui.selected = null; view.setSelected(null); placeCard(); }
         else if (ui.selSpell) selectSpell(null);
         else if (ui.selFx || ui.selFxs.length) selectFx(null);
         else if (ui.selAsset) selectAsset(null);
         else if (ui.selMark) Tools.selectMark(null);
+        else if (ui.selSec && ui.tool === 'select' && secOf(ui.selSec)) selectSec(null); // (audit YJ15: its sheet and outline go)
+        else if (!typing && Tools.spotOn()) Tools.spotOff(); // (YU15.3: the Spotlight goes only on an Esc that closed nothing else)
         else if (!typing && ui.tool !== 'select') setTool('select'); // N8 (open point): nothing else to close: back to Select (as the Toolbox's tip says)
-        if (!small) Tools.spotOff();
         if (typing) a.blur();
         return;
       }
@@ -7521,6 +9410,7 @@ const Play = (() => {
       if (typing && (e.ctrlKey || e.metaKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === 'k') { e.preventDefault(); Search.focus(); return; }
       if (typing) return;
       if ((e.key === 'PageUp' || e.key === 'PageDown') && !e.ctrlKey && !e.metaKey && !e.altKey && Net.key(e.key === 'PageDown' ? 1 : -1)) { e.preventDefault(); return; } // (6 Dec 2026: the runner a floor down or up)
+      if ((e.key === 'PageUp' || e.key === 'PageDown') && !e.ctrlKey && !e.metaKey && !e.altKey && !e.shiftKey && editFloor()) { e.preventDefault(); floorGo(e.key === 'PageUp' ? 'up' : 'down'); return; } // (Floors: up and down a floor)
       if (!e.ctrlKey && !e.metaKey && (e.key.length === 1 || e.key === 'Enter') && Date.now() - typedAt < 900) return;
       let k = e.key.toLowerCase();
       // VB3: a key held a moment too long fires once (Enter skipped fighters, B made Blackout flicker, a number played
@@ -7539,9 +9429,13 @@ const Play = (() => {
       if ((e.ctrlKey || e.metaKey) && !(bracket && altGr)) {
         // (UI audit VG1: with something half drawn, Ctrl Z takes back its last corner and nothing else: it used to drop
         // a fog area and undo the fog step before it, on the TV)
-        if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (!(areaBack() || fxPolyBack() || Walls.back() || OS.back())) cmd('history.undo'); }
-        else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); cmd('history.redo'); }
-        else if (k === 'd' && ui.selected) { e.preventDefault(); const l = layer(ui.selected); if (l) duplicateToken(l); }
+        if (k === 'z' && !e.shiftKey && inInit && document.querySelector('.fp[data-id="init"]:not(.hidden)')) { e.preventDefault(); cmd('init.restore', {}).then((r) => { if (r) toast(r.ok ? r.label : r.error || 'Nothing to undo in the turn order', { ms: 2000 }); }); }
+        else if (k === 'z' && !e.shiftKey) { e.preventDefault(); if (!(areaBack() || fxPolyBack() || Walls.back() || OS.back())) undoStep('undo'); }
+        else if (k === 'y' || (k === 'z' && e.shiftKey)) { e.preventDefault(); undoStep('redo'); }
+        else if (k === 'd' && ui.selected) { // (YD28: a player's token is there once: no copy)
+          e.preventDefault(); const l = layer(ui.selected); const pc = l && pcOf(l);
+          if (pc) toast(`${pc} is on the map once: no copy`, { ms: 2000 }); else if (l) duplicateToken(l);
+        } else if (k === 'd' && ui.selSec && secOf(ui.selSec)) { e.preventDefault(); dupSec(secOf(ui.selSec)); } // (YD28: a security piece too)
         // I3: Ctrl K: the command search
         else if (k === 'k' && !e.shiftKey && !e.altKey) { e.preventDefault(); Search.focus(); }
         // Ctrl + 1 to 9: the Spotify moods
@@ -7553,8 +9447,11 @@ const Play = (() => {
       // VB6: the Library is open: what is typed goes into its search. (After a click on a folder the letters were the
       // map's shortcuts: "c" closed the Library and opened Fog, T sent the map, Delete removed the token behind it.)
       if (ui.drawer) {
+        if (Drawer.key(e)) { e.preventDefault(); return; } // (YR4: arrows walk the cards and never nudge the token behind; Space looks)
         const box = document.querySelector('#drawer .lib-search');
-        if (box && e.key.length === 1 && !e.altKey) { box.focus({ preventScroll: true }); return; } // (the key itself then lands in the field)
+        const fires = /^(Digit|Numpad)[0-9]$/.test(e.code) || e.code === 'KeyB'; // (YB12: Blackout and the hotbar keys fire also with the Library open)
+        if (box && k === 'l' && !e.shiftKey && !e.altKey && (!box.value || Drawer.fresh)) { e.preventDefault(); Drawer.toggle(); return; } // (YR7: L, L opens and closes it)
+        if (box && e.key.length === 1 && !e.altKey && !fires) { Drawer.closeLook(); box.focus({ preventScroll: true }); return; } // (the key itself then lands in the field)
         if (e.key === 'Delete' || e.key === 'Backspace' || e.key === 'Enter' || e.key === 'Tab') return;
       }
       if (e.key === ' ') { spaceDown = true; document.body.classList.add('space-held'); e.preventDefault(); return; } // (space-held: the hand shows before the press, UI audit VK10)
@@ -7562,18 +9459,34 @@ const Play = (() => {
       // an asset one pixel (Shift: ten)
       if (/^Arrow/.test(e.key) && S.map && !e.ctrlKey && !e.altKey) {
         const ax = e.key === 'ArrowLeft' ? -1 : e.key === 'ArrowRight' ? 1 : 0; const ay = e.key === 'ArrowUp' ? -1 : e.key === 'ArrowDown' ? 1 : 0;
-        const tk = (ui.tool === 'select' || ui.tool === 'token') && ui.selected ? layer(ui.selected) : null;
+        if (Walls.nudge(ax, ay, e.shiftKey)) { e.preventDefault(); return; } // (YC34) a picked wall: half a square, Shift a pixel
+        // (YD28) also with another tool in hand, while the token's sheet is open
+        const tk = (ui.tool === 'select' || ui.tool === 'token' || ui.pickAny || (sheetFor === ui.selected && sheetEl && sheetEl.classList.contains('on'))) && ui.selected ? layer(ui.selected) : null;
         if (tk && tk.role === 'token') {
           e.preventDefault();
-          const g = grid(); const { u, v } = Geom.toLocal(g, tk.x, tk.y); const q = Geom.fromLocal(g, u + ax * g.size, v + ay * g.size);
-          cmd('layer.update', { id: tk.id, x: round(q.x, 4), y: round(q.y, 4), coalesce: `nudge-${tk.id}` });
+          const g = grid();
+          for (const x of [tk, ...groupOf(tk.id)]) { const q = nudgeTo(g, shownAt(x), ax, ay); cmd('layer.update', { id: x.id, x: round(q.x, 4), y: round(q.y, 4), coalesce: `nudge-${tk.id}` }); } // (audit TOKEN-2: from where it shows; D5: the group too, one undo step)
           return;
+        }
+        // (YD28) a picked party marker walks one square, as a token; (YE32) picked with Select it is the panel's party too
+        const pm = ui.selFx && !ui.selFxs.length ? fxOf(ui.selFx) : null;
+        if (pm && pm.preset === 'party' && !pm.eye) {
+          if (ui.tool === 'select') ui.party.sel = pm.id;
+          if (Party.key(e, pm.id)) { e.preventDefault(); return; }
         }
         const as = ui.tool === 'asset' && ui.selAssets.length ? ui.selAssets.map(layer).filter(Boolean) : [];
         if (as.length) {
           e.preventDefault();
           const st = (e.shiftKey ? 10 : 1) / (view.ppi * zoom() * view.cam.s);
           cmd('layer.many', { patches: as.map((x) => ({ id: x.id, x: round(x.x + ax * st, 4), y: round(x.y + ay * st, 4) })), coalesce: 'nudge-assets' });
+          return;
+        }
+        // (YF15) a picked placed effect (or several) as an asset: a pixel, Shift ten; one undo step for a burst
+        const fs = ui.tool === 'fx' ? (ui.selFxs.length ? ui.selFxs : ui.selFx ? [ui.selFx] : []).map(fxOf).filter((f) => f && f.kind !== 'region' && !f.attachTo && Number.isFinite(f.x)) : [];
+        if (fs.length) {
+          e.preventDefault();
+          const st = (e.shiftKey ? 10 : 1) / (view.ppi * zoom() * view.cam.s);
+          cmd('fx.many', { cmd: 'fx.update', patches: fs.map((f) => ({ id: f.id, x: round(f.x + ax * st, 4), y: round(f.y + ay * st, 4) })), coalesce: 'nudge-fx' });
           return;
         }
       }
@@ -7590,21 +9503,24 @@ const Play = (() => {
         });
         return;
       }
-      if (e.key === '/' && !e.ctrlKey && !e.altKey) { e.preventDefault(); Search.focus(); return; } // (I3: the command search)
+      if (e.key === '/' && !e.ctrlKey && !e.altKey && !/^Digit/.test(e.code)) { e.preventDefault(); Search.focus(); return; } // (I3: the command search)
       // Shift + 1 to 9: the starred moments (+ and − keep sizing a spell, on keyboards where they need Shift)
       if (e.shiftKey && /^Digit[1-9]$/.test(e.code) && !(ui.tool === 'spell' && /^[+\-=_]$/.test(e.key))) {
         e.preventDefault();
         const d = Show.starredList()[Number(e.code.slice(5)) - 1];
-        if (d) Show.play(d.id); else toast('Star screen effects in the Toolbox to play them with Shift + a number', { ms: 2600 });
+        if (d) Show.play(d.id); else toast(`No starred effect ${e.code.slice(5)}`, { ms: 2200 }); // (YB14: short words; the tips tell the rest)
         return;
       }
-      if (e.key === 'Tab') { e.preventDefault(); toggleRoster(); return; }
+      if (e.key === 'Tab') { // (YS21: inside a panel, menu or the Library, Tab walks to the next control; on the map it folds the bar)
+        if (a && a !== document.body && a.closest && a.closest('#pop, .fp, #menu, .modal, #drawer')) return;
+        e.preventDefault(); toggleRoster(); return;
+      }
       if (e.key === '?') { App.toggleHelp(); return; }
       // Alt + 1 to 9: a map of this chapter
       if (e.altKey && /^Digit[1-9]$/.test(e.code)) {
         e.preventDefault();
         const ch = viewChapter();
-        const m = ch && ch.maps[Number(e.code.slice(5)) - 1];
+        const m = ch && ch.maps.filter((x) => floorShown(x, ch))[Number(e.code.slice(5)) - 1]; // (the tiles shown: a stack is one)
         if (m) cmd('edit.open', { id: m.id });
         return;
       }
@@ -7612,7 +9528,7 @@ const Play = (() => {
       if (!e.altKey && !e.shiftKey && (/^Digit[0-9]$/.test(e.code) || (/^Numpad[0-9]$/.test(e.code) && /^[0-9]$/.test(e.key)))) {
         e.preventDefault();
         const n = Number(e.code.slice(-1));
-        if (Hot && S.map) Hot.press(n === 0 ? 9 : n - 1);
+        if (Hot) Hot.press(n === 0 ? 9 : n - 1); // (YB14: also before the first map; what needs a map says so)
         return;
       }
       if (!S.map) return;
@@ -7624,11 +9540,15 @@ const Play = (() => {
         case 'm': setTool('map'); if (popId !== 'map') openPop('map'); break;
         case 'r': ui.fogMode = 'reveal'; setTool('fog'); if (popId !== 'fog') openPop('fog'); break;
         case 'c': ui.fogMode = 'cover'; setTool('fog'); if (popId !== 'fog') openPop('fog'); break;
-        case 'e': setTool('fx'); if (popId !== 'fx') openPop('fx'); break;
+        case 'e': // (YF22: E again, with Effects open, switches between Select and the effect in hand)
+          if (ui.tool === 'fx' && popId === 'fx' && (fxGroup() === 'elements' || fxGroup() === 'lights' || indoors())) { fxPolySettle(); setFxSel(!ui.fxSel); break; }
+          setTool('fx'); if (popId !== 'fx') openPop('fx'); break;
         case 'a': setTool('spell'); if (popId !== 'spell') openPop('spell'); break;
         case 's': setTool('asset'); if (popId !== 'asset') openPop('asset'); break;
         case 'p': case 'd': {
           const t = k === 'p' ? 'point' : 'draw';
+          if (k === 'p' && e.shiftKey) { if (ui.tool !== 'point') setTool('point'); Tools.setMode('point', 'measure'); if (popId !== 'point') openPop('point'); renderRail(); break; } // (YI29: Shift + P: the ruler in one key)
+          if (k === 'p' && ui.tool !== 'point' && ui.point && ui.point.mode === 'spot') Tools.setMode('point', 'ping'); // (YI29: P never opens on the Spotlight)
           if (ui.tool === t) { const name = Tools.cycle(t); renderRail(); if (name) toast(name, { ms: 1200 }); } else { setTool(t); if (popId !== t) openPop(t); }
           break;
         }
@@ -7636,29 +9556,47 @@ const Play = (() => {
         case 'w':
           if (ui.tool === 'walls') { const name = Walls.cycle(); if (name) toast(name, { ms: 1200 }); } else { setTool('walls'); if (popId !== 'walls') openPop('walls'); }
           break;
-        case 'o': togglePop('talk'); break;
+        case 'y': // YH13 (audit 12 Dec 2026): Draw; pressed again, the next tool of its open group
+          if (!S.map.os) { toast('Draw is for drawn maps', { ms: 1600 }); break; }
+          if (ui.tool === 'oldschool') { const name = OS.cycle(); if (popId === 'oldschool') openPop('oldschool'); if (name) toast(name, { ms: 1200 }); } else { setTool('oldschool'); if (popId !== 'oldschool') openPop('oldschool'); }
+          break;
+        case 'o': if (e.shiftKey) { TB.togglePanel('handouts'); renderRail(); } else togglePop('talk'); break; // (YK25: Shift + O, Handouts)
         case 'q': if (popId === 'toolbox') closePop(); else { ui.tb = 'home'; openPop('toolbox'); } break;
         case 'i': TB.togglePanel(e.shiftKey ? 'chars' : 'init'); break;
         case 'x': Tools.tableMarks(); setTool('mark'); if (popId !== 'mark') openPop('mark'); else refreshPop(); break; // (N7)
-        case 'j': Tools.noteMode(); setTool('mark'); if (popId !== 'mark') openPop('mark'); else refreshPop(); break; // (Third Builder (third-marks-tool): a note only you see, in Marks)
+        case 'j': if (e.shiftKey) { TB.togglePanel('notes'); renderRail(); break; } // (YK25: Shift + J, the Session log)
+          Tools.noteMode(); setTool('mark'); if (popId !== 'mark') openPop('mark'); else refreshPop(); break; // (Third Builder (third-marks-tool): a note only you see, in Marks)
         case 'enter':
           if (a && a !== document.body && (a.tagName === 'BUTTON' || a.getAttribute('role') === 'button')) break; // Enter on a focused button (or pad: VB1) presses that, and nothing else
           e.preventDefault();
           if (Walls.key('enter')) break; // ends a line of walls
           if ((ui.tool === 'fog' || ui.tool === 'grid') && finishArea()) break; // ends an area (11 Dec 2026: or the Grid's Shape)
           if (ui.tool === 'fx' && fxPolyClose()) break; // (11 Dec 2026) closes a Shape of Paint effect
-          if (ui.tool === 'walls' || ui.tool === 'fog' || ui.tool === 'oldschool') break; // (VB7: with these in hand Enter finishes what is half drawn; with nothing half drawn it does nothing, not "next turn")
+          if (e.shiftKey && S.init && S.init.running) { Tools.prevTurn(); break; } // (YI35.2: Shift + Enter goes back one turn)
+          if (ui.tool === 'walls' || ui.tool === 'fog' || ui.tool === 'oldschool') { // (VB7: with these in hand Enter finishes what is half drawn; with nothing half drawn it does nothing, not "next turn")
+            if (S.init && S.init.running && !enterSaid.has(ui.tool)) { enterSaid.add(ui.tool); toast(`Enter finishes ${{ walls: 'Walls', fog: 'Fog', oldschool: 'Draw' }[ui.tool]} shapes. Next turn: the fight row`, { ms: 3500 }); } // (YI35.1: said once per tool)
+            break;
+          }
+          // (YU15.1) outside a fight, with no rounds counted, the first Enter only asks; a second within 3 s counts
+          if (!(S.init && S.init.running) && S.combat && S.combat.n == null && performance.now() - enterAskAt > 3000) { enterAskAt = performance.now(); toast('Count rounds? Enter again', { ms: 3000 }); break; }
+          enterAskAt = -1e9;
           Tools.nextRound();
           break;
-        case 'l': if (e.shiftKey) Drawer.open({ full: true }); else Drawer.toggle(); break;
+        case 'l': if (e.shiftKey) Drawer.setFull(!(Drawer.isOpen && Drawer.full)); else Drawer.toggle(); break; // (YR47: Shift L toggles full screen)
         case 'k': togglePop('layers'); break;
-        case 'g': cmd('grid.update', { show: !S.map.grid.show }); break;
-        case 'f': if (e.shiftKey) fitAll(); else view.fit(); break;
-        case 't': sendByKey(); break;
-        case 'b': if (S.table.open) cmd('table.blackout'); else toast('The table is closed', { ms: 1600 }); break; // (VB10: a word instead of nothing)
-        case '+': case '=': case '-': case '_':
-          if (ui.tool === 'spell') setSpell({ size: stepIn(SIZES(), ui.spell.size, k === '+' || k === '=' ? 1 : -1) });
+        case 'g': // (YC37) Shift + G opens Grid as the other Build panels open on a letter; G shows or hides the grid, and says so
+          if (e.shiftKey) { setTool('grid'); if (popId !== 'grid') openPop('grid'); break; }
+          cmd('grid.update', { show: !S.map.grid.show }); toast(S.map.grid.show ? 'Grid off' : 'Grid on', { ms: 1200 });
           break;
+        case 'f': if (e.shiftKey) fitAll(); else view.fit(); break;
+        case 't': sendByKey(e.shiftKey); break; // (audit YO19: Shift+T with a quick fade)
+        case 'b': if (S.table.open) cmd(e.shiftKey ? 'sound.quiet' : 'table.blackout'); else toast('The table is closed', { ms: 1600 }); break; // (VB10: a word instead of nothing; YL38: Shift + B mutes, beside Blackout's B)
+        case '+': case '=': case '-': case '_': {
+          const picked = (ui.tool === 'spell' || ui.tool === 'select') && spellOf(ui.selSpell); // (YI32: a picked area grows or shrinks, without sound, along the ruleset's sizes)
+          if (picked) { const v = stepIn(SIZES(), picked.size, k === '+' || k === '=' ? 1 : -1); if (v !== picked.size) cmd('spell.update', { id: picked.id, size: v, coalesce: `spell-size-${picked.id}`, stepLabel: 'Size' }).then(() => toast(`${picked.name}: ${Geom.dist(v)}`, { ms: 1000 })); }
+          else if (ui.tool === 'spell') setSpell({ size: stepIn(SIZES(), ui.spell.size, k === '+' || k === '=' ? 1 : -1) });
+          break;
+        }
         case '[': case ']':
           if (ui.tool === 'asset') {
             const a = ui.selAsset && layer(ui.selAsset);
@@ -7666,10 +9604,17 @@ const Play = (() => {
             else if (a) cmd('layer.update', { id: a.id, w: round(a.w * (k === ']' ? ASSET_STEP : 1 / ASSET_STEP), 3), coalesce: `size-${a.id}` });
             else if (ui.assetTab === 'living') { livingResize(k === ']' ? 1 : -1); updateAssetGhost(); }
             else { ui.assetCells = clamp(ui.assetCells + (k === ']' ? 0.25 : -0.25), 0.25, 8); updateAssetGhost(); }
-          } else if (ui.tool === 'fx') { ui.paintIn = clamp(ui.paintIn + (k === ']' ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max); }
+          } else if (ui.tool === 'fx') { // (YF14: what is in hand: a picked effect as its wheel, Place's Size, else the brush)
+            const up = k === ']'; const pf = ui.selFx ? fxOf(ui.selFx) : null;
+            if (pf && pf.kind === 'region') cmd('fx.update', { id: pf.id, intensity: round(clamp((pf.intensity ?? 1) + (up ? 0.2 : -0.2), 0.2, 2), 2), coalesce: `str-${pf.id}` });
+            else if (pf && pf.kind === 'emitter' && !Fixtures.isLight(pf)) cmd('fx.update', { id: pf.id, r: round(clamp(pf.r * (up ? 1.25 : 0.8), 0.1, 8), 3), coalesce: `size-${pf.id}` });
+            else if (!pf && !ui.fxSel && ui.fxMode === 'place') { ui.look.size = round(clamp((ui.look.size || 1) + (up ? 0.1 : -0.1), 0.4, 3), 2); saveLooks(); }
+            else ui.paintIn = clamp(ui.paintIn + (up ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max);
+          }
           else if (ui.tool === 'oldschool') { OS.brushStep(k === ']' ? 1 : -1); break; } // (UI audit VF5: in Draw they set Draw's brush; they changed the Fog brush unseen)
           else if (ui.tool === 'grid') ui.gridIn = clamp(ui.gridIn + (k === ']' ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max); // (11 Dec 2026)
-          else ui.brushIn = clamp(ui.brushIn + (k === ']' ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max);
+          else if (ui.tool === 'fog') ui.brushIn = clamp(ui.brushIn + (k === ']' ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max);
+          else break; // (YE16: with any other tool in hand they change nothing, not the Fog brush unseen)
           refreshPop(); updateBrushCursor();
           break;
         case 'h': if (toggleSelHidden() === false) toast('Nothing picked to hide', { ms: 1400 }); break; // (VB10)
@@ -7677,7 +9622,7 @@ const Play = (() => {
           if (Walls.key(k)) break;
           if (areaBack()) break;
           if (fxPolyBack()) break; // (11 Dec 2026)
-          if (ui.selected) undoable('layer.remove', { id: ui.selected });
+          if (ui.selected) removeToken(ui.selected); // (YD24)
           else if (ui.selMark) Tools.removeSelected();
           else if (ui.selSec && ui.tool === 'select' && secOf(ui.selSec)) { const id = ui.selSec; selectSec(null); undoable('mark.remove', { id }); } // (8 Dec 2026)
           else if (ui.selAssets.length > 1) { undoable('layer.removeMany', { ids: ui.selAssets.slice() }); setAssetSelection([]); }
@@ -7685,6 +9630,7 @@ const Play = (() => {
           else if (ui.selSpell) undoable('spell.remove', { id: ui.selSpell });
           else if (ui.selFxs.length > 1) { const ids = ui.selFxs.slice(); setFxSelection([]); undoable('fx.many', { cmd: 'fx.remove', ids }); } // (XA7)
           else if (ui.selFx) { const id = ui.selFx; selectFx(null); undoable('fx.remove', { id }); } // (bug hunt GM7, 30 Nov 2026: let go first, as its bin button does, so the effect that was in hand is in hand again)
+          else if (k === 'delete' && !e.defaultPrevented) toast('Nothing picked', { ms: 1400 }); // (YT11.5: an answer, as H gives)
           break;
         default:
       }
@@ -7705,22 +9651,29 @@ const Play = (() => {
   // is drawn or played, so the world map has the computer to itself. Closed, it plays on.
   let mapTable = false;
   function restForMapTable() {
-    const on = !!(Floats && Floats.isOpen('atlas'));
-    if (!on && AtlasP.isOpen()) AtlasP.closed();
+    const shown = !!(Floats && Floats.isOpen('atlas'));
+    if (!shown && AtlasP.isOpen()) AtlasP.closed();
+    const on = shown && !Floats.isFolded('atlas'); // (audit YP23: folded, the battlemap plays again)
     if (on === mapTable) return;
     mapTable = on;
     if (view) view.setPlaying(active && !on);
   }
 
   return {
+    selectAsset, // (17 Dec 2026: the self-test picks an asset as a click does, for Travel assets' Add)
     loopNews, // (4 Dec 2026: the loop recorder's news)
+    askCloseTable, // (YT20.1: Options → TV asks the same question)
+    openMissing: () => openMissing(), // (YQ5: Tablescape settings → Table check → Find them)
+    _classify: (path, kind, name, hasBg) => classify(path, kind, name, hasBg), // (self-test, YB2: the guess for a file dropped from Explorer)
+    _dropAs: async (path, kind, role, name, ours) => { const pt = viewCenter(); const put = await dropAsset(path, kind, role, pt, name, true); dropSaid(name, path, kind, role, put, pt, S.editMapId, ours); }, // (self-test, YR20: as a file dropped from Explorer)
     helpSections, showToolHint, mount, update, patch, patchStats, setActive, setTool, openPop, closePop, Drawer, view: () => view, ui, state: () => S,
     cliffs: (now) => { if (now != null) cliffPillNow = !!now; return { waiting: cliffWait ? cliffWait.els.length : 0, pill: cliffPill.shown, text: cliffPill.text, tints: document.querySelectorAll('.stroke-tint').length }; }, // (10 Dec 2026, the self-test: a painted cliff being drawn)
+    openMissing: () => openMissing(), // (YT11.1: Campaign settings has a Missing files row)
     undoable, openFxRadial: (id, x, y) => fxRadial(fxOf(id), x, y), // (self-test: N1, N9)
     offTable: () => [...offTable().entries()].map(([id, o]) => ({ id, ...o })), fitAll, aimMoment, Show, get TB() { return TB; }, get Floats() { return Floats; }, get Atlas() { return AtlasP; },
     simFps: (r) => { const n = typeof r === 'number' ? r : r.fps; ui.tableFps = n; ui.fpsSimAt = Date.now(); fpsWatch(n, r.hitches || 0, r.heavy || null); }, bigPreview, setPreviewWidth,
     openRadial, startAlign, finishAlign, alignGrid, castAt, cast, spellFromPointer, setSpell, pickSpell, oneInch, fitView, selectFx: (id) => selectFx(id),
-    get Snaps() { return Snaps; }, get Trig() { return Trig; }, get Search() { return Search; }, get Hot() { return Hot; }, get OS() { return OS; }, captureMap, hotRun, hotLive: (it) => hotLive(it), pinnable: (id) => !UNPINNED.has(id),
+    get Snaps() { return Snaps; }, get Trig() { return Trig; }, get Search() { return Search; }, get Hot() { return Hot; }, get OS() { return OS; }, captureMap, hotRun, askDoValue, hotLive: (it) => hotLive(it), pinnable: (id) => !UNPINNED.has(id),
     hotActions: () => Object.keys(DO_HOT).map((k) => doHot(k)), // (for the self-test: every single action)
     holdBake: (on) => { bakeHeld = !!on; if (!on && S && S.map) maybeBakeFog(S.map); },
     tokPref: (k) => Tools.tokPref(k), setTokPref: (k, v) => Tools.setTokPref(k, v), // 4.10: Options → Tokens

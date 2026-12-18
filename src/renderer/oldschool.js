@@ -608,7 +608,7 @@ const Oldschool = (() => {
     api.hashCount++; // (for the self-test)
     const os = map.os; const bx = boxOf(map);
     const sharp = bx && bx.sharp ? [bx.sharp.P, bx.sharp.ts] : 0;
-    return fingerprint(JSON.stringify([os.items, os.doors.map(noLeaf), os.sun, shadowKey(os), os.sight, map.grid.size, map.grid.ox, map.grid.oy, tileKeys(os.items, lib), sharp, VERSION]));
+    return fingerprint(JSON.stringify([os.items, os.doors.map(noLeaf), os.sun, shadowKey(os), os.sight, map.grid.size, map.grid.ox, map.grid.oy, tileKeys(os.items, lib), sharp, VERSION, ...(map.hole ? ['hole'] : [])])); // (15 Dec 2026: a floor with a floor below has its own picture)
   }
   // Beta 3.31: how far a change of each thing can change the picture around it, in squares (it was 6.6 for every
   // floor). Outside a floor: what its edge builds there (any floor's edge may take the place: the widest counts) and
@@ -663,7 +663,7 @@ const Oldschool = (() => {
     const nr = tileNear(map, bx, c, r);
     if (!nr.shows) return null; // (nothing shows here)
     const items = nr.items; const doors = nr.doors.map(noLeaf);
-    return fingerprint(JSON.stringify([items.map(itemKey), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(items, lib), bx.P, sharp.P, sharp.ts, c, r, VERSION]));
+    return fingerprint(JSON.stringify([items.map(itemKey), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(items, lib), bx.P, sharp.P, sharp.ts, c, r, VERSION, ...(map.hole ? ['hole'] : [])]));
   }
 
   // ---------- WebGL 2 ----------
@@ -870,7 +870,7 @@ void main(){
 precision highp float; in vec2 v_uv; out vec4 o;
 uniform sampler2D floorT, attrT, solidT, stairsT, outJ, inJ, solJ, kitT, mtl0, mtl1, mtl2, mtl3, mtl4;
 uniform highp sampler2DArray kitA; uniform float kitSq[15];
-uniform vec2 size; uniform float P; uniform vec2 org; uniform float matSq[5]; uniform float hasKit;
+uniform vec2 size; uniform float P; uniform vec2 org; uniform float matSq[5]; uniform float hasKit; uniform float hole; // (hole: a floor with a floor below, see shade)
 int matIx(float b){ float v = b * 255.0; if (v > 204.0) return 5 + int(floor((v - 208.0) / 3.0 + 0.5)); return clamp(int(floor(v / 40.0 + 0.5)) - 1, 0, 4); } // (5 and up: a kit's layer)
 vec2 dec(vec4 c){ c = floor(c * 255.0 + 0.5); return vec2(c.r*256.0 + c.g, c.b*256.0 + c.a); }
 float lum(vec3 c){ return dot(c, vec3(0.299, 0.587, 0.114)); }
@@ -917,6 +917,7 @@ void main(){
     vec3 c = matCol(mi, px);
     float rough = noise(q / 0.35) * 0.18 * P + noise(q / 0.12) * 0.07 * P;
     float R = 2.3 * P + (noise(q / 0.7) - 0.5) * 0.9 * P + (noise(q / 0.2) - 0.5) * 0.25 * P;
+    if (hole > 0.5) R = 0.6 * P + (noise(q / 0.7) - 0.5) * 0.3 * P + (noise(q / 0.2) - 0.5) * 0.1 * P; // (15 Dec 2026: on a floor with a floor below, rock is its edge, not a fill: what is not drawn is the hole)
     if (dOut > R) { h = base - 2.0 * P; kind = 0.0; }
     else {
       float rise = smoothstep(0.0, 0.3 * P + rough, dOut) * (1.0 - smoothstep(R - 0.35 * P, R, dOut) * 0.6);
@@ -976,7 +977,7 @@ vec3 cliffCol(vec3 c, vec2 q, float dOut, float P, float light, vec3 dark){
   vec3 f = c * layers * mix(1.2, 0.3, pow(t, 0.8)) * (0.6 + 0.4 * min(light, 1.1)) * (0.85 + 0.3 * noise(q / 0.14));
   return mix(f, dark, smoothstep(0.9 * R, R + 0.7 * P, dOut));
 }
-float cliffAlpha(vec2 q, float dOut, float P){ float R = cliffR(q, P); return 1.0 - smoothstep(R + 0.35 * P, R + 0.9 * P, dOut); }
+float cliffAlpha(vec2 q, float dOut, float P){ float R = cliffR(q, P); return hole > 0.5 ? 1.0 - smoothstep(0.7 * R, R + 0.1 * P, dOut) : 1.0 - smoothstep(R + 0.35 * P, R + 0.9 * P, dOut); } // (hole: its face, not its fall into the dark)
 // Fade (Beta 3.28; 3.29 outward and softer): the floor's tile goes on beyond its edge and fades into the dark over a
 // square and a half, on a soft curve, a little unevenly (not at the edge itself: no seam there)
 float fadeOut(vec2 q, float dOut, float P){
@@ -990,7 +991,7 @@ float fadeOut(vec2 q, float dOut, float P){
 precision highp float; in vec2 v_uv; layout(location = 0) out vec4 o; layout(location = 1) out vec4 o2;
 uniform sampler2D hT, floorT, attrT, haloT, outJ, inJ, nearS, kitT, mtl0, mtl1, mtl2, mtl3, mtl4;
 uniform highp sampler2DArray kitA; uniform float kitSq[15];
-uniform float hasKit;
+uniform float hasKit; uniform float hole;
 uniform vec2 size; uniform float P; uniform vec2 org; uniform float matSq[5]; uniform vec3 L; uniform vec3 voidC; uniform float shT; uniform float shK; uniform float shA;
 vec2 dec(vec4 c){ c = floor(c * 255.0 + 0.5); return vec2(c.r*256.0 + c.g, c.b*256.0 + c.a); }
 ${LOOK}
@@ -1100,7 +1101,7 @@ void main(){
 precision highp float; in vec2 v_uv; out vec4 o;
 uniform sampler2D floorH, solidH, haloH, outJ, inJ, attrT, lightT, kitH, mtl0, mtl1, mtl2, mtl3, mtl4;
 uniform highp sampler2DArray kitA; uniform float kitSq[15];
-uniform float hasKit;
+uniform float hasKit; uniform float hole;
 int matIx(float b){ float v = b * 255.0; if (v > 204.0) return 5 + int(floor((v - 208.0) / 3.0 + 0.5)); return clamp(int(floor(v / 40.0 + 0.5)) - 1, 0, 4); } // (5 and up: a kit's layer)
 uniform vec2 size; uniform vec2 tileO; uniform vec2 loSize; uniform vec2 orgLo; uniform float s; uniform float P; uniform float matSq[5]; uniform vec3 voidC; uniform vec3 L;
 vec2 dec(vec4 c){ c = floor(c * 255.0 + 0.5); return vec2(c.r*256.0 + c.g, c.b*256.0 + c.a); }
@@ -1142,6 +1143,7 @@ void main(){
   if (edge == 2) { if (dOut < 0.45 * P && !gap) { cOut = wallLook(kt.a > 0.5 ? kt.rgb : matCol(mi, q), dOut, P); aOut = 1.0; if (kt.a > 0.5) rel = kitRel(px, P, L); } }
   else if (edge == 3) {
     float R = 2.3 * P + (noise(q / 0.7) - 0.5) * 0.9 * P + (noise(q / 0.2) - 0.5) * 0.25 * P;
+    if (hole > 0.5) R = 0.6 * P + (noise(q / 0.7) - 0.5) * 0.3 * P + (noise(q / 0.2) - 0.5) * 0.1 * P; // (15 Dec 2026: on a floor with a floor below, rock is its edge, not a fill: what is not drawn is the hole)
     if (dOut <= R) {
       cOut = matCol(mi, q); aOut = 1.0;
       // (Beta 3.31) the rock's fine relief, from its picture's own light and dark as in the heights: the base, at half
@@ -1945,7 +1947,7 @@ void main(){
     if (C) {
       try {
         if (api.failNext) { api.failNext = false; throw new Error('test: the graphics card failed'); } // (for the self-test)
-        const r = await shade(C, W, Hh, P, org, os, { floorC, attrC, solidC, stairsC, haloC, kitC, say: (f) => say(ph[0] + (ph[1] - ph[0]) * f) }, async (R) => {
+        const r = await shade(C, W, Hh, P, org, os, { floorC, attrC, solidC, stairsC, haloC, kitC, hole: !!map.hole, say: (f) => say(ph[0] + (ph[1] - ph[0]) * f) }, async (R) => {
           for (const c of [floorC, attrC, solidC, stairsC, haloC, kitC]) c.width = c.height = 0; // (let go before the tiles)
           tm.light = Math.round(performance.now() - tl); tl = performance.now();
           // (Beta 3.31) the base's file is made while the tiles are painted
@@ -2045,7 +2047,7 @@ void main(){
     gl.deleteTexture(merged.t); gl.deleteFramebuffer(merged.fb); // (what is no longer needed goes at once: a big map needs the room)
     part('floods');
     const Ht = target(gl, W, Hh);
-    await runBands(C, prog(C, 'height', FS_HEIGHT), W, Hh, Ht.fb, { size: [W, Hh], P, org, matSq: M.sq, kitSq: KA.sq, hasKit }, { floorT: tFloor, attrT: tAttr, solidT: tSolid, stairsT: tStairs, outJ, inJ, solJ, kitT: tKit, kitA: KA, ...M.t }, pace);
+    await runBands(C, prog(C, 'height', FS_HEIGHT), W, Hh, Ht.fb, { size: [W, Hh], P, org, matSq: M.sq, kitSq: KA.sq, hasKit, hole: cv.hole ? 1 : 0 }, { floorT: tFloor, attrT: tAttr, solidT: tSolid, stairsT: tStairs, outJ, inJ, solJ, kitT: tKit, kitA: KA, ...M.t }, pace);
     for (const t of [tSolid, tStairs, solJ]) gl.deleteTexture(t);
     part('height');
     say(0.6);
@@ -2056,7 +2058,7 @@ void main(){
     const Sh = target(gl, W, Hh); const Lt = tex(gl, W, Hh, null);
     gl.bindFramebuffer(gl.FRAMEBUFFER, Sh.fb); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, Lt, 0);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
-    await runBands(C, prog(C, 'shade', FS_SHADE), W, Hh, Sh.fb, { size: [W, Hh], P, org, matSq: M.sq, L, voidC: VOID, shT: S.tan, shK: S.k, shA: S.all, hasKit, kitSq: KA.sq }, { hT: Ht.t, floorT: tFloor, attrT: tAttr, haloT: tHalo, outJ, inJ, nearS: nearS || outJ, kitT: tKit, kitA: KA, ...M.t }, pace);
+    await runBands(C, prog(C, 'shade', FS_SHADE), W, Hh, Sh.fb, { size: [W, Hh], P, org, matSq: M.sq, L, voidC: VOID, shT: S.tan, shK: S.k, shA: S.all, hasKit, kitSq: KA.sq, hole: cv.hole ? 1 : 0 }, { hT: Ht.t, floorT: tFloor, attrT: tAttr, haloT: tHalo, outJ, inJ, nearS: nearS || outJ, kitT: tKit, kitA: KA, ...M.t }, pace);
     if (nearS) gl.deleteTexture(nearS);
     gl.drawBuffers([gl.COLOR_ATTACHMENT0]);
     part('shade');
@@ -2212,7 +2214,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
           fc.width = fc.height = 0; sc.width = sc.height = 0; hc.width = hc.height = 0; kc.width = kc.height = 0;
           const tp1 = performance.now(); prof.tPaint += tp1 - tp0;
           const O = target(gl, TD, TD);
-          await runBands(C, prog(C, 'sharp', FS_SHARP), TD, TD, O.fb, { size: [TD, TD], tileO: [c * ts * PH, r * ts * PH], loSize: [W, Hh], orgLo: org, s, P: PH, matSq: M.sq, kitSq: KA.sq, voidC: VOID, L, hasKit: kits ? 1 : 0 }, { floorH: tF, solidH: tS, haloH: tH, kitH: tK, kitA: KA, outJ: R.outJ, inJ: R.inJ, attrT: R.attrT, lightT: R.lightT, ...M.t }, R.pace);
+          await runBands(C, prog(C, 'sharp', FS_SHARP), TD, TD, O.fb, { size: [TD, TD], tileO: [c * ts * PH, r * ts * PH], loSize: [W, Hh], orgLo: org, s, P: PH, matSq: M.sq, kitSq: KA.sq, voidC: VOID, L, hasKit: kits ? 1 : 0, hole: map.hole ? 1 : 0 }, { floorH: tF, solidH: tS, haloH: tH, kitH: tK, kitA: KA, outJ: R.outJ, inJ: R.inJ, attrT: R.attrT, lightT: R.lightT, ...M.t }, R.pace);
           const px = new Uint8Array(TD * TD * 4);
           gl.bindFramebuffer(gl.FRAMEBUFFER, O.fb); gl.readPixels(0, 0, TD, TD, gl.RGBA, gl.UNSIGNED_BYTE, px);
           gl.deleteTexture(tF); gl.deleteTexture(tS); gl.deleteTexture(tH); gl.deleteTexture(tK); gl.deleteTexture(O.t); gl.deleteFramebuffer(O.fb);

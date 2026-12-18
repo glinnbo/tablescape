@@ -41,6 +41,7 @@ const NAMES = [
   'notes', 'clock-edit', 'file-export', 'sunrise', 'sunset', 'mountain', 'polygon', 'building-arch', 'transition-right', 'drag-drop-2', 'sun-moon', 'hand-move',
   'file-search', 'history', 'clipboard-copy', 'circle-check', 'info-circle', 'restore',
   'sun-low', // 4.9: window light
+  'color-picker', // YS11: the colour panel's pipette
   // 1.3: off-table items, Build pin, picture settings, moments, cues, add from PC, big preview
   'pin', 'pinned', 'focus-centered', 'zoom-scan', 'brightness', 'contrast', 'temperature', 'color-filter', 'adjustments',
   'wave-saw-tool', 'biohazard', 'droplets', 'bomb', 'activity-heartbeat', 'sun-high', 'clock-pause', 'dragon', 'confetti', 'flare',
@@ -67,6 +68,7 @@ const NAMES = [
   'topology-star', 'file-text', 'git-fork', 'plug-connected', 'plug-connected-x', // 6 Dec 2026: netrunning (Cyberpunk RED)
   'device-cctv', 'crosshair', 'radar', // 7 Dec 2026: the security devices the NET shows
   'truck', 'motorbike', 'plane', 'car-crash', // 8 Dec 2026: vehicles (Cyberpunk RED cover)
+  'pentagram', 'pray', 'arrows-left-right', 'medal', 'shield-heart', 'shield-check', 'bone', // 14 Dec 2026: the phones' icons of the new buffs and debuffs, Cyberpunk RED's injuries
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', '@tabler', 'icons', 'icons', 'outline');

@@ -26,6 +26,13 @@ module.exports = (area) => {
     await t.until(() => t.g('Play.Drawer.isOpen'), 3000, 'the library drawer');
     const text = await t.until(async () => { const x = await t.text('#drawer'); return x && /Ready/.test(x) && x; }, 4000, 'the Ready shelf in the drawer');
     t.ok(text.length > 20, 'the drawer has content');
+    // (YS18) a right-click on a Ready picture opens a menu and leaves the list as it is
+    await t.until(() => t.rect('#drawer .tray-slot:not(.add)'), 4000, 'a Ready picture');
+    await t.g(`document.querySelector('#drawer .tray-slot:not(.add)').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 300 })); 0`);
+    await t.sleep(200);
+    t.ok(await t.g(`UI.menuOpen() && [...document.querySelectorAll('#menu .menu-item')].some((b) => /Take off the Ready list/.test(b.textContent))`), 'a right-click opens a menu with "Take off the Ready list"');
+    t.eq(((await ready(t)) || {}).tokens.length, 1, 'and the list is unchanged');
+    await t.g(`UI.closeMenu(); 0`);
     t.handle('ready.set', { chapterId: chapter(t).id, kind: 'tokens', items: [] });
   });
 

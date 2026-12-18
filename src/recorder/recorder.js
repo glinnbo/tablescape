@@ -43,6 +43,7 @@
     const fail = (e) => { failure = failure || e; };
     let dec = null; const decoded = []; let fed = 0; let flushed = false; let wake = null;
     let prev = null; let t0 = null; let next = 0; let k = 0; let lastKey = -1e9; let lastSaid = 0;
+    let yuv = null; // the blend's planes: [live, kept, out] (blendOf)
     const end = (T + F) * 1e6; const frames = { kept: 0, out: 0, blended: 0 };
     try {
       for (;;) {
@@ -92,6 +93,35 @@
       if (over) { ctx.globalAlpha = a; ctx.drawImage(over, 0, 0, W, H); ctx.globalAlpha = 1; }
       return new VideoFrame(canvas, { timestamp: at, duration: tick });
     }
+    // (14 Dec 2026) The blend at the TV's size is made in the pictures' own form (Y, U, V), not on the canvas: the plain
+    // pictures go to the encoder as they come, and a picture that went through RGB came back a little lighter and
+    // shifted in colour. On a lit map that was a jump where the blend began and at the loop's seam.
+    async function planes(f, into) { // the frame's Y, U and V planes, packed as I420 at W x H; false: a form not handled here
+      const fmt = f.format;
+      if (!['I420', 'I420A', 'NV12'].includes(fmt)) return false;
+      const raw = new Uint8Array(f.allocationSize({ rect: { x: 0, y: 0, width: W, height: H } }));
+      const L = await f.copyTo(raw, { rect: { x: 0, y: 0, width: W, height: H } });
+      const cw = W >> 1; const ch = H >> 1; const u0 = W * H; const v0 = u0 + cw * ch;
+      for (let y = 0; y < H; y++) into.set(raw.subarray(L[0].offset + y * L[0].stride, L[0].offset + y * L[0].stride + W), y * W);
+      if (fmt === 'NV12') {
+        for (let y = 0; y < ch; y++) { const r = L[1].offset + y * L[1].stride; const o = y * cw; for (let x = 0; x < cw; x++) { into[u0 + o + x] = raw[r + 2 * x]; into[v0 + o + x] = raw[r + 2 * x + 1]; } }
+      } else {
+        for (let y = 0; y < ch; y++) { into.set(raw.subarray(L[1].offset + y * L[1].stride, L[1].offset + y * L[1].stride + cw), u0 + y * cw); into.set(raw.subarray(L[2].offset + y * L[2].stride, L[2].offset + y * L[2].stride + cw), v0 + y * cw); }
+      }
+      return true;
+    }
+    async function blendOf(src, at, over, a) {
+      if (scale === 1) {
+        if (!yuv) { const n = W * H * 3 / 2; yuv = [new Uint8Array(n), new Uint8Array(n), new Uint8Array(n)]; }
+        const [p, q, o] = yuv;
+        if ((await planes(src, p)) && (await planes(over, q))) {
+          const b = 1 - a;
+          for (let i = 0; i < o.length; i++) o[i] = p[i] * b + q[i] * a + 0.5;
+          return new VideoFrame(o, { format: 'I420', codedWidth: W, codedHeight: H, timestamp: at, duration: tick, colorSpace: src.colorSpace ? src.colorSpace.toJSON() : undefined });
+        }
+      }
+      return frameOf(src, at, over, a);
+    }
     async function room(e) { while (e.encodeQueueSize > 6) await new Promise((r) => e.addEventListener('dequeue', r, { once: true })); }
     async function emit(src, at) {
       if (at < F * 1e6) { // the first seconds: kept aside for the blend at the end
@@ -104,7 +134,7 @@
       const outAt = at - F * 1e6;
       let f;
       if (at < T * 1e6) f = frameOf(src, outAt);
-      else { const a = (at - T * 1e6) / (F * 1e6); const kept = await keptAt(at - T * 1e6); f = frameOf(src, outAt, kept, a); frames.blended++; }
+      else { const a = (at - T * 1e6) / (F * 1e6); const kept = await keptAt(at - T * 1e6); f = await blendOf(src, outAt, kept, a); frames.blended++; }
       const key = outAt - lastKey >= 2e6; if (key) lastKey = outAt;
       enc.encode(f, { keyFrame: key }); f.close(); frames.out++;
     }

@@ -42,6 +42,7 @@ const MdHandout = (() => {
     }
     function layout() {
       const L = me.look; const S = SIZE[L];
+      doc.style.transition = 'none'; // (audit YK15: a page turn slides; a new layout lands at once)
       box.style.width = `${S.w}px`;
       if (L === 'holo') {
         // as high as the text, up to a page: measured in one long column first
@@ -55,6 +56,7 @@ const MdHandout = (() => {
       me.w0 = S.w;
       me.pages = count();
       turn(me.page);
+      void doc.offsetWidth; doc.style.transition = '';
       fit(me.fw, me.fh);
     }
     function turn(n) {

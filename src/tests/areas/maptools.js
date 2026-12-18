@@ -20,12 +20,107 @@ module.exports = (area) => {
     await t.g('Play.Drawer.close()');
     t.handle('edit.open', { id: own }); await t.settle();
   });
+  // YC30 (UX audit, 12 Dec 2026)
+  area.quick('YC30: a shaky click on a map tile (it moved 5 px and became a drag) still opens the map', async (t) => {
+    if (t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.settle(); }
+    const other = await t.g(`([...document.querySelectorAll('.map-tile')].map((x) => x.dataset.id).find((id) => id !== Play.state().editMapId)) || null`);
+    t.ok(other, 'another map\'s thumbnail');
+    await t.g(`(() => { const el = document.querySelector('.map-tile[data-id="${other}"]'); const r = el.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, clientX: x, clientY: y, dataTransfer: new DataTransfer() }));
+      el.dispatchEvent(new DragEvent('dragend', { bubbles: true, clientX: x + 5, clientY: y })); })()`);
+    await t.until(() => t.state.editMapId === other, 3000, 'that map open');
+    t.handle('edit.open', { id: own }); await t.settle();
+  });
+  // YC33 (UX audit, 12 Dec 2026)
+  area.quick('YC33: the chapter menu: New chapter under the list, Missing files last; it ends 8 px above its button; a New map takes its picture\'s name', async (t) => {
+    if (t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.settle(); }
+    await t.clickSel('.chapter-btn');
+    await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapter menu');
+    const lines = await t.g(`[...document.querySelectorAll('#menu.on .menu-item')].map((x) => x.textContent.trim())`);
+    const n = t.store.cur.meta.chapters.length;
+    t.eq(lines[n], 'New chapter', 'New chapter right under the chapters', lines);
+    t.eq(lines[lines.length - 1], 'Missing files …', 'Missing files last', lines);
+    const gap = await t.g(`document.querySelector('.chapter-btn').getBoundingClientRect().top - document.querySelector('#menu.on').getBoundingClientRect().bottom`);
+    t.ok(Math.abs(gap - 8) < 1.5 || (await t.g(`document.querySelector('#menu.on').getBoundingClientRect().top`)) <= 5, '8 px above the button', gap);
+    await t.key('Escape');
+    const ms = require('../../mapstate');
+    const m = ms.normalize({ name: 'New map' });
+    ms.apply(m, 'bg.set', { path: 'C:/x/Ruined Chapel.png' }, (p) => ({ path: p, name: 'Ruined Chapel' }));
+    t.eq(m.name, 'Ruined Chapel', 'a New map takes its first picture\'s name');
+    const m2 = ms.normalize({ name: 'The crypt' });
+    ms.apply(m2, 'bg.set', { path: 'C:/x/Ruined Chapel.png' }, (p) => ({ path: p, name: 'Ruined Chapel' }));
+    t.eq(m2.name, 'The crypt', 'a named map keeps its name');
+  });
   const clean = async (t) => {
     if (t.state.liveMapId !== own || t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.send(own); }
     t.handle('draw.clear', { mapId: own }); t.handle('mark.clear', { mapId: own });
     await t.settle();
     return M(t);
   };
+  // YC3, YC4, YC7 (UX audit, 12 Dec 2026)
+  area.quick('YC3, YC4, YC7: a double-click on a tile keeps the table; deleting the live map asks; a missing picture says so', async (t) => {
+    await clean(t);
+    const other = await t.g(`([...document.querySelectorAll('.map-tile')].map((x) => x.dataset.id).find((id) => id !== Play.state().editMapId)) || null`);
+    t.ok(other, 'another map\'s thumbnail');
+    await t.g(`document.querySelector('.map-tile[data-id="${other}"]').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`); await t.sleep(400); await t.settle();
+    t.eq(t.state.liveMapId, own, 'YC3: the table keeps its map after a double-click on another tile');
+    t.handle('edit.open', { id: own }); await t.settle();
+    await t.rightClickSel(`.map-tile[data-id="${own}"]`);
+    await t.until(() => t.menu(), 3000, 'the map\'s menu');
+    await t.menuPick('Delete map');
+    await t.until(() => t.g(`!!document.querySelector('.modal-back')`), 2000, 'YC4: a question');
+    t.ok(/on the table/.test(await t.g(`document.querySelector('.modal-back').textContent`)), 'it says the map is on the table');
+    await t.g(`[...document.querySelectorAll('.modal-back button')].find((b) => b.textContent.trim() === 'Cancel').click()`); await t.sleep(300);
+    t.ok(t.store.allMapIds().includes(own), 'Cancel: the map stays');
+    t.eq(t.state.liveMapId, own, 'and on the table');
+    await t.g(`(() => { const v = Play.view(); v.broken.add('bg'); v.emit('broken'); })()`); await t.sleep(300);
+    const card = await t.g(`document.querySelector('#empty.on .empty-card') ? document.querySelector('#empty .empty-card').textContent : ''`);
+    t.ok(/is missing/.test(card) && /Find missing files/.test(card) && /Pick another picture/.test(card), 'YC7: the card of a missing picture with both buttons', card);
+    await t.g(`(() => { const v = Play.view(); v.broken.delete('bg'); v.emit('broken'); })()`); await t.sleep(300);
+    t.ok(!(await t.g(`document.querySelector('#empty').classList.contains('on')`)), 'found again: the card goes');
+  });
+  // (review 14 Dec 2026, point 9) every map delete asks: title and two buttons only; Cancel keeps it, Ctrl Z brings it back
+  area.quick('review 14 Dec, point 9: deleting any map asks first; Cancel keeps it; Delete, then Ctrl Z brings it back', async (t) => {
+    await clean(t);
+    const ch = t.store.chapterOf(own);
+    const id = t.handle('map.add', { chapterId: ch.id, name: 'Spare cellar (test)' }).id;
+    try {
+      await t.until(() => t.g(`!!document.querySelector('.map-tile[data-id="${id}"]')`), 3000, 'the spare map\'s thumbnail');
+      const ask = async () => {
+        await t.rightClickSel(`.map-tile[data-id="${id}"]`);
+        await t.until(() => t.menu(), 3000, 'the map\'s menu');
+        await t.menuPick('Delete map');
+        await t.until(() => t.g(`!!document.querySelector('.modal-back')`), 2000, 'the question');
+      };
+      await ask();
+      const q = await t.g(`(() => { const m = document.querySelector('.modal-back .modal'); return { h: m.querySelector('h2').textContent.trim(), p: m.querySelectorAll('.dlg-body p').length, btns: [...m.querySelectorAll('.modal-actions .btn')].map((b) => b.textContent.trim()) }; })()`);
+      t.eq(q, { h: 'Delete Spare cellar (test)?', p: 0, btns: ['Cancel', 'Delete'] }, 'a map neither on the table nor with snapshots: it asks, with its title and the two buttons only');
+      await t.g(`[...document.querySelectorAll('.modal-back button')].find((b) => b.textContent.trim() === 'Cancel').click()`); await t.sleep(300); await t.settle();
+      t.ok(t.store.allMapIds().includes(id), 'Cancel: the map stays');
+      await ask();
+      await t.g(`[...document.querySelectorAll('.modal-back .modal-actions button')].find((b) => b.textContent.trim() === 'Delete').click()`); await t.sleep(300); await t.settle();
+      t.ok(!t.store.allMapIds().includes(id), 'Delete: the map is gone');
+      await t.g(`document.activeElement && document.activeElement.blur && document.activeElement.blur(); 0`);
+      await t.key('z', ['control']); await t.settle();
+      await t.until(() => t.store.allMapIds().includes(id), 3000, 'Ctrl Z: the map back');
+    } finally {
+      if (t.store.allMapIds().includes(id)) t.handle('map.remove', { id });
+      if (t.state.editMapId !== own) t.handle('edit.open', { id: own });
+      await t.settle();
+    }
+  });
+  area.quick('YC8: a new picture for the map lies where the old one lay, as wide', async (t) => {
+    await clean(t);
+    await t.until(() => { const b = M(t).bg; return b && b.nw && (b.scale != null || b.span); }, 6000, 'the picture placed');
+    const b = M(t).bg; const w = b.scale != null ? b.nw * b.scale : b.span;
+    const other = b.path; // (the demo's other pictures bring walls files, which place them by their walls)
+    t.handle('bg.set', { mapId: own, path: other, keepBox: true }); await t.settle();
+    const n = M(t).bg;
+    t.near(n.span, w, 0.001, 'as wide as the old one');
+    t.near(n.x || 0, b.x || 0, 0.001, 'where it lay, across'); t.near(n.y || 0, b.y || 0, 0.001, 'and down');
+    t.handle('history.undo', { mapId: own }); await t.settle();
+    t.near(M(t).bg.scale, b.scale, 1e-9, 'Undo: the old placement back');
+  });
   // a tool picked from the Toolbox, as at the table
   const tile = async (t, label) => {
     await t.g(`document.querySelector('.rail-btn[data-id="toolbox"]').click()`);
@@ -48,6 +143,10 @@ module.exports = (area) => {
     let shown = null;
     await t.until(async () => { shown = (await t.tvDebug()).measure; return shown && /\b30\s*ft\b/.test(shown); }, 4000, 'the TV to show 30 ft for 6 squares').catch((e) => { throw new Error(`${e.message} (it shows ${JSON.stringify(shown)})`); });
     await t.mouse('mouseUp', b.x, b.y);
+    // (YI37.3) the GM's label says whether the players see it; (YI37.2) let go, it fades out before it goes
+    t.ok(await t.g(`!!document.querySelector('.sv-measure-label .sv-measure-eye')`), 'an eye on the GM\'s ruler label');
+    await t.until(() => t.g(`!!document.querySelector('.sv-measure-label.fading')`), 4500, 'the ruler to fade');
+    await t.until(() => t.g(`(() => { const e = document.querySelector('.sv-measure-label'); return !e || e.style.display === 'none'; })()`), 2000, 'the ruler gone after its fade');
   });
 
   area.quick('a Pen line stays on the map and shows on the TV', async (t) => {
@@ -65,6 +164,9 @@ module.exports = (area) => {
     const p = await cell(t, 18, 8);
     await t.mouse('mouseMove', p.x, p.y); await t.sleep(80); await t.mouse('mouseMove', p.x + 12, p.y + 4);
     await t.until(async () => (await t.tvDebug()).spot === true, 3000, 'the spotlight on the TV');
+    // (YU15.3) an Esc that closes a panel leaves the Spotlight on; the next Esc ends it
+    const panel = !!(await t.popTitle());
+    if (panel) { await t.key('Escape'); await t.sleep(300); t.eq((await t.tvDebug()).spot, true, '(YU15.3) Esc closed the panel: the spotlight stays'); }
     await t.key('Escape');
     await t.until(async () => (await t.tvDebug()).spot === false, 3000, 'the spotlight to end');
   });
@@ -212,5 +314,25 @@ module.exports = (area) => {
     t.eq(d.notes, 0, 'notes on the TV');
     t.ok(!(await t.t(`document.body.textContent.includes('Trap under the rug')`)), 'its words are nowhere on the TV');
     t.ok(await t.g(`document.querySelectorAll('.sv-mark.kind-note, .sv-note').length >= 1`), 'the GM sees the note');
+  });
+  // YC13 (UX audit, 12 Dec 2026): a new chapter's empty map can be drawn itself
+  area.quick('YC13: new chapter, Draw it on the empty map: Draw opens on that map, no second map', async (t) => {
+    const ch = t.handle('chapter.add', { name: 'Draw it (test)' });
+    try {
+      const chap = () => t.store.cur.meta.chapters.find((c) => c.id === ch.id);
+      t.eq(chap().maps.length, 1, 'the new chapter has its one empty map');
+      const id = chap().maps[0].id || chap().maps[0];
+      await t.until(() => t.g(`!!document.querySelector('#empty.on .em-draw')`), 4000, 'Draw it on the empty map\'s card');
+      await t.g(`document.querySelector('#empty .em-draw').click()`);
+      await t.until(async () => (await t.tool()) === 'oldschool', 4000, 'the Draw tool');
+      t.ok(!!t.store.map(id).os, 'that map is a drawn map now');
+      t.eq(t.state.editMapId, id, 'and it is the one open');
+      t.eq(chap().maps.length, 1, 'no second map in the chapter');
+      t.ok(!(await t.g(`document.querySelector('#empty').classList.contains('on')`)), 'the empty card is gone');
+    } finally {
+      await t.g(`Play.closePop(); Play.setTool('select')`);
+      t.handle('chapter.remove', { id: ch.id });
+      t.handle('edit.open', { id: own }); await t.settle();
+    }
   });
 };

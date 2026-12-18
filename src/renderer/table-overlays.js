@@ -184,14 +184,17 @@ const TableOverlays = (() => {
     function setJoin(j) {
       joinEl.classList.toggle('on', !!j);
       if (!j) { joinSig = ''; return; }
-      const sig = `${j.url}|${j.svg.length}|${j.msg || ''}`;
+      const sig = `${j.url}|${j.svg.length}|${j.msg || ''}|${JSON.stringify(j.party || [])}`;
       if (sig === joinSig) return;
       joinSig = sig;
       // (F1: no address on the card: the GM has it in Player phones; the GM's message, e.g. the Wi-Fi, line by line)
       const esc = (s) => String(s).replace(/[<>&"]/g, (c) => ({ '<': '&lt;', '>': '&gt;', '&': '&amp;', '"': '&quot;' })[c]);
       const lines = String(j.msg || '').split('\n').filter(Boolean);
       const msg = lines.length ? `<div class="jn-msg">${lines.map((l) => `<i>${esc(l)}</i>`).join('')}</div>` : '';
-      for (const f of jFaces) { f.qr.innerHTML = j.svg; f.t.innerHTML = `<b>Scan to join</b><span>Point your phone's camera at the code.</span>${msg}`; }
+      // (audit YM7) the party's faces under it, lit once a phone holds that character
+      const P = Array.isArray(j.party) ? j.party : [];
+      const party = P.length ? `<div class="jn-party">${P.map((p) => `<i class="jn-pc${p.held ? ' held' : ''}" data-name="${esc(p.name)}" style="${p.color ? `--pcc:${esc(p.color)}` : ''}">${p.face ? `<img src="${esc(p.face)}" alt="">` : `<span>${esc((p.name.trim()[0] || '?').toUpperCase())}</span>`}</i>`).join('')}</div>` : '';
+      for (const f of jFaces) { f.qr.innerHTML = j.svg; f.t.innerHTML = `<b>Scan to join</b>${party}${msg}`; } // (audit YO21: "Scan to join" only)
     }
     const calibEl = el('div', 'tv-calib'); // Prototype 2
     const initEl = el('div', 'tv-init');
@@ -231,7 +234,7 @@ const TableOverlays = (() => {
       if (!t) {
         if (talk) {
           talk = null;
-          for (const s of sides) for (const [path, n] of s.nodes) { leave(n); s.nodes.delete(path); }
+          for (const s of sides) { for (const [path, n] of s.nodes) { leave(n); s.nodes.delete(path); } s.spanAt = null; s.sweep = null; clearTimeout(s.sweepT); }
           talkEl.classList.add('leaving');
           setTimeout(() => { if (!talk) { talkEl.classList.remove('on', 'leaving'); for (const s of sides) { s.ink.innerHTML = ''; s.front.innerHTML = ''; s.name.textContent = ''; s.back.innerHTML = ''; } inkKey = ''; } }, 1350); // (bug hunt TV5, 30 Nov 2026: the band's fade takes 1.3 s; it popped away at about a fifth)
         }
@@ -320,33 +323,46 @@ const TableOverlays = (() => {
           Object.assign(n.wrap.style, { left: `${Math.round(b.left)}px`, width: `${Math.round(b.width)}px`, height: `${b.height}px`, zIndex: String(10 + i), translate: b.dx || b.dy ? `${Math.round(b.dx)}px ${Math.round(b.dy)}px` : '' });
           n.wrap.classList.toggle('back', !b.front);
         });
-        cutBand(s, L.spans);
-        // the speaker's name on the band (every look but the parchment, which has its own plate)
+        cutBand(s, list.map((n) => n.c.path), L.items);
+        // the speaker's name on the band (YK17: on the parchment too, in dark ink on the paper)
         const f = list[list.length - 1];
-        const nm = talk.names && f && f.c && f.c.name && talk.look !== 'parchment' ? String(f.c.name).replace(/[_-]+/g, ' ') : '';
+        // (YK1: a speaker brought in Hidden keeps their name to themselves until Hidden is off)
+        const veiled = !!(f && f.c && PortraitFx.norm(f.c.fx).hidden);
+        const nm = talk.names && f && f.c && f.c.name && !veiled ? String(f.c.name).replace(/[_-]+/g, ' ') : '';
         if (s.name.textContent !== nm) s.name.textContent = nm;
         s.name.hidden = !nm;
+        s.name.classList.toggle('parch', talk.look === 'parchment');
         if (f && nm) { const b = L.items[list.length - 1]; s.name.style.left = `${Math.round(b.left + b.dx + b.width / 2)}px`; s.name.style.bottom = `${Math.round((parseFloat(s.ink.style.height) || geom.H * 0.14) * 0.42)}px`; }
-        // 4.4: on the parchment banner, the name of the one in front (under them)
-        for (const plate of [s.ink.querySelector('.tb-parch-name'), s.front.querySelector('.tb-parch-name')]) {
-          if (!plate) continue;
-          const pn = f && f.c && f.c.name ? String(f.c.name).replace(/[_-]+/g, ' ') : '';
-          if (plate.textContent !== pn) plate.textContent = pn;
-          if (f) plate.style.left = `${Math.round(pos[list.length - 1] + widths[list.length - 1] / 2)}px`;
-          plate.hidden = !pn;
-        }
       }
     }
     // Second Builder (second-conversation-stage): the band under the portraits everywhere but where this side's portraits
     // stand, and its copy in front of them just there; each part of the band is drawn once
-    function cutBand(s, spans) {
+    // (review 14 Dec 2026, point 1) a portrait glides to a new place or size (0.45 s) and sinks away when it leaves
+    // (up to 1 s), while the cut would jump at once: the front copy also covers, for that long, all the way from where
+    // it stood to where it goes (Glinn saw a portrait moved sideways cut through the band). The spans are the pixels
+    // the portraits are drawn at (left, nudge and width rounded as their style is)
+    function cutBand(s, paths, items) {
+      const now = performance.now();
+      const at = new Map(paths.map((p, i) => { const b = items[i]; const a = Math.round(b.left) + Math.round(b.dx); return [p, [a, a + Math.round(b.width)]]; }));
+      const sweep = s.sweep || (s.sweep = new Map());
+      for (const [p, v] of sweep) if (v.until <= now) sweep.delete(p);
+      for (const [p, old] of s.spanAt || []) {
+        const sp = at.get(p);
+        if (sp && sp[0] === old[0] && sp[1] === old[1]) continue;
+        const from = sweep.has(p) ? sweep.get(p).span : old;
+        sweep.set(p, sp ? { span: [Math.min(from[0], sp[0]), Math.max(from[1], sp[1])], until: now + 520 } : { span: from, until: now + 1050 });
+      }
+      s.spanAt = at;
+      const spans = [...at.values(), ...[...sweep.values()].map((v) => v.span)];
+      clearTimeout(s.sweepT);
+      if (sweep.size) s.sweepT = setTimeout(layout, Math.max(16, Math.min(...[...sweep.values()].map((v) => v.until)) - now + 5));
       const c = TalkLayout.clips(spans, geom.W); // (second-conversation-rework: worked out in talk-layout.js, the small TV cuts its bands the same way)
       s.front.style.clipPath = c.front;
       s.ink.style.clipPath = c.base;
     }
     function drawInk() {
       const look = talk && ['smoke', 'parchment', 'embers', 'stone', 'meadow', 'city', 'winter', 'sand', 'dungeon', 'necro', 'forest', 'neon', 'glitch', 'data', 'lockdown', 'crime', 'corp'].includes(talk.look) ? talk.look : 'ink';
-      const hgt = Math.round(geom.H * ({ parchment: 0.1, city: 0.1, ink: 0.19, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24, neon: 0.15, glitch: 0.13, data: 0.1, lockdown: 0.15, crime: 0.18, corp: 0.11 }[look] || 0.2));
+      const hgt = Math.round(geom.H * (TalkLayout.BAND_H[look] || 0.2)); // (YK18: one table with the small TV)
       const key = `${talkId}|${geom.W}x${hgt}|${look}|${document.body.dataset.vTalk || ''}`; // (Prototype 9: Autumn's leaves differ)
       if (key === inkKey) return;
       inkKey = key;
@@ -373,6 +389,7 @@ const TableOverlays = (() => {
     // (6 Dec 2026) a text handout (hd.text) comes with a key instead of its path (its file's name stays on the GM's
     // screen) and is drawn by MdHandout in its look; it fades in and out (the fire burns pictures)
     const hoId = (hd) => hd.key || hd.path;
+    let hoSnapUntil = 0; // (YK29: while the GM drags or the window is resized, no glide)
     function setHandouts(list) {
       list = list || [];
       const keep = new Set(list.map(hoId));
@@ -434,6 +451,7 @@ const TableOverlays = (() => {
       const a = it.md ? it.md.w0 / it.md.h0 : it.img.naturalWidth && it.img.naturalHeight ? it.img.naturalWidth / it.img.naturalHeight : 1;
       const w = a >= 1 ? L : L * a; const h = a >= 1 ? L / a : L;
       it.w = w; it.h = h;
+      it.f.classList.toggle('glide', !!it.shown && !it.leaving && Date.now() > hoSnapUntil); // (YK29: turned, sized or spread it glides, as portraits do; dragged it follows at once)
       if (it.md) it.md.fit(w, h); else { it.img.style.width = `${w}px`; it.img.style.height = `${h}px`; }
       it.f.style.left = `${(d.x ?? 0.5) * 100}%`; it.f.style.top = `${(d.y ?? 0.5) * 100}%`;
       it.f.style.transform = `translate(-50%, -50%) rotate(${d.rot || 0}deg)`;
@@ -443,10 +461,11 @@ const TableOverlays = (() => {
     function moveHandout(e) {
       const it = hItems.get(e.path);
       if (!it || it.leaving || !e.lay) return;
+      hoSnapUntil = Date.now() + 400;
       it.data = { ...it.data, ...e.lay };
       placeOne(it);
     }
-    window.addEventListener('resize', placeHandouts);
+    window.addEventListener('resize', () => { hoSnapUntil = Date.now() + 400; placeHandouts(); });
 
     // the fire's colours for each table style: [the hot front, the glow behind it]
     const BURN = {
@@ -456,6 +475,8 @@ const TableOverlays = (() => {
       city: ['#fff0b0', '#e0a830'], slums: ['#ffd9a8', '#b8763a'], winter: ['#ffffff', '#bfe0ff'], christmas: ['#fff2c0', '#ff5a3c'],
       sand: ['#fff2c0', '#f0b850'], ash: ['#ffd9b0', '#ff5a22'], dungeon: ['#ffe2b0', '#ff9c40'], necro: ['#e2ffd8', '#58f06a'],
       bloodcrypt: ['#ffc0b0', '#ff3030'], forest: ['#e8ffc0', '#7fd04a'], jungle: ['#d8ffd0', '#2fe86a'],
+      // (audit YK15) the six Cyberpunk styles in their own colours (were grey sparks)
+      neon: ['#ffe3f8', '#ff3fc8'], glitch: ['#e6ffff', '#00e8ff'], data: ['#eafffb', '#39f0ff'], lockdown: ['#fff6c8', '#f0c000'], crime: ['#fff0b8', '#f2b800'], corp: ['#f6d98a', '#c9a24a'],
     };
     const rgb = (hex) => [parseInt(hex.slice(1, 3), 16), parseInt(hex.slice(3, 5), 16), parseInt(hex.slice(5, 7), 16)];
     let burnStyle = 'ink';
@@ -732,14 +753,40 @@ void main() {
       initSig = sig;
       const cur = Math.max(0, I.list.findIndex((e) => e.cur));
       const order = [...I.list.slice(cur), ...I.list.slice(0, cur)];
+      // YI15: each name glides from where it stood (a third of a second); the one that went round to the end fades in there
+      const calm = matchMedia('(prefers-reduced-motion: reduce)').matches;
+      const keyed = (list) => { const n = new Map(); return list.map((e) => { const k = `${e.pc ? 'p' : 'f'}:${e.name}`; const i = n.get(k) || 0; n.set(k, i + 1); return `${k}#${i}`; }); };
+      const keys = keyed(order);
       for (const bar of ribs) {
+        const was = new Map();
+        if (!calm && bar.isConnected && bar.offsetParent) for (const s of bar.querySelectorAll('.rib-name')) if (s.dataset.k) was.set(s.dataset.k, s.offsetLeft);
         bar.innerHTML = '';
         if (round != null) { const r = el('span', 'rib-round'); r.textContent = `Round ${round}`; bar.append(r); }
-        order.forEach((e) => {
+        order.forEach((e, i) => {
+          if (e.wrap && i > 0) bar.append(el('span', 'rib-div')); // (audit YO20: where this round ends)
           const s = el('span', `rib-name ${e.cur ? 'cur' : ''} ${e.pc ? 'pc' : ''}`);
           s.textContent = e.name;
+          s.dataset.k = keys[i];
           bar.append(s);
         });
+        // YI20.2: a ribbon too long for the TV ends with whole names and "+3", not a name cut at the edge
+        const names = [...bar.querySelectorAll('.rib-name')]; let cut = 0; let more = null;
+        while (bar.scrollWidth > bar.clientWidth + 1 && names.length - cut > 1) {
+          const gone = names[names.length - 1 - cut]; const pd = gone.previousElementSibling;
+          gone.remove(); cut++;
+          if (pd && pd.classList.contains('rib-div')) pd.remove();
+          if (!more) { more = el('span', 'rib-more'); bar.append(more); }
+          more.textContent = `+${cut}`;
+        }
+        if (!was.size) continue;
+        for (const s of bar.querySelectorAll('.rib-name')) {
+          const x0 = was.get(s.dataset.k);
+          const fade = () => s.animate([{ opacity: 0 }, { opacity: getComputedStyle(s).opacity }], { duration: 330, easing: 'ease-out' });
+          if (x0 == null) { fade(); continue; }
+          const dx = x0 - s.offsetLeft;
+          if (dx < -1) fade(); // (went round to the end: fades in there)
+          else if (dx > 1) s.animate([{ transform: `translateX(${dx}px)` }, { transform: 'none' }], { duration: 330, easing: 'ease-out' });
+        }
       }
     }
 
@@ -755,7 +802,12 @@ void main() {
       root.style.setProperty('--hud', String(s.hud || 1));
       sampleEl.classList.toggle('on', !!s.hudSample);
       document.body.classList.toggle('hud-sampling', !!s.hudSample);
-      for (const b of sRounds) b.style.fontSize = `${Math.round(geom.tin * 0.55 * (s.hud || 1) * 100) / 100}px`;
+      // (audit YO15) the sample badge sits where the round badge is placed, at its size (the far copy mirrored)
+      const rl = s.roundLook || {}; const rx = rl.x ?? 0.07; const ry = rl.y ?? 0.07;
+      sRounds.forEach((b, i) => {
+        b.style.fontSize = `${Math.round(geom.tin * 0.55 * (s.hud || 1) * (rl.size || 1) * 100) / 100}px`;
+        b.style.left = `${(i ? 1 - rx : rx) * 100}%`; b.style.top = `${(i ? 1 - ry : ry) * 100}%`;
+      });
       if (!(trying && !s.talk)) { if (s.talk) trying = 0; setTalk(s.talk || null); }
       burnStyle = s.handoutStyle || 'ink';
       setHandouts(s.handouts || (s.handout ? [s.handout] : []));
@@ -802,7 +854,7 @@ void main() {
         ...stats,
       };
     }
-    return { set, debug, tryTalk, tryInit, moveHandout, burn: (on) => { burnOn = !!on; if (burnOn) burnWarm(1); } };
+    return { set, setTitle, debug, tryTalk, tryInit, moveHandout, burn: (on) => { burnOn = !!on; if (burnOn) burnWarm(1); } };
   }
 
   return { mount, inkBand };

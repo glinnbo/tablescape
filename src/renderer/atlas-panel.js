@@ -21,16 +21,16 @@ const AtlasPanel = (() => {
   const FACES = [{ value: 0, icon: 'arrow-down', tip: 'It faces the bottom side of the TV' }, { value: 90, icon: 'arrow-left', tip: 'It faces the left side' }, { value: 180, icon: 'arrow-up', tip: 'It faces the top side' }, { value: 270, icon: 'arrow-right', tip: 'It faces the right side' }];
   // the strip: at the top what is used all the time, at the bottom (low) what is set once for a map
   const TOOLS = [
-    { id: 'move', icon: 'hand-grab', label: 'Move', key: 'V', tip: 'Move the view; pick a place, a route or a label to change it. Double click a place to open its map' },
+    { id: 'move', icon: 'hand-grab', label: 'Move', key: 'V', tip: 'Move the view; pick a place, a route, a label or an asset to change it. Double click a place to open its map' },
     { id: 'place', icon: 'map-pin', label: 'Place', key: 'P', tip: 'Click the map to set a named place' },
     { id: 'route', icon: 'route', label: 'Route', key: 'R', tip: 'A line from click to click, counted in grid cells. With a grid shown it snaps to the cells (Alt: free)' },
     { id: 'draw', icon: 'pencil', label: 'Draw', key: 'D', tip: 'Draw on the map' },
-    { id: 'write', icon: 'typography', label: 'Write', key: 'T', tip: 'Click the map to write on it' },
+    { id: 'write', icon: 'typography', label: 'Write', key: 'W', tip: 'Click the map to write on it' },
     { id: 'erase', icon: 'eraser', label: 'Erase', key: 'E', tip: 'Rub out what was drawn or written' },
     { id: 'maps', icon: 'map-2', label: 'Maps', tip: 'The maps of the atlas', low: true },
     { id: 'assets', icon: 'trees', label: 'Assets', tip: 'Pictures and animations that lie on the map', low: true },
     { id: 'grid', icon: 'grid-4x4', label: 'Grid', tip: 'A grid, and what one cell stands for', low: true },
-    { id: 'view', icon: 'device-tv', label: 'On the TV', tip: 'Tilt, bulge, blur, and the mist at its edges', low: true },
+    { id: 'view', icon: 'device-tv', label: 'On the TV', word: 'TV', tip: 'Tilt, bulge, blur, and the mist at its edges', low: true },
     { id: 'weather', icon: 'cloud-rain', label: 'Weather', tip: 'Rain, snow, fog, a storm … as on a battlemap, and sunshine', low: true },
   ];
   const MARKERS = ['place', 'pin', 'x', 'dot', 'counter', 'note'];
@@ -43,24 +43,25 @@ const AtlasPanel = (() => {
     'Right-click the map for a round menu (right-click again, Esc or a click beside it closes it): a place, a route, a label or an asset right there, or the TV looking there. Right-click a place, a route or an asset for what can be done with it.',
     'Place: click the map. A place has a name, a marker (medallion, diamond or pin), an icon and a colour; it can lead to another map and bring a note or a handout.',
     'Double click a place that leads to another map (Move tool; it wears a small door) to open that map. On the TV the camera dives into the place, the mist closes, and the other map opens (asked first). Zoom out (top right) goes back the same way.',
-    'After a place is set, a route ended or a label written, the Move tool is back. Draw and Erase stay until you pick another tool or press Esc.',
+    'After a place is set, a route ended or a label written, the Move tool is back; hold Shift as you click and the tool stays for the next one. Draw and Erase stay until you pick another tool or press Esc.',
     'Route: click from point to point; a right-click, a double click or Enter ends it, Backspace takes the last point back. With a grid shown the points snap to the middle of its cells; hold Alt for a free point. Its length is counted in grid cells, in what one cell stands for.',
     'A route\'s name stands where it covers no place. Drag its name along the road to put it somewhere else; "Name plate back by itself" returns it.',
     'How far is it? Right-click the map or a place: How far from here, or M at the pointer. Every click adds a bend; a double click, a right-click, Enter or Esc ends it. Nothing is kept.',
-    'Keys: V Move, P Place, R Route, D Draw, T Write, E Erase, M measure. The Move tool lists the places and routes of the map: click one to show it here, the TV button to make the TV look there.',
+    'Keys: V Move, P Place, R Route, D Draw, W Write, E Erase, M measure, T shows this map on the TV or takes it off. The Move tool lists the places and routes of the map: click one to show it here, the TV button to make the TV look there.',
     'A picked route glows. With Lock routes open, its points show as handles: drag one to move it, click the line to add one, right-click one to take it out. Travelled draws the part the party has walked solid, with a marker where they are; − and + move them one cell (one day, in what a cell stands for).',
     'The two locks at the top right keep markers and routes where they are: they can still be picked and changed, but not dragged. Open a lock to move them.',
     'Assets lie on the map: Add from the library, or drag one from the library onto the map. Animated ones move there too, up to 20 at once; more than that stand still.',
     'The mist hides where the map ends: white cloud or dark mist, kept with each map. Reach is how far it comes in from the map\'s edge, Screen edge how far from the rim of the TV.',
     'Weather is the battlemap\'s: the same mixes and layers, falling over the world map. Every map has its own.',
-    'A world map comes onto the TV and leaves it with the table style\'s map change. While a world map is on the TV the battlemap under it rests; while this window is open, the battlemap on your screen rests too.',
-    'Ctrl + Z takes back the last change to this map. Delete removes what is picked (the note that says so has an Undo too).',
+    'A world map comes onto the TV and leaves it with the table style\'s map change. While a world map is on the TV the battlemap under it rests; while this window is open and not folded, the battlemap on your screen rests too.',
+    'Ctrl + Z takes back the last change to this map. Delete or Backspace removes what is picked (the note that says so has an Undo too).',
     'Drag the corner of this window to make it bigger.'];
   const KEY = 'mapTable';
   const r3 = (v) => Math.round(v * 1000) / 1000;
 
   function create(ctx) {
     const { cmd } = ctx;
+    setTimeout(() => (window.requestIdleCallback || ((f) => setTimeout(f, 0)))(() => TableAtlas.warm()), 2000); // (audit YP13: the Map table opens without a hitch)
     const S = () => ctx.state();
     const c = () => ctx.ctl;
     const A = () => (S() && S().atlas) || { maps: [], look: {}, on: null, world: null, note: null, edit: null, history: {} };
@@ -87,7 +88,7 @@ const AtlasPanel = (() => {
     const swatches = (label, get, set) => {
       const wrap = h('div', { class: 'swatches color-row' });
       for (const col of INK) wrap.append(h('button', { class: 'swatch', style: `background:${col.hex}`, dataset: { v: col.hex }, 'aria-label': col.label, 'data-tip': col.label, onclick: () => set(col.hex) }));
-      const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => set(e.target.value, true) });
+      const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => set(e.target.value, true) });
       const box = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
       wrap.append(box);
       c().bind(() => { const v = get(); let preset = false; for (const b of wrap.querySelectorAll('button.swatch')) { const on = b.dataset.v === v; b.classList.toggle('on', on); preset = preset || on; } box.classList.toggle('on', !preset); box.style.background = preset ? '' : v; });
@@ -99,11 +100,13 @@ const AtlasPanel = (() => {
     function build() {
       if (win) win.close();
       ui.tool = 'move'; // (the window always opens with the Move tool: Beta 3.15)
-      cmd('atlas.open', {}); // (the map it had, else the one on the TV, else the world map)
+      let asking = true; // (audit YP28: "No world map yet" waits for the answer: no flash of it before the map shows)
+      Promise.resolve(cmd('atlas.open', {})).catch(() => {}).then(() => { asking = false; if (root.isConnected) syncEd(); }); // (the map it had, else the one on the TV, else the world map)
       let sel = null; // what is picked: { kind: 'mark' | 'text' | 'asset' | 'token', id }
       let routeId = null; let routeQ = Promise.resolve(); // the route being drawn
       let tvView = null; let tvBusy = false; let tvAt = 0; // the TV's frame while it is dragged here (ahead of the state)
       let pen = null; let hover = null; let focusTitle = false;
+      let autoTv = false; // (audit YP16: On the TV or Weather turned the window to As on the TV; another tool turns it back to Flat)
 
       const view = h('div', { class: 'mt-view' });
       const NS = 'http://www.w3.org/2000/svg';
@@ -139,11 +142,15 @@ const AtlasPanel = (() => {
           const on = !!ui[b.dataset.k];
           b.classList.toggle('on', on); b.firstChild.replaceWith(iconEl(on ? 'lock' : 'lock-open'));
           b.setAttribute('aria-label', `Lock ${b.dataset.label}`); b.setAttribute('aria-pressed', String(on));
-          b.dataset.tip = on ? `The ${b.dataset.label} are locked: they can be picked and changed, not dragged. Click to unlock` : `The ${b.dataset.label} can be dragged. Click to lock them`;
+          b.dataset.tip = on ? `Unlock ${b.dataset.label}` : `Lock ${b.dataset.label}`; // (audit YP28: name only; the sentence stays in the tips)
         }
       }
       paintTop();
-      const stage = h('div', { class: 'mt-stage', tabindex: '0' }, wrap, top, none);
+      // YP5: a map whose picture is gone says so, with a way to give it a new one
+      const replacePic = (id) => { if (id) ctx.Drawer.open({ filter: 'maps', purpose: `atlasBg:${id}` }); };
+      const gone = h('div', { class: 'mt-gone', hidden: true }, iconEl('alert-triangle'), h('b', {}, 'Picture missing'), c().btn('Replace', 'refresh', () => replacePic(mid()), { kind: 'small', tip: 'Pick another picture for this map' }));
+      const follows = h('span', { class: 'mt-follows', 'data-tip': 'This map is on the TV: dragging and the wheel here move what the players see' }, iconEl('device-tv'), 'TV follows'); // (audit YP17)
+      const stage = h('div', { class: 'mt-stage', tabindex: '0' }, wrap, top, follows, gone, none);
       const ed = TableAtlas.mount(view, { edit: true });
 
       // ---------- geometry ----------
@@ -156,7 +163,9 @@ const AtlasPanel = (() => {
       const mapRect = () => ed.rect() || tvFrame();
       const span = () => { const R = mapRect(); return Math.max(R.w, R.h); };
       const fitCam = () => { const R = mapRect(); const d = dims(); return { cx: R.x + R.w / 2, cy: R.y + R.h / 2, S: Math.max(R.h / 2, R.w / 2 / (d.W / d.H)) * 1.06 }; };
-      const winCam = () => { const id = mid(); if (!cams[id] || (!fitted[id] && ed.rect())) { cams[id] = fitCam(); fitted[id] = !!ed.rect(); } return cams[id]; };
+      // (14 Dec 2026) a fit made while the window has no size (folded, as the map's picture arrived) is only for now:
+      // it was made for a square window and kept for good, so the map stood small in the middle once unfolded
+      const winCam = () => { const id = mid(); if (!cams[id] || (!fitted[id] && ed.rect())) { cams[id] = fitCam(); fitted[id] = !!ed.rect() && wrap.clientWidth > 0 && wrap.clientHeight > 0; } return cams[id]; };
       const lookNow = () => (ui.mode === 'flat' ? FLAT : { ...FLAT, ...(A().look || {}) });
       const camNow = () => (ui.mode === 'flat' ? winCam() : camOfView(viewNow()));
       const G = () => { const d = dims(); return TableAtlas.geo(lookNow(), camNow(), d.W, d.H); };
@@ -175,7 +184,8 @@ const AtlasPanel = (() => {
       }
       function syncEd() {
         const m = M();
-        stage.classList.toggle('none', !m);
+        stage.classList.toggle('none', !m && !asking);
+        stage.classList.toggle('live', !!m && ui.mode === 'tv' && A().on === m.id); // (audit YP17: a drag here moves the players' view)
         layout();
         if (!m) { ed.set({ view: S().view, atlas: null }); return; }
         ed.set({ view: S().view, atlas: { id: m.id, look: A().look, map: tvView ? { ...m, view: tvView } : m, note: null } });
@@ -190,6 +200,24 @@ const AtlasPanel = (() => {
       function setTv(cm, key, hold) { tvView = viewOfCam(cm); tvBusy = true; msend(key, 'view.update', { ...tvView, live: true, hold: !!hold }); syncEd(); }
       function endTv(key) { tvBusy = false; tvAt = Date.now(); if (tvView) mcmd('view.update', { ...tvView, coalesce: key }); }
       const camLimits = () => { if (ui.mode === 'tv') { const t = tIn(); return [t.h / 40, t.h * 10]; } const s = span(); return [s / 400, s * 3]; };
+      // (audit YP26) a place picked in the list and "Show the whole map" glide there in 0.3 s, as the TV does; a drag or
+      // the wheel stops the glide and follows the hand at once
+      let glideRaf = 0; let glideKey = null;
+      function stopGlide() { if (glideRaf) cancelAnimationFrame(glideRaf); glideRaf = 0; if (glideKey) { const k = glideKey; glideKey = null; endTv(k); } }
+      function glideTo(to) {
+        stopGlide();
+        const id = mid(); const onTv = ui.mode === 'tv'; const from = { ...camNow() }; const t0 = performance.now();
+        if (onTv) glideKey = `atl-view-${Date.now()}`;
+        const step = (t) => {
+          glideRaf = 0;
+          if (mid() !== id || (ui.mode === 'tv') !== onTv) { stopGlide(); return; }
+          const u = clamp((t - t0) / 300, 0, 1); const e = u * u * (3 - 2 * u);
+          const cm = { cx: from.cx + (to.cx - from.cx) * e, cy: from.cy + (to.cy - from.cy) * e, S: from.S * Math.pow(to.S / from.S, e) };
+          if (onTv) setTv(cm, glideKey, true); else { cams[id] = cm; syncEd(); }
+          if (u < 1) glideRaf = requestAnimationFrame(step); else stopGlide();
+        };
+        glideRaf = requestAnimationFrame(step);
+      }
 
       // ---------- what is picked ----------
       const itemOf = (id) => {
@@ -212,12 +240,20 @@ const AtlasPanel = (() => {
         select(null);
         const r = await mcmd(type, { id: it.o.id });
         // Second Builder (second-cartographer-polish): an Undo right there (H5)
-        if (r && r.ok) toast(title ? `${title} removed` : `${name} removed`, { undo: () => cmd('history.undo', { mapId }) });
+        if (r && r.ok) toast(title ? `${title} removed` : `${name} removed`, { undo: () => cmd('history.undo', { mapId, step: r.step }) });
       }
-      function setTool(t) {
+      // YP3: a route left any way (another tool, another map, the window closed) that has only its first point is taken
+      // away again, as Esc does: no lone dot stays on the map (also one whose first click was still on its way)
+      function dropRoute() {
+        const id0 = routeId; const mapId = mid(); routeId = null;
+        routeQ = routeQ.then(() => { const id = id0 || (ui.tool !== 'route' ? routeId : null); if (!id) return; if (routeId === id) routeId = null; const r = M() && M().id === mapId ? M().marks.find((x) => x.id === id) : null; if (r && r.pts.length < 4) return cmd('mark.remove', { mapId, id }); }).catch(() => {});
+      }
+      function setTool(t, byHand) {
         ui.tool = t; save();
         if (sel && !((sel.kind === 'asset' && t === 'assets') || (sel.kind !== 'asset' && ['move', 'place', 'write'].includes(t)))) sel = null;
-        if (t !== 'route') routeId = null;
+        if (t !== 'route') dropRoute();
+        if (['view', 'weather'].includes(t)) { if (ui.mode === 'flat') { fadeIn(); ui.mode = 'tv'; autoTv = true; save(); paintMode(); } } // (audit YP16: what they change is seen in the window; a tool picked by hand turns it back)
+        else if (autoTv && byHand) { autoTv = false; if (ui.mode === 'tv') { fadeIn(); ui.mode = 'flat'; save(); paintMode(); } }
         for (const b of strip.children) b.classList.toggle('on', b.dataset.id === t);
         syncEd(); renderOpts();
       }
@@ -228,7 +264,7 @@ const AtlasPanel = (() => {
       // open the map a place leads to: on the TV the camera dives into the place; not on the TV, the window just changes
       function openRegion(m) {
         if (!m || !m.to || !A().maps.some((x) => x.id === m.to)) return;
-        sel = null; routeId = null;
+        sel = null; dropRoute();
         if (A().on === mid()) cmd('atlas.show', { id: m.to, via: 'in', place: m.id }); else cmd('atlas.open', { id: m.to });
       }
       function askOpen(m) {
@@ -243,7 +279,7 @@ const AtlasPanel = (() => {
       }
       function zoomOut() {
         const to = parentOf(mid()); if (!to) return;
-        sel = null; routeId = null;
+        sel = null; dropRoute();
         if (A().on === mid()) cmd('atlas.show', { id: to, via: 'out' }); else cmd('atlas.open', { id: to });
       }
       zoomOutB.onclick = zoomOut;
@@ -258,7 +294,7 @@ const AtlasPanel = (() => {
       }
       // the view: this window's own (flat), or the TV's camera (as on the TV)
       function startPan(e, p0, onClick) {
-        const m0 = toMap(p0); if (!m0) return;
+        stopGlide(); const m0 = toMap(p0); if (!m0) return;
         const onTv = ui.mode === 'tv'; const key = `atl-view-${Date.now()}`; let moved = false;
         track(e, (p) => {
           if (!moved && Math.hypot(p.x - p0.x, p.y - p0.y) < 3) return;
@@ -269,7 +305,7 @@ const AtlasPanel = (() => {
         }, () => { wrap.classList.remove('panning'); if (onTv && moved) endTv(key); if (!moved && onClick) onClick(); });
       }
       function dragFrame(e, p0, kind) {
-        e.preventDefault();
+        e.preventDefault(); stopGlide();
         const cam0 = camOfView(viewNow()); const m0 = toMap(p0); if (!m0) return;
         const key = `atl-view-${Date.now()}`; const t = tIn(); const a = t.w / t.h; const lim = [t.h / 40, t.h * 10];
         track(e, (p) => {
@@ -296,7 +332,7 @@ const AtlasPanel = (() => {
       function assetAt(p) {
         const q = toMap(p); const m = M(); if (!q || !m) return null;
         for (let i = m.layers.length - 1; i >= 0; i--) {
-          const l = m.layers[i]; if (l.role !== 'asset' || l.hidden) continue;
+          const l = m.layers[i]; if (l.role !== 'asset') continue; // (YP4: a hidden one too: it lies faint in the window)
           const b = assetBox(l); if (!b) continue;
           const o = assetLocal(l, b, q);
           if (Math.abs(o.x) <= b.w / 2 && Math.abs(o.y) <= b.h / 2) return l;
@@ -328,10 +364,13 @@ const AtlasPanel = (() => {
           msend(key, 'layer.update', { id: l.id, ...patch });
         }, () => { if (patch) mcmd('layer.update', { id: l.id, ...patch, coalesce: key }); });
       }
-      async function placeAt(p) {
+      // YP7: with this map on the TV, what is new starts hidden (the eye shows it when it is ready): no secret place
+      // turns up, no name is seen letter by letter
+      const onTvHidden = () => (mid() && A().on === mid() ? { hidden: true } : {});
+      async function placeAt(p, keep) {
         const q = toMap(p); if (!q) return;
-        const r = await mcmd('mark.add', { kind: 'place', x: r3(q.x), y: r3(q.y), title: '', style: ui.place.style, icon: ui.place.icon, color: ui.place.color });
-        if (r && r.selected) { focusTitle = true; if (ui.tool !== 'move') setTool('move'); select({ kind: 'mark', id: r.selected }); } // (one place set: the Move tool is back)
+        const r = await mcmd('mark.add', { kind: 'place', x: r3(q.x), y: r3(q.y), title: '', style: ui.place.style, icon: ui.place.icon, color: ui.place.color, ...onTvHidden() });
+        if (r && r.selected) { focusTitle = true; if (ui.tool !== 'move' && !keep) setTool('move'); select({ kind: 'mark', id: r.selected }); } // (one place set: the Move tool is back; audit YP24: Shift keeps Place)
       }
       // a route's point: on the middle of a grid cell when the map shows its grid (Alt: where the pointer is)
       const snapPt = (q, free) => { const g = M() && M().grid; return q && g && g.show && !free ? Geom.snap(g, q.x, q.y) : q; };
@@ -354,19 +393,22 @@ const AtlasPanel = (() => {
       // that has no second point is taken away again.
       function endRoute() {
         routeQ = routeQ.then(() => {
-          const id = routeId; routeId = null;
+          const id = routeId; routeId = null; const keep = routeKeep; routeKeep = false; // (audit YP24: a Shift-click while drawing it keeps Route for the next one)
           const r = id && M() ? M().marks.find((x) => x.id === id) : null;
-          if (r && r.pts.length < 4) { mcmd('mark.remove', { id }); if (ui.tool === 'route') setTool('move'); else renderOpts(); return; }
+          if (r && r.pts.length < 4) { mcmd('mark.remove', { id }); if (ui.tool === 'route' && !keep) setTool('move'); else renderOpts(); return; }
+          if (keep && ui.tool === 'route') { renderOpts(); return; }
           if (ui.tool === 'route') setTool('move');
           if (r) select({ kind: 'mark', id }); else renderOpts();
         }).catch(() => {});
       }
-      function routeClick(p, twice, free) {
+      let routeKeep = false;
+      function routeClick(p, twice, free, keep) {
+        if (keep) routeKeep = true;
         const q = snapPt(toMap(p), free); if (!q) return;
         if (twice) { endRoute(); return; } // (a double click ends it; its first click set the last point)
         routeQ = routeQ.then(async () => {
           if (routeId && M() && M().marks.some((x) => x.id === routeId)) { await mcmd('mark.route', { id: routeId, x: q.x, y: q.y }); return; }
-          const r = await mcmd('mark.add', { kind: 'route', x: r3(q.x), y: r3(q.y), ...ui.route });
+          const r = await mcmd('mark.add', { kind: 'route', x: r3(q.x), y: r3(q.y), ...ui.route, ...onTvHidden() });
           routeId = r && r.selected ? r.selected : null; renderOpts();
         }).catch(() => {});
       }
@@ -385,12 +427,12 @@ const AtlasPanel = (() => {
         track(e, (p) => { if (!pen || Math.hypot(p.x - pen.last.x, p.y - pen.last.y) < 2) return; const q = toMap(p); if (!q) return; pen.pts.push(r3(q.x), r3(q.y)); pen.last = p; },
           async () => { const done = pen; if (!done) return; await mcmd('draw.stroke', { color: ui.draw.color, w: r3(penW()), pts: done.pts }); if (pen === done) pen = null; });
       }
-      async function writeAt(p) {
+      async function writeAt(p, keep) {
         const q = toMap(p); if (!q) return;
         const text = await askText('Write on the map', '', { ok: 'Write' });
         if (!text) return;
-        const r = await mcmd('draw.add', { x: r3(q.x), y: r3(q.y), text, color: ui.write.color, size: r3((ui.write.size / 100) * span()) });
-        if (r && r.selected) { if (ui.tool !== 'move') setTool('move'); select({ kind: 'text', id: r.selected }); }
+        const r = await mcmd('draw.add', { x: r3(q.x), y: r3(q.y), text, color: ui.write.color, size: r3((ui.write.size / 100) * span()), ...onTvHidden() });
+        if (r && r.selected) { if (ui.tool !== 'move' && !keep) setTool('move'); select({ kind: 'text', id: r.selected }); }
       }
       function startErase(e, p0) {
         const key = `atl-erase-${Date.now()}`; const gone = new Set();
@@ -456,10 +498,11 @@ const AtlasPanel = (() => {
         if (node && PICK.includes(t)) { const it = itemOf(node.dataset.id); if (it) { pick(it, node); return; } }
         // a route is picked by its line too (not while a place is being set or a label written: those may go onto a road)
         if (PICK.includes(t) && t !== 'place' && t !== 'write') { const r = routeAt(p); if (r) { pick(itemOf(r.id)); return; } }
-        if (t === 'place') { placeAt(p); return; }
-        if (t === 'route') { routeClick(p, twice, e.altKey); return; }
+        if (t === 'move') { const l = assetAt(p); if (l) { select({ kind: 'asset', id: l.id }); dragItem(e, p, itemOf(l.id)); return; } } // (audit YP21: Move picks an asset too, as on the battlemap)
+        if (t === 'place') { placeAt(p, e.shiftKey); return; }
+        if (t === 'route') { routeClick(p, twice, e.altKey, e.shiftKey); return; }
         if (t === 'draw') { startPen(e, p); return; }
-        if (t === 'write') { writeAt(p); return; }
+        if (t === 'write') { writeAt(p, e.shiftKey); return; }
         if (t === 'erase') { startErase(e, p); return; }
         if (sel) select(null);
         startPan(e, p, t === 'assets' ? () => setTool('move') : null); // (a click beside the assets: the Move tool is back)
@@ -482,37 +525,43 @@ const AtlasPanel = (() => {
           if (it.sel.kind === 'asset') items.push({ icon: 'copy', label: 'Copy', run: async () => { const r = await mcmd('layer.duplicate', { id: o.id, dx: o.w * 0.3, dy: o.w * 0.3 }); if (r && r.selected) select({ kind: 'asset', id: r.selected }); } },
             { icon: 'stack-front', label: 'To the front', run: () => mcmd('layer.order', { id: o.id, to: 'front' }) });
           else {
+            const tvHere = (at) => ({ icon: 'device-tv', label: 'TV looks here', run: () => mcmd('view.update', viewOfCam({ ...camOfView(viewNow()), cx: at.x, cy: at.y })) }); // (audit YP30)
             const dest = o.kind === 'place' && o.to ? A().maps.find((x) => x.id === o.to) : null;
             if (dest) items.push({ icon: 'door-enter', label: `Open ${dest.name}`, run: () => openRegion(o) });
             if (o.kind === 'place' && o.note && A().on === mid()) items.push({ icon: 'message', label: A().note === o.id ? 'Put its note away' : 'Show its note', run: () => cmd('atlas.note', { id: o.id }) });
+            if (o.kind === 'place' && o.ho && o.ho.path) items.push({ icon: 'cast', label: 'Show its handout', run: () => cmd('handout.show', { path: o.ho.path, add: true }) }); // (audit YP30)
+            if (o.kind === 'place') items.push(tvHere(o));
+            if (o.kind === 'route' && o.pts && o.pts.length >= 2) items.push(tvHere(TableAtlas.routeAlong(o.pts, 0.5)));
             if (o.kind === 'place') items.push({ icon: 'ruler-measure', label: 'How far from here', run: () => startMeasure({ x: o.x, y: o.y }, true) }); // (Second Builder (second-cartographer-polish))
             if (o.kind === 'route') items.push({ icon: 'route', label: 'Draw on', run: () => { routeId = o.id; sel = null; setTool('route'); } }, { icon: 'arrow-back-up', label: 'One point back', run: () => mcmd('mark.route', { id: o.id, back: true }) });
-            items.push({ icon: o.hidden ? 'eye' : 'eye-off', label: o.hidden ? 'Unhide' : 'Hide', run: () => upd({ hidden: !o.hidden }) });
           }
+          items.push({ icon: o.hidden ? 'eye' : 'eye-off', label: o.hidden ? 'On the table' : 'Only me', run: () => upd({ hidden: !o.hidden }) }); // (audit YP30: an asset too; YP29: the words of Marks)
           items.push({ icon: 'trash', label: 'Remove', danger: true, run: () => { select(it.sel); removeSel(); } });
           ctx.Radial.open(e.clientX, e.clientY, items, nameOfItem(it), { modal: true });
           return;
         }
         if (!q) return;
-        items.push({ icon: 'map-pin', label: 'Place here', run: () => { if (ui.tool !== 'place') setTool('place'); placeAt(p); } },
+        items.push({ icon: 'device-tv', label: 'TV looks here', run: () => { const cm = { ...camOfView(viewNow()), cx: q.x, cy: q.y }; mcmd('view.update', viewOfCam(cm)); } }, // (audit YP30: first, How far second)
+          { icon: 'ruler-measure', label: 'How far from here', run: () => startMeasure(q, false) }, // (Second Builder (second-cartographer-polish))
+          { icon: 'map-pin', label: 'Place here', run: () => { if (ui.tool !== 'place') setTool('place'); placeAt(p); } },
           { icon: 'route', label: 'Route from here', run: () => { setTool('route'); routeClick(p, false); } },
           { icon: 'typography', label: 'Write here', run: () => { if (ui.tool !== 'write') setTool('write'); writeAt(p); } },
-          { icon: 'ruler-measure', label: 'How far from here', run: () => startMeasure(q, false) }, // (Second Builder (second-cartographer-polish))
-          { icon: 'trees', label: 'Asset here', run: () => ctx.Drawer.open({ cat: 'assets', purpose: 'atlasAsset', at: { x: r3(q.x), y: r3(q.y) } }) },
-          { icon: 'device-tv', label: 'TV looks here', run: () => { const cm = { ...camOfView(viewNow()), cx: q.x, cy: q.y }; mcmd('view.update', viewOfCam(cm)); } });
+          { icon: 'trees', label: 'Asset here', run: () => ctx.Drawer.open({ cat: 'assets', purpose: 'atlasAsset', at: { x: r3(q.x), y: r3(q.y) } }) });
         ctx.Radial.open(e.clientX, e.clientY, items, 'Here', { modal: true });
       });
       // Second Builder (second-cartographer-polish): an asset dragged from the library lies where it is dropped
       const draggedAsset = (e) => [...e.dataTransfer.types].includes('application/x-ts-asset');
-      wrap.addEventListener('dragover', (e) => { if (!M() || !draggedAsset(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; wrap.classList.add('drop-ok'); });
+      wrap.addEventListener('dragover', (e) => { if (!draggedAsset(e)) return; e.preventDefault(); e.dataTransfer.dropEffect = 'copy'; wrap.classList.add('drop-ok'); }); // (audit YP34: a map picture is taken too, also before there is a map)
       wrap.addEventListener('dragleave', () => wrap.classList.remove('drop-ok'));
       wrap.addEventListener('drop', (e) => {
         wrap.classList.remove('drop-ok');
-        if (!M() || !draggedAsset(e)) return;
+        if (!draggedAsset(e)) return;
         let a = null; try { a = JSON.parse(e.dataTransfer.getData('application/x-ts-asset') || 'null'); } catch {}
         e.preventDefault(); e.stopPropagation();
         if (!a || !a.path) return;
-        if (a.cat && a.cat !== 'assets') { toast('Only assets lie on a world map: maps come in under Maps', { kind: 'error' }); return; }
+        if (a.cat === 'maps') { sel = null; dropRoute(); cmd('atlas.add', { path: a.path }).then((r) => { if (r && r.ok) toast(`${a.name || 'The map'} added to the atlas`); else toast((r && r.error) || 'That map could not be added', { kind: 'error' }); }); return; } // (audit YP34: a map picture dropped here is a new map of the atlas, opened)
+        if (!M()) return;
+        if (a.cat && a.cat !== 'assets') { toast('Only assets and maps can be dropped here', { kind: 'error' }); return; }
         const q = toMap(pt(e)); if (q) win.addAsset(a, { x: r3(q.x), y: r3(q.y) });
       });
       wrap.addEventListener('pointermove', (e) => { hover = pt(e); hover.free = e.altKey; });
@@ -520,7 +569,7 @@ const AtlasPanel = (() => {
       let wheelKey = null; let wheelT = 0;
       wrap.addEventListener('wheel', (e) => {
         if (!M()) return;
-        e.preventDefault();
+        e.preventDefault(); stopGlide();
         const q = toMap(pt(e)); if (!q) return;
         const cm = { ...camNow() }; const lim = camLimits();
         const S1 = clamp(cm.S / Math.exp(-e.deltaY * 0.0015), lim[0], lim[1]); const k = S1 / cm.S;
@@ -555,7 +604,7 @@ const AtlasPanel = (() => {
         measEl.style.display = mpts && mpts.length >= 4 ? '' : 'none';
         if (meas && m) {
           if (mpts.length >= 4) measEl.setAttribute('points', line(mpts));
-          const say = mpts.length >= 4 ? Geom.unitLabel(m.grid, Geom.routeCells(m.grid, mpts)) : 'Click where to';
+          const say = mpts.length >= 4 ? Geom.unitLabel(m.grid, Geom.routeCells(m.grid, mpts)) : 'Click the end';
           if (countEl.textContent !== say) countEl.textContent = say;
           countEl.hidden = !hover;
           if (hover) { countEl.style.left = `${(hover.x + 16).toFixed(0)}px`; countEl.style.top = `${(hover.y + 14).toFixed(0)}px`; }
@@ -600,15 +649,31 @@ const AtlasPanel = (() => {
       // ---------- keys (the window keeps them: the battlemap's shortcuts rest while you work here) ----------
       const isField = (el) => !!el && (el.tagName === 'INPUT' || el.tagName === 'TEXTAREA' || el.isContentEditable);
       const undo = (redo) => { if (mid()) cmd(redo ? 'history.redo' : 'history.undo', { mapId: mid() }); };
+      // YP1: the table's own keys go on to it: Blackout (B), Next turn (Enter), the Hotbar and its kin (the digits), the
+      // snapshots (F2 to F8), the Library (L), the Guide (?), the search (Ctrl K)
+      const tableKey = (e) => {
+        if (/^F[2-8]$/.test(e.key) || /^(Digit|Numpad)[0-9]$/.test(e.code)) return true;
+        if (e.ctrlKey || e.metaKey) return e.key.toLowerCase() === 'k';
+        return !e.altKey && ['b', 'l', '?', 'enter'].includes(e.key.toLowerCase());
+      };
       const onKey = (e) => {
         if (e.key === 'F1' || e.key === 'F11' || e.key === 'F12') return;
-        e.stopPropagation();
-        if (isField(e.target)) { if (e.key === 'Escape') e.target.blur(); return; }
+        if (isField(e.target)) {
+          e.stopPropagation();
+          if (e.key === 'Escape' && e.target.classList.contains('mt-find') && e.target.value) { e.target.value = ''; e.target.dispatchEvent(new Event('input')); } // (audit YP29: Esc clears the search first)
+          else if (e.key === 'Escape') e.target.blur();
+          else if (e.key === 'Enter' && e.target.tagName === 'INPUT' && !e.isComposing) { e.preventDefault(); e.target.blur(); stage.focus({ preventScroll: true }); } // (audit YP28: Enter finishes a name, the next key is a tool again)
+          return;
+        }
         const k = e.key.toLowerCase();
+        // (audit YP28) nothing left for Esc here: it goes on and closes the window, as with the other Toolbox windows
+        if (k === 'escape' && !(ctx.Radial && ctx.Radial.isOpen) && !meas && !routeId && !sel && ui.tool === 'move') return;
+        if (tableKey(e) && !(k === 'enter' && (meas || routeId))) return;
+        e.stopPropagation();
         if ((e.ctrlKey || e.metaKey) && (k === 'z' || k === 'y')) { e.preventDefault(); undo(k === 'y' || e.shiftKey); return; }
         if (e.ctrlKey || e.metaKey) return;
         if (k === 'escape') { // the round menu closes; else a route ends; else what is picked is let go; else the Move tool is back
-          if (ctx.Radial && ctx.Radial.isOpen) ctx.Radial.close(); else if (meas) endMeasure(); else if (routeId) endRoute(); else if (sel) select(null); else if (ui.tool !== 'move') setTool('move');
+          if (ctx.Radial && ctx.Radial.isOpen) ctx.Radial.close(); else if (meas) endMeasure(); else if (routeId) endRoute(); else if (sel) select(null); else if (ui.tool !== 'move') setTool('move', true);
           return;
         }
         if (k === 'enter' && meas) { endMeasure(); return; }
@@ -616,8 +681,9 @@ const AtlasPanel = (() => {
         // Second Builder (second-cartographer-polish): a letter picks a tool, M measures from the pointer
         if (!e.altKey && !e.shiftKey && M()) {
           const tk = TOOLS.find((x) => x.key && x.key.toLowerCase() === k);
-          if (tk) { e.preventDefault(); if (meas) endMeasure(); if (routeId && tk.id !== 'route') endRoute(); setTool(tk.id); return; }
-          if (k === 'm') { e.preventDefault(); if (meas) endMeasure(); else if (hover) startMeasure(toMap(hover), false); return; }
+          if (tk) { e.preventDefault(); if (meas) endMeasure(); if (routeId && tk.id !== 'route') endRoute(); setTool(tk.id, true); return; }
+          if (k === 'm') { e.preventDefault(); if (meas) endMeasure(); else { const d = dims(); startMeasure(toMap(hover || { x: d.W / 2, y: d.H / 2 }), false); } return; } // (audit YP28: the pointer off the map: from the middle)
+          if (k === 't') { e.preventDefault(); tvBtn.onclick(); return; } // (audit YP14: T shows the map on the TV, as on the battlemap)
         }
         if (k === 'backspace' && routeId && ui.tool === 'route') { e.preventDefault(); mcmd('mark.route', { id: routeId, back: true }); return; }
         if ((k === 'delete' || k === 'backspace') && sel) { e.preventDefault(); removeSel(); }
@@ -625,7 +691,7 @@ const AtlasPanel = (() => {
 
       // ---------- the strip of tools ----------
       const strip = h('div', { class: 'mt-strip', role: 'toolbar', 'aria-label': 'Map tools' });
-      for (const t of TOOLS) strip.append(h('button', { class: `mt-tool${ui.tool === t.id ? ' on' : ''}${t.low && !TOOLS[TOOLS.indexOf(t) - 1].low ? ' first-low' : ''}`, dataset: { id: t.id }, 'aria-label': t.label, 'data-tip': `${t.label}${t.key ? ` (${t.key})` : ''}: ${t.tip}`, onclick: () => setTool(t.id) }, iconEl(t.icon))); // (Second Builder (second-cartographer-polish): its key in the tip)
+      for (const t of TOOLS) strip.append(h('button', { class: `mt-tool${ui.tool === t.id ? ' on' : ''}${t.low && !TOOLS[TOOLS.indexOf(t) - 1].low ? ' first-low' : ''}`, dataset: { id: t.id }, 'aria-label': t.label, 'data-tip': `${t.label}${t.key ? ` (${t.key})` : ''}`, onclick: () => setTool(t.id, true) }, iconEl(t.icon), h('span', { class: 'mt-tool-word' }, t.word || t.label))); // (audit YP12: a word under each icon, as on the main rail; Second Builder (second-cartographer-polish): its key in the tip)
 
       // ---------- the choices next to it ----------
       const opts = h('div', { class: 'mt-opts stack' });
@@ -639,26 +705,30 @@ const AtlasPanel = (() => {
         const t = TOOLS.find((x) => x.id === ui.tool) || TOOLS[0];
         ctx.withBinds(optBinds, () => {
           const body = !M() && ui.tool !== 'maps' ? [] : it ? editorOf(it) : toolOpts(ui.tool); // (Second Builder (second-cartographer-polish): the window says it once, E2)
-          opts.replaceChildren(h('div', { class: 'mt-opts-head' }, iconEl(it ? iconOfItem(it) : t.icon), h('b', { class: 'ellipsis' }, it ? nameOfItem(it) : t.label)), ...body.filter(Boolean));
+          const head = h('b', { class: 'ellipsis' }, it ? nameOfItem(it) : t.label);
+          if (it) c().bind(() => { const x = selItem(); if (x) { const n = nameOfItem(x); if (head.textContent !== n) head.textContent = n; } }); // (audit YP29: it names the picked thing, as its name is typed)
+          opts.replaceChildren(h('div', { class: 'mt-opts-head' }, iconEl(it ? iconOfItem(it) : t.icon), head), ...body.filter(Boolean));
         });
         if (focusTitle && it) { focusTitle = false; const f = opts.querySelector('input.mt-title'); if (f) requestAnimationFrame(() => { f.focus(); f.select(); }); }
       }
       const iconOfItem = (it) => (it.sel.kind === 'asset' ? 'trees' : it.sel.kind === 'text' ? 'typography' : it.sel.kind === 'token' ? 'user' : it.o.kind === 'route' ? 'route' : 'map-pin');
-      const nameOfItem = (it) => (it.sel.kind === 'asset' ? it.o.name || 'Asset' : it.sel.kind === 'text' ? 'Label' : it.sel.kind === 'token' ? it.o.name || 'Token' : it.o.kind === 'place' ? 'Place' : it.o.kind === 'route' ? 'Route' : it.o.kind === 'counter' ? 'Counter' : 'Marker');
+      const nameOfItem = (it) => (it.sel.kind === 'mark' && it.o.title ? it.o.title : it.sel.kind === 'text' && it.o.text ? String(it.o.text).slice(0, 40) : it.sel.kind === 'asset' ? it.o.name || 'Asset' : it.sel.kind === 'text' ? 'Label' : it.sel.kind === 'token' ? it.o.name || 'Token' : it.o.kind === 'place' ? 'Place' : it.o.kind === 'route' ? 'Route' : it.o.kind === 'counter' ? 'Counter' : 'Marker');
       const pc = (v) => (v < 0.01 ? 'Off' : `${Math.round(v * 100)}%`);
+      // (audit YP31) a button that moves the TV's camera, on a map that is not on the TV: muted, and its tip says so
+      const offTv = (b) => { const tip = b.dataset.tip; c().bind(() => { const off = A().on !== mid(); b.classList.toggle('off-tv', off); b.dataset.tip = off ? 'Not on the TV' : tip; }); return b; };
 
       function toolOpts(t) {
         if (t === 'maps') return mapsOpts();
-        if (t === 'move') return [c().btn('Show the whole map', 'maximize', () => { cams[mid()] = fitCam(); if (ui.mode !== 'flat') { ui.mode = 'flat'; save(); } syncEd(); }, { kind: 'wide', tip: 'The whole map in this window, flat' }),
-          c().btn('Fit the TV to the map', 'device-tv', fitTv, { kind: 'wide', tip: 'The TV shows as much of the map as fits without showing past its edge' }), placesList()];
+        if (t === 'move') return [c().btn('Show the whole map', 'maximize', () => glideTo(ui.mode === 'tv' ? wholeTv() : fitCam()), { kind: 'wide', tip: 'The whole map in this window' }), // (audit YP29: the window keeps its mode; As on the TV, the TV's camera goes there, as a drag there does)
+          offTv(c().btn('Fit the TV to the map', 'device-tv', fitTv, { kind: 'wide', tip: 'The TV shows as much of the map as fits without showing past its edge' })), placesList()];
         if (t === 'place') return placeChoices(() => ui.place, (patch) => { Object.assign(ui.place, patch); save(); });
         if (t === 'route') {
           const now = h('div', { class: 'stack' });
           c().bind(() => {
-            const r = routeId && M() ? M().marks.find((x) => x.id === routeId) : null; const lab = r ? Geom.routeLabel(M().grid, r) || `${r.pts.length / 2} point${r.pts.length === 2 ? '' : 's'}` : '';
+            const r = routeId && M() ? M().marks.find((x) => x.id === routeId) : null; const lab = r ? Geom.atlasRouteLabel(M().grid, r) || `${r.pts.length / 2} point${r.pts.length === 2 ? '' : 's'}` : '';
             if (now.dataset.sig === `${routeId}|${lab}`) return;
             now.dataset.sig = `${routeId}|${lab}`; now.replaceChildren();
-            if (r) now.append(h('output', { class: 'mt-say' }, lab), c().row(c().btn('Back', 'arrow-back-up', () => mcmd('mark.route', { id: r.id, back: true }), { tip: 'Take the last point back (Backspace)' }), c().btn('Done', 'check', endRoute, { kind: 'primary', tip: 'End this route (a right-click, Enter, or a double click)' })));
+            if (r) now.append(h('output', { class: 'mt-say' }, lab), c().row(c().btn('One point back', 'arrow-back-up', () => mcmd('mark.route', { id: r.id, back: true }), { tip: 'Backspace' }), c().btn('Done', 'check', endRoute, { kind: 'primary', tip: 'End this route (a right-click, Enter, or a double click)' })));
           });
           return [...routeChoices(() => ui.route, (patch) => { Object.assign(ui.route, patch); save(); }), now];
         }
@@ -666,29 +736,30 @@ const AtlasPanel = (() => {
           c().slider({ label: 'Width', min: 1, max: 14, step: 0.5, get: () => ui.draw.w, set: (v) => { ui.draw.w = v; save(); }, fmt: (v) => String(v) })];
         if (t === 'write') return [swatches('Colour', () => ui.write.color, (v) => { ui.write.color = v; save(); }),
           c().slider({ label: 'Size', min: 1, max: 12, step: 0.5, get: () => ui.write.size, set: (v) => { ui.write.size = v; save(); }, fmt: (v) => String(v) })];
-        if (t === 'erase') return [c().btn('Rub out everything', 'trash', async () => { const mapId = mid(); const r = await mcmd('draw.clear', {}); if (r && r.ok) toast('Drawings and labels rubbed out', { undo: () => cmd('history.undo', { mapId }) }); }, { kind: 'wide', tip: 'All drawings and labels of this map' })]; // (Second Builder (second-cartographer-polish): with an Undo)
+        if (t === 'erase') return [c().btn('Rub out everything', 'trash', async () => { if (!(await UI.confirm('Rub out everything?', 'All drawings and labels of this map.', { ok: 'Yes', cancel: 'No' }))) return; const mapId = mid(); const r = await mcmd('draw.clear', {}); if (r && r.ok) toast('Drawings and labels rubbed out', { undo: () => cmd('history.undo', { mapId, step: r.step }) }); }, { kind: 'wide', tip: 'All drawings and labels of this map' })]; // (Second Builder (second-cartographer-polish): with an Undo)
         if (t === 'assets') return [c().btn('Add from the library', 'plus', () => ctx.Drawer.open({ cat: 'assets', purpose: 'atlasAsset' }), { kind: 'wide primary', tip: 'A picture or an animation that lies on the map' })];
         if (t === 'grid') return gridOpts();
         if (t === 'view') return viewOpts();
         // the battlemap's weather, for this map (gm-play.js builds it), and sunshine, which only world maps have
         return [...ctx.weatherPanel({ map: M, cmd: mcmd, send: msend, refresh: () => renderOpts(true), key: 'wxOpenAtlas', plain: true }), c().sep(),
-          c().slider({ label: 'Sunshine', min: 0, max: 1, step: 0.05, get: () => ((M() && M().atlas && M().atlas.weather) || {}).sun || 0, set: (v, key) => msend(key, 'atlasmap.set', { weather: { sun: v } }), fmt: pc })];
+          c().slider({ label: 'Sunshine', min: 0, max: 1, step: 0.05, def: 0, get: () => ((M() && M().atlas && M().atlas.weather) || {}).sun || 0, set: (v, key) => msend(key, 'atlasmap.set', { weather: { sun: v } }), fmt: pc })];
       }
       // Second Builder (second-cartographer-polish): the places and routes of this map, to find one on a big map. A click
       // shows it in the middle of this window and picks it; the TV button moves the TV's frame there.
-      let findText = '';
+      let findText = ''; let findMap = null;
       function placesList() {
         const list = h('div', { class: 'mt-places' });
         const find = h('input', { type: 'search', class: 'mt-find', placeholder: 'Find a place', 'aria-label': 'Find a place', spellcheck: 'false', value: findText });
         find.addEventListener('input', () => { findText = find.value; list.dataset.sig = ''; paint(); });
         const box = h('div', { class: 'ctl mt-places-box' }, h('span', { class: 'ctl-label' }, 'On this map'), find, list);
-        const centre = (o) => { const at = o.kind === 'route' ? TableAtlas.routeAlong(o.pts, 0.5) : o; const cm = { ...winCam(), cx: at.x, cy: at.y }; cams[mid()] = cm; if (ui.mode !== 'flat') { ui.mode = 'flat'; save(); } syncEd(); };
+        const centre = (o) => { const at = o.kind === 'route' ? TableAtlas.routeAlong(o.pts, 0.5) : o; glideTo({ ...camNow(), cx: at.x, cy: at.y }); }; // (audit YP29: the window keeps its mode)
         function paint() {
+          if (findMap !== mid()) { findMap = mid(); if (findText) { findText = ''; find.value = ''; list.dataset.sig = ''; } } // (audit YP29: another map, a fresh search)
           const m = M(); const all = m ? m.marks.filter((x) => x.kind === 'place' || (x.kind === 'route' && x.pts && x.pts.length >= 4)) : [];
           const q = findText.trim().toLowerCase();
           const rows = all.filter((x) => !q || `${x.title || ''} ${x.sub || ''}`.toLowerCase().includes(q))
             .sort((a, b) => (a.kind === b.kind ? String(a.title || '').localeCompare(String(b.title || '')) : a.kind === 'place' ? -1 : 1));
-          const sig = JSON.stringify([rows.map((x) => [x.id, x.title, x.icon, x.hidden, x.to]), all.length]);
+          const off = A().on !== mid(); const sig = JSON.stringify([rows.map((x) => [x.id, x.title, x.icon, x.hidden, x.to]), all.length, off]);
           if (list.dataset.sig === sig) return;
           list.dataset.sig = sig; list.replaceChildren();
           find.hidden = all.length < 7 && !q;
@@ -699,13 +770,14 @@ const AtlasPanel = (() => {
             list.append(h('div', { class: `mt-prow${o.hidden ? ' is-hidden' : ''}`, dataset: { id: o.id } },
               h('button', { class: 'mt-pgo', 'data-tip': `Show ${name} here and pick it`, onclick: () => { centre(o); if (ui.tool !== 'move') setTool('move'); select({ kind: 'mark', id: o.id }); } },
                 iconEl(ic), h('span', { class: 'ellipsis' }, name), o.hidden ? iconEl('eye-off') : null, o.to ? iconEl('door-enter') : null),
-              c().ib('device-tv', `The TV looks at ${name}`, () => { const at = o.kind === 'route' ? TableAtlas.routeAlong(o.pts, 0.5) : o; mcmd('view.update', viewOfCam({ ...camOfView(viewNow()), cx: at.x, cy: at.y })); })));
+              c().ib('device-tv', off ? 'Not on the TV' : `The TV looks at ${name}`, () => { const at = o.kind === 'route' ? TableAtlas.routeAlong(o.pts, 0.5) : o; mcmd('view.update', viewOfCam({ ...camOfView(viewNow()), cx: at.x, cy: at.y })); }, { cls: off ? 'off-tv' : '' })));
           }
           if (!rows.length && q) list.append(h('p', { class: 'hint' }, 'Nothing by that name.'));
         }
         c().bind(paint);
         return box;
       }
+      const wholeTv = () => { const R = mapRect(); const t = tIn(); return { cx: R.x + R.w / 2, cy: R.y + R.h / 2, S: Math.max(R.h / 2, R.w / 2 / (t.w / t.h)) * 1.06 }; };
       function fitTv() { const R = mapRect(); const t = tIn(); const cm = { cx: R.x + R.w / 2, cy: R.y + R.h / 2, S: Math.min(R.h / 2, R.w / 2 / (t.w / t.h)) }; mcmd('view.update', viewOfCam(cm)); }
 
       // -- Maps: the atlas
@@ -713,9 +785,10 @@ const AtlasPanel = (() => {
         const r = e.currentTarget.getBoundingClientRect(); const a = A();
         openMenu(r.left, r.bottom + 6, [
           { icon: 'pencil', label: 'Rename', action: async () => { const n = await askText('Name the map', m.name, { ok: 'Save' }); if (n) cmd('map.rename', { id: m.id, name: n }); } },
+          { icon: 'photo', label: 'Replace the picture …', action: () => replacePic(m.id) }, // (YP5)
           ...(a.world === m.id ? [] : [{ icon: 'world', label: 'Make it the world map', action: () => cmd('atlas.world', { id: m.id }) }]),
           '-', // (bug hunt PA11, 30 Nov 2026: a line made of an object with "sep" is nothing the menu knows: it was a blank line that threw when clicked)
-          { icon: 'trash', label: 'Take it out of the atlas', danger: true, action: async () => undoToast(await cmd('atlas.remove', { id: m.id })) },
+          { icon: 'trash', label: 'Take it out of the atlas', danger: true, action: async () => { if (A().on === m.id && !(await UI.confirm(`Take ${m.name} out of the atlas?`, 'It is on the TV: the battlemap comes back there.', { ok: 'Take it out' }))) return; undoToast(await cmd('atlas.remove', { id: m.id })); } }, // (audit YP18: asked first while it is on the TV)
         ]);
       }
       function mapsOpts() {
@@ -725,15 +798,20 @@ const AtlasPanel = (() => {
           if (list.dataset.sig === sig) return;
           list.dataset.sig = sig; list.replaceChildren();
           if (!a.maps.length) { list.append(h('p', { class: 'hint atl-empty' }, 'No world map yet.')); return; }
-          for (const m of a.maps) {
+          // (audit YP9) a tree: the world map first, the maps its places lead to indented under it, the others after
+          const byId = new Map(a.maps.map((m) => [m.id, m])); const tree = [];
+          const walk = (m, d) => { if (tree.some((x) => x.m === m)) return; tree.push({ m, d }); for (const to of m.to || []) if (byId.has(to)) walk(byId.get(to), d + 1); };
+          if (byId.has(a.world)) walk(byId.get(a.world), 0);
+          for (const m of a.maps) walk(m, 0);
+          for (const { m, d } of tree) {
             const onTv = a.on === m.id; const world = a.world === m.id;
             const sub = [world ? 'World map' : 'Regional map', m.places ? `${m.places} place${m.places === 1 ? '' : 's'}` : null].filter(Boolean).join(' · ');
-            list.append(h('div', { class: `atl-row${a.edit === m.id ? ' on' : ''}${onTv ? ' live' : ''}`, dataset: { id: m.id } },
-              h('button', { class: 'atl-open', 'data-tip': `Work on ${m.name}`, onclick: () => { sel = null; routeId = null; cmd('atlas.open', { id: m.id }); } },
+            list.append(h('div', { class: `atl-row${a.edit === m.id ? ' on' : ''}${onTv ? ' live' : ''}`, dataset: { id: m.id, depth: String(d) }, style: d ? `margin-left:${Math.min(d, 3) * 14}px` : null },
+              h('button', { class: 'atl-open', 'data-tip': `Work on ${m.name}`, onclick: () => { sel = null; dropRoute(); cmd('atlas.open', { id: m.id }); } },
                 h('span', { class: 'atl-thumb' }, m.missing || !m.bgPath ? iconEl(m.missing ? 'alert-triangle' : world ? 'world' : 'map-2') : Thumbs.img(m.bgPath, m.bgKind || 'image')),
                 h('span', { class: 'atl-name' }, h('b', { class: 'ellipsis' }, m.name), h('small', {}, sub))),
-              c().ib('cast', onTv ? 'On the table. Click to take it off' : 'Show it on the table', () => cmd(onTv ? 'atlas.hide' : 'atlas.show', { id: m.id }), { on: onTv }),
-              h('button', { class: 'icon-btn', 'aria-label': `More for ${m.name}`, onclick: (e) => rowMenu(e, m) }, iconEl('dots'))));
+              c().ib(onTv ? 'player-stop' : 'cast', onTv ? 'Take off the TV' : 'Show on the TV', () => cmd(onTv ? 'atlas.hide' : 'atlas.show', { id: m.id }), { on: onTv }), // (audit YP31: the bar's words and icon)
+              h('button', { class: 'icon-btn', 'aria-label': `More for ${m.name}`, 'data-tip': 'More', onclick: (e) => rowMenu(e, m) }, iconEl('dots'))));
           }
         });
         return [list, c().btn('Add a map', 'plus', () => ctx.Drawer.open({ filter: 'maps', purpose: 'atlasMap' }), { kind: 'wide', tip: 'A picture from the library becomes a world or regional map' })];
@@ -763,8 +841,8 @@ const AtlasPanel = (() => {
         const id = it.o.id; const type = it.type;
         const cur = () => { const x = itemOf(id); return x ? x.o : it.o; };
         const upd = (patch, key) => (key ? msend(key, type, { id, ...patch }) : mcmd(type, { id, ...patch }));
-        const hide = c().ib('eye-off', 'Hidden from the players', () => upd({ hidden: !cur().hidden }));
-        c().bind(() => { const on = !!cur().hidden; hide.classList.toggle('on', on); hide.dataset.tip = on ? 'Hidden from the players. Click to show it' : 'Hide it from the players'; });
+        const hide = c().ib('eye', 'On the table. Click: only you', () => upd({ hidden: !cur().hidden }));
+        c().bind(() => { const on = !!cur().hidden; if (hide.classList.contains('on') !== on) { hide.classList.toggle('on', on); if (hide.firstElementChild) hide.firstElementChild.replaceWith(iconEl(on ? 'eye-off' : 'eye')); } hide.dataset.tip = on ? 'Only you see it. Click: on the table' : 'On the table. Click: only you'; hide.setAttribute('aria-label', on ? 'Only me' : 'On the table'); }); // (YS5; audit YP29: the words of Marks)
         const foot = h('div', { class: 'mt-foot' }, hide, h('span', { class: 'grow' }), c().btn('Remove', 'trash', removeSel, { kind: 'small', tip: 'Remove it (Delete)' }));
         const text = (cls, key, ph, max) => { const el = h('input', { type: 'text', class: cls, maxlength: String(max), spellcheck: 'false', placeholder: ph, 'aria-label': ph }); el.addEventListener('input', () => upd({ [key]: el.value }, `atl-${key}-${id}`)); c().bind(() => { if (document.activeElement !== el) el.value = cur()[key] || ''; }); return el; };
         if (it.sel.kind === 'asset') return assetEditor(cur, upd, foot);
@@ -777,16 +855,16 @@ const AtlasPanel = (() => {
           const a = () => A();
           const lead = h('button', { class: 'btn wide mt-pick' }, iconEl('map-2'), h('span', { class: 'ellipsis' }));
           lead.onclick = (e) => { const others = a().maps.filter((x) => x.id !== mid()); const r = e.currentTarget.getBoundingClientRect(); const to = cur().to;
-            openMenu(r.left, r.bottom + 6, [...others.map((x) => ({ icon: x.id === to ? 'check' : 'map-2', checked: x.id === to, label: x.name, action: () => upd({ to: x.id }) })),
-              ...(others.length ? [] : [{ icon: 'info-circle', label: 'No other map in the atlas yet', disabled: true }]),
+            openMenu(r.left, r.bottom + 6, [...others.map((x) => ({ icon: 'map-2', checked: x.id === to, label: x.name, action: () => upd({ to: x.id }) })),
+              ...(others.length ? ['-'] : []), { icon: 'plus', label: 'A new map …', action: () => ctx.Drawer.open({ filter: 'maps', purpose: `atlasLead:${mid()}:${id}` }) }, // (audit YP11)
               ...(to ? ['-', { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
           const ho = h('button', { class: 'btn wide mt-pick' }, iconEl('script'), h('span', { class: 'ellipsis' }));
           ho.onclick = async (e) => { const r = e.currentTarget.getBoundingClientRect(); const now = cur().ho; let list = []; try { list = (await ts.library('list')).filter((x) => x.cat === 'handouts'); } catch {}
-            openMenu(r.left, r.bottom + 6, [...list.map((x) => ({ icon: now && now.path === x.path ? 'check' : 'script', checked: !!(now && now.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
+            openMenu(r.left, r.bottom + 6, [...list.map((x) => ({ icon: 'script', checked: !!(now && now.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
               ...(list.length ? [] : [{ icon: 'info-circle', label: 'No handouts in the library yet', disabled: true }]),
               ...(now ? ['-', { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]); };
           const note = h('textarea', { class: 'mt-note', rows: '3', maxlength: '600', placeholder: 'A note the table can read', 'aria-label': 'Note' });
-          note.addEventListener('change', () => upd({ note: note.value }));
+          note.addEventListener('input', () => upd({ note: note.value }, `atl-note-${id}`)); // (audit YP25: kept as it is typed, like the name)
           const acts = h('div', { class: 'ctl-row mt-acts' });
           c().bind(() => {
             const k = cur(); const dest = k.to ? a().maps.find((x) => x.id === k.to) : null;
@@ -796,25 +874,27 @@ const AtlasPanel = (() => {
             if (acts.dataset.sig === sig) return;
             acts.dataset.sig = sig; acts.replaceChildren(); acts.hidden = !(dest || k.note || k.ho);
             if (dest) acts.append(c().btn(`Open ${dest.name}`, 'door-enter', () => openRegion(cur()), { kind: 'small primary', tip: 'On the TV the camera dives into this place and the map behind it opens' }));
-            if (k.note) acts.append(c().ib('message', onTv ? (a().note === id ? 'Its note is on the TV. Click to put it away' : 'Show its note on the TV') : 'Its note shows once this map is on the TV', () => cmd('atlas.note', { id }), { on: a().note === id }));
+            if (k.note) { const nb = c().ib('message', onTv ? (a().note === id ? 'Its note is on the TV. Click to put it away' : 'Show its note on the TV') : 'Not on the TV', () => cmd('atlas.note', { id }), { on: a().note === id }); nb.disabled = !onTv; acts.append(nb); } // (audit YP31: greyed off the TV)
             if (k.ho) acts.append(c().ib('cast', 'Show its handout on the table', () => cmd('handout.show', { path: k.ho.path, add: true })));
           });
           // (Second Builder (second-cartographer-polish): what matters at the table first; how it looks folded under Look)
           const look = h('details', { class: 'opt-adv mt-look', open: ui.lookOpen || undefined }, h('summary', {}, 'Look'),
-            h('div', { class: 'stack' }, ...placeChoices(cur, (patch, live) => { Object.assign(ui.place, patch); save(); upd(patch, live ? `atl-col-${id}` : null); })));
+            h('div', { class: 'stack' }, ...placeChoices(cur, (patch, live) => upd(patch, live ? `atl-col-${id}` : null))));
           look.addEventListener('toggle', () => { ui.lookOpen = look.open; save(); });
-          return [text('mt-title', 'title', 'Name', 60), text('', 'sub', 'A line under the name', 80),
+          return [field('Name', text('mt-title', 'title', 'Name', 60)), field('Under it', text('', 'sub', 'A line under the name', 80)), // (audit YP29: small labels)
             field('Leads to', lead), note, field('Handout', ho), acts, look, foot];
         }
         if (m.kind === 'route') {
           const say = h('output', { class: 'mt-say' });
-          c().bind(() => { say.textContent = Geom.routeLabel(M().grid, cur()) || ''; });
-          return [text('mt-title', 'title', 'Name', 60), say,
-            ...routeChoices(cur, (patch, live) => { Object.assign(ui.route, patch); save(); upd(patch, live ? `atl-col-${id}` : null); }),
+          c().bind(() => { say.textContent = Geom.atlasRouteLabel(M().grid, cur()) || ''; });
+          const unitB = c().btn('Set what one cell is', 'grid-4x4', () => setTool('grid'), { kind: 'small wide', tip: 'Grid: what one cell stands for, then the route is counted in it' }); // (audit YP19)
+          c().bind(() => { unitB.hidden = Geom.counts(M() && M().grid); });
+          return [field('Name', text('mt-title', 'title', 'Name', 60)), say,
+            ...routeChoices(cur, (patch, live) => upd(patch, live ? `atl-col-${id}` : null)), // (audit YP20: only this route; the Route tool sets the next one's look)
             c().slider({ label: 'Travelled', min: 0, max: 1, step: 0.01, get: () => cur().walked || 0, set: (v, key) => upd({ walked: v }, key), fmt: (v) => (v < 0.005 ? 'Off' : `${Math.round(v * 100)}%`) }),
-            dayRow(cur, upd),
+            dayRow(cur, upd), unitB,
             plateRow(cur, upd),
-            c().row(c().btn('Draw on', 'route', () => { routeId = id; sel = null; setTool('route'); }, { tip: 'Every click adds a point' }), c().btn('Back', 'arrow-back-up', () => mcmd('mark.route', { id, back: true }), { tip: 'Take the last point back' })), foot];
+            c().row(c().btn('Draw on', 'route', () => { routeId = id; sel = null; setTool('route'); }, { tip: 'Every click adds a point' }), c().btn('One point back', 'arrow-back-up', () => mcmd('mark.route', { id, back: true }))), foot];
         }
         return [swatches('Colour', () => cur().color, (v, live) => upd({ color: v }, live ? `atl-col-${id}` : null)), foot];
       }
@@ -827,12 +907,14 @@ const AtlasPanel = (() => {
         const say = h('output', { class: 'mt-say mt-days' });
         const step = (d) => upd({ walked: r3(clamp((now() + d) / total(), 0, 1)) });
         const back = c().ib('minus', 'One back', () => step(-1)); const on = c().ib('plus', 'One on', () => step(1));
+        const row = h('div', { class: 'ctl-row mt-dayrow' }, back, say, on);
         c().bind(() => {
+          row.hidden = !Geom.counts(g()); // (audit YP19: no meaningless squares without a unit)
           const n = now(); const all = total(); const one = Geom.unitLabel(g(), 1);
           say.textContent = `${n} of ${Geom.unitLabel(g(), all)}`;
           back.dataset.tip = `Back by ${one}`; on.dataset.tip = `On by ${one}`; back.disabled = n <= 0; on.disabled = n >= all;
         });
-        return h('div', { class: 'ctl-row mt-dayrow' }, back, say, on);
+        return row;
       }
       // where its name plate stands: dragged along the road, or by itself
       function plateRow(cur, upd) {
@@ -847,14 +929,18 @@ const AtlasPanel = (() => {
       }
       function assetEditor(cur, upd, foot) {
         const id = cur().id;
+        // (audit YP33) the battlemap asset's controls, in its order and ranges, with Size in front; Hue runs -180 to 180
+        const pct = (v) => `${Math.round(v * 100)}%`; const st = (u) => (Math.abs(u) < 0.04 ? 1 : 2 ** u);
         return [
           c().slider({ label: 'Size', min: 0.5, max: 100, step: 0.5, get: () => (cur().w / span()) * 100, set: (v, key) => upd({ w: r3((v / 100) * span()) }, key), fmt: (v) => `${Math.round(v * 10) / 10}%` }),
-          c().slider({ label: 'Height', min: 0.25, max: 4, step: 0.05, get: () => cur().stretch || 1, set: (v, key) => upd({ stretch: v }, key), fmt: (v) => `${Math.round(v * 100)}%` }),
-          c().slider({ label: 'Turn', min: -180, max: 180, step: 1, get: () => cur().rotation || 0, set: (v, key) => upd({ rotation: v }, key), fmt: (v) => `${Math.round(v)}°` }),
-          c().slider({ label: 'Hue', min: 0, max: 360, step: 5, get: () => cur().hue || 0, set: (v, key) => upd({ hue: v }, key), fmt: (v) => (v ? `${Math.round(v)}°` : 'Off') }),
-          c().slider({ label: 'Opacity', min: 0.1, max: 1, step: 0.05, get: () => cur().opacity ?? 1, set: (v, key) => upd({ opacity: v }, key), fmt: (v) => `${Math.round(v * 100)}%` }),
-          c().toggle({ label: 'Mirrored', get: () => cur().flip, set: (v) => upd({ flip: v }) }),
+          c().slider({ label: 'Opacity', min: 0.1, max: 1, step: 0.05, def: 1, get: () => cur().opacity ?? 1, set: (v, key) => upd({ opacity: v }, key), fmt: pct }),
+          c().slider({ label: 'Darken', min: 0, max: 0.8, step: 0.05, def: 0, get: () => cur().dark || 0, set: (v, key) => upd({ dark: v }, key), fmt: (v) => (v < 0.01 ? 'Off' : pct(v)) }),
+          c().slider({ label: 'Hue', min: -180, max: 180, step: 5, def: 0, get: () => { const v = Number(cur().hue) || 0; return v > 180 ? v - 360 : v; }, set: (v, key) => upd({ hue: v }, key), fmt: (v) => (v ? `${v > 0 ? '+' : ''}${Math.round(v)}°` : 'Off') }),
+          c().slider({ label: 'Turn', min: -180, max: 180, step: 1, def: 0, get: () => cur().rotation || 0, set: (v, key) => upd({ rotation: v }, key), fmt: (v) => `${Math.round(v)}°` }),
+          c().slider({ label: 'Height', min: -2, max: 2, step: 0.05, def: 0, get: () => Math.round(Math.log2(clamp(cur().stretch || 1, 0.25, 4)) * 100) / 100, set: (u, key) => upd({ stretch: r3(st(u)) }, key), fmt: (u) => pct(st(u)),
+            typed: { show: (u) => Math.round(st(u) * 100), take: (n) => Math.log2(clamp(n, 25, 400) / 100) } }),
           c().toggle({ label: 'Shadow', get: () => cur().shadow, set: (v) => upd({ shadow: v }) }),
+          c().toggle({ label: 'Mirror', get: () => cur().flip, set: (v) => upd({ flip: v }) }),
           c().row(c().btn('To the front', 'stack-front', () => mcmd('layer.order', { id, to: 'front' }), { tip: 'Over the other assets' }), c().btn('Copy', 'copy', async () => { const r = await mcmd('layer.duplicate', { id, dx: cur().w * 0.3, dy: cur().w * 0.3 }); if (r && r.selected) select({ kind: 'asset', id: r.selected }); }, { tip: 'One more of it' })),
           foot];
       }
@@ -862,22 +948,18 @@ const AtlasPanel = (() => {
       // -- Grid
       function gridOpts() {
         const g = () => (M() ? M().grid : {});
-        const SW = ['#ffffff', '#000000', '#e3963e', '#7fd0ff'];
-        const sw = h('div', { class: 'swatches' }, ...SW.map((col) => h('button', { class: 'swatch', style: `background:${col}`, dataset: { v: col }, 'aria-label': `Grid colour ${col}`, onclick: () => mcmd('grid.update', { color: col }) })),
-          h('input', { type: 'color', 'aria-label': 'Any grid colour', oninput: (e) => msend('atl-grid-color', 'grid.update', { color: e.target.value }) }));
-        c().bind(() => { for (const b of sw.querySelectorAll('.swatch')) b.classList.toggle('on', b.dataset.v === g().color); });
         const nIn = h('input', { type: 'number', class: 'atl-n', min: '0.01', step: 'any', 'aria-label': 'How many', placeholder: '1' });
         const nameIn = h('input', { type: 'text', class: 'atl-unit', maxlength: '30', spellcheck: 'false', 'aria-label': 'One grid cell stands for', placeholder: 'day of travel' });
         const say = h('output', { class: 'mt-say' });
         const setUnit = () => { const name = nameIn.value.trim(); mcmd('grid.update', { unit: name ? { n: Number(nIn.value) || 1, name } : null, coalesce: 'atlas-unit' }); };
         nIn.addEventListener('change', setUnit); nameIn.addEventListener('change', setUnit);
-        c().bind(() => { const u = g().unit || null; if (document.activeElement !== nIn) nIn.value = u ? String(u.n) : ''; if (document.activeElement !== nameIn) nameIn.value = u ? u.name : ''; say.textContent = u ? `17 cells: ${Geom.unitLabel(g(), 17)}` : ''; });
+        c().bind(() => { const u = g().unit || null; if (document.activeElement !== nIn) nIn.value = u ? String(u.n) : ''; if (document.activeElement !== nameIn) nameIn.value = u ? u.name : ''; say.textContent = u ? `1 cell: ${Geom.unitLabel(g(), 1)}` : ''; });
         const frac = (k) => c().slider({ label: k === 'ox' ? 'Shift sideways' : 'Shift up / down', min: 0, max: 1, step: 0.01, get: () => (((g()[k] || 0) / (g().size || 1)) % 1 + 1) % 1, set: (v, key) => msend(key, 'grid.update', { [k]: r3(v * (g().size || 1)) }), fmt: (v) => `${Math.round(v * 100)}%` });
         return [c().toggle({ label: 'Show the grid', get: () => g().show, set: (v) => mcmd('grid.update', { show: v }) }),
-          c().seg({ options: [{ value: 'square', label: 'Squares', icon: 'square' }, { value: 'hex-pointy', label: 'Hex rows', icon: 'hexagon', tip: 'Hexes with a point at the top' }, { value: 'hex-flat', label: 'Hex columns', icon: 'hexagon', iconCls: 'rot90', tip: 'Hexes with a flat top' }], get: () => g().type, set: (v) => mcmd('grid.update', { type: v }) }),
+          c().seg({ options: [{ value: 'square', label: 'Squares', icon: 'square' }, { value: 'hex-pointy', label: 'Rows', icon: 'hexagon', tip: 'Hex rows: a point at the top' }, { value: 'hex-flat', label: 'Columns', icon: 'hexagon', iconCls: 'rot90', tip: 'Hex columns: a flat top' }], get: () => g().type, set: (v) => mcmd('grid.update', { type: v }) }), // (audit YP33: one line each)
           c().slider({ label: 'Cells across the map', min: 4, max: 120, step: 1, get: () => clamp(mapRect().w / (g().size || 1), 4, 120), set: (v, key) => msend(key, 'grid.update', { size: r3(mapRect().w / v) }), fmt: (v) => String(Math.round(v)) }),
           frac('ox'), frac('oy'),
-          h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), sw),
+          swatches('Colour', () => g().color, (v, live) => (live ? msend('atl-grid-color', 'grid.update', { color: v }) : mcmd('grid.update', { color: v }))), // (audit YP33: the usual colour row)
           c().slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, get: () => g().opacity, set: (v, key) => msend(key, 'grid.update', { opacity: v }), fmt: (v) => `${Math.round(v * 100)}%` }),
           c().sep(),
           h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'One cell is'), h('div', { class: 'atl-unit-row' }, nIn, nameIn), say)];
@@ -886,25 +968,39 @@ const AtlasPanel = (() => {
       // -- On the TV: how it lies there (for the whole atlas), and the mist at this map's edges
       function viewOpts() {
         const L = () => A().look || {}; const air = () => (M() && M().atlas) || {};
-        const sl = (label, k) => c().slider({ label, min: 0, max: 1, step: 0.05, get: () => L()[k] ?? 0.5, set: (v, key) => ctx.send(key, 'atlas.look', { look: { [k]: v } }), fmt: pc });
-        return [sl('Tilt', 'tilt'), sl('Bulge', 'bulge'), sl('Blur', 'blur'),
+        const sl = (label, k) => c().slider({ label, min: 0, max: 1, step: 0.05, def: 0.6, get: () => L()[k] ?? 0.6, set: (v, key) => ctx.send(key, 'atlas.look', { look: { [k]: v } }), fmt: pc }); // (audit YP32: a double click on the name: back to its start)
+        // (audit YP32) which of them change every map, and which only this one; a note when this PC draws the simple look
+        const simple = h('p', { class: 'hint mt-simple', hidden: true }, 'Simple look on this PC');
+        c().bind(() => { const s = view.classList.contains('flat'); if (simple.hidden === s) simple.hidden = !s; });
+        return [h('h3', { class: 'opt-h' }, 'All maps'), sl('Tilt', 'tilt'), sl('Bulge', 'bulge'), sl('Blur', 'blur'),
           c().seg({ label: 'Faces', cls: 'seg-4', options: FACES.map((f) => ({ value: f.value, icon: f.icon, label: '', tip: f.tip })), get: () => L().turn || 0, set: (v) => cmd('atlas.look', { look: { turn: v } }) }),
-          c().sep(),
+          h('h3', { class: 'opt-h' }, 'This map'),
           c().seg({ label: 'Mist', cls: 'seg-2', options: [{ value: 'cloud', label: 'Cloud', icon: 'cloud', tip: 'White cloud hides where the map ends' }, { value: 'dark', label: 'Dark mist', icon: 'mist', tip: 'Dark mist hides where the map ends' }], get: () => air().mist || 'cloud', set: (v) => mcmd('atlasmap.set', { mist: v }) }),
-          c().slider({ label: 'Reach', min: 0, max: 1, step: 0.05, get: () => air().reach ?? 0.5, set: (v, key) => msend(key, 'atlasmap.set', { reach: v }), fmt: pc }),
-          c().slider({ label: 'Screen edge', min: 0, max: 1, step: 0.05, get: () => air().rim ?? 0.3, set: (v, key) => msend(key, 'atlasmap.set', { rim: v }), fmt: pc }),
+          c().slider({ label: 'Reach', min: 0, max: 1, step: 0.05, def: 0.5, get: () => air().reach ?? 0.5, set: (v, key) => msend(key, 'atlasmap.set', { reach: v }), fmt: pc }),
+          c().slider({ label: 'Screen edge', min: 0, max: 1, step: 0.05, def: 0.3, get: () => air().rim ?? 0.3, set: (v, key) => msend(key, 'atlasmap.set', { rim: v }), fmt: pc }),
           c().sep(),
-          c().btn('Fit the TV to the map', 'device-tv', fitTv, { kind: 'wide', tip: 'The TV shows as much of the map as fits without showing past its edge' })];
+          offTv(c().btn('Fit the TV to the map', 'device-tv', fitTv, { kind: 'wide', tip: 'The TV shows as much of the map as fits without showing past its edge' })), simple];
       }
 
       // ---------- the bar under the picture ----------
       const modeSeg = c().seg({ cls: 'seg-2 mt-mode', options: [{ value: 'flat', label: 'Flat', icon: 'map-2', tip: 'The whole map, flat, with the TV\'s frame on it' }, { value: 'tv', label: 'As on the TV', icon: 'device-tv', tip: 'The way the players see it' }],
-        get: () => ui.mode, set: (v) => { ui.mode = v; save(); syncEd(); } });
+        get: () => ui.mode, set: (v) => { if (v !== ui.mode) fadeIn(); ui.mode = v; autoTv = false; save(); syncEd(); } });
+      // (audit YP27) Flat and As on the TV change over in a short fade, not in one frame
+      function fadeIn() { try { wrap.animate([{ opacity: 0.2 }, { opacity: 1 }], { duration: 200, easing: 'ease-out' }); } catch {} }
+      function paintMode() { for (const b of modeSeg.querySelectorAll('.seg-btn')) { const on = b.dataset.v === ui.mode; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } }
       const undoB = c().ib('arrow-back-up', 'Undo (Ctrl + Z)', () => undo(false)); const redoB = c().ib('arrow-forward-up', 'Redo (Ctrl + Y)', () => undo(true));
-      const name = h('b', { class: 'mt-name ellipsis' });
+      // (audit YP22) the map's name is a menu of the atlas's maps: one click from the world map to a region and back
+      const nameTxt = h('b', { class: 'ellipsis' });
+      const name = h('button', { class: 'mt-name', 'data-tip': 'Another map of the atlas', 'aria-haspopup': 'menu' }, nameTxt, iconEl('chevron-down'));
+      name.onclick = (e) => {
+        const a = A(); const r = e.currentTarget.getBoundingClientRect();
+        openMenu(r.left, r.bottom + 6, a.maps.map((x) => ({ icon: a.on === x.id ? 'cast' : a.world === x.id ? 'world' : 'map-2', checked: x.id === mid(), label: a.on === x.id ? `${x.name} · on the TV` : x.name,
+          action: () => { if (x.id === mid()) return; sel = null; dropRoute(); cmd('atlas.open', { id: x.id }); } })));
+      };
       const tvBtn = h('button', { class: 'btn small' });
       tvBtn.onclick = () => { const a = A(); if (!mid()) return; cmd(a.on === mid() ? 'atlas.hide' : 'atlas.show', { id: mid() }); };
-      const bar = h('div', { class: 'mt-bar' }, modeSeg, undoB, redoB, name, h('span', { class: 'grow' }), tvBtn);
+      const tvChip = h('span', { class: 'mt-tvchip', hidden: true }); // (audit YP31: another map is on the TV)
+      const bar = h('div', { class: 'mt-bar' }, modeSeg, undoB, redoB, name, h('span', { class: 'grow' }), tvChip, tvBtn);
       const grip = h('span', { class: 'hot-grip mt-grip', 'data-tip': 'Drag to make the window bigger or smaller' }, iconEl('arrows-diagonal'));
       grip.addEventListener('pointerdown', (e) => {
         if (e.button !== 0) return;
@@ -927,12 +1023,15 @@ const AtlasPanel = (() => {
         const h0 = a.history || {};
         undoB.disabled = !h0.canUndo; redoB.disabled = !h0.canRedo;
         const row = m ? a.maps.find((x) => x.id === m.id) : null;
-        name.textContent = row ? row.name : '';
+        nameTxt.textContent = row ? row.name : ''; name.hidden = !row;
+        gone.hidden = !(row && row.missing);
         const onTv = !!m && a.on === m.id;
         tvBtn.hidden = !m; tvBtn.className = `btn small ${onTv ? '' : 'primary'}`;
         tvBtn.replaceChildren(iconEl(onTv ? 'player-stop' : 'cast'), onTv ? 'Take off the TV' : 'Show on the TV');
-        tvBtn.dataset.tip = onTv ? 'The battlemap is there again as it was' : 'It goes onto the TV, over the battlemap';
+        tvBtn.dataset.tip = onTv ? 'The battlemap is there again as it was (T)' : 'It goes onto the TV, over the battlemap (T)';
         bar.classList.toggle('live', onTv);
+        const there = !onTv && a.on ? a.maps.find((x) => x.id === a.on) : null;
+        tvChip.hidden = !there; if (there && tvChip.textContent !== `TV: ${there.name}`) tvChip.textContent = `TV: ${there.name}`;
         zoomOutB.hidden = !m || !parentOf(m.id) || m.id === a.world;
         top.hidden = !m;
       });
@@ -947,7 +1046,7 @@ const AtlasPanel = (() => {
       });
       win = {
         root, ed,
-        close() { if (win === this) win = null; try { ed.destroy(); } catch {} },
+        close() { if (win === this) win = null; stopGlide(); dropRoute(); if (autoTv && ui.mode === 'tv') { ui.mode = 'flat'; save(); } try { ed.destroy(); } catch {} },
         // an asset from the library: into the middle of what the window shows
         async addAsset(it, at) {
           if (!M()) return;

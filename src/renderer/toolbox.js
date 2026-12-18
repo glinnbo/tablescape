@@ -69,22 +69,33 @@ const Toolbox = (() => {
     // Second Builder (second-conversation-stage): a portrait clicked (or dropped on the small TV) comes in and speaks; one
     // that already stands there speaks; one speaking stays (only ✕ or Delete take anyone out). A 6th pushes the oldest
     // out: a notice says who, with Undo (second-conversation-rework: five at most, was three). o.hidden: it comes in Hidden
+    // YK3: the hotbar, the Library, Ctrl K and a drop on the map come in this way too (o.say: a word when it already speaks)
     async function bringIn(it, o = {}) {
       if (!it || !it.path) return null;
       const t = S().talk; const i = onStage(it.path);
       TalkStage.pick(it.path);
-      if (i >= 0) { if (i < t.cast.length - 1) return cmd('talk.toggle', { path: it.path }); TalkStage.refresh(); return { ok: true }; }
+      if (i >= 0) { if (i < t.cast.length - 1) return cmd('talk.toggle', { path: it.path }); TalkStage.refresh(); if (o.say) toast(`${String(t.cast[i].name || it.name || '').replace(/[_-]+/g, ' ')} speaks`, { ms: 1600 }); return { ok: true }; }
       const out = t && t.cast.length >= 5 ? t.cast[0] : null;
       if (o.hidden) await cmd('talk.fx', { path: it.path, hidden: true }); // (first: the TV never shows it uncovered)
       const r = await talkToggle(it);
-      if (r && r.ok && out) {
-        toast(`${out.name} stepped out: five stand there at most`, { ms: 6000, action: { label: 'Undo', run: async () => {
+      if (r && r.ok && out) { // (audit YK14: Undo puts the same five back, each where it stood, the same one speaking)
+        toast(r.label || `${out.name} stepped out: five stand there at most`, { ms: 6000, undo: async () => { // (YT10.5: with the arrow, as every Undo)
+          if (r.undo) return cmd(r.undo.type, r.undo.payload);
           await cmd('talk.toggle', { path: it.path, out: true });
-          await cmd('talk.toggle', { path: out.path, alpha: out.alpha !== false });
-        } } });
+          return cmd('talk.toggle', { path: out.path, alpha: out.alpha !== false });
+        } });
       }
       return r;
     }
+    // Second Builder (second-conversation-rework), on hover: one on the TV shows a big ✕ that takes it off; one not
+    // on the TV the eye that brings it in Hidden (its looks are set first, so the TV never shows it uncovered)
+    // YK8: the same on every thumbnail, in Ready, Spoke today and All
+    const outSaid = (r) => { if (r && r.undo) toast(r.label, { ms: 5000, undo: () => cmd(r.undo.type, r.undo.payload) }); return r; }; // (audit YK14: taken out, with Undo)
+    const tileBtns = (it, i) => [
+      i >= 0 ? h('button', { class: 'talk-off', 'aria-label': `Take ${it.name} out`, 'data-tip': 'Take out', onkeydown: (e) => e.stopPropagation(),
+        onclick: (e) => { e.stopPropagation(); if (TalkStage.picked() === it.path) TalkStage.pick(null); cmd('talk.toggle', { path: it.path, out: true }).then(outSaid); } }, iconEl('x')) : null,
+      i < 0 ? h('button', { class: 'talk-hidden-in', 'aria-label': `Bring ${it.name} in hidden`, 'data-tip': 'Bring in hidden', onkeydown: (e) => e.stopPropagation(),
+        onclick: (e) => { e.stopPropagation(); bringIn(it, { hidden: true }); } }, iconEl('eye-off')) : null];
     const mirrorBtn = (it) => {
       const mirror = (S().settings && S().settings.portraitMirror) || {};
       return h('button', { class: `icon-btn talk-mirror ${mirror[it.path] ? 'on' : ''}`, 'aria-label': 'Mirror', 'data-tip': 'Mirror (face the other way)',
@@ -108,7 +119,7 @@ const Toolbox = (() => {
     };
     // (Second Builder (second-conversation-rework): no right-click popup any more: size, place and looks are set on the
     // small TV and in the bar under it; a portrait comes in hidden from the eye on its thumbnail)
-    const tipFor = (it, i, t) => (i < 0 ? `${it.name}: click to bring in (the eye: in Hidden)` : i === t.cast.length - 1 ? `${it.name}: speaking (the big ✕ takes them off)` : `${it.name}: on the table. Click: they speak`); // (Second Builder, second-conversation-stage; second-conversation-rework: the thumbnail's own buttons)
+    const tipFor = (it, i, t) => (i < 0 ? `${it.name}: click to bring in (the eye: in Hidden)` : i === t.cast.length - 1 ? `${it.name}: speaking (the big ✕ takes them out)` : `${it.name}: on the table. Click: they speak`); // (Second Builder, second-conversation-stage; second-conversation-rework: the thumbnail's own buttons)
     const readyAdd = (it) => ctx.ready.add('portraits', [{ path: it.path, name: it.name }]);
     // groups at a floating window's side (Handouts, Conversation), as in Tokens. They are hung on the window's own
     // element, which is made around what build() gives (its body would cut them off). What it answers is called with
@@ -135,7 +146,7 @@ const Toolbox = (() => {
       place: (r) => { let w = 600; try { w = Number(localStorage.getItem(TalkStage.KEY_W)) || 600; } catch {} return { x: Math.max(8, r.width - 212 - 24 - w - 12), y: 12 }; }, // (the window's width, talk-stage.js)
       // (Second Builder (second-conversation-rework): the tips for the drawn small TV, five portraits, no right-click)
       tips: ['Click a portrait below, or drag it onto the small TV: it comes in and speaks. The first one starts the conversation (the small TV turns green); End sits in its corner. The eye on a thumbnail brings it in Hidden.',
-        'The groups at the side: Ready (ticked for this chapter), Spoke today (who was in a conversation this session), and All with your Portraits folders, a search and From this PC. The wheel scrolls a row.',
+        'The groups at the side: Ready (ticked for this chapter), Spoke today (who was in a conversation this session), and All with your Portraits folders, a search and Add from PC. The wheel scrolls a row.',
         'The party\'s tokens sit on the small TV\'s edge: a click brings in their cut-out (set it on the character card), a second click takes it out. A greyed one has none yet.',
         'On the small TV: click a portrait and it speaks. Drag the one speaking sideways to move them all; drag one up or down to raise it; pull a top corner or Ctrl + wheel to size it. The TV follows when you let go.',
         '✕ on the small TV, the big ✕ on its thumbnail, Take out, Delete or a party token clicked again: it leaves. A click on a portrait never takes anyone out. Five stand there at most.',
@@ -143,7 +154,7 @@ const Toolbox = (() => {
         'The small TV shows the map behind blurred, the bands and the portraits: no effects, no weather.',
         '⚙: how big they stand, the blur behind them, and the speaker\'s name on the band. The band\'s look: Campaign settings → Looks.',
         'Portraits may run off the top and the sides of the TV, and over the far side\'s band; never below their own band.',
-        'Drag the window\'s bottom right corner: the small TV grows with it.'],
+        'Drag the window\'s bottom right corner: wider and taller on their own. A lower window makes the small TV smaller; the portraits stay in view.'],
       headExtra: () => h('button', { class: `icon-btn cs-gear ${gearOpen ? 'on' : ''}`, 'aria-label': 'Look settings', 'data-tip': 'How big, the blur behind, names',
         onclick: (e) => { gearOpen = !gearOpen; e.currentTarget.classList.toggle('on', gearOpen); if (gearEl) gearEl.hidden = !gearOpen; } }, iconEl('settings')),
     });
@@ -160,7 +171,7 @@ const Toolbox = (() => {
     const GROUP_KEY = 'talkGroup';
     let talkGroup = null; try { talkGroup = localStorage.getItem(GROUP_KEY); } catch {}
     const portraitLib = () => lib.filter((x) => x.cat === 'portraits' && x.kind === 'image');
-    const takeOut = (path) => { if (TalkStage.picked() === path) TalkStage.pick(null); return cmd('talk.toggle', { path, out: true }); };
+    const takeOut = (path) => { if (TalkStage.picked() === path) TalkStage.pick(null); return cmd('talk.toggle', { path, out: true }).then(outSaid); };
     function partyRow() {
       const row = h('div', { class: 'cs-party' });
       c().bind(() => {
@@ -177,7 +188,7 @@ const Toolbox = (() => {
             style: ch.color ? `--pc:${ch.color}` : '',
             // (XA12, Glinn 13 Dec 2026: "Clicking a player icon again takes them off the conversation": the same as Take out)
             onclick: () => (ch.sprite && i >= 0 ? takeOut(ch.sprite.path)
-              : ch.sprite ? bringIn({ path: ch.sprite.path, name: ch.name, kind: 'image', url: ch.sprite.url }) : toast(`${ch.name} has no cut-out yet: set one on the character card (home screen → Players)`, { ms: 4000 })) },
+              : ch.sprite ? bringIn({ path: ch.sprite.path, name: ch.name, kind: 'image', url: ch.sprite.url }) : toast(`${ch.name} has no cut-out yet`, { ms: 6000, action: { label: 'Set it', run: () => Characters.openEditor({ state: S, name: ch.name }) } })) }, // (YK22: the card opens right here in play)
           pic ? h('img', { src: pic, alt: '', draggable: false }) : h('span', { class: 'cs-pc-i' }, String(ch.name || '?').trim().charAt(0).toUpperCase()));
         }));
         row.hidden = !list.length;
@@ -187,7 +198,7 @@ const Toolbox = (() => {
     function buildTalkPop() {
       loadLib();
       const stage = TalkStage.build({
-        S, cmd, toast, bind: c().bind, bringIn, refresh: () => ctx.refreshPop(), party: partyRow(),
+        S, cmd, toast, outSaid, bind: c().bind, bringIn, refresh: () => ctx.refreshPop(), party: partyRow(),
         fx: { of: (path) => fxOf(path), send: (path, patch) => cmd('talk.fx', { path, ...patch }) },
       });
       let sizeT = 0;
@@ -195,7 +206,7 @@ const Toolbox = (() => {
       const prefs = () => (S().settings && S().settings.talk) || { size: 0.34, pos: 1, blur: 0.5, look: 'ink' };
       gearEl = h('div', { class: 'cs-gear-box stack', hidden: !gearOpen },
         // (Second Builder (second-conversation-rework): the small TV follows the slider at once, the TV once it rests)
-        c().slider({ label: 'Size', min: 0.1, max: 0.7, step: 0.01, get: () => TalkStage.shownSize() ?? prefs().size, set: (v) => { TalkStage.size(v); clearTimeout(sizeT); sizeT = setTimeout(() => set({ size: v }), 300); }, fmt: (v) => `${Math.round(v * 100)}% of the TV height` }),
+        c().slider({ label: 'Everyone\'s size', min: 0.1, max: 0.7, step: 0.01, get: () => TalkStage.shownSize() ?? prefs().size, set: (v) => { TalkStage.size(v); clearTimeout(sizeT); sizeT = setTimeout(() => set({ size: v }), 300); }, fmt: (v) => `${Math.round(v * 100)}% of the TV height` }),
         c().slider({ label: 'Blur the map behind', min: 0, max: 1, step: 0.05, get: () => prefs().blur, set: (v) => UI.settingsSoon('talk.blur', { talk: { blur: v } }), fmt: (v) => (v < 0.05 ? 'Off' : `${Math.round(v * 100)}%`) }),
         c().toggle({ label: 'The speaker\'s name on the band', get: () => !!prefs().names, set: (v) => set({ names: v }) }),
         c().btn('The band\'s look …', 'sparkles', () => { if (window.App && App.openOptions) App.openOptions('looks'); }, { kind: 'small ghost' }));
@@ -208,7 +219,7 @@ const Toolbox = (() => {
       const strip = h('div', { class: 'talk-strip cs-strip' });
       const row = h('div', { class: 'talk-row cs-one' });
       row.addEventListener('wheel', (e) => { if (e.ctrlKey || Math.abs(e.deltaY) <= Math.abs(e.deltaX)) return; row.scrollLeft += e.deltaY; e.preventDefault(); }, { passive: false }); // (the wheel scrolls the row sideways)
-      const setGroup = (v) => { talkGroup = v; try { localStorage.setItem(GROUP_KEY, v); } catch {} strip.dataset.sig = ''; paint(); };
+      const setGroup = (v) => { talkGroup = v; try { localStorage.setItem(GROUP_KEY, v); } catch {} strip.dataset.sig = ''; paint(); requestAnimationFrame(() => TalkStage.fit()); }; // (review 14 Dec: All needs more room than a row (its search, folders, Add from PC): the window fits it again)
       // a portrait dropped on the open Ready shelf is ready
       row.addEventListener('dragover', (e) => { if (groupOf() === 'ready' && [...e.dataTransfer.types].includes('application/x-ts-asset')) { e.preventDefault(); e.stopPropagation(); row.classList.add('drop-ok'); } });
       row.addEventListener('dragleave', () => row.classList.remove('drop-ok'));
@@ -219,18 +230,18 @@ const Toolbox = (() => {
         bind: c().bind,
         items: () => (groupOf() === 'all' ? portraitLib() : NONE),
         pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Portraits', memKey: 'portraits', // (4.11: its folders, all of them)
-        shelves: [{ id: 'on', label: 'In the conversation', icon: 'messages', has: (it) => onStage(it.path) >= 0 }, { id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
+        shelves: [{ id: 'on', label: 'In the conversation', icon: 'messages', has: (it) => onStage(it.path) >= 0 }, { id: 'fav', label: 'Starred', icon: 'star', has: (it) => !!it.fav }],
         pick: (it) => bringIn(it),
         state: (it) => { const i = onStage(it.path); const t = S().talk; return { on: i >= 0, badge: i < 0 ? null : i === t.cast.length - 1 ? 'Speaking' : 'On', tip: tipFor(it, i, t) }; },
         ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('portraits').some((x) => x.path === p), toggle: (it, on) => (on ? readyAdd(it) : ctx.ready.remove('portraits', it.path)) },
-        extra: (it) => h('span', { class: 'talk-extras' }, mirrorBtn(it), sizeBadge(it)), extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
+        extra: (it) => h('span', { class: 'talk-extras' }, ...tileBtns(it, onStage(it.path)), mirrorBtn(it), sizeBadge(it)), // (YK8: the same buttons as in Ready) extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
         dragCat: 'portraits',
-        empty: 'No portraits yet: From this PC … brings pictures in.',
-        foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'portraits' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} portrait${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Portraits' }),
+        empty: 'No portraits yet: Add from PC brings pictures in.',
+        foot: [c().btn('Add from PC', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'portraits' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} portrait${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Portraits' }),
           c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
       });
       allEl.classList.add('cs-all');
-      allEl.querySelector('.pl-grid').addEventListener('wheel', sideWheel, { passive: false }); // (All is one row as well: the wheel scrolls it sideways)
+      for (const el of allEl.querySelectorAll('.pl-grid, .pl-chips')) el.addEventListener('wheel', sideWheel, { passive: false }); // (All is one row as well, and its folders one line: the wheel scrolls them sideways)
       strip.append(head, row, allEl);
       const paint = () => {
         const cur = groupOf();
@@ -262,12 +273,7 @@ const Toolbox = (() => {
           cur === 'ready' ? h('button', { class: 'icon-btn ready-x', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('portraits', it.path); } }, iconEl('x'))
             : ch && !it.missing ? h('button', { class: `pl-tick ${rdy.has(it.path) ? 'on' : ''}`, 'aria-label': `Ready for ${ch.name}: ${it.name}`, 'data-tip': rdy.has(it.path) ? `Ready for ${ch.name}: click to take it off` : `Get it ready for ${ch.name}`, // (H1: the same tick as in the lists)
               onclick: (e) => { e.stopPropagation(); if (rdy.has(it.path)) ctx.ready.remove('portraits', it.path); else readyAdd(it); } }, iconEl('check')) : null,
-          // Second Builder (second-conversation-rework), on hover: one on the TV shows a big ✕ that takes it off; one not
-          // on the TV the eye that brings it in Hidden (its looks are set first, so the TV never shows it uncovered)
-          !it.missing && i >= 0 ? h('button', { class: 'talk-off', 'aria-label': `Take ${it.name} off the TV`, 'data-tip': 'Take off the TV', onkeydown: (e) => e.stopPropagation(),
-            onclick: (e) => { e.stopPropagation(); if (TalkStage.picked() === it.path) TalkStage.pick(null); cmd('talk.toggle', { path: it.path, out: true }); } }, iconEl('x')) : null,
-          !it.missing && i < 0 ? h('button', { class: 'talk-hidden-in', 'aria-label': `Bring ${it.name} in hidden`, 'data-tip': 'Bring in hidden', onkeydown: (e) => e.stopPropagation(),
-            onclick: (e) => { e.stopPropagation(); bringIn(it, { hidden: true }); } }, iconEl('eye-off')) : null));
+          ...(it.missing ? [] : [...tileBtns(it, i), mirrorBtn(it)])));
         }
       };
       c().bind(paint);
@@ -284,16 +290,16 @@ const Toolbox = (() => {
     const PANELS = [
       { id: 'init', label: 'Initiative', icon: 'list-numbers', get tip() { return `Turn order with rolls, HP, ${RL().card.ac} and conditions`; } }, // (5 Dec 2026, the review: the ruleset's words)
       { id: 'timer', label: 'Countdown', icon: 'hourglass', tip: 'A calm dial or a dramatic countdown on the table' },
-      { id: 'sound', label: 'Soundboard', icon: 'speakerphone', tip: 'Sounds from Audio/SFX, played once on the table' },
+      { id: 'sound', label: 'Soundboard', icon: 'speakerphone', tip: 'Sound pads: once or looping, on the table' },
       { id: 'moments', label: 'Screen effects', icon: 'flare', tip: 'Earthquake, poison gas, blood, an explosion … over the whole table' },
       { id: 'snaps', label: 'Snapshots', short: 'Snaps', icon: 'camera', tip: 'Saved states of a map, played back with F1 to F8' },
       { id: 'triggers', label: 'Triggers', icon: 'bolt', tip: 'One click runs a list of steps: a conversation, handouts, lights, doors, a fight …' }, // I7 (Glinn)
       { id: 'spotify', label: 'Spotify', icon: 'brand-spotify', tip: 'Your Spotify: moods, playlists and the volume' },
       { id: 'dice', label: 'Dice', icon: 'dice', get tip() { return `A dramatic roll${RL().dice.death === false ? ' and' : ','} the wheel of luck${RL().dice.death === false ? '' : ' and death saves'} on the table`; } },
-      { id: 'handouts', label: 'Handouts', icon: 'script', tip: 'Letters, maps and pictures shown big on the table, and the Party bag' }, // Prototype 25
+      { id: 'handouts', label: 'Handouts', icon: 'script', tip: 'Letters, maps and pictures shown big on the table, and the Party bag (Shift + O)' }, // Prototype 25
       { id: 'atlas', label: 'Cartographer', icon: 'world', tip: 'The world map and regional maps the party carries, big on the TV' }, // Beta 3.11; 3.12: its own window; Third Builder (third-small-labels): E1, no other name (was Atlas, Map table)
       { id: 'break', label: 'Break', icon: 'coffee', tip: 'A break screen with a countdown' },
-      { id: 'notes', label: 'Session log', short: 'Log', icon: 'notes', tip: 'Notes during the session, saved with the campaign' },
+      { id: 'notes', label: 'Session log', short: 'Log', icon: 'notes', tip: 'The log of the session, saved with the campaign (Shift + J)' },
       { id: 'lights', label: 'Room lights', short: 'Lights', icon: 'bulb', tip: 'Govee and IKEA lamps around the table follow the game' },
       { id: 'chars', label: 'Character cards', short: 'Cards', icon: 'id-badge-2', tip: 'The party at a glance, only for you (Shift + I)' },
       { id: 'remote', label: 'Gamemaster remote', short: 'GM remote', icon: 'device-mobile', tip: 'Your phone or tablet as a button deck' }, // (F1: the players' screen moved to Player phones)
@@ -304,17 +310,25 @@ const Toolbox = (() => {
     const ORDER = ['init', 'chars', 'timer', 'dice', 'moments', 'snaps', 'triggers', 'sound', 'spotify', 'handouts', 'atlas', 'notes', 'break', 'lights', 'players', 'remote']; // (Third Builder (third-marks-tool): Map notes are in Marks)
     let favs = [];
     try { const v = JSON.parse(localStorage.getItem('toolboxFavs') || 'null'); if (Array.isArray(v)) favs = v.filter((x) => typeof x === 'string'); } catch {}
+    // (YB16: the star fills at once; the tile moves to the top the next time the Toolbox opens, so the next click
+    // does not land on another tile that slid under the mouse)
+    let shownFavs = null;
     function toggleFav(id) {
       favs = favs.includes(id) ? favs.filter((x) => x !== id) : [...favs, id];
       try { localStorage.setItem('toolboxFavs', JSON.stringify(favs)); } catch {}
-      ctx.openPop('toolbox'); // built anew: the favourites on top
+      const fav = favs.includes(id);
+      for (const st of document.querySelectorAll('.tb-tile .tb-star')) {
+        if (st.closest('.tb-tile').dataset.id !== id) continue;
+        st.classList.toggle('on', fav); st.dataset.tip = fav ? 'Starred. Click to unstar' : 'Star: at the top'; // (YU17.3: Starred, as in every panel)
+        st.replaceChildren(iconEl('star', fav ? 'fill' : ''));
+      }
     }
     // tools that change what the mouse does on the map (P and D switch between them too)
     const ON_MAP = [
       { t: 'point', mode: 'ping', label: 'Ping', icon: 'target', tip: 'Click to ping a spot, drag for a laser (P)' },
       { t: 'point', mode: 'laser', label: 'Laser', icon: 'pointer', tip: 'A red dot that follows the mouse' },
       { t: 'point', mode: 'spot', label: 'Spotlight', icon: 'focus-2', tip: 'The table goes dark except around the mouse' },
-      { t: 'point', mode: 'measure', label: 'Ruler', icon: 'ruler-measure', get tip() { return `Measure in ${unitW()}`; } },
+      { t: 'point', mode: 'measure', label: 'Ruler', icon: 'ruler-measure', get tip() { return `Measure in ${unitW()} (Shift + P)`; } }, // (YI29)
       { t: 'draw', mode: 'chalk', label: 'Chalk', icon: 'scribble', tip: 'Draw something; it fades after a few seconds (D)' },
       { t: 'draw', mode: 'pen', label: 'Pen', icon: 'ballpen', tip: 'Lines that stay on the map' },
       { t: 'draw', mode: 'erase', label: 'Erase', icon: 'eraser', tip: 'Erase pen lines' },
@@ -323,19 +337,19 @@ const Toolbox = (() => {
     ];
     function running(id) {
       const s = S();
-      return { lights: !!(s.lights && s.lights.started && s.lights.on && s.lights.lamps.length), init: !!(s.init && s.init.running), timer: !!s.timer, break: !!s.brk, handouts: !!s.handout, sound: false, notes: false, moments: (s.moments || []).some((m) => !m.stop), dice: !!s.dice, spotify: !!(s.spotify && s.spotify.now && s.spotify.now.playing), remote: !!(s.remote && s.remote.devices.some((d) => d.connected && d.role !== 'player')) }[id];
+      return { lights: !!(s.lights && s.lights.started && s.lights.mode !== 'release' && s.lights.lamps.length) /* (YL39: lit whenever Tablescape drives the lamps) */, init: !!(s.init && s.init.running), timer: !!s.timer, break: !!s.brk, handouts: !!s.handout, sound: (s.board || []).some((b) => b.loop), /* (YL2: a loop plays) */ notes: false, moments: (s.moments || []).some((m) => !m.stop), dice: !!s.dice, triggers: (s.trigOn || []).length > 0, /* (YG40.7) */ spotify: !!(s.spotify && s.spotify.now && s.spotify.now.playing), remote: !!(s.remote && s.remote.devices.some((d) => d.connected && d.role !== 'player')) }[id];
     }
     // the launcher: tools for the map switch the mouse to them; panels open as floating windows
-    function buildToolbox() {
+    function buildToolbox(o) {
       // Prototype 16: the tools for the map (Ping … Counter) and the panels in one grid, in a fixed order; any of them
       // can be a favourite (a star) and then stands on top
       const mapOn = (m) => ui.tool === m.t && (m.t === 'point' ? ui.point.mode : m.t === 'mark' ? 'marker' : ui.draw.mode) === m.mode; // (Third Builder (third-marks-tool): the Marks tile lights for every kind)
       const tiles = []; const mapTiles = [];
       const starOf = (id) => {
         const fav = favs.includes(id);
-        return h('i', { class: `tb-star ${fav ? 'on' : ''}`, 'data-tip': fav ? 'Not a favourite' : 'Favourite: at the top', onclick: (e) => { e.stopPropagation(); toggleFav(id); } }, iconEl('star', fav ? 'fill' : ''));
+        return h('i', { class: `tb-star ${fav ? 'on' : ''}`, 'data-tip': fav ? 'Starred. Click to unstar' : 'Star: at the top', onclick: (e) => { e.stopPropagation(); toggleFav(id); } }, iconEl('star', fav ? 'fill' : ''));
       };
-      const favItem = (id) => { const fav = favs.includes(id); return { icon: fav ? 'star-off' : 'star', label: fav ? 'Not a favourite' : 'Favourite (at the top)', action: () => toggleFav(id) }; };
+      const favItem = (id) => { const fav = favs.includes(id); return { icon: fav ? 'star-off' : 'star', label: fav ? 'Unstar' : 'Star (at the top)', action: () => toggleFav(id) }; };
       // a tool for the map: switches the mouse to it
       const mapTile = (m) => {
         const id = `${m.t}:${m.mode}`;
@@ -355,7 +369,7 @@ const Toolbox = (() => {
           e.preventDefault();
           const on = ctx.pins().includes(p.id);
           openMenu(e.clientX, e.clientY, [{ header: p.label }, favItem(p.id),
-            p.id === 'init' ? null : { icon: on ? 'pinned-off' : 'pin', label: on ? 'Take off the rail' : 'Pin to the rail', action: () => ctx.togglePin(p.id) }, // 4.3.1: Initiative stays in Fight
+            { icon: on ? 'pinned-off' : 'pin', label: on ? 'Take off the rail' : 'Pin to the rail', action: () => ctx.togglePin(p.id) }, // (YB9: Initiative too)
             Hotbar.menuItem(item)].filter(Boolean)); // (Prototype 24: Map notes too)
         });
         tiles.push(Hotbar.offer(b, item, { menu: false }));
@@ -365,7 +379,8 @@ const Toolbox = (() => {
       const panelOf = (id) => PANELS.find((x) => x.id === id);
       const make = (id) => (mapOf(id) ? mapTile(mapOf(id)) : panelOf(id) ? tile(panelOf(id)) : null);
       const all = [...ON_MAP.map((m) => `${m.t}:${m.mode}`), ...ORDER];
-      const favIds = favs.filter((id) => all.includes(id));
+      if (!(o && o.again) || !shownFavs) shownFavs = favs.slice(); // (YB16: built anew while it stays open: the order it opened with)
+      const favIds = shownFavs.filter((id) => all.includes(id));
       const rest = all.filter((id) => !favIds.includes(id));
       const favRow = favIds.length ? h('div', { class: 'tb-grid tb-panels tb-favs' }, ...favIds.map(make).filter(Boolean)) : null;
       const grid = h('div', { class: 'tb-grid tb-panels' }, ...rest.map(make).filter(Boolean));
@@ -374,7 +389,7 @@ const Toolbox = (() => {
         for (const b of tiles) { b.classList.toggle('live', !!running(b.dataset.id)); b.classList.toggle('open', b.dataset.id === 'mapnotes' ? ui.tool === 'mark' && ui.mark.me : ctx.panelOpen(b.dataset.id)); b.classList.toggle('pinned', ctx.pins().includes(b.dataset.id)); }
       });
       return h('div', { class: 'stack' },
-        favRow ? c().ctlLabel('Favourites') : null, favRow,
+        favRow ? c().ctlLabel('Starred') : null, favRow,
         favRow ? c().ctlLabel('All') : null, grid);
     }
     const panelInfo = (id) => PANELS.find((x) => x.id === id) || null;
@@ -394,30 +409,31 @@ const Toolbox = (() => {
       handouts: ['Click a handout below to show it on the table; click it again to put it away. + adds it to what lies there. Up to 10 at once.',
         'The small TV is the table: drag a handout to where it should lie, or drag one up from the shelf. The TV follows as you drag. Each handout remembers how it lay.',
         'Pull a corner to make it bigger or smaller, far bigger than the TV if you like. Turn it with the knob to any angle; the two buttons below turn it a clean quarter.',
-        'Mouse wheel: bigger or smaller around the pointer. Ctrl + wheel (or Shift + wheel): turn the picked handout. Delete: put it away.',
+        'Ctrl + wheel: bigger or smaller around the pointer. Shift + wheel: turn the picked handout. Delete: put it away.',
         'Spreads keeps everything that lies there, each in its place, under a name: one click brings it back.',
-        'The groups at the side: Ready (ticked for this chapter), Party bag, Shown today, and All with your handout folders, a search and From this PC.',
+        'The groups at the side: Ready (ticked for this chapter), Party bag, Shown today, and All with your handout folders, a search and Add from PC.',
         'Party bag: what the party has, kept for the whole campaign. Into the bag under the small TV, the bag on a Shown today tile, or drag a handout onto the Party bag group.',
         'A thing in the bag belongs to the party or to one character: click the name under it. The players see the bag on their phones; one character\'s thing only on that player\'s phone. They never see a file name.',
         'A handout burns in and away in the colour of your table style (Campaign settings → Looks).',
         'Drag a handout onto the hotbar to show it with a number key. Drag the window\'s bottom right corner: the small TV grows with it.'],
       break: ['The map blurs and a dial counts down on the table.', 'At zero a soft chime plays and the map comes back.', '+5 min adds time while it runs.'],
-      notes: ['Saved with the campaign as you type.', 'Time stamp writes the time, the map and the round where the cursor is.', 'Export writes it into a text file in the campaign\'s Notes folder.'],
+      notes: ['Saved with the campaign as you type.', 'Time stamp writes the time, the map and the round where the cursor is.', 'Export writes it into a text file in the campaign\'s Session logs folder.'],
       lights: ['The lamps take the colours of the TV and flash with lightning, explosions and spells.', 'Room light: warm and bright. Off: the lamps switch off. Let go: they go back to how they were.', '−20 % and +20 % work on the hotbar too (right-click them).',
         'Lamps: try a lamp by hand. Brightest and Darkest also limit it in the game.', 'Fine-tuning → Moods: the Ambience lamps in each one; a change shows on the lamps for a few seconds.',
         'Effects: Try plays one on the Effects lamps; switched off, the game no longer flashes it.'],
       get chars() { const C = RL().card; const kept = [C.insp ? 'inspiration' : C.hero ? 'hero points' : null, C.exh ? 'exhaustion' : null, C.ds ? 'death saves' : null].filter(Boolean);
         return ['Only you see this.', `HP and conditions come from the turn order${kept.length ? `; ${kept.join(', ')} stay with the campaign` : ''}.`]; },
       get players() { return ['A player scans the join code, picks their character and moves its token with a stick on the phone, one square per push.', 'Steps stop at walls, closed doors and other tokens; in a fight only the player whose turn it is moves, and players pass through players.',
+        'Passing through and diagonals: Campaign settings → Tokens on the table.', // (audit YM31)
         'In a fight the stick steers a ghost; Undo takes a step back, Move walks its path. The turn\'s feet are counted on the phone and the TV, never a limit.',
         'Cursor (a corner of the phone\'s stick): the stick becomes a touchpad and the ghost finds its own way to the cursor, round walls and tokens, only through what the table shows. A tap pins the way.',
         'Aim: a line from the token to the cursor and its length, as the ruler measures. Ping pings at the cursor while it is out.',
         'End turn: the player taps it twice on their turn and the turn order moves on. Players set their own conditions in the phone\'s Character tab. Both can be switched off here.', `Sight, ${RL().card.dark === 'switch' ? 'seeing in the dark' : 'darkvision'} and light of a player token: click its name on the map.`,
-        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Right-click a phone: count the turn anew, take the character away.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks the game\'s usual speed.',
-        'A phone not moving a token shows the party, and in a fight the turn order. Enemies show as "??" until you right-click them in the turn order.',
+        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Right-click a phone: count the turn anew, No character.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks the game\'s usual speed.',
+        'Every phone shows whose turn it is, who comes next and "Next: you". Enemies show as "??" until you click their name in the turn order: Reveal name and picture.',
         'Message on the join card: a line or two on the code on the TV, e.g. the Wi-Fi\'s name and password.',
         'Phones and tablets connect over your home network; Tablescape settings → This screen switches that off.']; },
-      remote: ['Your phone or tablet as a deck of buttons: point its camera at the code.', 'Windows may ask once whether Tablescape may use the network: allow it on private networks.', 'A tablet at the table: set its Auto-Lock to Never.', 'Right-click a device in the list to choose which deck it shows.', 'The buttons belong to this campaign; a new campaign starts with those of the one played last. The devices and the layout are the same everywhere.'],
+      remote: ['Your phone or tablet as a deck of buttons: point its camera at the code.', 'Windows may ask once whether Tablescape may use the network: allow it on private networks.', 'A tablet at the table: set its Auto-Lock to Never.', 'Right-click a device in the list to choose which deck it shows, or click its deck to switch it.', 'Arrange the deck: phones show the phone deck, tablets the tablet deck.', 'Click a square, then something on the right, or drag it there. Drag squares to swap them; right-click to rename or move one to another page; × or Delete clears it.', 'With the hotbar as buttons, change them on the hotbar. On the phone: tap the turn order for the next turn.', 'The buttons belong to this campaign; a new campaign starts with those of the one played last. The devices and the layout are the same everywhere.'],
     };
     const defOf = (id) => {
       if (id === 'triggers') return ctx.Trig.def(); // I7
@@ -469,14 +485,21 @@ const Toolbox = (() => {
         p.files.push(x); if (x.fav) p.fav = true;
       }
       const list = [...pads.values()];
+      // YR17: a pad's star is its own (settings), so a file starred in the Library leaves the pads and their Ctrl Shift numbers alone;
+      // once, the pads that were starred through their files keep that star
+      const st = S().settings;
+      if (st && !st.padStarsKept) { if (!padStarsSent && lib.length) { padStarsSent = true; ts.settings({ padStarsFrom: list.filter((p) => p.fav).map((p) => p.key) }); } }
+      else if (st) for (const p of list) p.fav = !!(padSet()[p.key] || {}).star;
       for (const p of list) { p.files.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true })); if (p.files.length === 1) p.name = niceName(p.files[0].name); }
       return list;
     }
-    const starredPads = () => boardPads().filter((p) => p.fav && !(padSet()[p.key] || {}).hidden);
+    let padStarsSent = false;
+    // YL33: the starred pads keep their Ctrl Shift numbers: in the order they were starred (a new star goes to the end)
+    const starredPads = () => boardPads().filter((p) => p.fav && !(padSet()[p.key] || {}).hidden).sort((a, b) => ((padSet()[a.key] || {}).at || 0) - ((padSet()[b.key] || {}).at || 0));
     const lastFile = new Map(); // pad → the file it played last (the next one is another)
-    function playPad(p, file) {
+    function playPad(p, file, again) {
       const set = padSet()[p.key] || {};
-      const on = boardNow().some((b) => b.key === p.key && b.loop);
+      const on = boardNow().some((b) => b.key === p.key && b.loop) || (!again && !!playingOf(p.key)); // (YL16: a pad still playing once stops too; Shift + click plays again on top)
       if (!file && on) return cmd('sound.stopone', { key: p.key }); // (Glinn: also when it was set back to Once while it looped)
       let f = file;
       if (!f) {
@@ -504,15 +527,26 @@ const Toolbox = (() => {
       const now = Date.now();
       return boardNow().filter((b) => b.key === key).filter((b) => { if (b.loop) return true; const L = lenOf(b.path); return L == null ? now - b.t0 < 4000 : now - b.t0 < L * 1000; }).pop() || null;
     };
+    // YL1: a pad on the hotbar carries its key, so the slot plays, loops, lights and stops as the pad does
+    const padHot = (p) => ({ kind: 'sound', ref: { pad: p.key, path: p.files[0].path, kind: 'audio', cat: 'sounds' }, label: p.name, icon: 'volume' });
+    // (review 14 Dec 2026: the sounds are listed when a panel first opens; a key pressed before that lists them first, or it played the plain file once)
+    const playPadKey = (key) => {
+      const go = () => { const p = boardPads().find((x) => x.key === key); if (p) playPad(p); return !!p; };
+      if (go()) return true;
+      if (libAt) return false;
+      loadLib(true).then(go);
+      return true;
+    };
     function soundPad(p, key) {
       const set = padSet()[p.key] || {};
       const el = h('div', { class: `pad ${set.hidden ? 'hid' : ''}`, role: 'button', tabindex: '0', dataset: { key: p.key }, 'aria-label': p.name,
-        'data-tip': `${p.name}: ${set.loop ? 'loops until clicked again' : 'plays once'}${p.files.length > 1 ? `, one of ${p.files.length} at random` : ''}`,
-        onclick: () => playPad(p), onkeydown: (e) => { if (e.key === 'Enter') playPad(p); } },
+        'data-tip': `${p.name}: ${set.loop ? 'loops until clicked again' : 'plays once'}${p.files.length > 1 ? `, one of ${p.files.length} at random` : ''}${key ? ` (${key.replace(/ /g, ' + ')})` : ''}`,
+        onclick: (e) => playPad(p, null, e.shiftKey), onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); playPad(p); } } }, // (YL9: Space as Enter)
       h('span', { class: 'pad-fill' }), iconEl(soundIcon(p.name)), h('b', {}, p.name), key ? h('span', { class: 'pad-k' }, key) : null,
-      (set.loop || p.files.length > 1) ? h('span', { class: 'pad-tag' }, set.loop ? iconEl('repeat') : null, p.files.length > 1 ? iconEl('arrows-shuffle') : null, p.files.length > 1 ? String(p.files.length) : null) : null);
+      (set.loop || p.files.length > 1) ? h('span', { class: 'pad-tag' }, set.loop ? iconEl('repeat') : null, p.files.length > 1 ? iconEl('arrows-shuffle') : null, p.files.length > 1 ? String(p.files.length) : null) : null,
+      h('span', { class: 'pad-more', role: 'button', 'aria-label': `More for ${p.name}`, onclick: (e) => { e.stopPropagation(); openSoundSheet(p, el); } }, iconEl('dots'))); // (YL6: the same as a right-click)
       el.addEventListener('contextmenu', (e) => { e.preventDefault(); openSoundSheet(p, el); });
-      return Hotbar.offer(el, { kind: 'sound', ref: { path: p.files[0].path, kind: 'audio', cat: 'sounds' }, label: p.name, icon: 'volume' }, { menu: false });
+      return Hotbar.offer(el, padHot(p), { menu: false });
     }
     function tickSounds(box) {
       const step = () => {
@@ -534,7 +568,7 @@ const Toolbox = (() => {
       loadLib();
       const box = h('div', { class: 'sb-pads' });
       const chips = h('div', { class: 'sb-chips' });
-      const search = h('input', { type: 'search', class: 'sb-search', placeholder: 'Find a sound', value: boardQuery, 'aria-label': 'Find a sound', spellcheck: 'false' });
+      const search = h('input', { type: 'search', class: 'sb-search', placeholder: 'Search sounds', value: boardQuery, 'aria-label': 'Search sounds', spellcheck: 'false' });
       search.addEventListener('input', () => { boardQuery = search.value; box.dataset.sig = ''; ctx.refreshPop(); });
       c().bind(() => {
         const pads = boardPads(); const set = padSet();
@@ -550,15 +584,21 @@ const Toolbox = (() => {
         chips.replaceChildren(chip('all', 'All'), pads.some((p) => p.fav) ? chip('starred', 'Starred', 'star') : '', ...(folders.length > 1 ? folders.map((f) => chip(f, f)) : []), anyHidden ? chip('hidden', 'Hidden', 'eye-off') : '',
           h('button', { class: boardSearch ? 'on' : '', 'aria-label': 'Find a sound', 'data-tip': 'Find a sound', onclick: () => { boardSearch = !boardSearch; if (!boardSearch) boardQuery = ''; box.dataset.sig = ''; ctx.refreshPop(); if (boardSearch) setTimeout(() => search.focus(), 30); } }, iconEl('search')));
         box.innerHTML = '';
-        if (!pads.length) { box.append(c().hint('No sounds yet. Put short sound files into Audio/SFX in your library.')); return; }
+        if (!pads.length) { // YL17: two buttons instead of a folder to find
+          box.append(c().hint('No sounds yet.'), c().row(
+            c().btn('Add sounds …', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'sounds', folder: 'Audio/SFX' }); if (r && r.error) toast(r.error, { kind: 'error' }); loadLib(true); }, { kind: 'small' }),
+            c().btn('Open the folder', 'folder', () => ts.library('open', 'Audio/SFX'), { kind: 'small' })));
+          return;
+        }
         let show = pads.filter((p) => (boardChip === 'hidden' ? (set[p.key] || {}).hidden : !(set[p.key] || {}).hidden));
         if (q) show = show.filter((p) => p.name.toLowerCase().includes(q) || p.files.some((f) => f.rel.toLowerCase().includes(q)));
-        if (boardChip === 'starred') show = show.filter((p) => p.fav);
+        if (boardChip === 'starred') show = show.filter((p) => p.fav).sort((a, b) => { const sk = starredPads().map((x) => x.key); return sk.indexOf(a.key) - sk.indexOf(b.key); });
         else if (boardChip !== 'all' && boardChip !== 'hidden') show = show.filter((p) => p.folder === boardChip);
         if (!show.length) { box.append(c().hint(q ? `Nothing called "${boardQuery}".` : 'Nothing here.')); return; }
         const starred = starredPads();
         const groups = new Map();
-        const st = show.filter((p) => p.fav && boardChip !== 'hidden');
+        const sk = starred.map((x) => x.key); const byStar = (a, b) => sk.indexOf(a.key) - sk.indexOf(b.key); // (YL33: the Starred group in their number order)
+        const st = show.filter((p) => p.fav && boardChip !== 'hidden').sort(byStar);
         if (st.length && boardChip === 'all') groups.set('Starred', st);
         for (const p of show) {
           if (p.fav && boardChip === 'all') continue;
@@ -566,16 +606,20 @@ const Toolbox = (() => {
           groups.get(p.folder).push(p);
         }
         for (const [g, items] of groups) {
-          box.append(h('div', { class: 'tok-group' }, g), h('div', { class: 'pads snd' }, ...items.map((p) => { const i = starred.indexOf(p) >= 0 ? starred.findIndex((x) => x.key === p.key) : -1; return soundPad(p, i >= 0 && i < 9 ? `⌃⇧${i + 1}` : null); })));
+          box.append(h('div', { class: 'tok-group' }, g), h('div', { class: 'pads snd' }, ...items.map((p) => { const i = starred.indexOf(p) >= 0 ? starred.findIndex((x) => x.key === p.key) : -1; return soundPad(p, i >= 0 && i < 9 ? `Ctrl Shift ${i + 1}` : null); })));
         }
       });
       tickSounds(box);
-      const stopAll = c().btn('Stop all', 'player-stop', () => cmd('sound.stop'));
+      // YL15: while the table is muted the board says so, and the pads look it
+      const muted = h('div', { class: 'row os-status sb-muted', hidden: true }, h('span', { class: 'grow hint' }, iconEl('volume-off'), ' Muted'), c().btn('Unmute', 'volume', () => cmd('sound.quiet', { on: false }), { kind: 'small' }));
+      c().bind(() => { const q = !!(S().sound && S().sound.quiet); muted.hidden = !q; box.classList.toggle('muted', q); });
+      const stopAll = c().btn('Stop the pads', 'player-stop', () => cmd('sound.stop')); // (YL9: it stops the pads only)
       const count = h('span', { class: 'n' }); stopAll.append(count);
       c().bind(() => { const keys = new Set(boardNow().map((b) => b.key)); const n = [...keys].filter((k) => playingOf(k)).length; count.textContent = n ? `${n} playing` : ''; });
       return h('div', { class: 'stack' },
-        c().slider({ label: 'Volume', min: 0, max: 1, step: 0.01, get: () => S().settings && S().settings.boardVolume, set: (v) => UI.settingsSoon('boardVolume', { boardVolume: v }), fmt: (v) => `${Math.round(v * 100)}%` }), // (UI audit VI2)
+        c().slider({ label: 'Pads and screen effects', def: 0.8, min: 0, max: 1, step: 0.01, get: () => S().settings && S().settings.boardVolume, set: (v) => UI.settingsSoon('boardVolume', { boardVolume: v }), fmt: (v) => `${Math.round(v * 100)}%` }), // (UI audit VI2; YL18: says what it moves; the Volume stays at the top, where it was)
         chips, search, box,
+        muted,
         c().row(stopAll)); // (F5: no Refresh: the list follows the folder)
     }
     // a sound pad's sheet (right-click): Once or Loop, its volume, its files, hidden
@@ -590,7 +634,13 @@ const Toolbox = (() => {
       sSheet = { el, key: p.key };
       fillSoundSheet();
       const r = pad.getBoundingClientRect(); const sw = el.offsetWidth; const sh = el.offsetHeight;
-      el.style.left = `${r.right + 8 + sw < window.innerWidth ? r.right + 8 : Math.max(8, r.left - sw - 8)}px`;
+      // YL9: beside the board, not over its next pads (right of the panel and its tabs, else left of it), and not over the TV's preview
+      const box = pad.closest('.fp, #pop'); const b = box ? box.getBoundingClientRect() : r;
+      const tabs = box && box.querySelector(':scope > .fp-groups'); const bR = Math.max(b.right, tabs && tabs.offsetWidth ? tabs.getBoundingClientRect().right : 0);
+      const tc = document.getElementById('table-ctl'); const q = tc && tc.offsetWidth ? tc.getBoundingClientRect() : null;
+      const fits = (x) => x >= 8 && x + sw <= window.innerWidth - 8 && !(q && x < q.right && x + sw > q.left && r.top < q.bottom && r.top + sh > q.top);
+      const xs = [bR + 8, b.left - sw - 8, r.right + 8, r.left - sw - 8];
+      el.style.left = `${xs.find(fits) ?? Math.max(8, r.left - sw - 8)}px`;
       el.style.top = `${Math.max(8, Math.min(window.innerHeight - sh - 8, r.top))}px`;
       document.addEventListener('pointerdown', sOutside, true);
       document.addEventListener('keydown', sKey, true);
@@ -604,21 +654,23 @@ const Toolbox = (() => {
       const si = starredPads().findIndex((x) => x.key === p.key);
       const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: set.vol ?? 1, 'aria-label': 'Its volume' });
       const out = h('output', {}, `${Math.round((set.vol ?? 1) * 100)}%`);
-      vol.addEventListener('input', () => { out.textContent = `${Math.round(Number(vol.value) * 100)}%`; });
+      vol.addEventListener('input', () => { out.textContent = `${Math.round(Number(vol.value) * 100)}%`; if (boardNow().some((b) => b.key === p.key)) cmd('sound.vol', { key: p.key, vol: Number(vol.value) }); }); // (YL9: a playing pad follows at once)
       vol.addEventListener('change', () => put({ vol: Number(vol.value) }));
+      const volKit = UI.rangeKit(vol, out, { fmt: (v) => `${Math.round(v * 100)}%`, label: 'Its volume', def: 1 }); // (YS9, YS15)
       sSheet.el.replaceChildren(
         h('div', { class: 'ps-head' }, iconEl(soundIcon(p.name)), h('b', {}, p.name),
           h('button', { class: `ps-star ${p.fav ? 'on' : ''}`, 'aria-label': p.fav ? `Unstar ${p.name}` : `Star ${p.name}`, 'data-tip': p.fav ? 'Starred: on top, and on Ctrl + Shift + a number' : 'Star it: on top, and on Ctrl + Shift + a number',
-            onclick: async () => { for (const f of p.files) await ts.library('fav', { path: f.path, on: !p.fav }); for (const f of p.files) f.fav = !p.fav; await loadLib(true); setTimeout(fillSoundSheet, 60); } }, iconEl('star', p.fav ? 'fill' : ''), p.fav && si >= 0 && si < 9 ? `⌃⇧${si + 1}` : null)),
+            onclick: () => put({ star: !p.fav, at: p.fav ? null : Date.now() }) }, iconEl('star', p.fav ? 'fill' : ''), p.fav && si >= 0 && si < 9 ? `Ctrl Shift ${si + 1}` : null),
+          h('button', { class: 'ps-x', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: closeSoundSheet }, iconEl('x'))), // (YL9)
         h('div', { class: 'ps-body' },
           h('div', { class: 'ps-row' }, h('label', {}, 'Plays'), h('div', { class: 'seg' },
             h('button', { class: `seg-btn ${set.loop ? '' : 'on'}`, onclick: () => { put({ loop: false }); if (boardNow().some((b) => b.key === p.key && b.loop)) cmd('sound.stopone', { key: p.key }); } }, h('span', {}, 'Once')), // (a loop that plays stops)
             h('button', { class: `seg-btn ${set.loop ? 'on' : ''}`, onclick: () => put({ loop: true }) }, h('span', {}, 'Loop')))),
-          h('div', { class: 'ps-vol' }, iconEl('volume'), vol, out),
+          h('div', { class: 'ps-vol' }, iconEl('volume'), vol, out, volKit.back),
           p.files.length > 1 ? h('div', { class: 'ps-row' }, h('label', {}, 'One of these, at random'), h('div', { class: 'ps-files' }, ...p.files.map((f) => h('button', { 'data-tip': 'Play this one on the table', onclick: () => playPad(p, f) }, iconEl('player-play'), niceName(f.name))))) : null),
         h('div', { class: 'ps-foot' },
           h('button', { onclick: () => put({ hidden: !set.hidden }) }, iconEl(set.hidden ? 'eye' : 'eye-off'), set.hidden ? 'Show on the board' : 'Hide from the board'),
-          h('button', { onclick: () => { Hotbar.add({ kind: 'sound', ref: { path: p.files[0].path, kind: 'audio', cat: 'sounds' }, label: p.name, icon: 'volume' }); closeSoundSheet(); } }, iconEl('layout-grid'), 'Hotbar')));
+          h('button', { onclick: () => { Hotbar.add(padHot(p)); closeSoundSheet(); } }, iconEl('plus'), 'Put on the hotbar'))); // (YG37.5)
     }
 
     // =====================================================================
@@ -647,17 +699,21 @@ const Toolbox = (() => {
         const sent = ta.value;
         const r = await cmd('notes.set', { text: sent, base });
         if (r && r.ok && typeof r.text === 'string') {
-          base = r.text;
-          if (r.text !== sent && ta.value === sent) { const a = ta.selectionStart; const b = ta.selectionEnd; ta.value = r.text; ta.setSelectionRange(a, b); }
+          // (YK31.6: main's own lines go into the box only while it is not in use, so Ctrl + Z keeps working; until then
+          // main adds them again to each save)
+          if (r.text !== sent && document.activeElement === ta) base = sent;
+          else { base = r.text; if (r.text !== sent && ta.value === sent) { const a = ta.selectionStart; const b = ta.selectionEnd; ta.value = r.text; ta.setSelectionRange(a, b); } }
         }
       };
       ta.addEventListener('input', () => { dirty = true; status.textContent = 'Saving …'; clearTimeout(timer); timer = setTimeout(save, 500); });
       ta.addEventListener('blur', save);
       // typing here is for the notes, not for the map shortcuts
       ta.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Escape') ta.blur(); });
+      let atEnd = true; // (YK31.1: it opens at the end, the newest lines in view)
       c().bind(() => {
         const n = notes();
         if (!dirty && document.activeElement !== ta && ta.value !== n.text) { ta.value = n.text; base = n.text || ''; }
+        if (atEnd) { atEnd = false; requestAnimationFrame(() => { const e = ta.value.length; ta.setSelectionRange(e, e); ta.scrollTop = ta.scrollHeight; }); }
         else if (!dirty && document.activeElement !== ta) base = n.text || '';
         if (!dirty && !timer) status.textContent = !n.text ? 'Saved with the campaign as you type' : n.dirty ? 'Saved with the campaign' : 'Saved and exported';
       });
@@ -666,29 +722,30 @@ const Toolbox = (() => {
         const at = ta.selectionStart ?? ta.value.length;
         const before = ta.value.slice(0, at); const after = ta.value.slice(ta.selectionEnd ?? at);
         const lead = before && !before.endsWith('\n') ? '\n' : '';
-        ta.value = before + lead + t + after;
-        const pos = (before + lead + t).length;
-        ta.focus(); ta.setSelectionRange(pos, pos);
+        ta.focus();
+        // (YK31.6: inserted as if typed, so Ctrl + Z still undoes the typing before it)
+        if (!document.execCommand || !document.execCommand('insertText', false, lead + t)) { ta.value = before + lead + t + after; const pos = (before + lead + t).length; ta.setSelectionRange(pos, pos); }
         dirty = true; save();
       };
       const exportIt = async () => {
         save();
         const r = await cmd('notes.export');
         if (r && r.ok) toast(`Session log exported to ${r.name}`, { ms: 6000, action: { label: 'Show', run: () => ts.library('reveal', r.file) } });
+        else toast((r && r.error) || 'Export failed', { kind: 'error' }); // (YK31.5)
       };
       return h('div', { class: 'stack notes' }, ta,
         c().row(c().btn('Time stamp', 'clock-edit', stamp, { tip: 'Writes the time, the map and the round where the cursor is' }),
-          c().btn('Export', 'file-export', exportIt, { tip: 'Writes it into a text file in the campaign\'s Notes folder' })),
+          c().btn('Export', 'file-export', exportIt, { tip: 'Writes it into a text file in the campaign\'s Session logs folder' })),
         status,
         c().toggle({ label: 'Ask to export when closing Tablescape', get: () => !S().settings || S().settings.askNotes !== false, set: (v) => ts.settings({ askNotes: v }) }),
         // E4 (open point): from the Handouts panel: what the log writes by itself belongs with the log
-        c().toggle({ label: 'Write "Handout shown" into the log', get: () => !(S().settings && S().settings.handout && S().settings.handout.log === false), set: (v) => ts.settings({ handout: { log: v } }) }));
+        c().toggle({ label: 'Write handouts into the log', get: () => !(S().settings && S().settings.handout && S().settings.handout.log === false), set: (v) => ts.settings({ handout: { log: v } }) }));
     }
 
     // =====================================================================
     // Handouts: one window (Glinn, 29 Nov 2026), built like Conversation. On top the small TV to lay the handouts out
     // on (what the Handout table was, Beta 3.6: drag one to move it, pull a corner to size it, turn it with the knob;
-    // the wheel sizes it around the pointer, Ctrl or Shift + wheel turns it; the TV follows while you drag; the one you
+    // Ctrl + wheel sizes it around the pointer, Shift + wheel turns it; the TV follows while you drag; the one you
     // touch lies on top). Under it one shelf of thumbnails; its groups stand at the window's side, as in Tokens: Ready
     // (this chapter), the Party bag, Shown today (this session) and All (the library's handout folders).
     // A click shows a handout alone or puts it away, + adds it to what lies there, a drag onto the small TV lays it
@@ -702,9 +759,9 @@ const Toolbox = (() => {
     const bagOf = (path) => bagList().find((x) => x.path === path) || null;
     const whoOf = (b) => (b.to === 'all' ? 'The party' : b.to.join(', '));
     const layout = (path, patch) => cmd('handout.layout', { path, patch });
-    const handToggle = async (it, add) => { const r = await cmd('handout.show', { path: it.path, add: !!add }); if (r && r.error) toast(r.error, { kind: 'error' }); };
+    const handToggle = async (it, add) => { const r = await cmd('handout.show', { path: it.path, add: !!add }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }; // (YK6)
     // what a bag command answers: a word about it, with Undo
-    const bagSaid = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.ok && r.label && !r.same) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : {}); return r; };
+    const bagSaid = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.ok && r.label && r.same) toast(r.label, { ms: 2000 }); else if (r && r.ok && r.label) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : {}); return r; }; // (audit YK15: already there: it says so, briefly)
     const bagIn = (it, to) => cmd('handout.bag', { path: it.path, to: to || 'all' }).then(bagSaid);
     const bagOut = (it) => cmd('handout.unbag', { path: it.path }).then(bagSaid);
     // whose it is: the party, or one character
@@ -715,7 +772,8 @@ const Toolbox = (() => {
       openMenu(r.left, r.bottom + 4, [{ header: `${it.name}: who has it` },
         { icon: 'users', label: 'The party', checked: !!b && b.to === 'all', action: () => bagIn(it, 'all') },
         ...names.map((n) => ({ icon: 'user', label: n, checked: !!b && Array.isArray(b.to) && b.to.length === 1 && b.to[0] === n, action: () => bagIn(it, n) })),
-        ...(b ? ['-', { icon: 'arrow-back-up', label: 'Take it out of the bag', action: () => bagOut(it) }] : [])]);
+        ...(b ? ['-', { icon: 'pencil', label: b.pname ? `Name for the players: ${b.pname} …` : 'Name for the players …', action: async () => { const n = await askText('Name for the players', b.pname || '', { ok: 'Save', placeholder: 'The map of the coast', allowEmpty: true }); if (n != null) bagSaid(await cmd('handout.bagName', { path: it.path, name: n })); } }, // (audit YK11)
+          { icon: 'arrow-back-up', label: 'Take it out of the bag', action: () => bagOut(it) }] : [])]);
     }
     const HO_GROUPS = [
       { value: 'ready', label: 'Ready', icon: 'checklist', tip: 'The handouts you ticked for this chapter' },
@@ -842,13 +900,15 @@ const Toolbox = (() => {
         t.addEventListener('pointerup', finish);
         t.addEventListener('pointercancel', finish);
       }
-      // the wheel: bigger or smaller, around the spot under the pointer (to look closely at a part); with Ctrl or
-      // Shift: turn (Beta 3.8: Ctrl too, and with one of them held the picked handout turns wherever the pointer is)
+      // Ctrl + wheel: bigger or smaller, around the spot under the pointer (to look closely at a part); Shift + wheel:
+      // turn; with one of them held the picked handout follows wherever the pointer is (YK19: one rule with Conversation,
+      // the plain wheel only scrolls the window and never changes the TV)
       function wheel(it, e) {
+        if (!e.ctrlKey && !e.shiftKey) return;
         e.preventDefault(); e.stopPropagation();
         const d = it.d;
         const up = e.deltaY < 0 || e.deltaX < 0;
-        if (e.ctrlKey || e.shiftKey) d.rot = (((d.rot || 0) + (up ? -5 : 5)) % 360 + 360) % 360;
+        if (e.shiftKey) d.rot = (((d.rot || 0) + (up ? -5 : 5)) % 360 + 360) % 360;
         else {
           const next = clamp(d.size * (up ? 1.08 : 1 / 1.08), SIZE[0], SIZE[1]); const k = next / d.size;
           const r = stage.getBoundingClientRect(); const px = (e.clientX - r.left) / r.width; const py = (e.clientY - r.top) / r.height;
@@ -925,12 +985,22 @@ const Toolbox = (() => {
         // (6 Dec 2026) a text's pages: the arrow keys (and Page Up / Page Down) turn the picked one's page
         const it = ui.hoSel ? items.get(ui.hoSel) : null;
         const by = { ArrowRight: 1, ArrowDown: 1, PageDown: 1, ArrowLeft: -1, ArrowUp: -1, PageUp: -1 }[e.key];
-        if (it && it.md && by && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); pageTo(it, it.md.page + by); }
+        if (it && it.md && by && !e.shiftKey && !e.ctrlKey && !e.altKey) { e.preventDefault(); e.stopPropagation(); pageTo(it, it.md.page + by); return; }
+        // (audit YK15) the keyboard: [ and ] pick the one before or after, the arrows move the picked one (a text: with
+        // Shift; a picture: Shift moves it further), + and - size it, R turns it a quarter
+        const list = handList();
+        if ((e.key === '[' || e.key === ']') && list.length) { e.preventDefault(); e.stopPropagation(); const i = list.findIndex((d) => d.path === ui.hoSel); select(list[(i + (e.key === ']' ? 1 : -1) + list.length) % list.length].path); return; }
+        if (!it || e.ctrlKey || e.altKey) return;
+        const d = it.d;
+        const mv = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
+        if (mv) { e.preventDefault(); e.stopPropagation(); const k = it.md || !e.shiftKey ? 0.02 : 0.08; layout(d.path, { x: clamp((d.x ?? 0.5) + mv[0] * k, 0, 1), y: clamp((d.y ?? 0.5) + mv[1] * k, 0, 1) }); return; }
+        if (e.key === '+' || e.key === '=' || e.key === '-' || e.key === '_') { e.preventDefault(); e.stopPropagation(); layout(d.path, { size: Math.round(((d.size || 0.7) + (e.key === '-' || e.key === '_' ? -0.05 : 0.05)) * 100) / 100 }); return; }
+        if (e.key === 'r' || e.key === 'R') { e.preventDefault(); e.stopPropagation(); layout(d.path, { rot: Math.round(((d.rot || 0) + (e.shiftKey ? -90 : 90)) / 90) * 90 }); }
       });
       // ---------- the bar above: spreads, how many, clear ----------
       const count = h('span', { class: 'hot-count muted' });
       const spreads = () => S().handoutSpreads || [];
-      const say = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.label) toast(r.label); };
+      const say = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.label) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : {}); }; // (YK6: a spread that swept the table: Undo)
       const saveSpread = async () => {
         const name = await askText('Save this spread', '', { ok: 'Save', placeholder: 'The murder evidence, Maps of the coast …' });
         if (name) say(await cmd('handout.spread.save', { name }));
@@ -943,19 +1013,19 @@ const Toolbox = (() => {
           '-', { icon: 'device-floppy', label: 'Save what lies here …', disabled: !handList().length, action: saveSpread },
           ...(all.length ? ['-', { header: 'Delete' }, ...all.map((x) => ({ icon: 'trash', label: x.name, danger: true, action: () => cmd('handout.spread.remove', { id: x.id }).then((r) => { if (r && r.ok && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }) }))] : [])]);
       }, { kind: 'small', tip: 'What lies on the table, each in its place, kept under a name' });
-      const clear = c().btn('Clear the table', 'player-stop', () => cmd('handout.hide', {}), { kind: 'small ghost' });
+      const clear = c().btn('Clear the table', 'player-stop', () => cmd('handout.hide', {}).then(say), { kind: 'small ghost' }); // (YK6: with Undo)
       // ---------- the bar below: the picked handout ----------
       const bar = h('div', { class: 'hot-bar' });
       // (6 Dec 2026) for a text handout a second row: its three looks (hologram, datapad upright, datapad wide) and, for
       // a long text, its pages (the arrows here, or the arrow keys on the small TV)
-      const textBar = h('div', { class: 'ho-textbar', hidden: true });
+      const textBar = h('div', { class: 'ho-textbar idle' }); // (YK28: its room stays, empty, so the shelf below never jumps)
       const LOOK_TIPS = { holo: 'Hologram', up: 'Datapad upright', wide: 'Datapad wide', nomad: 'Datapad nomad' };
       const pageTo = (it, n) => { const pages = it.md.pages; n = clamp(Math.round(n), 0, pages - 1); if (n === it.md.page) return; it.md.set({ ...it.d, page: n }); drawBar(); cmd('handout.page', { path: it.d.path, page: n, pages }); };
       function drawTextBar(it) {
         const sig = it && it.md ? JSON.stringify([it.d.path, it.md.look, it.md.page, it.md.pages]) : '';
         if (textBar.dataset.sig === sig) return;
         textBar.dataset.sig = sig;
-        textBar.hidden = !sig;
+        textBar.classList.toggle('idle', !sig);
         if (!sig) { textBar.replaceChildren(); return; }
         const d = it.d; const M = it.md;
         const look = (v) => h('button', { class: `ho-look ${v} ${M.look === v ? 'on' : ''}`, dataset: { look: v }, 'aria-label': LOOK_TIPS[v], 'aria-pressed': String(M.look === v), 'data-tip': LOOK_TIPS[v],
@@ -978,10 +1048,12 @@ const Toolbox = (() => {
           h('b', { class: 'grow ellipsis' }, d.name),
           h('span', { class: 'muted hot-num' }, `${Math.round(d.size * 100)}%`), h('span', { class: 'muted hot-num' }, `${Math.round(d.rot || 0)}°`),
           turn(-90, 'rotate', 'Turn it a quarter to the left'), turn(90, 'rotate-clockwise', 'Turn it a quarter to the right'),
+          // (audit YK15) As it came: its size, place and turn back as a handout first comes
+          h('button', { class: 'icon-btn ho-reset', 'aria-label': 'As it came', 'data-tip': 'As it came: tossed on the table as at first', onclick: () => layout(d.path, { reset: true }) }, iconEl('arrow-back-up')),
           // (in the place of the phone button) into the Party bag for the party at once; in it: whose it is, or out again
           h('button', { class: `btn small ho-inbag ${b ? 'on' : ''}`, 'data-tip': b ? 'In the party bag: click to say who has it, or to take it out' : 'The party has it now: it goes into the Party bag (the players see it on their phones)',
             onclick: (e) => (bagOf(d.path) ? bagMenu(e, d) : bagIn(d)) }, iconEl('backpack'), h('span', {}, b ? `In the bag · ${whoOf(b)}` : 'Into the bag')),
-          c().btn('Put it away', 'player-stop', () => cmd('handout.hide', { path: d.path }), { kind: 'danger small' }));
+          c().btn('Put it away', 'player-stop', () => cmd('handout.hide', { path: d.path }), { kind: 'small' })); // (audit YK14: a plain button)
       }
       // ---------- the corner that sizes the window: the small TV grows, the thumbnails keep their size ----------
       const grip = h('span', { class: 'hot-grip', 'data-tip': 'Drag to make the small TV bigger or smaller' }, iconEl('arrows-diagonal'));
@@ -1037,14 +1109,14 @@ const Toolbox = (() => {
         bind: c().bind,
         items: () => (groupOf() === 'all' ? lib.filter((x) => x.cat === 'handouts') : NONE),
         pathOf: PickList.pathOf, shortName: PickList.shortName, rootLabel: 'Handouts', memKey: 'handouts',
-        shelves: [{ id: 'fav', label: 'Favourites', icon: 'star', has: (it) => !!it.fav }],
+        shelves: [{ id: 'fav', label: 'Starred', icon: 'star', has: (it) => !!it.fav }],
         pick: (it) => handToggle(it),
         state: (it) => ({ on: handOn(it.path), badge: handOn(it.path) ? 'On' : null, tip: handOn(it.path) ? `${it.name}: on the table. Click to put it away` : `${it.name}: click to show it` }),
         extra: (it) => (!handOn(it.path) && handList().length ? plus(it) : null), extraSig: () => handList().length > 0,
         ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('handouts').some((x) => x.path === p), toggle: (it, on) => (on ? ctx.ready.add('handouts', [{ path: it.path, name: it.name }]) : ctx.ready.remove('handouts', it.path)) },
         dragCat: 'handouts',
-        empty: 'No handouts yet: From this PC … brings pictures in.',
-        foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'handouts' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} handout${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } }, { kind: 'small' }),
+        empty: 'No handouts yet: Add from PC brings pictures in.',
+        foot: [c().btn('Add from PC', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'handouts' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} handout${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small' }), // (audit YK15: a failure says so)
           c().btn('Library folder', 'folder', () => ts.library('open'), { kind: 'small ghost' })],
       });
       allEl.classList.add('ho-all');
@@ -1068,7 +1140,7 @@ const Toolbox = (() => {
       // a handout dropped on the shelf: onto this chapter's Ready list, or into the bag, whichever is open
       row.addEventListener('dragover', (e) => { const g = groupOf(); if ((g === 'ready' || g === 'bag') && carries(e)) { e.preventDefault(); e.stopPropagation(); row.classList.add('drop-ok'); } });
       row.addEventListener('dragleave', () => row.classList.remove('drop-ok'));
-      row.addEventListener('drop', (e) => { row.classList.remove('drop-ok'); const g = groupOf(); const a = dropped(e); if (!a || (g !== 'ready' && g !== 'bag')) return; e.preventDefault(); e.stopPropagation(); if (g === 'bag') { if (!bagOf(a.path)) bagIn(a); } else ctx.ready.add('handouts', [{ path: a.path, name: a.name }]); });
+      row.addEventListener('drop', (e) => { row.classList.remove('drop-ok'); const g = groupOf(); const a = dropped(e); if (!a || (g !== 'ready' && g !== 'bag')) return; e.preventDefault(); e.stopPropagation(); if (g === 'bag') { const b = bagOf(a.path); if (!b) bagIn(a); else toast(`${b.name || a.name} is in the party bag`, { ms: 2000 }); } else ctx.ready.add('handouts', [{ path: a.path, name: a.name }]); });
       // the groups, at the window's side (as in Tokens). A handout dragged onto the Party bag group goes into the bag
       const tabs = c().sideTabs(HO_GROUPS, groupOf, setGroup, { groups: true, cls: 'pop-groups fp-groups ho-tabs', label: 'Handouts' });
       const bagTab = tabs.querySelector('[data-v="bag"]');
@@ -1084,6 +1156,7 @@ const Toolbox = (() => {
         shelf.style.width = stage.style.width;
         const n = handList().length;
         count.textContent = `${n} of ${S().handoutMax || 10}`;
+        count.hidden = !n; stage.classList.toggle('live', n > 0); // (YK7: no count at 0; the green live frame, as in Conversation)
         clear.hidden = !n;
         side();
       });
@@ -1118,13 +1191,14 @@ const Toolbox = (() => {
     const rulesId = () => (S().settings && S().settings.rules) || 'dnd2014';
     const CONDITIONS = () => FXDATA.condsFor(rulesId());
     const condNext = (t) => { const { name, value } = FXDATA.condParts(t); return FXDATA.condValued(rulesId(), name) && (value || 1) < FXDATA.COND_MAX ? `${name} ${(value || 1) + 1}` : null; };
+    const condLower = (t) => { const { name, value } = FXDATA.condParts(t); return FXDATA.condValued(rulesId(), name) ? ((value || 1) > 1 ? `${name} ${(value || 1) - 1}` : null) : undefined; }; // (audit YJ12: Shift + click one lower; null: 1 goes off; undefined: no value)
     // one grid for the whole list (the rows are subgrids): the names column is as wide as the longest name, the pop-up as wide as its columns
     const COL_W = { hp: '86px', ac: '44px', cond: 'fit-content(260px)', notes: '150px', num: '54px', text: '120px' };
     const COL_ICON = { hp: 'heart', ac: 'shield', cond: 'tags', notes: 'note', num: 'hash', text: 'typography' };
     const COL_PRESETS = [
       { kind: 'hp', label: 'HP', tip: 'Hit points: type 12, 12/20, -7 or +5' },
       { kind: 'ac', get label() { return RL().card.ac; }, get tip() { return RL().card.acTip; } },
-      { kind: 'cond', label: 'Conditions', tip: 'Poisoned, Prone, Stunned … as little tags' },
+      { kind: 'cond', label: 'Conditions', get tip() { return `${CONDITIONS().filter((c) => !FXDATA.condBuff(rulesId(), c)).slice(0, 3).join(', ')} … as little tags`; } }, // (audit YJ32: this game's own; 14 Dec 2026: its debuffs, as before the buffs came)
       { kind: 'notes', label: 'Notes', tip: 'A short note per fighter' },
       { kind: 'num', label: 'Your own number …', tip: 'A number column with your name for it (slots, charges, legendary actions …)' },
       { kind: 'text', label: 'Your own text …', tip: 'A text column with your name for it' },
@@ -1150,9 +1224,11 @@ const Toolbox = (() => {
         // (UI audit VB2: what was selected stays selected. Enter in the HP column moves on to the next fighter with its text
         // selected; drawn again with only a caret, "-5" was typed in front of "12/20" and that fighter got −99 HP)
         if (!iniFocus && a && box.contains(a) && a.dataset.f) iniFocus = { f: a.dataset.f, value: a.value !== a.defaultValue ? a.value : undefined, pos: a.selectionStart, end: a.selectionEnd };
+        const was = iniPlaces(box); // (YI10: where each row stood, so it can glide to its new place)
         box.innerHTML = '';
         if (!I) { box.append(UI.loader('Getting the fighters …')); return; }
         renderInit(box, I, s);
+        iniGlide(box, was);
         if (iniFocus) {
           const f = box.querySelector(`[data-f="${CSS.escape(iniFocus.f)}"]`);
           if (f) {
@@ -1166,6 +1242,28 @@ const Toolbox = (() => {
       return box;
     }
 
+    // YI10: rows glide to their new place (about 200 ms) and the turn highlight fades across, instead of jumping in one frame
+    const iniKey = (r) => (r.dataset.gid ? `g:${r.dataset.gid}` : r.dataset.id);
+    function iniPlaces(box) {
+      const m = new Map();
+      for (const r of box.querySelectorAll('.ini-row[data-id], .ini-row[data-gid]')) m.set(iniKey(r), { top: r.getBoundingClientRect().top, cur: r.classList.contains('cur') });
+      return m;
+    }
+    function iniGlide(box, was) {
+      if (!was.size || !box.isConnected || matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+      const lit = box.querySelector('.ini-row.cur'); const look = (el) => { const cs = getComputedStyle(el); return { backgroundColor: cs.backgroundColor, borderColor: cs.borderTopColor }; };
+      const on = lit && look(lit);
+      for (const r of box.querySelectorAll('.ini-row[data-id], .ini-row[data-gid]')) {
+        const o = was.get(iniKey(r));
+        if (!o) continue;
+        const dy = o.top - r.getBoundingClientRect().top;
+        if (Math.abs(dy) > 1) r.animate([{ transform: `translateY(${dy}px)` }, { transform: 'none' }], { duration: 200, easing: 'ease-out' });
+        const cur = r.classList.contains('cur');
+        if (cur !== o.cur && on) { const now = look(r); r.animate(cur ? [{ backgroundColor: 'transparent', borderColor: 'transparent' }, now] : [on, now], { duration: 220, easing: 'ease-out' }); }
+      }
+    }
+    // YI1, YI7: a turn-order step's toast; its Undo takes back that step and nothing else (an outdated one says so)
+    const iniUndo = (r, ms) => { if (r && r.ok && r.undo) toast(r.label, { ms, undo: () => cmd(r.undo.type, r.undo.payload).then((x) => { if (x && !x.ok && x.error) toast(x.error); }) }); return r; };
     function renderInit(box, I, s) {
       const byId = new Map(I.entries.map((e) => [e.id, e]));
       const curIds = I.cur >= 0 && I.units[I.cur] ? new Set(I.units[I.cur].ids) : new Set();
@@ -1180,24 +1278,25 @@ const Toolbox = (() => {
       let top;
       if (!I.running) {
         top = h('div', { class: 'ini-top' },
-          h('span', { class: 'grow ini-status' }, h('b', {}, 'Getting ready'), h('small', {}, missing ? ` · ${missing} without a number` : ` · ${I.entries.length} in the list`)),
+          h('span', { class: 'grow ini-status' }, h('b', {}, 'Getting ready'), missing ? h('small', {}, ' · ', h('button', { class: 'link-btn ini-missing', 'data-tip': 'To the first one without a number', onclick: () => { const f = [...document.querySelectorAll('.fp[data-id="init"] .ini-num')].find((x) => x.value === ''); if (f) { f.focus(); f.scrollIntoView({ block: 'nearest' }); } } }, `${missing} without a number`)) : h('small', {}, ` · ${I.entries.length} in the list`), I.offTv && I.mapName ? h('small', { class: 'ini-map' }, ` · ${I.mapName}`) : null), // (YI9: prepared on a map not on the TV: its name)
           hid, opts,
           c().btn('Start the fight', 'swords', () => ctx.startFight(), { kind: 'primary', tip: 'Round 1 begins with the first in the list' })); // (D4: asks to roll enemies without a number, gm-play.js)
       } else {
         const u = I.units[I.cur];
         top = h('div', { class: 'ini-top run' },
           h('span', { class: 'ini-round' }, h('small', {}, 'Round'), h('b', {}, String((s.combat && s.combat.n) || 1))),
+          I.offTv && I.mapName ? h('small', { class: 'ini-map ini-map-run', 'data-tip': 'The fight is on this map, not the one on the TV' }, `on ${I.mapName}`) : null, // (YI19.5)
           h('span', { class: 'grow ellipsis ini-now' }, u ? u.name : ''),
           hid, opts,
-          c().btn('', 'player-skip-back', () => cmd('init.prev'), { tip: 'Back one turn' }),
+          h('button', { class: 'btn', 'aria-label': 'Back one turn', 'data-tip': 'Back one turn', onclick: () => ctx.Tools.prevTurn() }, iconEl('player-skip-back')), // (YI19.2: it has a name; YI35.3: on the first turn it stays and says so)
           c().btn('Next', 'player-track-next', () => ctx.nextTurn(), { kind: 'primary', key: 'Enter', tip: 'Next turn. After the last one a new round starts' }),
-          h('button', { class: 'icon-btn danger', 'aria-label': 'End the fight', 'data-tip': 'End the fight', onclick: () => cmd('init.end').then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore') })) }, iconEl('player-stop')));
+          h('button', { class: 'icon-btn danger ini-end', 'aria-label': 'End the fight', 'data-tip': 'End the fight (it can be brought back)', onclick: () => ctx.Tools.endFight() }, iconEl('player-stop'))); // (YI2: apart from Next, in red; YI30: offers to clear the areas)
       }
 
       // ---- toolbar ----
-      const rollAll = c().btn('Roll enemies', 'dice', () => cmd('init.roll', {}).then((r) => { if (r && !r.ok && r.error) toast(r.error); }), { kind: 'small', tip: `d${RL().turn.die} + bonus for every enemy without a number (a group rolls once)` });
+      const rollAll = c().btn('Roll enemies', 'dice', () => cmd('init.roll', {}).then((r) => { if (r && !r.ok && r.error) toast(r.error); else { if (r && r.ids) glowRolled(r.ids); iniUndo(r); } }), { kind: 'small', tip: `d${RL().turn.die} + bonus for every enemy without a number (a group rolls once)` });
       rollAll.disabled = !npcMissing;
-      const sortBtn = c().btn('Sort', 'sort-descending', () => cmd('init.sort'), { kind: 'small', tip: 'Highest first. Ties: the higher bonus, then the players' });
+      const sortBtn = c().btn('Sort', 'sort-descending', () => cmd('init.sort').then((r) => iniUndo(r)), { kind: 'small', tip: 'Highest first. Ties: the higher bonus, then the players' });
       const tools = h('div', { class: 'ini-tools' },
         c().btn('Enemy', 'plus', () => enemyDialog(), { kind: 'small', tip: `Enemies without a token: name, how many, bonus, ${RL().card.ac} and HP` }),
         playerBtn(I),
@@ -1219,7 +1318,7 @@ const Toolbox = (() => {
           for (const e of list) table.append(entryRow(I, e, tpl, curIds.has(e.id), true));
         } else table.append(entryRow(I, list[0], tpl, curIds.has(list[0].id), false));
       }
-      if (!I.entries.length) table.append(c().hint('Nobody yet. Players come from the home screen → Players, enemies from tokens or + Enemy.'));
+      if (!I.entries.length) table.append(h('div', { class: 'ini-empty' }, c().btn('Enemy', 'plus', () => enemyDialog(), { kind: 'small' }), playerBtn(I))); // (YI19.4: two buttons, not a sentence)
 
       // ---- under the list ----
       const foot = h('div', { class: 'ini-foot' });
@@ -1229,9 +1328,9 @@ const Toolbox = (() => {
       }
       const down = I.entries.filter((e) => !e.pc && e.down).length;
       if (down) foot.append(h('div', { class: 'ini-note' }, iconEl('skull'), h('span', { class: 'grow' }, `${down} defeated`),
-        h('button', { class: 'link-btn', onclick: () => cmd('init.remove', { defeated: true }).then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore') })) }, 'Remove the defeated')));
+        h('button', { class: 'link-btn', onclick: () => cmd('init.remove', { defeated: true }).then((r) => iniUndo(r)) }, 'Remove the defeated')));
 
-      if (!I.running && I.entries.length) foot.append(h('div', { class: 'ini-note quiet' }, h('span', { class: 'grow' }), h('button', { class: 'link-btn', 'data-tip': 'Empties the list; players and this map\'s tokens come back fresh', onclick: () => cmd('init.clear').then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore') })) }, 'Start over')));
+      if (!I.running && I.entries.length) foot.append(h('div', { class: 'ini-note quiet' }, h('span', { class: 'grow' }), h('button', { class: 'link-btn', 'data-tip': 'Empties the list; players and this map\'s tokens come back fresh', onclick: () => cmd('init.clear').then((r) => iniUndo(r)) }, 'Start over')));
       box.append(top, tools, table);
       if (foot.children.length) box.append(foot);
     }
@@ -1246,7 +1345,7 @@ const Toolbox = (() => {
         iconEl(icon, `ini-ico ${icon}`), h('span', { class: 'ellipsis' }, e.name), e.hidden ? iconEl('eye-off', 'ini-hid') : null);
       const cells = [grip, name, member ? h('span', { class: 'ini-c ini-shared', 'data-tip': 'The group shares one initiative' }, '·') : initCell(I, e, null)];
       for (const col of I.cols) cells.push(colCell(I, e, col));
-      cells.push(h('button', { class: 'icon-btn ini-x', 'aria-label': `Take ${e.name} out`, 'data-tip': 'Take out of the turn order', onclick: () => cmd('init.remove', { id: e.id }).then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore'), ms: 4000 })) }, iconEl('x')));
+      cells.push(h('button', { class: 'icon-btn ini-x', 'aria-label': `Take ${e.name} out`, 'data-tip': 'Take out of the turn order', onclick: () => cmd('init.remove', { id: e.id }).then((r) => iniUndo(r)) }, iconEl('x')));
       row.append(...cells);
       return row;
     }
@@ -1264,10 +1363,19 @@ const Toolbox = (() => {
       return row;
     }
     // the initiative field, and the die for enemies
+    let iniRolled = null; // (YI19.3: the fields just rolled glow for a moment, also when the list was drawn before the answer came)
+    function glowRolled(ids) {
+      iniRolled = { ids: new Set(ids), until: Date.now() + 600 };
+      for (const id of ids) {
+        const row = document.querySelector(`.ini-row[data-id="${id}"]`); const g = row && row.dataset.group;
+        const f = document.querySelector(g ? `.ini-row[data-gid="${g}"] .ini-num` : `.ini-num[data-f="init:${id}"]`);
+        if (f) { f.classList.remove('rolled'); void f.offsetWidth; f.classList.add('rolled'); }
+      }
+    }
     function initCell(I, e, gid) {
       const key = gid ? `g:${gid}` : e.id;
       const tip = e.roll ? `Rolled ${e.roll.d20} ${sgn(e.roll.bonus)}` : null;
-      const num = h('input', { type: 'text', inputmode: 'numeric', class: `ini-num ${e.roll && e.roll.d20 === (e.roll.die || 20) ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
+      const num = h('input', { type: 'text', inputmode: 'numeric', class: `ini-num ${e.roll && e.roll.d20 === (e.roll.die || 20) ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}${iniRolled && Date.now() < iniRolled.until && iniRolled.ids.has(e.id) ? ' rolled' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
       const commit = (jump) => {
         const v = numOrNull(num.value);
         const same = v === (e.init ?? null);
@@ -1284,10 +1392,16 @@ const Toolbox = (() => {
       num.addEventListener('change', () => commit(false));
       num.addEventListener('focus', () => num.select());
       const die = e.pc ? h('span', { class: 'ini-die-pad' })
-        : h('button', { class: 'icon-btn ini-die', 'aria-label': `Roll for ${e.name}`, 'data-tip': `Roll d${RL().turn.die} ${sgn(e.bonus || 0)}`, onclick: () => cmd('init.roll', { id: e.id }) }, iconEl('dice'));
+        : h('button', { class: 'icon-btn ini-die', 'aria-label': `Roll for ${e.name}`, 'data-tip': `Roll d${RL().turn.die} ${sgn(e.bonus || 0)}`, onclick: () => cmd('init.roll', { id: e.id }).then((r) => iniUndo(r)) }, iconEl('dice'));
       return h('span', { class: 'ini-c ini-initcell' }, num, die);
     }
-    // 4.0.1: Enter in a column: the same column one row down gets the keyboard (the last row lets go)
+    // 4.0.1: Enter in a column: the same column one row down gets the keyboard (the last row lets go).
+    // YI6: while the fight runs Enter saves and lets go (the next Enter is the next turn); Tab goes down
+    const colKey = (ev, I, inp, colId, back) => {
+      if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); if (I.running) inp.blur(); else colNext(inp, colId); }
+      else if (ev.key === 'Tab' && !ev.shiftKey && I.running) { ev.preventDefault(); colNext(inp, colId); }
+      else if (ev.key === 'Escape') { inp.value = back; inp.blur(); }
+    };
     const colNext = (inp, colId) => {
       const all = [...document.querySelectorAll('.fp[data-id="init"] input[data-f]')].filter((x) => x.dataset.f.endsWith(`:${colId}`));
       const n = all[all.indexOf(inp) + 1];
@@ -1300,10 +1414,11 @@ const Toolbox = (() => {
       const set = (val) => cmd('init.set', { id: e.id, vals: { [col.id]: val } });
       if (col.kind === 'cond') {
         const cell = h('span', { class: 'ini-cond' });
-        for (const t of v || []) cell.append(h('button', { class: 'ini-chip', 'data-tip': condNext(t) ? `${t}: click for ${condNext(t)}` : `${t}: click to take it off`, onclick: () => set(condNext(t) ? (v || []).map((x) => (x === t ? condNext(t) : x)) : (v || []).filter((x) => x !== t)) }, t));
-        const has = (t) => (v || []).find((x) => FXDATA.condParts(x).name === t);
-        cell.append(h('button', { class: 'icon-btn ini-chip-add', 'aria-label': `Conditions of ${e.name}`, 'data-tip': 'Add a condition',
-          onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 4, CONDITIONS().map((t) => ({ icon: 'tag', label: t, checked: !!has(t), action: () => set(has(t) ? v.filter((x) => x !== has(t)) : [...(v || []), FXDATA.condValued(rulesId(), t) ? `${t} 1` : t]) }))); } }, iconEl('plus')));
+        // (YI23: the + and a chip open the token sheet's grid, which stays open for several picks; a chip click takes nothing off. YJ12: Shift + click on a chip with a value still steps it one lower)
+        const pick = (ev) => { const r = ev.currentTarget.getBoundingClientRect(); ctx.condPicker(r.right, r.top, { name: e.name, cond: v || [] }, (list) => set(list)); };
+        for (const t of v || []) cell.append(h('button', { class: 'ini-chip', 'data-tip': `${t}: click to change the conditions${condLower(t) !== undefined ? ' · Shift + click: one lower' : ''}`,
+          onclick: (ev) => { const lo = ev.shiftKey ? condLower(t) : undefined; if (lo !== undefined) { set(lo ? (v || []).map((x) => (x === t ? lo : x)) : (v || []).filter((x) => x !== t)); return; } pick(ev); } }, t));
+        cell.append(h('button', { class: 'icon-btn ini-chip-add', 'aria-label': `Conditions of ${e.name}`, 'data-tip': 'Add a condition', onclick: pick }, iconEl('plus')));
         return cell;
       }
       if (col.kind === 'hp') {
@@ -1311,7 +1426,7 @@ const Toolbox = (() => {
         const hurt = v && v.max ? (v.cur <= 0 ? 'zero' : v.cur <= v.max / 2 ? 'hurt' : '') : v && v.cur <= 0 ? 'zero' : '';
         const inp = h('input', { type: 'text', class: `ini-in ini-hp ${hurt}`, value: text, placeholder: '–', 'aria-label': `HP of ${e.name}`, 'data-tip': 'HP: type 12, 12/20 (with the maximum), -7 for damage, +5 for healing', dataset: { f }, spellcheck: 'false' });
         inp.addEventListener('focus', () => inp.select());
-        inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); colNext(inp, col.id); } else if (ev.key === 'Escape') { inp.value = text; inp.blur(); } });
+        inp.addEventListener('keydown', (ev) => colKey(ev, I, inp, col.id, text));
         inp.addEventListener('change', () => {
           const t = inp.value.replace(/\s+/g, '').replace('−', '-');
           let m;
@@ -1327,7 +1442,7 @@ const Toolbox = (() => {
       const numeric = col.kind === 'ac' || col.kind === 'num';
       const inp = h('input', { type: 'text', inputmode: numeric ? 'numeric' : null, class: `ini-in ${numeric ? 'num' : ''}`, value: v ?? '', placeholder: numeric ? '–' : '', 'aria-label': `${col.name} of ${e.name}`, dataset: { f }, spellcheck: 'false' });
       inp.addEventListener('focus', () => inp.select());
-      inp.addEventListener('keydown', (ev) => { if (ev.key === 'Enter') { ev.preventDefault(); ev.stopPropagation(); colNext(inp, col.id); } else if (ev.key === 'Escape') { inp.value = v ?? ''; inp.blur(); } });
+      inp.addEventListener('keydown', (ev) => colKey(ev, I, inp, col.id, v ?? ''));
       inp.addEventListener('change', () => set(numeric ? numOrNull(inp.value) : inp.value));
       return inp;
     }
@@ -1342,23 +1457,25 @@ const Toolbox = (() => {
         items.push(e.tokHidden ? { icon: 'eye-off', label: 'Hidden on the map', disabled: true, action: () => {} }
           : { icon: e.hidden ? 'eye' : 'eye-off', label: e.hidden ? 'Show to the players' : 'Hide from the players', action: () => cmd('init.set', { id: e.id, hidden: !e.hidden }) });
         // 4.1: the player screen shows "??" and a silhouette until the GM names them
-        items.push({ icon: e.shown ? 'user-question' : 'user', label: e.shown ? 'Phones: back to "??"' : 'Phones: show name and picture', action: () => cmd('init.set', { id: e.id, shown: !e.shown }) });
+        items.push({ icon: e.shown ? 'user-question' : 'user', label: e.shown ? 'Hide name and picture again' : 'Reveal name and picture', action: () => cmd('init.set', { id: e.id, shown: !e.shown }) }); // (YI11: TV and phones)
       }
       items.push('-');
-      if (e.group) items.push({ icon: 'users-minus', label: 'Leave the group', action: () => cmd('init.ungroup', { id: e.id }) });
+      if (e.group) items.push({ icon: 'users-minus', label: 'Leave the group', action: () => cmd('init.ungroup', { id: e.id }).then((r) => iniUndo(r)) });
       else {
         // the same kind (Goblin 1, Goblin 2 …) without a group of their own
         const kin = I.entries.filter((x) => x.id !== e.id && !x.group && !x.pc === !e.pc && baseOf(x.name).toLowerCase() === baseOf(e.name).toLowerCase());
-        if (kin.length) items.push({ icon: 'users-group', label: `Make a group of all ${baseOf(e.name)} (${kin.length + 1})`, action: () => cmd('init.group', { ids: [e.id, ...kin.map((x) => x.id)] }).then((r) => r && r.ok && toast(r.label)) });
+        if (kin.length) items.push({ icon: 'users-group', label: `Make a group of all ${baseOf(e.name)} (${kin.length + 1})`, action: () => cmd('init.group', { ids: [e.id, ...kin.map((x) => x.id)] }).then((r) => iniUndo(r)) });
         const ui0 = I.units.findIndex((u) => u.ids.includes(e.id));
         const below = I.units[ui0 + 1];
-        if (below) items.push({ icon: 'link', label: `Make a group with ${below.name}`, action: () => cmd('init.group', { ids: [e.id, ...below.ids] }).then((r) => r && r.ok && toast(r.label)) });
+        if (below) items.push({ icon: 'link', label: `Make a group with ${below.name}`, action: () => cmd('init.group', { ids: [e.id, ...below.ids] }).then((r) => iniUndo(r)) });
       }
       if (!e.pc) {
         const hpCol = I.cols.find((col) => col.kind === 'hp'); const acCol = I.cols.find((col) => col.kind === 'ac');
-        items.push({ icon: 'copy', label: `One more ${baseOf(e.name)}`, action: () => cmd('init.add', { name: baseOf(e.name), bonus: e.bonus, ac: acCol ? e.vals[acCol.id] : null, hp: hpCol && e.vals[hpCol.id] ? e.vals[hpCol.id].max : null, hidden: e.hidden }) });
+        items.push({ icon: 'copy', label: `One more ${baseOf(e.name)}`, action: () => cmd('init.add', { name: baseOf(e.name), bonus: e.bonus, ac: acCol ? e.vals[acCol.id] : null, hp: hpCol && e.vals[hpCol.id] ? e.vals[hpCol.id].max : null, hidden: e.hidden, into: e.group || null }) }); // (YI19.8: into its group)
       }
-      items.push('-', { icon: 'trash', label: 'Take out of the turn order', danger: true, action: () => cmd('init.remove', { id: e.id }).then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore') })) });
+      // (YI19.7) moving without a drag: a fighter on its own, or a group from its bar
+      items.push(...moveItems(I, I.units.findIndex((u) => u.ids.includes(e.id)), e.group ? null : { id: e.id }));
+      items.push('-', { icon: 'trash', label: 'Take out of the turn order', danger: true, action: () => cmd('init.remove', { id: e.id }).then((r) => iniUndo(r)) });
       openMenu(x, y, items);
     }
     function groupMenu(I, u, list, x, y) {
@@ -1371,11 +1488,24 @@ const Toolbox = (() => {
         items.push({ icon: 'dice', label: `${RL().turn.bonus}: ${sgn(lead.bonus || 0)} …`, action: () => askBonus(u.name, lead.bonus, (b) => cmd('init.set', { gid: u.gid, bonus: b })) });
         items.push({ icon: hidden ? 'eye' : 'eye-off', label: hidden ? 'Show them to the players' : 'Hide them from the players', action: () => cmd('init.set', { gid: u.gid, hidden: !hidden }) });
         const shown = list.some((x) => x.shown);
-        items.push({ icon: shown ? 'user-question' : 'user', label: shown ? 'Phones: back to "??"' : 'Phones: show name and picture', action: () => cmd('init.set', { gid: u.gid, shown: !shown }) });
+        items.push({ icon: shown ? 'user-question' : 'user', label: shown ? 'Hide name and picture again' : 'Reveal name and picture', action: () => cmd('init.set', { gid: u.gid, shown: !shown }) });
       }
-      items.push('-', { icon: 'users-minus', label: 'Split the group', action: () => cmd('init.ungroup', { gid: u.gid }) },
-        { icon: 'trash', label: `Take all ${list.length} out`, danger: true, action: () => cmd('init.remove', { gid: u.gid }).then((r) => r && r.ok && toast(r.label, { undo: () => cmd('init.restore') })) });
+      if (!lead.pc) {
+        const hpCol = I.cols.find((col) => col.kind === 'hp'); const acCol = I.cols.find((col) => col.kind === 'ac');
+        items.push({ icon: 'copy', label: `One more ${baseOf(lead.name)}`, action: () => cmd('init.add', { name: baseOf(lead.name), bonus: lead.bonus, ac: acCol ? lead.vals[acCol.id] : null, hp: hpCol && lead.vals[hpCol.id] ? lead.vals[hpCol.id].max : null, hidden, into: u.gid }) }); // (YI19.8)
+      }
+      items.push(...moveItems(I, I.units.findIndex((x) => x.gid === u.gid), { gid: u.gid })); // (YI19.7)
+      items.push('-', { icon: 'users-minus', label: 'Split the group', action: () => cmd('init.ungroup', { gid: u.gid }).then((r) => iniUndo(r)) },
+        { icon: 'trash', label: `Take all ${list.length} out`, danger: true, action: () => cmd('init.remove', { gid: u.gid }).then((r) => iniUndo(r)) });
       openMenu(x, y, items);
+    }
+    // (YI19.7) Move up / Move down: in front of the one above, or behind the one below; the turn stays with whom it was
+    function moveItems(I, ui, who) {
+      if (!who || ui < 0) return [];
+      const up = I.units[ui - 1]; const down = I.units[ui + 1];
+      const mv = (before) => cmd('init.move', { ...who, before }).then((r) => iniUndo(r));
+      return [up ? { icon: 'arrow-up', label: 'Move up', action: () => mv(up.ids[0]) } : null,
+        down ? { icon: 'arrow-down', label: 'Move down', action: () => mv(I.units[ui + 2] ? I.units[ui + 2].ids[0] : null) } : null].filter(Boolean);
     }
     async function askBonus(name, now, done) {
       const t = await askText(`${RL().turn.bonus} of ${name}`, String(now || 0), { placeholder: '+2' });
@@ -1391,7 +1521,7 @@ const Toolbox = (() => {
         const r = e.currentTarget.getBoundingClientRect();
         const party = (S().campaign && S().campaign.party) || [];
         openMenu(r.left, r.bottom + 4, [
-          ...out.map((n) => ({ icon: 'user', label: n, action: () => cmd('init.addPc', { name: n }).then((x) => { if (x && x.ok && x.label) toast(x.label, { undo: () => cmd('init.restore') }); else if (x && x.error) toast(x.error, { kind: 'error' }); }) })),
+          ...out.map((n) => ({ icon: 'user', label: n, action: () => cmd('init.addPc', { name: n }).then((x) => { if (x && x.ok && x.label) iniUndo(x); else if (x && x.error) toast(x.error, { kind: 'error' }); }) })),
           ...(out.length ? ['-'] : [{ icon: 'check', label: 'Everyone in the party is in the list', disabled: true }, '-']),
           { icon: 'user-plus', label: 'A new player for the party …', action: async () => { const n = await askText('A new player', '', { ok: 'Add', placeholder: 'Their character\'s name' }); if (n) cmd('party.set', { names: [...party, n] }); } },
         ]);
@@ -1438,21 +1568,34 @@ const Toolbox = (() => {
       const syncGroup = () => { groupRow.hidden = !(Number(count.value) > 1); };
       count.addEventListener('input', syncGroup);
       syncGroup();
+      // (YS19) How many is a counter like the others: − and +, held they keep counting; the number can still be typed
+      const countStep = (d) => () => { count.value = Math.min(20, Math.max(1, (Number(count.value) || 1) + d)); syncGroup(); };
+      const counter = h('div', { class: 'stepper ini-count' },
+        UI.holdRepeat(h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'Fewer', 'data-tip': 'Fewer' }, iconEl('minus')), countStep(-1)),
+        count,
+        UI.holdRepeat(h('button', { type: 'button', class: 'icon-btn', 'aria-label': 'More', 'data-tip': 'More' }, iconEl('plus')), countStep(1)));
       const known = foes.length ? h('div', { class: 'ini-foes' }, h('span', { class: 'ctl-label' }, 'Used before'),
         ...foes.slice(0, 14).map((f) => h('button', { type: 'button', class: 'ini-chip', 'data-tip': `${f.name}: bonus ${sgn(f.bonus || 0)}${f.ac != null ? `, ${RL().card.ac} ${f.ac}` : ''}${f.hp != null ? `, HP ${f.hp}` : ''}`, onclick: () => { fill(f); count.focus(); count.select(); } }, f.name))) : null;
+      const msg = h('div', { class: 'ini-added', role: 'status' });
       const form = h('form', { class: 'ini-enemy', onsubmit: async (ev) => {
         ev.preventDefault();
         if (!name.value.trim()) { name.focus(); return; }
         const r = await cmd('init.add', { name: name.value.trim(), count: Number(count.value) || 1, bonus: numOrNull(bonus.value) || 0, ac: numOrNull(ac.value), hp: numOrNull(hp.value), group: group.checked, hidden: hidden.checked });
-        if (r && r.ok) { dlg.close(); toast(r.label); } else if (r && r.error) toast(r.error, { kind: 'error' });
+        // (YI24: Add keeps the dialog open for the next kind and says what came in; "Add and close" closes it)
+        if (r && r.ok) {
+          if (ev.submitter && ev.submitter.dataset.close) { dlg.close(); toast(r.label); return; }
+          msg.textContent = r.label || `${name.value.trim()} added`;
+          name.value = ''; count.value = 1; bonus.value = ''; ac.value = ''; hp.value = ''; group.checked = false; syncGroup(); name.focus();
+        } else if (r && r.error) toast(r.error, { kind: 'error' });
       } },
       h('datalist', { id: 'ini-foes' }, ...foes.map((f) => h('option', { value: f.name }))),
-      h('div', { class: 'ini-fields' }, field('Name', name), field('How many', count)),
+      known, // (YI24: "Used before" on top, above the fields it fills)
+      h('div', { class: 'ini-fields' }, field('Name', name), h('div', { class: 'ini-field' }, h('span', {}, 'How many'), counter)),
       h('div', { class: 'ini-fields' }, field(RL().turn.bonus, bonus), field(RL().card.ac, ac), field('HP', hp)),
       groupRow,
-      h('label', { class: 'ini-check' }, hidden, h('span', {}, 'Hidden from the players (not in the turn order on the table)')),
-      known,
-      h('div', { class: 'modal-actions' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => dlg.close() }, 'Cancel'), h('button', { type: 'submit', class: 'btn primary' }, iconEl('plus'), 'Add')));
+      h('label', { class: 'ini-check' }, hidden, h('span', {}, 'Hidden from the players')),
+      msg,
+      h('div', { class: 'modal-actions' }, h('button', { type: 'button', class: 'btn ghost', onclick: () => dlg.close() }, 'Cancel'), h('button', { type: 'submit', class: 'btn', dataset: { close: '1' } }, 'Add and close'), h('button', { type: 'submit', class: 'btn primary' }, iconEl('plus'), 'Add')));
       const dlg = UI.dialog('Add enemies', form);
       dlg.el.classList.add('ini-dlg');
       name.focus();
@@ -1500,7 +1643,7 @@ const Toolbox = (() => {
         for (const r of moving) r.classList.remove('dragging');
         line.remove();
         if (!moved || e.type === 'pointercancel') return;
-        cmd('init.move', what.gid ? { gid: what.gid, before } : { id: what.id, before });
+        cmd('init.move', what.gid ? { gid: what.gid, before } : { id: what.id, before }).then((r) => iniUndo(r));
       };
       // (UI audit VH10) Esc cancels the drag: the row stays where it was (letting go anywhere moved it)
       const esc = (e) => { if (e.key !== 'Escape') return; e.preventDefault(); e.stopImmediatePropagation(); up({ type: 'pointercancel' }); };
@@ -1510,7 +1653,7 @@ const Toolbox = (() => {
       addEventListener('pointercancel', up, true);
     }
 
-    return { buildTalkPop, buildToolbox, openPanel, togglePanel, talkToggle, hasAlpha, strikeNow, loadLib, PANELS, PANEL_TIPS, panelInfo, running, playStarredSound, boardPads, playPad, closeSoundSheet };
+    return { buildTalkPop, buildToolbox, openPanel, togglePanel, talkToggle, bringIn: (it) => bringIn(it, { say: true }), hasAlpha, strikeNow, loadLib, PANELS, PANEL_TIPS, panelInfo, running, playStarredSound, boardPads, starredPads, playPad, playPadKey, padPlaying: (key) => !!playingOf(key), closeSoundSheet };
   }
 
   return { create };

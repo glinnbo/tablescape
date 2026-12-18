@@ -36,9 +36,17 @@ const SpotifyPanel = (() => {
     }
     const slim = (it) => ({ uri: it.uri, kind: it.kind, name: it.name, sub: it.sub || '', image: it.image || null });
     async function addTo(mood, it) {
-      const list = moods().map((m) => (m.id === mood.id ? { ...m, items: m.items.some((x) => x.uri === it.uri) ? m.items : [...m.items, slim(it)] } : m));
+      const cur = moods().find((m) => m.id === mood.id);
+      if (cur && cur.items.some((x) => x.uri === it.uri)) { takeOut(cur, it); return; } // (YL11: a ticked mood takes it out again)
+      const list = moods().map((m) => (m.id === mood.id ? { ...m, items: [...m.items, slim(it)] } : m));
       await saveMoods(list);
       toast(`${it.name} → ${mood.name}`, { ms: 1800 });
+    }
+    // YL11: out of a mood, with Undo
+    function takeOut(mood, it) {
+      const old = moods();
+      saveMoods(old.map((q) => (q.id === mood.id ? { ...q, items: q.items.filter((x) => x.uri !== it.uri) } : q)));
+      toast(`${it.name} taken out of ${mood.name}`, { undo: () => saveMoods(old) });
     }
     function addMenu(it, x, y) {
       openMenu(x, y, [{ header: `Add ${it.kind === 'track' ? 'this song' : `this ${it.kind}`} to a mood` },
@@ -47,7 +55,7 @@ const SpotifyPanel = (() => {
     }
     async function playMood(m) {
       if (!m.items.length) { toast(`${m.name} has no music yet: add some from your library below`, { ms: 2800 }); return; }
-      U.busy = true; ctx.refresh();
+      U.busy = m.id; ctx.refresh(); // (YL11: which one is asked for: it spins)
       const r = await call('play', { mood: m.id });
       U.busy = false; ctx.refresh();
       report(r, `${m.name}${r && r.device ? ` on ${r.device}` : ''}`);
@@ -68,6 +76,8 @@ const SpotifyPanel = (() => {
         { icon: 'arrows-shuffle', label: 'Shuffle', checked: m.shuffle !== false, action: () => saveMoods(moods().map((q) => (q.id === m.id ? { ...q, shuffle: q.shuffle === false } : q))) },
         { icon: 'list', label: U.editing === m.id ? 'Close the list' : 'What is in it', action: () => { U.editing = U.editing === m.id ? null : m.id; ctx.refresh(); } },
         { icon: 'chevron-up', label: 'Move up', disabled: i <= 0, action: () => { const l = [...moods()]; l.splice(i - 1, 0, l.splice(i, 1)[0]); saveMoods(l); } },
+        { icon: 'chevron-down', label: 'Move down', disabled: i < 0 || i >= moods().length - 1, action: () => { const l = [...moods()]; l.splice(i + 1, 0, l.splice(i, 1)[0]); saveMoods(l); } }, // (YL11)
+        Hotbar.menuItem({ kind: 'mood', ref: m.id, label: m.name, icon: 'brand-spotify' }), // (YL6: the right-click had it)
         { icon: 'trash', label: 'Delete', action: () => { const old = moods(); saveMoods(old.filter((q) => q.id !== m.id)); toast(`${m.name} deleted`, { undo: () => saveMoods(old) }); } },
       ]);
     }
@@ -123,7 +133,9 @@ const SpotifyPanel = (() => {
           h('div', { class: 'sp-empty-icon' }, iconEl('brand-spotify')),
           h('p', { class: 'sp-lead' }, 'Play your Spotify from here: moods, your playlists and songs. Needs Spotify Premium.'),
           errorLine(),
-          row(btn('Connect Spotify', 'brand-spotify', () => { U.connect = true; ctx.rebuild(); }, { kind: 'primary wide' })));
+          s.lost ? h('p', { class: 'hint danger-text sp-lost' }, 'Spotify asks to be linked again') : null, // (YL25: the link was ended by Spotify: say so, and one click links it again)
+          s.clientId ? row(btn('Link again', 'link', async () => { const r = await call('link', { clientId: s.clientId }); if (r && !r.ok) toast(r.error, { kind: 'error', ms: 6000 }); }, { kind: 'primary wide' })) : null,
+          row(btn('Connect Spotify', 'brand-spotify', () => { U.connect = true; ctx.rebuild(); }, { kind: s.clientId ? 'wide' : 'primary wide' })));
       }
       if (m === 'waiting') {
         return h('div', { class: 'stack' },
@@ -153,7 +165,8 @@ const SpotifyPanel = (() => {
     function setVolume(v) {
       U.vol = v; U.volAt = Date.now();
       clearTimeout(volT);
-      volT = setTimeout(() => { call('control', { action: 'volume', volume: v }); ts.settings({ spotify: { volume: v } }); }, 120);
+      const n = sp().now; // (YL11: with nothing playing the level is only kept, no "No Spotify is open")
+      volT = setTimeout(() => { if (n && (n.playing || n.track)) call('control', { action: 'volume', volume: v }); ts.settings({ spotify: { volume: v } }); }, 120);
     }
     const volumeNow = () => (U.volAt && Date.now() - U.volAt < 4000 ? U.vol : (sp().now && sp().now.volume != null ? sp().now.volume : sp().volume ?? 70));
 
@@ -190,13 +203,13 @@ const SpotifyPanel = (() => {
         if (devBox.dataset.sig === sig) return;
         devBox.dataset.sig = sig;
         devBox.innerHTML = '';
-        const sel = h('select', { 'aria-label': 'Spotify plays on', onchange: (e) => { const d = devs.find((x) => x.id === e.target.value); ts.settings({ spotify: { device: e.target.value, deviceName: d ? d.name : '' } }); if (s.now && s.now.playing && d) call('control', { action: 'transfer', device: d.id, deviceName: d.name }); } },
+        const sel = UI.pick({ 'aria-label': 'Spotify plays on', onchange: (e) => { const d = devs.find((x) => x.id === e.target.value); ts.settings({ spotify: { device: e.target.value, deviceName: d ? d.name : '' } }); if (s.now && s.now.playing && d) call('control', { action: 'transfer', device: d.id, deviceName: d.name }); } },
           h('option', { value: '' }, 'Where Spotify plays now'), ...devs.map((d) => h('option', { value: d.id }, `${d.name} (${d.type})${d.active ? ' · playing' : ''}`)));
         sel.value = devs.some((d) => d.id === s.device) ? s.device : '';
         devBox.append(
           h('div', { class: 'ctl-row sp-user' }, iconEl('brand-spotify'), h('span', { class: 'grow' }, 'Linked as ', h('b', {}, s.user || 'you')),
             btn('Unlink', 'unlink', async () => { // (UI audit VH5: it asks first; one click unlinked for good)
-              if (!(await UI.confirm('Unlink Spotify?', 'Tablescape no longer plays or pauses Spotify until you link it again.', { ok: 'Unlink', cancel: 'Keep it linked', icon: 'unlink' }))) return;
+              if (!(await UI.confirm('Unlink Spotify?', 'Tablescape no longer plays or pauses Spotify until you link it again.', { ok: 'Unlink', icon: 'unlink' }))) return;
               await call('unlink'); U.connect = false; U.settings = false; toast('Spotify unlinked');
             }, { kind: 'small ghost' })),
           h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Plays on'), h('div', { class: 'ctl-row sp-dev' }, sel,
@@ -217,19 +230,21 @@ const SpotifyPanel = (() => {
         grid.innerHTML = '';
         for (const m of s.moods) {
           const on = s.playingMood === m.id && s.now && s.now.playing;
-          grid.append(Hotbar.offer(h('div', { class: `sp-mood ${on ? 'on' : ''}`, dataset: { id: m.id } },
+          const k = keyOf(m).replace(' · ', '');
+          grid.append(Hotbar.offer(h('div', { class: `sp-mood ${on ? 'on' : ''} ${U.editing === m.id ? 'open' : ''}`, dataset: { id: m.id }, oncontextmenu: (e) => { e.preventDefault(); moodMenu(m, e.clientX, e.clientY); } }, // (YL6: a right-click opens the same as ⋯)
             h('button', { class: 'sp-mood-main', 'data-tip': on ? `Playing. Click to pause it${keyOf(m)}` : `Play ${m.name}${m.shuffle !== false ? ' (shuffled)' : ''}${keyOf(m)}`, disabled: U.busy,
               onclick: () => (on ? call('stop', {}) : playMood(m)) },
-            iconEl(on ? 'player-stop' : 'player-play'), h('span', { class: 'ellipsis' }, m.name), h('small', {}, `${m.items.length}`)),
-            h('button', { class: 'icon-btn', 'aria-label': `More for ${m.name}`, 'data-tip': 'Rename, shuffle, what is in it, delete', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); moodMenu(m, r.left, r.bottom + 4); } }, iconEl('dots'))), { kind: 'mood', ref: m.id, label: m.name, icon: 'brand-spotify' }));
+            (U.busy === m.id ? iconEl('refresh', 'sp-spin') : iconEl(on ? 'player-pause' : 'player-play')), h('span', { class: 'ellipsis' }, m.name), k ? h('span', { class: 'sp-mood-key' }, k.replace(' + ', ' ')) : null, h('small', {}, `${m.items.length}`)), // (YL11: Pause, not Stop; a spinner while asked; its key on it)
+            h('button', { class: 'icon-btn', 'aria-label': `More for ${m.name}`, 'data-tip': 'More', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); moodMenu(m, r.left, r.bottom + 4); } }, iconEl('dots'))), { kind: 'mood', ref: m.id, label: m.name, icon: 'brand-spotify' }));
         }
         grid.append(h('button', { class: 'sp-mood sp-mood-new', 'data-tip': 'A mood: a few songs, or playlists and albums, played with one click', onclick: () => newMood() }, iconEl('plus'), h('span', {}, 'New mood')));
         // what is in the open mood
         editor.innerHTML = '';
         const m = s.moods.find((q) => q.id === U.editing);
         if (m) {
-          editor.append(h('div', { class: 'ctl-label' }, `${m.name}: ${m.items.length ? `${m.items.length} in it` : 'empty'}`));
-          for (const it of m.items) editor.append(itemRow(it, { remove: () => saveMoods(moods().map((q) => (q.id === m.id ? { ...q, items: q.items.filter((x) => x.uri !== it.uri) } : q))) }));
+          editor.append(h('div', { class: 'ctl-label sp-editor-head' }, h('span', { class: 'grow' }, `${m.name}: ${m.items.length ? `${m.items.length} in it` : 'empty'}`),
+            h('button', { class: 'icon-btn', 'aria-label': 'Close the list', 'data-tip': 'Close the list', onclick: () => { U.editing = null; ctx.refresh(); } }, iconEl('x')))); // (YL11)
+          for (const it of m.items) editor.append(itemRow(it, { remove: () => takeOut(m, it) }));
         }
       });
       // the library
@@ -279,7 +294,10 @@ const SpotifyPanel = (() => {
       const mood = moods().find((m) => m.id === s.playingMood);
       if (!box.dataset.wheel) {
         box.dataset.wheel = '1';
-        box.addEventListener('wheel', (e) => { e.preventDefault(); const v = Math.max(0, Math.min(100, Math.round(volumeNow() + (e.deltaY < 0 ? 5 : -5)))); setVolume(v); toast(`Spotify ${v}%`, { ms: 900 }); }, { passive: false });
+        // (YL11: the level shows in the row's second line, no toast per notch)
+        box.addEventListener('wheel', (e) => { e.preventDefault(); const v = Math.max(0, Math.min(100, Math.round(volumeNow() + (e.deltaY < 0 ? 5 : -5)))); setVolume(v);
+          const sm = box.querySelector('.sp-now-text small'); if (!sm) return; if (sm.dataset.was == null) sm.dataset.was = sm.textContent; sm.textContent = `Volume ${v}%`;
+          clearTimeout(box._volT); box._volT = setTimeout(() => { if (sm.isConnected) { sm.textContent = sm.dataset.was; delete sm.dataset.was; } }, 1400); }, { passive: false });
         box.dataset.tip = 'Mouse wheel: volume';
       }
       box.append(
@@ -294,8 +312,8 @@ const SpotifyPanel = (() => {
     // ---------- Sound → Combat: a Spotify mood as the chapter's fight music ----------
     function fightMoodCtl(ch, cmd) {
       if (!sp().linked) return null;
-      const sel = h('select', { 'aria-label': 'Fight music from Spotify', onchange: (e) => cmd('chapter.fight', { id: ch.id, mood: e.target.value || null }) },
-        h('option', { value: '' }, 'No, the file above'), ...moods().map((m) => h('option', { value: m.id }, m.name)));
+      const sel = UI.pick({ 'aria-label': 'Fight music from Spotify', onchange: (e) => cmd('chapter.fight', { id: ch.id, mood: e.target.value || null }) },
+        h('option', { value: '' }, ch.fight ? 'The file' : 'None'), ...moods().map((m) => h('option', { value: m.id }, m.name)));
       sel.value = moods().some((m) => m.id === ch.fightMood) ? ch.fightMood : '';
       return h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, iconEl('brand-spotify'), 'Or a Spotify mood'), sel);
     }

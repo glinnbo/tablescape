@@ -14,26 +14,31 @@ const PickList = (() => {
   //      extra (it) → element, empty (text), foot [elements], dragCat,
   //      sorts [{ id, label, tip, cmp (a, b) }] (Beta 3.38: a switch at the top; the first is how it starts, the pick is kept) }
   function build(o) {
-    let q = ''; let filter = 'all';
+    let q = ''; let filter = 'all'; let max = MAX; // (YR48: Show N more, as in the Library)
     // 4.11: the folder you are in (all its subfolders show too), kept for next time; chips for the folders in it
     const memKey = o.memKey ? `pickFolder:${o.memKey}` : null;
     let at = [];
     try { if (memKey) at = JSON.parse(localStorage.getItem(memKey) || '[]') || []; } catch { at = []; }
     const pathOf = (it) => (o.pathOf ? o.pathOf(it) : [o.folderOf ? o.folderOf(it) : null].filter(Boolean));
-    const goTo = (segs) => { at = segs; try { if (memKey) localStorage.setItem(memKey, JSON.stringify(at)); } catch {} chips.dataset.sig = ''; draw(); };
-    const search = h('input', { type: 'search', placeholder: 'Find … (names and folders)', spellcheck: 'false', 'aria-label': 'Find' });
+    const goTo = (segs) => { at = segs; max = MAX; try { if (memKey) localStorage.setItem(memKey, JSON.stringify(at)); } catch {} chips.dataset.sig = ''; draw(); };
+    const search = h('input', { type: 'search', placeholder: 'Search names and folders', spellcheck: 'false', 'aria-label': 'Search' }); // (YR48: the Library's word)
     const count = h('span', { class: 'pl-count' });
     const crumbs = h('div', { class: 'pl-path' });
     const chips = h('div', { class: 'pl-chips' });
     const grid = h('div', { class: `pl-grid ${o.round ? 'round' : ''}` });
-    search.addEventListener('input', () => { q = search.value.trim().toLowerCase(); draw(); });
+    search.addEventListener('input', () => { q = search.value.trim().toLowerCase(); max = MAX; draw(); });
     // Beta 3.38: the order of what is shown, picked at the top and kept for next time
     const sorts = o.sorts || []; const sortKey = o.memKey ? `pickSort:${o.memKey}` : null;
     let sortId = sorts.length ? sorts[0].id : null;
     try { const had = sortKey && localStorage.getItem(sortKey); if (had && sorts.some((x) => x.id === had)) sortId = had; } catch {}
     const sortSeg = sorts.length > 1 ? h('div', { class: 'seg pl-sort', role: 'radiogroup', 'aria-label': 'Sort by' }, ...sorts.map((x) => h('button', { class: 'seg-btn', role: 'radio', dataset: { v: x.id }, 'data-tip': x.tip || null,
       onclick: () => { sortId = x.id; try { if (sortKey) localStorage.setItem(sortKey, sortId); } catch {} draw(); } }, h('span', {}, x.label)))) : null;
+    if (sortSeg) UI.segKeys(sortSeg); // (audit MENU-27)
     const shelves = o.shelves || [];
+    // (YR42) a list with a Starred shelf has the Library's star on its tiles, to set it right there
+    const starred = shelves.some((s) => s.id === 'fav');
+    const star = (it) => h('button', { class: `pl-star ${it.fav ? 'on' : ''}`, 'aria-label': it.fav ? `Unstar ${it.name}` : `Star ${it.name}`, 'data-tip': it.fav ? 'Starred. Click to unstar' : 'Star',
+      onclick: async (e) => { e.stopPropagation(); const on = !it.fav; await window.ts.library('fav', { path: it.path, on }); it.fav = on; chips.dataset.sig = ''; draw(); if (o.onFav) o.onFav(it); } }, iconEl('star', it.fav ? 'fill' : ''));
     const inside = (it, segs) => { const p = pathOf(it); return segs.every((sg, i) => p[i] === sg); };
     function drawChips(all) {
       // the folder you were in is gone: back to the top
@@ -69,10 +74,10 @@ const PickList = (() => {
       const ch = o.ready ? o.ready.chapter() : null;
       const sort = sorts.find((x) => x.id === sortId);
       if (sort && sort.cmp) list.sort(sort.cmp);
-      if (sortSeg) for (const b of sortSeg.children) { const on = b.dataset.v === sortId; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); }
-      const shown = list.slice(0, MAX);
-      const sig = JSON.stringify([shown.map((it) => { const st = o.state ? o.state(it) : {}; return [it.path, nameOf(it), !!st.on, st.badge || null, ch && o.ready.has(it.path), o.extraSig ? o.extraSig(it) : null]; }), ch && ch.id, ch && ch.name]);
-      count.textContent = list.length > MAX ? `${MAX} of ${list.length}` : list.length === all.length ? `${all.length}` : `${list.length} of ${all.length}`;
+      if (sortSeg) { for (const b of sortSeg.children) { const on = b.dataset.v === sortId; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); } UI.segRove(sortSeg); } // (audit MENU-27: one Tab stop, the arrows walk it)
+      const shown = list.slice(0, max);
+      const sig = JSON.stringify([shown.map((it) => { const st = o.state ? o.state(it) : {}; return [it.path, nameOf(it), !!st.on, st.badge || null, ch && o.ready.has(it.path), o.extraSig ? o.extraSig(it) : null, starred && !!it.fav]; }), ch && ch.id, ch && ch.name]);
+      count.textContent = list.length > max ? `${max} of ${list.length}` : list.length === all.length ? `${all.length}` : `${list.length} of ${all.length}`;
       if (grid.dataset.sig === sig) return;
       grid.dataset.sig = sig;
       if (!all.length) { grid.replaceChildren(h('p', { class: 'hint' }, o.empty || 'Nothing here yet.')); return; }
@@ -89,13 +94,20 @@ const PickList = (() => {
         st.badge ? h('b', { class: 'pl-badge' }, st.badge) : null,
         ch ? h('button', { class: `pl-tick ${ready ? 'on' : ''}`, 'aria-label': ready ? `${it.name}: ready for ${ch.name} (click to take it off)` : `Get ${it.name} ready for ${ch.name}`,
           'data-tip': ready ? `Ready for ${ch.name}: click to take it off` : `Get it ready for ${ch.name}`, onclick: (e) => { e.stopPropagation(); o.ready.toggle(it, !ready); } }, iconEl('check')) : null,
+        starred ? star(it) : null,
         o.extra ? o.extra(it) : null);
         if (o.dragCat) {
           tile.draggable = true;
-          tile.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-ts-asset', JSON.stringify({ path: it.path, name: it.name, cat: o.dragCat, kind: it.kind || 'image' })); e.dataTransfer.effectAllowed = 'copy'; });
+          // YR6: with its role, as the Library's cards: the map places it where it is dropped, half see-through on the way
+          const role = { tokens: 'token', party: 'token', portraits: 'portrait', handouts: 'handout', assets: 'asset', overlays: 'overlay', maps: 'map', sounds: 'sound' }[o.dragCat];
+          tile.addEventListener('dragstart', (e) => {
+            const a = { path: it.path, name: it.name, cat: o.dragCat, kind: it.kind || 'image', role };
+            e.dataTransfer.setData('application/x-ts-asset', JSON.stringify(a)); e.dataTransfer.effectAllowed = 'copy';
+            UI.DragPic.start(e, a, tile);
+          });
         }
         return tile;
-      }));
+      }), ...(list.length > max ? [h('button', { class: 'btn wide pl-more', style: 'grid-column: 1 / -1', onclick: () => { max += MAX; draw(); } }, `Show ${list.length - max} more`)] : []));
     }
     o.bind(draw);
     return h('div', { class: 'pl' }, h('div', { class: 'pl-top' }, search, sortSeg, count), crumbs, chips, grid, o.foot && o.foot.length ? h('div', { class: 'pl-foot' }, ...o.foot) : null);

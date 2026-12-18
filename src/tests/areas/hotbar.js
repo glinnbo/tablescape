@@ -7,7 +7,7 @@ module.exports = (area) => {
 
   const set = async (t, slots) => { const r = await t.cmd('hotbar.set', { slots }); await t.sleep(150); return r; };
   // D9 (open point): a new campaign's page 1 says what it is for; the campaign goes again afterwards
-  area.quick('a new campaign starts with page 1 of the hotbar filled: Blackout, Mute, Start the fight, Next turn, Lightning, Break, Join code', async (t) => {
+  area.quick('a new campaign starts with page 1 of the hotbar filled: Blackout, Mute, Fight, Next turn, Lightning, Break, Join code, End the fight, Handouts, Initiative', async (t) => {
     const fs = require('fs');
     const ids0 = new Set(t.store.list().map((c) => c.id));
     let id = null;
@@ -15,8 +15,14 @@ module.exports = (area) => {
       await t.cmd('campaign.create', { name: 'Hotbar defaults (test)' });
       id = t.store.cur.meta.id;
       t.ok(!ids0.has(id), 'a new campaign');
-      t.eq((t.store.cur.meta.hotbar || []).slice(0, 10).map((x) => x && x.ref), ['blackout', 'quiet', 'fight-start', 'next', 'strike', 'break:10', 'join'], 'page 1: seven of them, 8 to 0 free');
-      t.ok((t.store.cur.meta.hotbar || []).every((x) => !x || (x.kind === 'do' && x.label && x.icon)), 'each with its name and icon');
+      t.eq((t.store.cur.meta.hotbar || []).slice(0, 10).map((x) => x && x.ref), ['blackout', 'quiet', 'fight-start', 'next', 'strike', 'break:10', 'join', 'fight-end', 'handouts', 'init'], 'page 1: all ten filled (YU19)');
+      t.ok((t.store.cur.meta.hotbar || []).every((x) => !x || ((x.kind === 'do' || x.kind === 'panel') && x.label && x.icon)), 'each with its name and icon');
+      t.eq((t.store.cur.meta.hotbar || []).slice(0, 10).map((x) => x && x.label)[2], 'Fight', 'YU19: Start the fight reads Fight');
+      // YU20.2: Add map → a picture fills the untouched "First map" instead of adding a second tile
+      const ch0 = t.store.cur.meta.chapters[0];
+      t.handle('map.add', { chapterId: ch0.id, path: t.pic('maps', /\.(png|jpe?g|webp)$/i) });
+      t.eq(ch0.maps.length, 1, 'YU20: still one map: First map took the picture');
+      t.ok(t.store.map(ch0.maps[0]).name !== 'First map' && !!t.store.map(ch0.maps[0]).bg, 'YU20: named after the picture', t.store.map(ch0.maps[0]).name);
     } finally {
       await t.openDemo(); await t.send();
       if (id && id !== t.store.cur.meta.id) { const dir = t.store.findDir(id); if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
@@ -31,6 +37,35 @@ module.exports = (area) => {
     if (!(await t.menu())) await t.g(`document.querySelectorAll('.hb-slot')[${i}].dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: ${r.x}, clientY: ${r.y} }))`);
     return t.until(() => t.menu(), 3000, 'the slot menu');
   };
+
+  // (review 14 Dec 2026, point 18) the sounds are listed when a panel first opens: a pad's slot pressed before that found no
+  // pad and played the plain file once. First in this area, so no Toolbox panel has listed the sounds yet
+  area.quick('a pad\'s slot pressed before any panel was opened finds its pad: it loops at the pad\'s volume, a second press stops it', async (t) => {
+    await t.until(() => t.W().sound, 8000, 'the sound window');
+    const sfx = t.library.listLibrary().filter((x) => x.cat === 'sounds' && /^Audio\/SFX\/[^/]+$/i.test(x.rel));
+    const src = sfx.find((x) => !/\d$/.test(x.name)) || sfx[0];
+    const nice = String(src.name).replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim(); // (the pad's key as the Soundboard makes it: its folder and its name)
+    const key = `${src.rel.split('/').slice(0, -1).join('/')}/${nice.replace(/\s*\d+$/, '').trim() || nice}`;
+    t.eq(await t.g(`Play.TB.boardPads().length`), 0, 'no panel has listed the sounds yet');
+    try {
+      await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { loop: true, vol: 0.5 } } })`);
+      await t.until(() => t.g(`!!((Play.state().settings.soundPads || {})[${JSON.stringify(key)}] || {}).loop`), 3000, 'the GM screen knows the pad loops');
+      await set(t, [{ kind: 'sound', ref: { pad: key, path: src.path, kind: 'audio', cat: 'sounds' }, label: src.name, icon: 'volume' }]);
+      t.eq(saved(t)[0] && saved(t)[0].ref.pad, key, 'hotbar.set keeps the pad\'s key', saved(t)[0]);
+      await t.g(`Play.Hot.setPage(0); 1`);
+      await t.cmd('sound.stop'); await t.sleep(200);
+      await press(t, '1');
+      await t.until(async () => (await t.sound()).boardNow.some((b) => b.key === key && b.loop), 5000, 'the key to start the pad\'s loop');
+      const vol = (await t.sound()).boardNow.find((b) => b.key === key && b.loop).vol;
+      t.ok(Math.abs(vol - (t.settings.boardVolume ?? 0.8) * 0.5) < 0.03, 'at the pad\'s own volume (half of the Soundboard\'s)', vol);
+      await press(t, '1');
+      await t.until(async () => !(await t.sound()).boardNow.some((b) => b.key === key && b.loop), 4000, 'a second press stops the loop');
+    } finally {
+      await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: null } })`);
+      await t.cmd('sound.stop');
+      await set(t, []);
+    }
+  });
 
   area.quick('the hotbar shows ten slots with their keys', async (t) => {
     await set(t, []);
@@ -47,6 +82,17 @@ module.exports = (area) => {
     await press(t, '4'); t.eq(await t.tool(), 'select', 'after 4');
   });
 
+  // (YF10) an element on a slot: its key puts it in hand, as a click on its tile in Effects → Elements
+  area.quick('YF10: an element on a slot: the key puts Smoke in hand', async (t) => {
+    await t.g(`Play.closePop(); Play.setTool('select')`);
+    await set(t, [{ kind: 'element', ref: 'e:smoke', label: 'Smoke', icon: 'cloud' }]);
+    t.eq(saved(t)[0] && `${saved(t)[0].kind}:${saved(t)[0].ref}`, 'element:e:smoke', 'the saved slot');
+    await press(t, '1');
+    t.eq([await t.tool(), await t.g('Play.ui.fxMode'), await t.g('Play.ui.emitter'), await t.g('!!Play.ui.fxSel')], ['fx', 'place', 'smoke', false], 'after 1: Effects, Smoke in hand');
+    await t.until(() => t.g(`!!document.querySelector('.hb-slot.live')`), 3000, 'its slot lit');
+    await t.g(`Play.closePop(); Play.setTool('select')`);
+  });
+
   area.quick('actions on slots: Blackout, Mute, Grid and Next turn', async (t) => {
     await set(t, [{ kind: 'do', ref: 'blackout', label: 'Blackout', icon: 'screen-share-off' }, { kind: 'do', ref: 'quiet', label: 'Mute', icon: 'volume-off' }, { kind: 'do', ref: 'grid', label: 'Grid on/off', icon: 'grid-4x4' }]);
     await press(t, '1'); t.eq(t.state.blackout, true, 'blackout after 1');
@@ -58,6 +104,18 @@ module.exports = (area) => {
     await press(t, '3'); t.eq(!!t.L().grid.show, g0, 'the grid after 3 again');
   });
 
+  area.quick('YM22: Pause phones on a slot pauses the players\' phones and lights; again: they go on', async (t) => {
+    const pace = () => (t.settings.players || {}).pace || 'free';
+    const was = pace();
+    if (was === 'paused') await t.g(`window.ts.players('set', { pace: 'free' })`);
+    try {
+      await set(t, [{ kind: 'do', ref: 'pause', label: 'Pause phones', icon: 'player-pause' }]);
+      await press(t, '1'); await t.until(() => pace() === 'paused', 3000, 'paused after 1');
+      await t.until(() => t.g(`document.querySelector('.hb-slot').classList.contains('live')`), 3000, 'the slot lit while paused');
+      await press(t, '1'); await t.until(() => pace() === 'free', 3000, 'free again after 1 again');
+    } finally { await t.g(`window.ts.players('set', { pace: ${JSON.stringify(was)} })`); }
+  });
+
   area.quick('actions with a value: a countdown, a break and darkness', async (t) => {
     await set(t, [{ kind: 'do', ref: 'timer:90', label: 'Countdown 1:30', icon: 'hourglass' }, { kind: 'do', ref: 'break:5', label: 'Break 5 min', icon: 'coffee' }, { kind: 'do', ref: 'dark:60', label: 'Darkness 60 %', icon: 'moon' }]);
     await press(t, '1'); t.ok(t.state.timer && t.state.timer.total === 90, 'a 90 second countdown runs', t.state.timer);
@@ -67,6 +125,15 @@ module.exports = (area) => {
     const d0 = t.L().light.darkness;
     await press(t, '3'); t.near(t.L().light.darkness, 0.6, 0.011, 'darkness after 3');
     t.handle('light.set', { mapId: t.L().id, patch: { darkness: d0 } });
+  });
+
+  area.quick('a countdown slot starts as it was set up, its own key stops it, another replaces it (YG18)', async (t) => {
+    await set(t, [{ kind: 'do', ref: 'timer:45:dramatic:left:0:The%20ceiling%20falls', label: 'The ceiling falls 0:45', icon: 'hourglass' }, { kind: 'do', ref: 'timer:90:normal:right:1:', label: 'Countdown 1:30', icon: 'hourglass' }]);
+    await press(t, '1');
+    const a = t.state.timer;
+    t.ok(a && a.mode === 'dramatic' && a.total === 45 && a.label === 'The ceiling falls' && a.sound === false, 'dramatic, 45 s, its label, no sound', a);
+    await press(t, '2'); t.ok(t.state.timer && t.state.timer.mode === 'normal' && t.state.timer.total === 90, 'the other key replaces it', t.state.timer);
+    await press(t, '2'); t.ok(!t.state.timer, 'its own key stops it');
   });
 
   area.quick('a panel on a slot opens and closes it', async (t) => {
@@ -106,6 +173,39 @@ module.exports = (area) => {
     t.ok(!(await t.rect('.hot-pick')), 'the list closed');
   });
 
+  area.quick('YB14: a click on an empty slot opens the picker; a key on the folded bar says what it fired; a slot let go a little below the bar stays; the wheel names the page', async (t) => {
+    await t.g(`localStorage.removeItem('hotbarPos'); Play.Hot.setDock(null); Play.Hot.setPage(0); 1`);
+    await set(t, [null, { kind: 'do', ref: 'blackout', label: 'Blackout', icon: 'screen-share-off' }]);
+    await t.g(`document.querySelectorAll('#hotbar .hb-slot')[0].click()`);
+    await t.until(() => t.rect('.hot-pick'), 4000, 'the picker for slot 1');
+    t.gm().webContents.focus(); await t.key('Escape'); await t.sleep(300);
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); document.querySelector('#hotbar .hb-fold').click(); 1`);
+    await press(t, '2');
+    t.ok(await t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /^2 · Blackout/.test(x.textContent))`), 'the folded bar\'s key says "2 · Blackout"');
+    await press(t, '2'); t.eq(t.state.blackout, false, 'blackout off again');
+    await t.g(`document.querySelector('#hotbar .hb-tab').click(); 1`); await t.sleep(200);
+    await t.g(`(() => { const el = document.querySelectorAll('#hotbar .hb-slot')[1]; const r = el.getBoundingClientRect(); const bar = document.querySelector('#hotbar .hb-bar').getBoundingClientRect(); const x = r.left + r.width / 2; const dt = new DataTransfer();
+      el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: r.top + 20 }));
+      el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: bar.bottom + 30 })); return 1; })()`);
+    await t.sleep(300);
+    t.ok(saved(t)[1] && saved(t)[1].ref === 'blackout', 'let go 30 px below the bar: still on it', saved(t)[1]);
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); document.querySelector('#hotbar .hb-bar').dispatchEvent(new WheelEvent('wheel', { deltaY: 100, bubbles: true, cancelable: true })); 1`);
+    t.ok(await t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /Hotbar page 2/.test(x.textContent))`), 'the wheel says "Hotbar page 2"');
+    await t.g(`Play.Hot.setPage(0); 1`);
+    await set(t, []);
+  });
+
+  // (YB8) a press flashes to the end and the slot's picture is not made anew when it turns live
+  area.quick('YB8: a pressed slot keeps its flash and its picture when it turns live', async (t) => {
+    await set(t, [{ kind: 'do', ref: 'blackout', label: 'Blackout', icon: 'screen-share-off' }]);
+    await t.g(`document.querySelector('.hb-slot .hb-pic').dataset.yb8 = '1'`);
+    t.gm().webContents.focus(); await t.key('1'); await t.sleep(100);
+    const r = await t.g(`(() => { const s = document.querySelector('.hb-slot'); return { fire: s.classList.contains('fire'), live: s.classList.contains('live'), same: !!s.querySelector('.hb-pic[data-yb8]') }; })()`);
+    t.eq(r, { fire: true, live: true, same: true }, 'flashing, lit, the same picture');
+    await t.sleep(400);
+    t.eq(await t.g(`document.querySelector('.hb-slot').classList.contains('fire')`), false, 'the flash is over');
+    await press(t, '1'); t.eq(t.state.blackout, false, 'blackout off again');
+  });
   area.quick('right-click a tool on the rail: Put on the hotbar takes the first free slot', async (t) => {
     await set(t, []);
     await t.rightClickSel('.rail-btn[data-id="fog"]');
@@ -182,6 +282,9 @@ module.exports = (area) => {
     const live = t.state.liveMapId;
     await press(t, '4');
     await t.until(() => t.state.liveMapId === other || t.state.editMapId === other, 5000, 'the map slot to bring up the other map');
+    // (audit YO3) it says so, with Undo, as T does
+    const note = await t.until(() => t.g(`(() => { const x = [...document.querySelectorAll('.toast')].find((e) => /On the table:/.test(e.textContent)); return x && { text: x.textContent, btn: !!x.querySelector('button') }; })()`), 3000, 'the toast "On the table"');
+    t.ok(note.btn, 'with Undo', note);
     t.handle('edit.open', { id: live }); await t.send(live);
   });
 
@@ -244,10 +347,10 @@ module.exports = (area) => {
     await t.key('2');
     await t.until(async () => (await t.panels()).some((p) => p.id === 'dice'), 3000, 'key 2 to open Dice from the fixed hotbar');
     await t.g(`Play.Floats.hide('dice')`);
-    // left, by the menu; a shape other than a row is not offered while it is fixed
+    // left, by the menu; a shape other than a row cannot be picked while it is fixed (YB14: greyed, not gone)
     await t.rightClickSel('#hotbar .hb-grip');
-    const menu2 = await t.until(() => t.menu(), 3000, 'the menu again');
-    t.ok(!menu2.some((x) => /5 × 2/.test(x)), 'fixed: no shapes in the menu (it is a row)', menu2);
+    await t.until(() => t.menu(), 3000, 'the menu again');
+    t.ok(await t.g(`[...document.querySelectorAll('#menu .menu-item')].filter((x) => /5 × 2|2 × 5|Column/.test(x.textContent)).every((x) => x.disabled)`), 'fixed: the shapes are greyed (it is a row)');
     await t.menuPick('Fixed at the bottom left');
     const l = await t.until(async () => { const x = await where(); return x.dock === 'left' && x; }, 3000, 'the hotbar at the left');
     t.eq(l.kids, ['chapter-btn', 'hotbar', 'roster-strip', 'icon-btn'], 'left of the maps, after the chapter');
@@ -316,6 +419,61 @@ module.exports = (area) => {
     await t.sleep(500);
     t.eq(await open(), false, 'a real drag, 70 px, dropped back on its own slot: nothing is used');
     await set(t, []);
+  });
+
+  // (review 14 Dec 2026, point 18) YL1 never reached the app: the slot lost its pad's key on the way in (cleanHot). Here the
+  // pad goes on the bar as the app puts it there: dragged from the Soundboard onto a slot (the bar saves it with hotbar.set)
+  area.deep('a Soundboard pad dragged onto the hotbar keeps its pad: its key loops at the pad\'s volume and stops it again; a slot whose pad is gone plays its file once', async (t) => {
+    const fs = require('fs'); const path = require('path');
+    const src = t.lib('sfx')[0] || t.library.listLibrary().find((x) => /SFX/.test(x.path));
+    const dir = path.join(t.library.root, 'Audio', 'SFX');
+    const made = [1, 2].map((i) => path.join(dir, `Hot pad test ${i}${path.extname(src.path)}`));
+    const pad = `Play.TB.boardPads().find((p) => p.name === 'Hot pad test')`;
+    let key = null;
+    await t.until(() => t.W().sound, 8000, 'the sound window');
+    try {
+      await set(t, []); await t.g(`Play.Hot.setPage(0); 1`);
+      for (const f of made) fs.copyFileSync(src.path, f);
+      await t.g(`Play.TB.openPanel('sound')`);
+      const sel = `document.querySelector('.fp[data-id="sound"] .pad[data-key="' + ${pad}.key + '"]')`;
+      await t.until(() => t.g(`!!(${pad} && ${sel})`), 6000, 'the pad in the Soundboard');
+      key = await t.g(`${pad}.key`);
+      await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { loop: true, vol: 0.5 } } })`);
+      await t.until(() => ((t.settings.soundPads || {})[key] || {}).loop, 3000, 'the pad set to Loop');
+      // dragged from the Soundboard onto slot 1, as the app does it (the bar saves it through hotbar.set)
+      await t.g(`(() => { const el = ${sel}; const slot = document.querySelectorAll('#hotbar .hb-slot')[0]; const dt = new DataTransfer();
+        el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        slot.dispatchEvent(new DragEvent('drop', { bubbles: true, cancelable: true, dataTransfer: dt }));
+        el.dispatchEvent(new DragEvent('dragend', { bubbles: true, cancelable: true, dataTransfer: dt })); return 1; })()`);
+      await t.until(() => saved(t)[0] && saved(t)[0].kind === 'sound', 3000, 'the pad on slot 1');
+      t.eq(saved(t)[0].ref.pad, key, 'the slot keeps its pad\'s key', saved(t)[0]);
+      await t.until(() => t.g(`(((Play.state().campaign.hotbar || [])[0] || {}).ref || {}).pad === ${JSON.stringify(key)}`), 3000, 'the GM screen reads the slot back with its pad');
+      await t.g(`Play.Floats.hide('sound'); 1`);
+      await t.g(`Play.Hot.setPage(0); 1`);
+      await t.cmd('sound.stop'); await t.sleep(200);
+      await press(t, '1');
+      await t.until(async () => (await t.sound()).boardNow.some((b) => b.key === key && b.loop), 5000, 'the slot\'s key starts the pad\'s loop');
+      const vol = (await t.sound()).boardNow.find((b) => b.key === key && b.loop).vol;
+      t.ok(Math.abs(vol - (t.settings.boardVolume ?? 0.8) * 0.5) < 0.03, 'at the pad\'s own volume (half of the Soundboard\'s)', vol);
+      t.ok(made.includes(t.state.board.find((b) => b.key === key).path), 'one of the pad\'s files', t.state.board.find((b) => b.key === key));
+      await press(t, '1');
+      await t.until(async () => !(await t.sound()).boardNow.some((b) => b.key === key && b.loop), 4000, 'a second press stops the loop');
+      t.ok(!t.state.board.some((b) => b.key === key && b.loop), 'and the board knows');
+      // a slot whose pad is gone (its files renamed or removed): its own file plays once, as a plain sound slot
+      await set(t, [{ kind: 'sound', ref: { pad: 'Audio/SFX/No such pad', path: src.path, kind: 'audio', cat: 'sounds' }, label: 'Old pad', icon: 'volume' }]);
+      t.eq(saved(t)[0].ref.pad, 'Audio/SFX/No such pad', 'hotbar.set keeps a pad key');
+      await t.cmd('sound.stop'); await t.sleep(200);
+      const n0 = (await t.sound()).board.length;
+      await press(t, '1');
+      await t.until(async () => (await t.sound()).board.length === n0 + 1, 4000, 'the slot of a gone pad plays its file');
+      t.ok(!(await t.sound()).boardNow.some((x) => x.loop), 'once, not looping', (await t.sound()).boardNow);
+    } finally {
+      for (const f of made) fs.rmSync(f, { force: true });
+      if (key) await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: null } })`);
+      await t.cmd('sound.stop');
+      await t.g(`Play.Floats.hide('sound'); 1`).catch(() => {});
+      await set(t, []);
+    }
   });
 
   area.deep('a slot saved under an old name shows today\'s name', async (t) => {

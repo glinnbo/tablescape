@@ -20,6 +20,17 @@ module.exports = (area) => {
     await t.until(async () => (await t.count('#drawer .lt .thumb.loaded')) >= 3, 15000, 'the pictures to load');
   });
 
+  area.quick('YS26: the Library slides back behind the rail when it closes; a folder row\'s tip has no key cap', async (t) => {
+    await open(t);
+    t.eq(await t.count('#drawer .lib-tree-row[data-key], #drawer .lf-card[data-key]'), 0, 'YS26.2: no folder path as a key');
+    await t.g(`window.__leave = false; window.__mo = new MutationObserver((l) => { if (l.some((m) => [...m.addedNodes].some((n) => n.classList && n.classList.contains('pop-leave')))) window.__leave = true; }); window.__mo.observe(document.getElementById('drawer').parentElement, { childList: true }); 0`);
+    await t.key('Escape');
+    t.ok(!(await t.g(`!!document.querySelector('#drawer.on')`)), 'Esc closes it');
+    t.ok(await t.g(`window.__mo.disconnect(), window.__leave || matchMedia('(prefers-reduced-motion: reduce)').matches`), 'YS26.1: a box of its look slides away');
+    await t.sleep(500);
+    t.eq(await t.count('.pop-leave'), 0, 'and is gone after it');
+  });
+
   area.quick('a token dragged from the library onto the map is placed there', async (t) => {
     await open(t);
     const n0 = t.E().layers.filter((l) => l.role === 'token').length;
@@ -40,6 +51,23 @@ module.exports = (area) => {
     await t.until(() => t.E().layers.filter((l) => l.role === 'token').length === n0 + 1, 4000, 'the new token');
     const tok = t.E().layers.filter((l) => l.role === 'token').pop();
     t.ok(/Ogre/.test(tok.name), 'it is the Ogre', tok.name);
+  });
+
+  area.deep('YR40: a token clicked three times in the Library lands on three squares side by side, and says so with Undo', async (t) => {
+    await open(t);
+    const goblins = () => t.E().layers.filter((l) => l.role === 'token' && /Goblin/.test(l.path || ''));
+    const n0 = goblins().length;
+    for (let i = 1; i <= 3; i++) {
+      await t.g(`(() => { const it = Play.Drawer.items.find((x) => x.cat === 'tokens' && /Goblin/.test(x.name)); return Play.Drawer.use(it, 'token'); })()`);
+      await t.until(() => goblins().length === n0 + i, 4000, `goblin ${i}`);
+    }
+    const added = goblins().slice(n0);
+    const spots = new Set(added.map((l) => `${Math.round(l.x)},${Math.round(l.y)}`));
+    t.eq(spots.size, 3, 'three squares', added.map((l) => [l.x, l.y]));
+    const words = await t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent)`);
+    t.ok(words.some((w) => / placed/.test(w) && /Undo/.test(w)), 'a short word with Undo', words);
+    for (const l of added) await t.cmd('layer.remove', { id: l.id });
+    await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); Play.Drawer.close()`).catch(() => {});
   });
 
   area.deep('the search narrows the library to what matches and comes back when emptied', async (t) => {
@@ -162,7 +190,12 @@ module.exports = (area) => {
       t.ok(!ask.ok && ask.ask && ask.uses.length >= 1 && fs.existsSync(m.path), 'used by the campaign: it asks, with where, and the file stays', ask);
       const gone = await lib('trash', { path: m.path, sure: true });
       t.ok(gone.ok && !fs.existsSync(m.path), 'said yes: it leaves the library', gone);
-      t.ok(fs.existsSync(bin) && fs.readdirSync(bin).some((n) => n.endsWith('Vj3 chief' + ext)), 'and lies in the bin (the self-test\'s own), not deleted for good');
+      // (YR10: it waits in the library's .cache/bin for its Undo; the next start sends it on to the bin)
+      const held = path.join(library.root, '.cache', 'bin', String(gone.held || ''));
+      t.ok(!!gone.held && fs.existsSync(path.join(held, 'Vj3 chief' + ext)), 'and waits in the library\'s bin for its Undo, not deleted for good', gone);
+      const back = await lib('untrash', { id: gone.held });
+      t.ok(back.ok && fs.existsSync(m.path), 'Undo: the file is back where it was', back);
+      t.ok((await lib('trash', { path: m.path, sure: true })).ok && !fs.existsSync(m.path), 'and away again');
       // a file nobody uses goes without a question; what is not the library's own is never touched
       const quick = await lib('trash', { path: spare });
       t.ok(quick.ok && !quick.ask && !fs.existsSync(spare), 'an unused file goes to the bin without a question', quick);
@@ -220,18 +253,89 @@ module.exports = (area) => {
       await t.g(`[...document.querySelectorAll('#toasts .toast')].find((x) => x.textContent.includes('Renamed to')).querySelector('.toast-undo').click()`);
       await t.until(() => fs.existsSync(f0), 4000, 'Undo gives the old name back');
       await t.until(async () => (await cards()).some((x) => x.includes('Vjthree raider')), 4000, 'the card with the old name');
-      // Delete: nobody uses it: to the bin, with a word
-      tile = await t.rect('#drawer .lt');
-      await t.click(tile.cx, tile.cy, 'right');
-      await t.until(() => t.menu(), 3000, 'its menu again');
-      await t.menuPick('Delete …');
-      await t.until(() => !fs.existsSync(f0), 4000, 'the file gone from the library');
-      await t.until(async () => (await toasts()).some((x) => x.includes('is in the Windows bin')), 3000, 'a word where it went');
-      t.eq((await cards()).length, 0, 'cards left for it');
+      // Delete: nobody uses it: away at once, with a word; YR10: its Undo brings it back with its star
+      await t.g(`document.querySelector('#drawer .lt .lib-star').click()`);
+      await t.until(() => t.g(`!!document.querySelector('#drawer .lt .lib-star.on')`), 3000, 'the star on it');
+      const del = async () => {
+        tile = await t.rect('#drawer .lt');
+        await t.click(tile.cx, tile.cy, 'right');
+        await t.until(() => t.menu(), 3000, 'its menu again');
+        await t.menuPick('Delete …');
+        await t.until(() => !fs.existsSync(f0), 4000, 'the file gone from the library');
+        await t.until(async () => (await toasts()).some((x) => x.includes('Vjthree raider deleted')), 3000, 'a word about it');
+        t.eq((await cards()).length, 0, 'cards left for it');
+      };
+      await del();
+      await t.g(`[...document.querySelectorAll('#toasts .toast')].find((x) => x.textContent.includes('deleted')).querySelector('.toast-undo').click()`);
+      await t.until(() => fs.existsSync(f0), 4000, 'Undo: the file is back in its folder');
+      await t.until(async () => (await cards()).length === 1, 4000, 'its card again');
+      t.ok(await t.g(`!!document.querySelector('#drawer .lt .lib-star.on')`), 'with its star');
+      await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`);
+      await del();
     } finally {
       await find('').catch(() => {});
       await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); Play.Drawer.close()`).catch(() => {});
       for (const d of [dir, bin]) fs.rmSync(d, { recursive: true, force: true }); // (the check's own copies)
+    }
+  });
+
+  // ---------- UX audit of 12 Dec 2026, area YR: browsing the Library shows nothing on the table by accident ----------
+  area.quick('YR1, YR2, YR3, YR4, YR5, YR7, YR9: L, L closes; a map card looks first; arrows walk the cards; a pick starts clean and dims the rest; a token is picked up', async (t) => {
+    const M = () => t.store.map(t.state.editMapId);
+    const toks = () => M().layers.filter((l) => l.role === 'token');
+    const toasts = () => t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent)`);
+    const cat = (re) => t.g(`(() => { const b = [...document.querySelectorAll('#drawer .lib-nav-btn')].find((x) => ${re}.test(x.textContent)); if (b) b.click(); return !!b; })()`);
+    try {
+      await t.calm(); await t.g(`Play.setTool('select')`);
+      // a token picked on the map, for the arrows
+      const k = toks().find((l) => !l.hidden);
+      await t.g(`(() => { Play.ui.selected = ${JSON.stringify(k.id)}; })()`);
+      // YR7
+      await open(t);
+      await t.key('L'); await t.sleep(300);
+      t.ok(!(await t.g('Play.Drawer.isOpen')), 'L, L: the Library is closed');
+      // YR9 (YR1): a click on a map card makes no map; its big look offers what to do
+      const maps0 = t.store.allMapIds().length;
+      await open(t);
+      await cat('/^\\s*Maps/');
+      await t.until(() => t.rect('#drawer .lt.lt-maps .lt-thumb'), 4000, 'a map card');
+      await t.clickSel('#drawer .lt.lt-maps .lt-thumb');
+      await t.until(() => t.rect('#drawer .lib-look'), 3000, 'the big look');
+      t.eq(t.store.allMapIds().length, maps0, 'maps after the click');
+      const acts = await t.g(`[...document.querySelectorAll('#drawer .lib-look-acts button')].map((b) => b.textContent.trim())`);
+      t.ok(acts.includes('New map from this') && acts.includes('Background of this map'), 'its buttons', acts);
+      await t.key('Escape'); await t.sleep(250);
+      t.eq([await t.g(`!!document.querySelector('#drawer .lib-look')`), await t.g('Play.Drawer.isOpen')], [false, true], 'Esc: the look closes, the Library stays');
+      // YR4: arrows walk the cards; the token behind stays; Space looks
+      const at0 = JSON.stringify([k.x, k.y]);
+      await t.g(`document.querySelector('#drawer .lt').focus()`);
+      await t.key('Right'); await t.sleep(150); await t.key('Down'); await t.sleep(250);
+      const kk = M().layers.find((l) => l.id === k.id);
+      t.eq(JSON.stringify([kk.x, kk.y]), at0, 'the token did not move');
+      t.ok(await t.g(`!!(document.activeElement && document.activeElement.closest('#drawer .lt')) && document.activeElement !== document.querySelector('#drawer .lt')`), 'the keyboard went on to another card');
+      await t.key('Space'); await t.sleep(250);
+      t.ok(await t.g(`!!document.querySelector('#drawer .lib-look')`), 'Space: the big look');
+      await t.key('Escape'); await t.sleep(200);
+      // YR3: an old search; YR2: a pick dims the rest and a click there does nothing big
+      await t.g(`(() => { const i = document.querySelector('#drawer .lib-search'); i.value = 'goblin'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.g(`Play.Drawer.close(); Play.Drawer.open({ cat: 'all', purpose: 'fight' })`);
+      await t.until(() => t.rect('#drawer .lt.lt-maps .lt-thumb'), 4000, 'all cards for the pick');
+      t.eq(await t.g(`[Play.ui.lib.query, document.querySelector('#drawer .lib-search').value]`), ['', ''], 'the pick starts with a clean search');
+      t.ok(await t.g(`document.querySelector('#drawer .lt.lt-maps').classList.contains('lt-off') && !document.querySelector('#drawer .lt.lt-sounds.lt-off')`), 'a map is dimmed, a sound is not');
+      await t.clickSel('#drawer .lt.lt-maps .lt-thumb'); await t.sleep(300);
+      t.eq(t.store.allMapIds().length, maps0, 'no new map from the dimmed card');
+      await t.until(async () => (await toasts()).some((x) => x.includes('Pick a sound')), 2000, 'a short word');
+      await t.g(`Play.Drawer.close()`);
+      // YR5: a click on a token picks it up, from Select
+      await open(t);
+      await cat('/^\\s*Tokens/');
+      await t.until(() => t.rect('#drawer .lt.lt-tokens .lt-thumb'), 4000, 'a token card');
+      const path = await t.g(`document.querySelector('#drawer .lt.lt-tokens').dataset.path`);
+      await t.clickSel('#drawer .lt.lt-tokens .lt-thumb');
+      await t.until(() => t.g(`Play.ui.tool === 'token' && Play.ui.tok.brush && Play.ui.tok.brush.path === ${JSON.stringify(path)}`), 3000, 'the token in hand');
+      t.eq([await t.g('Play.Drawer.isOpen'), toks().length], [false, toks().length], 'the Library closed, nothing placed yet');
+    } finally {
+      await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); Play.Drawer.close(); Play.setTool('select')`).catch(() => {});
     }
   });
 
@@ -268,6 +372,28 @@ module.exports = (area) => {
     await t.sleep(700);
     L.listLibrary(); L.listLibrary();
     t.eq(L.listStats.walks - w2, 0, 'walks of the library after a campaign save');
+  });
+
+  area.quick('YR33: only true variants in one folder share a map card', async (t) => {
+    const n = (list) => t.g(`LibraryDrawer.stackMaps(${JSON.stringify(list)}.map((x) => ({ name: x[1], rel: x[0] + '/' + x[1] + '.png', cat: 'maps', kind: 'image' }))).length`);
+    t.eq(await n([['Maps/A', 'Ice Cave'], ['Maps/B', 'Fire Cave']]), 2, 'Ice Cave and Fire Cave in two folders: two cards');
+    t.eq(await n([['Maps/A', 'Ice Cave'], ['Maps/A', 'Fire Cave']]), 2, 'and in one folder too');
+    t.eq(await n([['Maps/A', 'Cave Day'], ['Maps/A', 'Cave Night']]), 1, 'Cave Day and Cave Night: one card');
+    t.eq(await n([['Maps/A', 'Old Mill Day'], ['Maps/B', 'Old Mill Night']]), 2, 'not across folders');
+  });
+
+  area.quick('YR32: a file nine folders down in a pack is listed', async (t) => {
+    const L = require('../../library'); const fsx = require('fs'); const pathx = require('path');
+    const top = pathx.join(L.root, 'Packs', 'zz deep pack');
+    const dir = pathx.join(top, 'a', 'b', 'c', 'd', 'e', 'f', 'g');
+    const one = L.listLibrary().find((x) => !x.builtin && x.kind === 'image');
+    fsx.mkdirSync(dir, { recursive: true });
+    const file = pathx.join(dir, 'zz deep token.png');
+    try {
+      fsx.copyFileSync(one.path, file);
+      L.listDirty();
+      t.ok(L.listLibrary().some((x) => x.path === file), 'the deep file in the list');
+    } finally { fsx.rmSync(top, { recursive: true, force: true }); L.listDirty(); } // (the check's own folder)
   });
 
   // Speed 3 (Open Point WC3, with Glinn's yes): small pictures of the cache that belong to no file any more are removed
@@ -397,9 +523,181 @@ module.exports = (area) => {
       let seen = null;
       await UI.withLoader('Adding to the library …', async () => { await new Promise((r) => setTimeout(r, 120)); const el = document.querySelector('.loader-back .loader-maid'); const cs = el && getComputedStyle(el); seen = el ? [el.getAttribute('src'), cs.height, cs.animationName, document.querySelector('.loader-back .loader span').textContent] : null; }, 10);
       const small = UI.loader('Loading …').querySelector('img').getAttribute('src');
-      return { seen, small, gone: !document.querySelector('.loader-back') };
+      const left = !document.querySelector('.loader-back:not(.done)'); await new Promise((r) => setTimeout(r, 700)); // (YS25.4: it stays 0.4 s, taking no clicks, and fades)
+      return { seen, small, gone: left && !document.querySelector('.loader-back') };
     })()`);
     t.eq(out.seen, ['maid-run.webp', '96px', 'none', 'Adding to the library'], 'the big sign: her running picture, its height, no hop, its words');
     t.eq([out.small, out.gone], ['maid.webp', true], 'the small loader keeps the standing maid; the sign is gone when the work is done');
+  });
+
+  area.deep('YR11: a token on the Hotbar: Delete names "Hotbar slot"; once gone, Missing files lists it there', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library'); const missing = require('../../missing');
+    const src = t.pic('tokens', /Goblin/i);
+    const f = path.join(path.dirname(src), `Yr11 hotbar${path.extname(src)}`);
+    fs.copyFileSync(src, f);
+    const meta = t.store.cur.meta; const hb0 = meta.hotbar;
+    meta.hotbar = [null, null, { kind: 'token', label: 'Yr11', icon: null, ref: library.toRef(f) }];
+    const lib = (a, arg) => t.g(`window.ts.library(${JSON.stringify(a)}, ${JSON.stringify(arg)})`);
+    try {
+      const ask = await lib('trash', { path: f });
+      t.ok(!ask.ok && ask.ask && ask.uses.includes('Hotbar slot 3'), 'it asks and names the Hotbar slot', ask);
+      const gone = await lib('trash', { path: f, sure: true });
+      t.ok(gone.ok, 'said yes: gone', gone);
+      const m = missing.list(t.store).find((x) => x.uses.includes('Hotbar slot 3'));
+      t.ok(!!m, 'Missing files lists it under the Hotbar slot', missing.list(t.store).map((x) => x.uses));
+    } finally {
+      meta.hotbar = hb0;
+      fs.rmSync(f, { force: true });
+      library.listDirty();
+    }
+  });
+
+  area.deep('YR39: a missing file pointed at a file outside the library: the file is copied in, beside where the lost one was', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os'); const library = require('../../library'); const missing = require('../../missing');
+    const src = t.pic('tokens', /Goblin/i); const ext = path.extname(src);
+    const lost = path.join(path.dirname(src), `Yr39 lost${ext}`);
+    const out = path.join(os.tmpdir(), `Yr39 outside ${Date.now()}${ext}`);
+    fs.copyFileSync(src, lost); fs.copyFileSync(src, out);
+    const meta = t.store.cur.meta; const hb0 = meta.hotbar;
+    const ref = library.toRef(lost); const dir = ref.rel.split('/').slice(0, -1).join('/');
+    meta.hotbar = [{ kind: 'token', label: 'Yr39', icon: null, ref }];
+    let made = null;
+    try {
+      fs.rmSync(lost, { force: true }); library.listDirty();
+      const m = missing.list(t.store).find((x) => x.uses.includes('Hotbar slot 1'));
+      t.ok(!!m, 'it is missing', missing.list(t.store).map((x) => x.uses));
+      const r = missing.relink(t.store, m.key, out);
+      t.ok(r.ok, 'relinked', r);
+      made = meta.hotbar[0].ref.path;
+      t.ok(!!meta.hotbar[0].ref.rel && meta.hotbar[0].ref.rel.startsWith(`${dir}/`) && fs.existsSync(made), 'the campaign points at a copy inside the library, in the lost one\'s folder', meta.hotbar[0].ref);
+    } finally {
+      meta.hotbar = hb0;
+      fs.rmSync(out, { force: true }); fs.rmSync(lost, { force: true });
+      if (made && made !== out) fs.rmSync(made, { force: true });
+      library.listDirty();
+    }
+  });
+
+  area.deep('YR12: a search puts the file whose name starts with the word first, in the Best row', async (t) => {
+    await open(t);
+    await t.g(`(() => { const q = document.querySelector('#drawer .lib-search'); q.focus(); q.value = 'goblin'; q.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await t.until(() => t.g(`!!document.querySelector('#drawer .lib-best')`), 4000, 'the Best row');
+    const first = await t.g(`(() => { const el = document.querySelector('#drawer .lib-content .lt'); return el ? el.textContent.trim() : null; })()`);
+    t.ok(/^goblin/i.test(first || ''), 'the first card starts with Goblin', first);
+    await t.g(`(() => { const q = document.querySelector('#drawer .lib-search'); q.value = ''; q.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+    await t.g(`Play.Drawer.close()`);
+  });
+
+  area.deep('YR13, YR15: a folder added from the PC goes whole into Packs, the Packs shelf shows it with kind headings', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os'); const library = require('../../library');
+    const src = t.pic('tokens', /Goblin/i);
+    const dir = path.join(os.tmpdir(), `ts-yr13-${Date.now()}`, 'Yr13 Forest Pack');
+    fs.mkdirSync(path.join(dir, 'Tokens'), { recursive: true });
+    for (const n of ['Wolf', 'Bear']) fs.copyFileSync(src, path.join(dir, 'Tokens', `${n}${path.extname(src)}`));
+    const lib = (a, arg) => t.g(`window.ts.library(${JSON.stringify(a)}, ${JSON.stringify(arg)})`);
+    let made = null;
+    try {
+      const r = await lib('import', { files: [dir], cat: 'maps' });
+      made = r && r.packs && r.packs[0] && path.join(library.root, 'Packs', r.packs[0].name);
+      t.ok(r.ok && r.packs.length === 1 && r.packs[0].counts.tokens === 2, 'one pack, two tokens', r);
+      t.ok(made && fs.existsSync(path.join(made, 'Tokens', `Wolf${path.extname(src)}`)), 'kept as it came, in Packs', made);
+      await open(t);
+      await t.g(`(() => { const b = [...document.querySelectorAll('#drawer .lib-nav-btn')].find((x) => /Packs/.test(x.textContent)); if (b) b.click(); })()`);
+      const heads = await t.until(async () => { const x = await t.g(`[...document.querySelectorAll('#drawer .lib-pack-head')].map((e) => e.textContent)`); return x && x.length && x; }, 4000, 'the pack headings');
+      t.ok(heads.some((x) => /Yr13 Forest Pack/.test(x)), 'the pack has its heading', heads);
+      const kinds = await t.g(`[...document.querySelectorAll('#drawer .lib-pack-kind')].map((e) => e.textContent)`);
+      t.ok(kinds.some((x) => /Tokens/.test(x)), 'its tokens under a kind heading', kinds);
+      await t.g(`Play.Drawer.close()`);
+    } finally {
+      if (made) fs.rmSync(made, { recursive: true, force: true });
+      fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+      library.listDirty();
+    }
+  });
+
+  area.deep('YR47, YR49: the Library head has a "?" and its Help names Ctrl-click and the tick; the overview starts with Recent and Starred, each row one line; Shift L toggles full screen', async (t) => {
+    await open(t);
+    t.ok(await t.g(`!!document.querySelector('#drawer .drawer-head .help-q')`), 'a ? in the Library head');
+    const tips = await t.g(`(Play.helpSections().find((x) => x.title === 'Library') || { tips: [] }).tips.join(' ')`);
+    t.ok(/Ctrl-click/.test(tips) && /tick/.test(tips), 'its Help names Ctrl-click and the tick', tips);
+    await t.sleep(300);
+    const rows = await t.g(`[...document.querySelectorAll('#drawer .lib-content > .lib-group')].map((e) => e.firstChild && e.childNodes[1] ? e.childNodes[1].textContent : e.textContent)`);
+    const order = ['Recent', 'Starred', 'This campaign', 'Fits this map'].filter((x) => rows.includes(x));
+    t.eq(rows.filter((x) => order.includes(x)), order, 'the shelves in their order', rows);
+    t.ok(rows.findIndex((x) => order.includes(x)) <= 0, 'the shelves before the kinds', rows);
+    const wrap = await t.g(`[...document.querySelectorAll('#drawer .lib-tiles.compact .lib-grid:not(.g-sounds)')].every((g) => { const k = [...g.children]; return k.every((c) => c.offsetTop === k[0].offsetTop); })`);
+    t.ok(wrap, 'each overview row is one line of tiles');
+    await t.g(`Play.Drawer.setFull(true)`);
+    await t.until(() => t.g(`!!document.querySelector('#drawer.on.full')`), 2000, 'full screen');
+    await t.g(`Play.Drawer.setFull(false)`);
+    await t.until(() => t.g(`!!document.querySelector('#drawer.on:not(.full)')`), 2000, 'back to the side');
+    await t.g(`Play.Drawer.close()`);
+  });
+  area.deep('YR16: a map card over the map list says "New map here"; a token over it lights nothing', async (t) => {
+    await open(t);
+    const drag = (cat) => t.g(`(() => {
+      const nav = [...document.querySelectorAll('#drawer .lib-nav-btn')].find((x) => x.textContent.includes(${JSON.stringify(cat)}));
+      if (nav) nav.click();
+      return new Promise((res) => setTimeout(() => {
+        const tile = document.querySelector('#drawer .lt'); const target = document.querySelector('.map-tile');
+        if (!tile || !target) return res('no card or no map tile');
+        const dt = new DataTransfer();
+        tile.dispatchEvent(new DragEvent('dragstart', { bubbles: true, dataTransfer: dt }));
+        const r = target.getBoundingClientRect();
+        target.dispatchEvent(new DragEvent('dragover', { bubbles: true, cancelable: true, clientX: r.left + 4, clientY: r.top + 4, dataTransfer: dt }));
+        const out = { marks: target.classList.contains('drop-before') || target.classList.contains('drop-after'), say: (document.querySelector('.drag-pic-say') || {}).textContent || '' };
+        target.dispatchEvent(new DragEvent('dragleave', { bubbles: true, dataTransfer: dt }));
+        tile.dispatchEvent(new DragEvent('dragend', { bubbles: true, dataTransfer: dt }));
+        UI.DragPic.end();
+        res(out);
+      }, 400));
+    })()`);
+    const map = await drag('Maps');
+    t.eq(map, { marks: true, say: 'New map here' }, 'a map card: the insert mark and its word');
+    const tok = await drag('Tokens');
+    t.eq(tok, { marks: false, say: '' }, 'a token: no mark, no word');
+    await t.g(`Play.Drawer.close()`);
+  });
+  area.deep('YR18: a token starred in the Library shows in the open Tokens panel\'s Starred within a second', async (t) => {
+    const tk = t.lib('tokens').find((x) => !x.fav);
+    t.ok(tk, 'a token without a star');
+    await t.g(`(() => { Play.ui.tok.group = 'starred'; Play.closePop(); Play.setTool('token'); Play.openPop('token'); })()`);
+    await t.until(() => t.popTitle(), 3000, 'the Tokens panel');
+    await t.sleep(400);
+    await t.g(`(() => { const b = document.querySelector('#pop .tok-groups .tile[data-v="starred"]'); if (b) b.click(); })()`);
+    t.eq(await t.g(`Play.ui.tok.group`), 'starred', 'on Starred');
+    const has = () => t.g(`[...document.querySelectorAll('#pop .tok-row .tok-pick')].some((b) => (b.getAttribute('aria-label') || b.dataset.tip || b.textContent || '').includes(${JSON.stringify(tk.name)}))`);
+    try {
+      await t.g(`window.ts.library('fav', { path: ${JSON.stringify(tk.path)}, on: true })`);
+      await t.until(has, 1200, 'the star shows in Starred at once (not after the panel\'s few seconds)');
+    } finally {
+      await t.g(`window.ts.library('fav', { path: ${JSON.stringify(tk.path)}, on: false })`);
+      await t.g(`Play.closePop()`);
+    }
+  });
+  area.deep('YR20: a picture dropped on the map says what it became; a chip turns the token into an asset and moves the copy to Assets', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library');
+    const src = t.pic('tokens', /Goblin/i); const ext = path.extname(src);
+    const f = path.join(library.root, 'Tokens', `Yr20 monster${ext}`);
+    fs.copyFileSync(src, f);
+    const mapId = t.state.editMapId;
+    const n0 = t.store.map(mapId).layers.length;
+    let moved = null;
+    try {
+      await t.g(`Play._dropAs(${JSON.stringify(f)}, 'image', 'token', 'Yr20 monster${ext}', true)`);
+      await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('Yr20 monster${ext} placed as a token'))`), 3000, 'the word names the guess');
+      const chips = await t.g(`[...document.querySelectorAll('.toast')].find((x) => x.textContent.includes('Yr20 monster')).querySelectorAll('.toast-undo').length`);
+      t.eq(chips, 3, 'three chips: Asset, Overlay, Map picture');
+      await t.g(`[...[...document.querySelectorAll('.toast')].find((x) => x.textContent.includes('Yr20 monster')).querySelectorAll('.toast-undo')].find((b) => b.textContent === 'Asset').click()`);
+      await t.until(() => t.store.map(mapId).layers.some((l) => l.role === 'asset' && /Yr20 monster/.test(l.path || '')), 4000, 'it is an asset now');
+      const ls = t.store.map(mapId).layers.filter((l) => /Yr20 monster/.test(l.path || ''));
+      t.eq(ls.map((l) => l.role), ['asset'], 'and the token is gone');
+      moved = ls[0].path;
+      t.ok(/[\\/]Assets[\\/]/.test(moved) && fs.existsSync(moved) && !fs.existsSync(f), 'its copy moved into Assets', moved);
+      t.eq(t.store.map(mapId).layers.length, n0 + 1, 'one thing more on the map');
+    } finally {
+      for (const l of t.store.map(mapId).layers.filter((x) => /Yr20 monster/.test(x.path || ''))) await t.cmd('layer.remove', { mapId, id: l.id });
+      for (const p of [f, moved]) if (p) fs.rmSync(p, { force: true });
+    }
   });
 };

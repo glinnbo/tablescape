@@ -12,12 +12,12 @@ const KEEP = 10; const DAYS = 14; const WEEKS = 12;
 const DAY = 864e5;
 const backupsDir = (dir) => path.join(dir, '.backups');
 
-// the files that make up a campaign: campaign.json, maps/*.json, Notes/*
+// the files that make up a campaign: campaign.json, maps/*.json, Notes/* and Session logs/* (YK31.4: the new name of the exports' folder)
 function filesOf(dir) {
   const out = [];
   const add = (rel) => { const f = path.join(dir, rel); if (fs.existsSync(f) && fs.statSync(f).isFile()) out.push(rel); };
   add('campaign.json');
-  for (const sub of ['maps', 'Notes']) {
+  for (const sub of ['maps', 'Notes', 'Session logs']) {
     let names = [];
     try { names = fs.readdirSync(path.join(dir, sub)); } catch {}
     for (const n of names.sort()) add(path.join(sub, n));

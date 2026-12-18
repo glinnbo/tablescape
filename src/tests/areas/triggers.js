@@ -31,6 +31,26 @@ module.exports = (area) => {
     t.handle('trigger.remove', { mapId, id }); t.store.cur.meta.partyBag = [];
   });
 
+  area.deep('a trigger that ran: its message is its name, the Triggers tile lights, the edit view says Take back (YG40)', async (t) => {
+    const mapId = t.state.editMapId;
+    const id = t.handle('trigger.add', { mapId, name: 'Lamp (test)' }).selected;
+    t.handle('trigger.update', { mapId, id, steps: [{ kind: 'timer', seconds: 60, mode: 'normal', label: '' }] });
+    await t.settle();
+    const r = await t.cmd('trigger.run', { mapId, id });
+    t.eq(r && r.label, 'Lamp (test)', 'the message is just its name');
+    await t.until(() => t.g(`(Play.state().trigOn || []).includes(${JSON.stringify(id)})`), 4000, 'it is on');
+    await t.g(`document.querySelector('.rail-btn[data-id="toolbox"]').click()`);
+    await t.until(() => t.popTitle(), 3000, 'the Toolbox');
+    await t.until(() => t.g(`!!document.querySelector('#pop .tb-tile[data-id="triggers"].live')`), 3000, 'the Triggers tile lit');
+    await t.g(`Play.closePop()`);
+    await t.g(`(() => { Play.ui.trigEdit = ${JSON.stringify(id)}; Play.TB.openPanel('triggers'); })()`);
+    await t.until(() => t.g(`(() => { const b = document.querySelector('.fp[data-id="triggers"] .tg-head-run'); return !!b && /Take back|Stop/.test(b.textContent); })()`), 4000, 'the head says Take back');
+    await t.g(`(() => { Play.ui.trigEdit = null; })()`);
+    await t.cmd('timer.stop', {});
+    t.handle('trigger.remove', { mapId, id });
+    await t.g(`(() => { Play.Floats.hide('triggers'); })()`);
+  });
+
   area.quick('a trigger runs its steps in order, waits included; Undo on the message takes it all back', async (t) => {
     const k = M(t).grid.size;
     t.handle('wall.add', { mapId: own, segs: [[10 * k, 4 * k, 10 * k, 5 * k]], door: 1 });
@@ -137,6 +157,49 @@ module.exports = (area) => {
     await t.g(`Play.Floats.hide('triggers')`);
   });
 
+  area.quick('a trigger\'s Countdown step can be dramatic and carry a label (YG19)', async (t) => {
+    t.handle('timer.stop', {});
+    const id = t.handle('trigger.add', { mapId: own, name: 'The ceiling falls' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'timer', seconds: 30, mode: 'dramatic', label: 'The ceiling falls' }] });
+    t.eq(M(t).triggers.find((x) => x.id === id).steps[0].mode, 'dramatic', 'the step keeps Dramatic');
+    await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(t.state.timer && t.state.timer.mode === 'dramatic' && t.state.timer.label === 'The ceiling falls' && t.state.timer.total === 30, 'a dramatic 0:30 with its label', t.state.timer);
+    t.handle('timer.stop', {});
+    t.handle('trigger.remove', { mapId: own, id });
+  });
+
+  area.quick('a running trigger cannot start twice: clicked again while it waits, the rest stops (YG10)', async (t) => {
+    const id = t.handle('trigger.add', { mapId: own, name: 'Boom, wait, flash' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'moment', id: 'explosion' }, { kind: 'wait', s: 1 }, { kind: 'moment', id: 'roar' }] });
+    await t.settle();
+    const a = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(a.ok && !a.back, 'the first click runs it', a);
+    const b = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(b.ok && b.back, 'the second click while it waits stops it, it does not start it again', b);
+    t.eq(t.state.moments.filter((m) => m.id === 'explosion' && !m.stop).length, 1, 'one explosion, not two');
+    await t.sleep(1500);
+    t.ok(!t.state.moments.some((m) => m.id === 'roar'), 'the rest did not run');
+    const c = await t.cmd('trigger.run', { mapId: own, id });
+    t.ok(c.ok && !c.back, 'a later click runs it again', c);
+    await t.sleep(1500);
+    t.ok(t.state.moments.some((m) => m.id === 'roar'), 'and this time all of it');
+    t.handle('trigger.remove', { mapId: own, id });
+  });
+
+  area.quick('a trigger\'s screen effect goes off at its mark, with the look it was set up with (YG9)', async (t) => {
+    const k = M(t).grid.size;
+    const id = t.handle('trigger.add', { mapId: own, name: 'Trap at the door' }).selected;
+    t.handle('trigger.update', { mapId: own, id, at: { x: 6 * k, y: 7 * k }, steps: [{ kind: 'moment', id: 'explosion', at: 'mark', look: { str: 1.6 } }] });
+    await t.settle();
+    const st = M(t).triggers.find((x) => x.id === id).steps[0];
+    t.ok(st.at === 'mark' && st.look && st.look.str === 1.6, 'the step keeps where and how', st);
+    await t.cmd('trigger.run', { mapId: own, id });
+    const m = t.state.moments.filter((x) => x.id === 'explosion').pop();
+    t.ok(m && Math.abs(m.x - 6 * k) < 1e-6 && Math.abs(m.y - 7 * k) < 1e-6, 'it goes off at the mark', m);
+    t.ok(m && m.o && m.o.str === 1.6, 'strong, as set up', m && m.o);
+    t.handle('trigger.remove', { mapId: own, id });
+  });
+
   // bug hunt SV3 and MA2 (30 Nov 2026)
   area.quick('Undo brings a removed trigger back, and takes a storm back; a trigger taken back while it waits goes no further', async (t) => {
     const k = M(t).grid.size;
@@ -215,6 +278,42 @@ module.exports = (area) => {
     t.handle('handout.hide', {}); t.handle('talk.off', {});
   });
 
+  area.quick('the doors an open Doors step picks are outlined on the map (YG8)', async (t) => {
+    const k = M(t).grid.size;
+    t.handle('wall.add', { mapId: own, segs: [[3 * k, 14 * k, 3 * k, 15 * k]], door: 1 });
+    t.handle('wall.add', { mapId: own, segs: [[5 * k, 14 * k, 5 * k, 15 * k]], door: 1 });
+    const [d1, d2] = M(t).walls.filter((w) => w.door).slice(-2).map((w) => w.id);
+    const id = t.handle('trigger.add', { mapId: own, name: 'Two doors' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'doors', ids: [d1, d2], open: true }] });
+    await t.settle();
+    await t.g(`(() => { Play.closePop(); Play.setTool('select'); Play.ui.trigEdit = ${JSON.stringify(id)}; Play.ui.trigOpen = 0; Play.TB.openPanel('triggers'); })()`);
+    const n = () => t.g(`document.querySelectorAll('.sv-door.tg-picked').length`);
+    await t.until(async () => (await n()) === 2, 3000, 'both doors outlined');
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'doors', ids: [d1], open: true }] });
+    await t.until(async () => (await n()) === 1, 3000, 'one taken out: its outline goes');
+    await t.g(`(() => { Play.ui.trigEdit = null; Play.ui.trigOpen = null; Play.Floats.hide('triggers'); })()`);
+    t.handle('trigger.remove', { mapId: own, id });
+  });
+
+  area.quick('a Sound step keeps its menu and has Library … beside it, open on Sounds; the pick fills the step (YG11)', async (t) => {
+    const snd = t.lib('sounds')[0];
+    const id = t.handle('trigger.add', { mapId: own, name: 'Door creak' }).selected;
+    t.handle('trigger.update', { mapId: own, id, steps: [{ kind: 'sound', path: null }] });
+    await t.settle();
+    await t.g(`(() => { Play.closePop(); Play.setTool('select'); Play.ui.trigEdit = ${JSON.stringify(id)}; Play.ui.trigOpen = 0; Play.TB.openPanel('triggers'); })()`);
+    const sel = '.fp[data-id="triggers"] .tg-detail .tg-lib';
+    await t.until(() => t.g(`!!document.querySelector(${JSON.stringify(sel)})`), 3000, 'the step open with its Library button');
+    t.ok(await t.findText('.fp[data-id="triggers"] .tg-detail .btn', 'Pick a sound'), 'the flat Pick a sound menu stays (Glinn\'s rule)');
+    t.ok(await t.g(`!!document.querySelector('.fp[data-id="triggers"] .tg-step.unset')`), 'YG28: the empty step is marked');
+    await t.clickSel(sel);
+    await t.until(() => t.g(`!!(Play.ui.drawer && /^trigger:sound:0:/.test(Play.ui.drawer.purpose || ''))`), 3000, 'the library opens for the step');
+    await t.g(`Play.Drawer.use(Play.Drawer.items.find((x) => x.path === ${JSON.stringify(snd.path)}) || ${JSON.stringify(snd)})`);
+    await t.until(() => (M(t).triggers.find((x) => x.id === id).steps[0] || {}).path === snd.path, 3000, 'the pick fills the step');
+    t.ok(!(await t.g('Play.Drawer.isOpen')), 'the library closes');
+    t.handle('trigger.remove', { mapId: own, id });
+    await t.g(`(() => { Play.ui.trigEdit = null; Play.ui.trigOpen = null; Play.Floats.hide('triggers'); })()`);
+  });
+
   area.quick('Toolbox → Triggers: Run, Change … with Add step ▸, a step opens; on the map; on the Hotbar', async (t) => {
     const id = t.handle('trigger.add', { mapId: own, name: 'Night falls' }).selected;
     await t.settle();
@@ -239,6 +338,9 @@ module.exports = (area) => {
     t.handle('trigger.update', { mapId: own, id, at: { x: 6 * M(t).grid.size, y: 6 * M(t).grid.size } });
     await t.until(() => t.rect(`.tg-mark[data-id="${id}"]`), 3000, 'its mark on the map');
     t.eq(await t.t(`document.querySelectorAll('.tg-mark').length`), 0, 'not on the TV');
+    await t.g(`Play.setTool('token')`);
+    t.eq(await t.g(`getComputedStyle(document.querySelector('.tg-mark[data-id="${id}"]')).pointerEvents`), 'none', 'YG26: in the Token tool a click goes through its mark');
+    await t.g(`Play.setTool('select')`);
     await t.clickSel(`.tg-mark[data-id="${id}"]`);
     await t.until(() => M(t).light.mood === 'night', 3000, 'a click on its mark runs it');
     // the Hotbar

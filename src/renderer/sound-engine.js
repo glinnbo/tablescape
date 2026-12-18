@@ -38,12 +38,20 @@ const SoundEngine = (() => {
 
   // move a gain to a value over some seconds, starting from wherever it is right now
   // (anchored at now: a ramp otherwise starts from the last scheduled point, which may be long past)
+  // YL23: along a quarter sine, not a straight line: rising as sin, falling as 1 − cos, so a sound fading in over one
+  // fading out keeps the same loudness (sin² + cos² = 1: no dip at a loop point) and a fade-out is heard from its start
+  // instead of hanging on and dropping at the end
   function ramp(param, value, secs, c = ctx) {
     const t = c.currentTime;
     const v = param.value;
+    const d = Math.max(0.02, secs);
     if (param.cancelAndHoldAtTime) param.cancelAndHoldAtTime(t); else param.cancelScheduledValues(t);
     param.setValueAtTime(v, t);
-    param.linearRampToValueAtTime(value, t + Math.max(0.02, secs));
+    if (Math.abs(value - v) < 1e-4) return;
+    const up = value > v; const n = 48; const curve = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const x = (i / (n - 1)) * Math.PI / 2; curve[i] = v + (value - v) * (up ? Math.sin(x) : 1 - Math.cos(x)); }
+    curve[n - 1] = value;
+    try { param.setValueCurveAtTime(curve, t + 0.005, d); } catch { param.linearRampToValueAtTime(value, t + d); }
   }
 
   // ---------- looping sounds ----------
@@ -227,6 +235,16 @@ const SoundEngine = (() => {
       try { await o.c.setSinkId(''); } catch {}
       o.now = '';
     }
+    tellLost();
+  }
+  // YL5: the GM screen says so while a chosen speaker is not connected (main keeps it in the state)
+  let lostSig = '';
+  function tellLost() {
+    const lost = { music: !!outs.music.error, fx: !!outs.fx.error };
+    const sig = JSON.stringify(lost);
+    if (sig === lostSig) return;
+    lostSig = sig;
+    try { window.ts.soundEvent({ kind: 'device', lost }); } catch {}
   }
   navigator.mediaDevices?.addEventListener?.('devicechange', () => {
     for (const [which, o] of Object.entries(outs)) { const w = o.want; o.want = null; setDevice(which, w || ''); }
@@ -294,6 +312,7 @@ const SoundEngine = (() => {
     if (e.kind === 'sound') playOnce(e.url, e.volume ?? 0.8, { isBoard: true, loop: !!e.loop, key: e.key || null, onPlaying: () => played.board.push(e.name) });
     else if (e.kind === 'stop') stopBoard();
     else if (e.kind === 'stopone') { if (e.key) stopBoard(e.key); } // (I8: one pad's sound)
+    else if (e.kind === 'padvol') { for (const it of board) if (it.key === e.key) ramp(it.g.gain, clamp(e.volume), 0.15, fxCtx); } // (YL9: its volume moved while it plays)
     else if (e.kind === 'thunder') setTimeout(() => playOnce('sfx/thunder-roll.wav', e.volume ?? 0.7, { onPlaying: () => { played.thunders++; } }), clamp(e.delay, 0, 5) * 1000);
     else if (e.kind === 'test') { // Test: a chime on one of the two speakers
       const which = e.which === 'fx' ? 'fx' : 'music';

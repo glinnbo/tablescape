@@ -41,7 +41,7 @@ const Looks = (() => {
   // are made ahead. A look used to start without them: the first Meadow had no grass, the rock faces came in late.
   const NEEDS = {
     stone: ['rockface', 'iceface', 'stone', 'ice'], city: ['cloth', 'crest', 'planks'], meadow: ['grass', 'leaves'],
-    winter: ['snow', 'snowbank', 'flakes', 'canopy', 'moments/frost.webp'], // (11 Dec 2026: Christmas, a frosted window: the spruce of canopy) sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'],
+    winter: ['snow', 'snowbank', 'flakes', 'canopy', 'moments/frost.webp'], sand: ['sand', 'ashground', 'dune', 'ashheap'], dungeon: ['iron', 'grate'], // (11 Dec 2026: Christmas, a frosted window: the spruce of canopy)
     necro: ['crypt2', 'bones'], forest: ['canopy', 'jcanopy', 'leaves', 'petals', 'forestfloor', 'jfloor'],
     // (Cyberpunk, 5 Dec 2026)
     neon: ['walldark', 'neonedge', 'ledgewet', 'neonframe'], glitch: ['ledgeblack'], data: ['hudring'], lockdown: ['shutter', 'hazard', 'ledgedark', 'lensred', 'lensamber'],
@@ -393,9 +393,13 @@ const Looks = (() => {
         if (motes.length && all > 0) {
           g.globalCompositeOperation = 'lighter';
           for (const m of motes) {
-            m.y -= m.v * step; if (m.y < -6) { m.y = H + 6; m.x = R() * W; }
+            // (review 14 Dec 2026, point 14: they rose "up the screen") outward from the TV's middle, as what rises toward
+            // the eye over it; one that leaves starts again anywhere, fading in
+            { const dx = m.x - W / 2; const dy = m.y - H / 2; const d = Math.hypot(dx, dy) || 1; m.x += (dx / d) * m.v * step; m.y += (dy / d) * m.v * step; }
+            if (m.x < -6 || m.x > W + 6 || m.y < -6 || m.y > H + 6) { m.x = R() * W; m.y = R() * H; m.k = 0; }
+            m.k = Math.min(1, (m.k ?? 1) + step);
             const x = m.x + Math.sin(t * m.f + m.ph) * W * 0.01;
-            const a = all * (0.35 + 0.65 * Math.max(0, Math.sin(t * 1.3 * m.f + m.ph)) ** 2);
+            const a = all * m.k * (0.35 + 0.65 * Math.max(0, Math.sin(t * 1.3 * m.f + m.ph)) ** 2);
             const gr = g.createRadialGradient(x, m.y, 0, x, m.y, m.r * 4);
             gr.addColorStop(0, `rgba(${m.rgb}, ${a})`); gr.addColorStop(0.3, `rgba(${m.rgb}, ${a * 0.35})`); gr.addColorStop(1, `rgba(${m.rgb}, 0)`);
             g.fillStyle = gr; g.fillRect(x - m.r * 4, m.y - m.r * 4, m.r * 8, m.r * 8);
@@ -1262,8 +1266,12 @@ const Looks = (() => {
         if (ash) {
           g.globalCompositeOperation = 'lighter';
           for (const s of sparks) {
-            s.y += s.vy * step; s.x += Math.sin(t * 2 + s.ph) * W * 0.01 * step; if (s.y < -4) s.y = H + 4;
-            g.globalAlpha = all * (0.5 + 0.5 * Math.sin(t * 3 + s.ph)); g.fillStyle = '#ff8a2a';
+            // (review 14 Dec 2026, point 14: they rose "up the screen") outward from the TV's middle; one that leaves starts again anywhere, fading in
+            { const dx = s.x - W / 2; const dy = s.y - H / 2; const d = Math.hypot(dx, dy) || 1; s.x += (dx / d) * -s.vy * step; s.y += (dy / d) * -s.vy * step; }
+            s.x += Math.sin(t * 2 + s.ph) * W * 0.01 * step;
+            if (s.x < -4 || s.x > W + 4 || s.y < -4 || s.y > H + 4) { s.x = R() * W; s.y = R() * H; s.k = 0; }
+            s.k = Math.min(1, (s.k ?? 1) + step * 2);
+            g.globalAlpha = all * s.k * (0.5 + 0.5 * Math.sin(t * 3 + s.ph)); g.fillStyle = '#ff8a2a';
             g.beginPath(); g.arc(s.x, s.y, s.r, 0, TAU); g.fill();
           }
           g.globalCompositeOperation = 'source-over';

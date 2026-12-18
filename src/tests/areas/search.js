@@ -22,7 +22,10 @@ module.exports = (area) => {
     await t.key('K', ['control']);
     await t.until(() => t.g(`document.activeElement === document.querySelector('${box}')`), 2000, 'Ctrl K: in it');
     t.ok(await t.g(`!document.querySelector('#cmdk .ck-list').hidden`), 'its list shows');
-    t.ok((await t.text('#cmdk .ck-list')).includes('Try'), 'with nothing typed: what it can do');
+    // (review 14 Dec 2026, point 11: "The search bar should just be a search bar, nothing else") nothing typed: no
+    // rows, no "Try" lines, no "Just now"; only the key line at its foot
+    const empty = await t.g(`(() => { const l = document.querySelector('#cmdk .ck-list'); return { rows: l.querySelectorAll('.ck-row, .ck-grp').length, foot: l.querySelectorAll('.ck-foot').length, words: /Try|Just now/.test(l.textContent) }; })()`);
+    t.eq(empty, { rows: 0, foot: 1, words: false }, 'with nothing typed: an empty list with its key line');
     await t.key('H');
     t.eq((await t.g(`document.querySelector('${box}').value`)).toLowerCase(), 'h', 'a letter goes into the box …');
     t.ok(!L(t).some((l) => l.role === 'token' && l.hidden && /Goblin/.test(l.name || '')), '… and hides nothing on the map');
@@ -82,11 +85,11 @@ module.exports = (area) => {
     await t.until(() => t.state.editMapId === other.id, 3000, `Go to: ${other.name}`);
   });
 
-  area.quick('with nothing typed: what was used last comes first', async (t) => {
+  area.quick('review 14 Dec, point 11: with nothing typed, after use: no "Just now", nothing listed', async (t) => {
     await type(t, '');
     const txt = await t.text('#cmdk .ck-list');
-    t.ok(txt.includes('Just now'), 'a group of what was used last', txt);
-    t.eq((await first(t)).label, M(t).name, 'the last one on top');
+    t.ok(!/Just now|Try/.test(txt), 'no group of what was used last, no Try lines', txt);
+    t.eq(await first(t), null, 'no row at all');
     await press(t, 'Escape');
   });
   // (found while building I3) the number keys each keep their own job: Alt opens a map of this chapter, Ctrl + Shift
@@ -97,14 +100,26 @@ module.exports = (area) => {
     t.gm().webContents.focus();
     await t.key(String(ids.indexOf(want) + 1), ['alt']);
     await t.until(() => t.state.editMapId === want, 3000, 'Alt + a number: that map of the chapter');
-    const pad = await t.g(`(async () => { await Play.TB.loadLib(true); const p = Play.TB.boardPads()[0]; if (!p) return null; for (const f of p.files) await window.ts.library('fav', { path: f.path, on: true }); await Play.TB.loadLib(true); return p.key; })()`);
+    const pad = await t.g(`(async () => { await Play.TB.loadLib(true); const p = Play.TB.boardPads()[0]; if (!p) return null; await window.ts.settings({ soundPad: { key: p.key, pad: { star: true } } }); return p.key; })()`); // (YR17: the pad's own star)
+    await t.until(() => ((t.settings.soundPads || {})[pad] || {}).star, 3000, 'the pad is starred');
     t.ok(pad, 'a Soundboard sound to star');
     const n0 = (await t.sound()).board.length;
     await t.key('1', ['control', 'shift']);
     await t.until(async () => (await t.sound()).board.length > n0, 4000, 'Ctrl + Shift + 1: the starred sound plays');
     t.eq(t.state.editMapId, want, 'and the map stays');
-    await t.g(`(async () => { const p = Play.TB.boardPads().find((x) => x.key === ${JSON.stringify(pad)}); for (const f of p.files) await window.ts.library('fav', { path: f.path, on: false }); })()`);
+    await t.g(`window.ts.settings({ soundPad: { key: ${JSON.stringify(pad)}, pad: null } })`);
     await t.cmd('sound.stop');
+  });
+
+  // YR19: Ctrl K finds the Library's maps with the Library's verb; Tab offers "Show in the Library" and the Ready list
+  area.quick('YR19: Ctrl K finds library maps ("New map from this"); a token offers Ready and Show in the Library', async (t) => {
+    await t.g(`Play.Search._loadLib()`);
+    const mp = t.lib('maps')[0]; const tk = t.lib('tokens')[0];
+    const row = async (x) => (await t.g(`Play.Search._results(${JSON.stringify(x.name)})`)).find((r) => r.key === `lib:${x.rel}`);
+    const a = await row(mp);
+    t.ok(a && a.acts[0] === 'New map from this' && a.acts.includes('Show in the Library'), 'a library map, New map from this; Tab: Show in the Library', a);
+    const b = await row(tk);
+    t.ok(b && b.acts.includes('Show in the Library') && b.acts.some((v) => /^Ready for /.test(v)), 'a token: Ready for the chapter, Show in the Library', b);
   });
 
   // ---------- UI audit of 25 Nov 2026, group UI 3 (Open Points VC) ----------
@@ -118,6 +133,7 @@ module.exports = (area) => {
     t.eq(t.errors.length, e0, 'nor with "_"', t.errors.slice(e0));
     await press(t, 'Escape');
     await t.g(`Play.Drawer.open({})`);
+    await t.g(`(() => { const i = document.querySelector('#drawer .lib-search'); if (i) i.focus(); })()`); // (YR7: the drawer opens with the keyboard on itself; the search is clicked into)
     await t.until(() => t.g(`document.activeElement === document.querySelector('#drawer .lib-search')`), 4000, 'the Library\'s search has the keyboard');
     t.gm().webContents.focus();
     await t.key('K', ['control']);
@@ -165,6 +181,20 @@ module.exports = (area) => {
     await t.g(`Play.Floats.closeAll()`);
   });
 
+  area.quick('YB13: hovering moves only the highlight; a tool shows its key', async (t) => {
+    await type(t, 'gob');
+    const tag = await t.g(`(() => { const rs = [...document.querySelectorAll('#cmdk .ck-row')]; rs.forEach((r, k) => { r.dataset.probe = k; }); return rs.length; })()`);
+    t.ok(tag >= 3, 'some rows for "gob"', tag);
+    for (const k of [1, 2, 0]) await t.g(`document.querySelectorAll('#cmdk .ck-row')[${k}].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))`);
+    t.eq(await t.g(`[...document.querySelectorAll('#cmdk .ck-row')].filter((r) => r.dataset.probe !== undefined).length`), tag, 'the same rows after three hovers');
+    t.eq(await t.g(`[...document.querySelectorAll('#cmdk .ck-row')].findIndex((r) => r.classList.contains('on'))`), 0, 'the highlight followed the mouse');
+    await type(t, '2d6+3');
+    t.ok(/^Roll/.test(((await first(t)) || {}).label || ''), 'dice typed: a Roll line shows', await first(t));
+    await type(t, 'fog');
+    t.ok(await t.g(`[...document.querySelectorAll('#cmdk .ck-row')].some((r) => r.dataset.key === 'tool:fog' && (r.querySelector('.ck-key') || {}).textContent === 'R / C')`), 'the Fog row shows R / C');
+    await t.g(`Play.Search.close(true)`);
+  });
+
   area.deep('VC3: every setting a section shows is one the search knows', async (t) => {
     await t.calm();
     const own = `(x) => [...x.childNodes].filter((n) => n.nodeType === 3).map((n) => n.textContent.trim()).filter(Boolean).join(' ')`;
@@ -177,7 +207,8 @@ module.exports = (area) => {
       const shown = await t.g(`[...document.querySelectorAll('.opt-body .ctl-label')].map(${own}).filter(Boolean)`);
       for (const l of shown) if (!lines.includes(`${s.id}|${l}`)) missing.push(`${s.id}: ${l}`);
       const all = await t.g(`[...document.querySelectorAll('.opt-body *')].map(${own})`); // (any text of the section: which element carries a word may change with what is picked)
-      for (const l of lines.filter((x) => x.startsWith(`${s.id}|`))) if (!all.includes(l.slice(s.id.length + 1))) gone.push(l);
+      // (YV10: with the table in a window on this screen, as in the self-test, the button says Show table window)
+      for (const l of lines.filter((x) => x.startsWith(`${s.id}|`))) if (!all.includes(l.slice(s.id.length + 1)) && !(l === 'tv|Close table window' && (all.includes('Show table window') || all.includes('Open table window')))) gone.push(l);
     }
     await t.g(`App.closeOptions()`);
     t.eq(missing, [], 'labels the search does not know yet (SETTING_LINES in gm.js)');

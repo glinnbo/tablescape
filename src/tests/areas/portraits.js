@@ -72,6 +72,91 @@ module.exports = (area) => {
     }
   });
 
+  // review 14 Dec 2026, point 1 (Glinn: a portrait moved sideways cut through the band at the bottom): every frame while
+  // it moves, each near portrait's box lies inside its band's front copy, on the TV (where it glides there and sinks
+  // away when it leaves) and on the small TV (while dragged); afterwards the front copy is cut to the portraits again
+  area.quick('review 14 Dec: a portrait moved sideways, or leaving, never shows through its band (TV and small TV, every frame)', async (t) => {
+    const list = faces(t);
+    t.ok(list.length >= 2, 'two portraits in the library', list.length);
+    // in a window, for ms: the widest stretch of a near portrait (inside the stage) that the front copy's clip leaves out
+    const watch = (stageSel, npcSel, frontSel, ms) => `(() => new Promise((res) => {
+      const st = document.querySelector(${JSON.stringify(stageSel)}); const R = st.getBoundingClientRect(); const S = { left: R.left + st.clientLeft, width: st.clientWidth };
+      const t0 = performance.now(); let worst = 0; let at = null; let frames = 0;
+      const step = () => {
+        frames++;
+        const fr = document.querySelector(${JSON.stringify(frontSel)}); const nums = [...((fr && fr.style.clipPath) || '').matchAll(/(-?[\\d.]+)px/g)].map((m) => +m[1]);
+        const rects = []; for (let i = 0; i + 3 < nums.length; i += 4) rects.push([nums[i], nums[i + 2]]); rects.sort((u, v) => u[0] - v[0]);
+        for (const n of document.querySelectorAll(${JSON.stringify(npcSel)})) {
+          const r = n.getBoundingClientRect(); const a = Math.max(0, r.left - S.left); const b = Math.min(S.width, r.right - S.left);
+          if (b <= a) continue;
+          let un = 0; let x = a;
+          for (const [p, q] of rects) { if (q <= x) continue; if (p > x) un += Math.min(p, b) - x; x = Math.max(x, q); if (x >= b) break; }
+          if (x < b) un += b - x;
+          if (un > worst) { worst = un; at = { ms: Math.round(performance.now() - t0), a: Math.round(a), b: Math.round(b), rects }; }
+        }
+        if (performance.now() - t0 < ${ms}) requestAnimationFrame(step); else res({ worst, at, frames, rects });
+      };
+      requestAnimationFrame(step);
+    }))()`;
+    const TVN = '.tv-talk .talk-layer.castl.near .talk-npc';
+    const tvWatch = (ms, sel = `${TVN}:not(.out)`) => t.t(watch('.tv-talk', sel, '.tv-talk .talk-layer.inkf.near .talk-ink-front', ms));
+    const SMALL = ['.fp[data-id="talk"] .cs-stage', '.fp[data-id="talk"] .cs-layer.cs-cast.near .cs-npc', '.fp[data-id="talk"] .cs-layer.cs-front.near'];
+    if (t.state.talk) await t.cmd('talk.off', {});
+    await t.g(`window.ts.settings({ talk: { size: 0.34, pos: 0.5, look: 'forest' } })`);
+    t.gm().webContents.focus();
+    if (!(await t.g(`!!document.querySelector('.fp[data-id="talk"]')`))) await t.key('O');
+    await t.until(() => t.g(`!!document.querySelector('.fp[data-id="talk"] .cs-stage')`), 3000, 'the window');
+    try {
+      for (const p of list.slice(0, 2)) await t.cmd('talk.toggle', { path: p.path });
+      await t.until(async () => (await t.t(`document.querySelectorAll('${TVN}:not(.out)').length`)) === 2, 5000, 'two on the TV');
+      await t.sleep(1500);
+      // the TV: the one behind nudged sideways (as the small TV sends it when let go), then all of them (where they stand)
+      for (const x of [0.6, -0.4, 0]) {
+        const w = tvWatch(800);
+        await t.cmd('talk.offset', { path: list[0].path, x, y: 0 });
+        const r = await w;
+        t.ok(r.frames > 10 && r.worst <= 0.5, `TV: the one behind moved to ${x}: covered by its band every frame`, r);
+      }
+      for (const pos of [0.1, 0.9]) {
+        const w = tvWatch(800);
+        await t.g(`window.ts.settings({ talk: { pos: ${pos} } })`);
+        const r = await w;
+        t.ok(r.worst <= 0.5, `TV: where they stand moved to ${pos}: covered every frame`, r);
+      }
+      // afterwards the front copy is cut to the portraits again, no wider
+      await t.sleep(700);
+      const fit = await t.t(`(() => { const fr = document.querySelector('.tv-talk .talk-layer.inkf.near .talk-ink-front');
+        const spans = [...document.querySelectorAll('${TVN}:not(.out)')].map((n) => { const a = parseFloat(n.style.left) + (parseFloat(n.style.translate) || 0); return [a, a + parseFloat(n.style.width)]; });
+        return { now: fr.style.clipPath, want: TalkLayout.clips(spans, innerWidth).front }; })()`);
+      t.eq(fit.now, fit.want, 'once there, the front copy is cut to the portraits again');
+      // one leaves: it sinks away behind the band, never over it
+      const w = tvWatch(900, TVN);
+      await t.cmd('talk.toggle', { path: list[0].path, out: true });
+      const lv = await w;
+      t.ok(lv.worst <= 0.5, 'TV: one taken out sinks behind its band', lv);
+      await t.cmd('talk.toggle', { path: list[0].path });
+      await t.until(async () => (await t.t(`document.querySelectorAll('${TVN}:not(.out)').length`)) === 2, 5000, 'back on the TV');
+      // the small TV: the one behind dragged sideways in steps, every step covered
+      await t.until(() => t.g(`document.querySelectorAll('.fp[data-id="talk"] .cs-frame').length === 2`), 3000, 'two frames');
+      const drag = await t.g(`(async () => {
+        const f = [...document.querySelectorAll('.fp[data-id="talk"] .cs-frame')].find((x) => x.dataset.path === ${JSON.stringify(list[1].path)});
+        const r = f.getBoundingClientRect(); const x0 = r.left + r.width / 2; const y0 = r.top + r.height / 2;
+        const o = (x) => ({ bubbles: true, clientX: x, clientY: y0, button: 0, pointerId: 1 });
+        f.setPointerCapture = () => {};
+        f.dispatchEvent(new PointerEvent('pointerdown', o(x0)));
+        const out = [];
+        for (let k = 1; k <= 10; k++) { f.dispatchEvent(new PointerEvent('pointermove', o(x0 - k * 11))); out.push((await ${watch(...SMALL, 40)}).worst); }
+        f.dispatchEvent(new PointerEvent('pointerup', o(x0 - 110)));
+        return out;
+      })()`);
+      t.ok(drag.length === 10 && drag.every((x) => x <= 0.5), 'small TV: dragged sideways, covered at every step', drag);
+    } finally {
+      await t.cmd('talk.off', {});
+      for (const p of list.slice(0, 2)) await t.cmd('talk.offset', { path: p.path, x: 0, y: 0 });
+      await t.g(`window.ts.settings({ talk: { size: 0.34, pos: 1, look: 'ink' } })`);
+    }
+  });
+
   area.quick('five portraits stand there at most: a sixth sends the oldest out', async (t) => {
     if (t.state.talk) await t.cmd('talk.off', {});
     const pics = [...faces(t), ...['tokens', 'maps', 'assets'].flatMap((c) => t.lib(c).filter((x) => x.kind === 'image'))].slice(0, 6); // (the demo has two portraits: other pictures of the library stand in)
@@ -79,6 +164,18 @@ module.exports = (area) => {
     try {
       for (const x of pics) await t.cmd('talk.toggle', { path: x.path });
       t.eq(t.state.talk.cast.map((c) => c.path), pics.slice(1).map((x) => x.path), 'the five newest; the first one stepped out');
+      // (audit YK14) Undo: the same five as before, each where it stood, the same one speaking
+      await t.cmd('talk.toggle', { path: pics[0].path });
+      const r = t.handle('talk.toggle', { path: pics[1].path });
+      t.ok(r.undo && r.undo.type === 'talk.restore', 'a sixth: an Undo', r);
+      t.handle(r.undo.type, r.undo.payload);
+      t.eq(t.state.talk.cast.map((c) => c.path), [...pics.slice(2), pics[0]].map((x) => x.path), 'Undo: the same five, the same speaker');
+      // taken out of the middle, Undo puts it back in the middle
+      const mid = t.state.talk.cast[2].path; const order = t.state.talk.cast.map((c) => c.path);
+      const o = t.handle('talk.toggle', { path: mid, out: true });
+      t.ok(o.undo && /taken out \(Conversation\)/.test(o.label), 'taken out: a word with Undo', o);
+      t.handle(o.undo.type, o.undo.payload);
+      t.eq(t.state.talk.cast.map((c) => c.path), order, 'Undo: back where it stood');
     } finally { await t.cmd('talk.off', {}); }
   });
 
@@ -112,10 +209,13 @@ module.exports = (area) => {
       await t.until(match, 5000, 'the frames to match the TV').catch(() => {});
       const pairs = g.map((f, i) => [f, tv[i]]);
       t.ok(tv.length === 2 && pairs.every(([f, v]) => v && near(f.x, v.x) && near(f.w, v.w) && near(f.h, v.h)), 'each frame where its portrait stands on the TV', { g, tv });
-      // a click on the one behind: it speaks
+      // YK27: a click on the one behind picks it (the bar shows it) but does not let it speak; Speaks in the bar does
       await t.g(`(() => { const f = [...document.querySelectorAll('.fp[data-id="talk"] .cs-frame')].find((x) => x.dataset.path === ${JSON.stringify(list[0].path)}); const r = f.getBoundingClientRect(); const o = { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, pointerId: 1 };
         f.dispatchEvent(new PointerEvent('pointerdown', o)); f.dispatchEvent(new PointerEvent('pointerup', o)); })()`);
-      await t.until(() => cast()[1] === list[0].path, 3000, 'the one clicked on the small TV to speak');
+      await t.until(() => t.g(`!!document.querySelector('.fp[data-id="talk"] .cs-picked [data-k="speak"]')`), 3000, 'the bar to show the one behind, with Speaks');
+      t.eq(cast()[1], list[1].path, 'a click on the one behind does not change the speaker');
+      await t.g(`document.querySelector('.fp[data-id="talk"] .cs-picked [data-k="speak"]').click()`);
+      await t.until(() => cast()[1] === list[0].path, 3000, 'Speaks to bring the picked one forward');
       // (Second Builder (second-conversation-rework)) the small TV is drawn: the map blurred, the bands, the portraits
       // (near and far); it asks for no picture of the TV
       const drawn = await t.g(`(() => { const st = document.querySelector('.fp[data-id="talk"] .cs-stage'); return { tv: st.querySelectorAll('img.cs-tv').length, bg: st.querySelectorAll('.cs-bg-img').length, bands: st.querySelectorAll('.cs-layer:not([hidden]) .cs-band').length, npcs: st.querySelectorAll('.cs-layer:not([hidden]) .cs-npc').length, want: TalkStage.wantWidth() }; })()`);
@@ -141,15 +241,17 @@ module.exports = (area) => {
       await t.g(`__f.dispatchEvent(new PointerEvent('pointerup', __o(-48)))`);
       await t.until(() => (((t.settings.portraitSize || {})[cast()[1]]) || 1) > sz0 + 0.1, 3000, 'let go: bigger on the TV');
       await t.cmd('talk.size', { path: cast()[1], scale: 1 });
-      // the window's own corner: the small TV grows with it, the thumbnails keep their size
-      const box = () => t.g(`(() => { const fp = document.querySelector('.fp[data-id="talk"]'); return { w: fp.getBoundingClientRect().width, st: fp.querySelector('.cs-stage').getBoundingClientRect().width, th: fp.querySelector('.talk-pick').getBoundingClientRect().width }; })()`);
+      // the window's own corner: narrower, the small TV never wider than the window and in the TV's shape (review 14 Dec,
+      // second walkthrough: as wide as the window only where the window is high enough), the thumbnails keep their size
+      const box = () => t.g(`(() => { const fp = document.querySelector('.fp[data-id="talk"]'); const s = fp.querySelector('.cs-stage').getBoundingClientRect(); const b = fp.querySelector('.cs-tv').getBoundingClientRect(); return { w: fp.getBoundingClientRect().width, st: s.width, sh: s.height, bw: b.width, th: fp.querySelector('.talk-pick').getBoundingClientRect().width }; })()`);
       const b0 = await box();
       const cr = await t.rect('.fp[data-id="talk"] .cs-corner');
       await t.drag({ x: cr.cx, y: cr.cy }, { x: cr.cx - 80, y: cr.cy });
       const b1 = await box();
-      t.ok(Math.abs(b1.w - (b0.w - 80)) < 4 && Math.abs(b1.st - (b0.st - 80)) < 4, 'the window and the small TV narrower by as much', { b0, b1 });
+      t.ok(Math.abs(b1.w - (b0.w - 80)) < 4 && b1.st <= b1.bw + 1 && b1.st <= b0.st + 1 && Math.abs(b1.st / b1.sh - 16 / 9) < 0.03, 'the window narrower by as much; the small TV inside it, no wider, in the TV\'s shape', { b0, b1 });
       t.eq(Math.round(b1.th), Math.round(b0.th), 'the thumbnails the same size');
       await t.drag({ x: cr.cx - 80, y: cr.cy }, { x: cr.cx, y: cr.cy });
+      await t.g(`localStorage.removeItem(TalkStage.KEY_H); TalkStage.fit()`); // (the height as it comes again, for the checks after this one)
       // ✕ on the picked one, then Delete
       await t.g(`document.querySelector('.fp[data-id="talk"] .cs-frame.picked .cs-x').click()`);
       await t.until(() => cast().length === 1, 3000, '✕ takes it out');
@@ -167,9 +269,13 @@ module.exports = (area) => {
     if (t.state.talk) await t.cmd('talk.off', {});
     if (!(await t.g(`!!document.querySelector('.fp[data-id="talk"]')`))) { t.gm().webContents.focus(); await t.key('O'); }
     await t.until(() => t.g(`!!document.querySelector('.fp[data-id="talk"] .cs-gear')`), 3000, 'the ⚙ in the title bar');
+    // YK20: the box opens over the window as a popover; the shelf below the small TV does not move
+    const shelfY = () => t.g(`Math.round(document.querySelector('.fp[data-id="talk"] .cs-panel > .cs-gear-box + *').getBoundingClientRect().top)`);
+    const y0 = await shelfY();
     await t.g(`document.querySelector('.fp[data-id="talk"] .cs-gear').click()`);
     t.ok(await t.g(`!document.querySelector('.fp[data-id="talk"] .cs-gear-box').hidden`), '⚙ opens the look settings');
-    // (a new Tablescape has Conversation on Dirty parchment, which has its own plate and no name on the band: Ink for this check)
+    t.eq(await shelfY(), y0, 'the shelf stays put while ⚙ is open');
+    // (Ink first, then Dirty parchment, the look a new Tablescape starts with)
     const talk0 = (t.settings.looks || {}).talk || 'style';
     await t.g(`window.ts.settings({ talk: { names: true }, looks: { talk: 'ink' } })`);
     await t.until(() => (t.settings.looks || {}).talk === 'ink', 3000, 'Ink for Conversation');
@@ -177,9 +283,21 @@ module.exports = (area) => {
       await t.cmd('talk.toggle', { path: p.path });
       const nm = await t.until(() => t.t(`(() => { const n = document.querySelector('.talk-layer.inkf.near .talk-speaker'); return n && !n.hidden && n.textContent; })()`), 5000, 'the name on the band');
       t.eq(nm, p.name.replace(/[_-]+/g, ' '), 'the speaker\'s name');
+      t.near(await shelfY(), y0, 2, 'YK28: the shelf stays put when the first portrait comes in');
+      // YK1: Hidden keeps the name off the TV and the small TV; Hidden off brings it back
+      await t.cmd('talk.fx', { path: p.path, hidden: true });
+      await t.until(() => t.t(`(() => { const n = document.querySelector('.talk-layer.inkf.near .talk-speaker'); return !n || n.hidden || !n.textContent; })()`), 5000, 'no name while Hidden');
+      t.ok(await t.g(`(() => { const n = document.querySelector('.fp[data-id="talk"] .cs-speaker'); return !n || n.hidden; })()`), 'no name on the small TV while Hidden');
+      await t.cmd('talk.fx', { path: p.path, hidden: false });
+      await t.until(() => t.t(`(() => { const n = document.querySelector('.talk-layer.inkf.near .talk-speaker'); return n && !n.hidden && n.textContent; })()`), 5000, 'the name again once Hidden is off');
       const mask = await t.t(`(() => { const w = document.createElement('div'); w.className = 'talk-npc opaque'; const i = document.createElement('img'); w.append(i); document.body.append(w); const m = getComputedStyle(i).maskImage || getComputedStyle(i).webkitMaskImage; w.remove(); return m; })()`);
       t.ok(/linear-gradient/.test(mask) && /radial-gradient/.test(mask), 'a portrait without transparency: the oval and a fade at the top', mask);
+      // YK17: on Dirty parchment (a new Tablescape's look) the name shows too, in dark ink, on the TV and the small TV
+      await t.g(`window.ts.settings({ looks: { talk: 'old' } })`);
+      await t.until(() => t.t(`(() => { const n = document.querySelector('.talk-layer.inkf.near .talk-speaker'); return n && !n.hidden && n.classList.contains('parch') && n.textContent; })()`), 5000, 'the name on the parchment band');
+      await t.until(() => t.g(`(() => { const n = document.querySelector('.fp[data-id="talk"] .cs-speaker'); return !!n && !n.hidden && n.classList.contains('parch'); })()`), 5000, 'the name on the small TV on parchment');
     } finally {
+      await t.cmd('talk.fx', { path: p.path, reset: true });
       await t.cmd('talk.off', {});
       await t.g(`window.ts.settings({ talk: { names: false }, looks: { talk: ${JSON.stringify(talk0)} } })`);
       await t.g(`(() => { const b = document.querySelector('.fp[data-id="talk"] .cs-gear'); if (b && b.classList.contains('on')) b.click(); })()`);
@@ -325,7 +443,7 @@ module.exports = (area) => {
     if (t.state.talk) await t.cmd('talk.off', {});
     t.handle('party.set', { names: ['Mira', 'Thorin'] });
     t.handle('char.set', { name: 'Mira', patch: { token: t.pic('tokens', /Hero/i), sprite: p.path, color: '#6cc3ff' } });
-    t.handle('char.set', { name: 'Thorin', patch: { token: t.pic('tokens', /Goblin/i), color: '#ffb35c' } });
+    t.handle('char.set', { name: 'Thorin', patch: { token: t.pic('tokens', /Goblin/i), sprite: null, color: '#ffb35c' } }); // (YU5: emptied by hand, the cut-out stays empty)
     const W = '.fp[data-id="talk"]';
     try {
       if (!(await t.g(`!!document.querySelector('${W}')`))) { t.gm().webContents.focus(); await t.key('O'); }
@@ -348,6 +466,33 @@ module.exports = (area) => {
       await t.until(async () => !(await look()).live, 3000, 'no longer green');
     } finally {
       if (t.state.talk) await t.cmd('talk.off', {});
+      t.handle('party.set', { names: party0 });
+    }
+  });
+
+  // YU5: one picture per character is enough: the first chosen fills the cut-out and the map token, which follow it
+  area.quick('YU5: a card with only a portrait gives the character a token and a cut-out (not greyed in Conversation)', async (t) => {
+    const [p, q] = faces(t);
+    const party0 = [...((t.store.cur && t.store.cur.meta.party) || [])];
+    if (t.state.talk) await t.cmd('talk.off', {});
+    t.handle('party.set', { names: ['Mira', 'Thorin'] });
+    t.handle('char.set', { name: 'Thorin', patch: { portrait: null, sprite: null, token: null } });
+    t.handle('char.set', { name: 'Thorin', patch: { portrait: p.path } });
+    const ch = () => (t.store.cur.meta.characters || {}).Thorin || {};
+    const W = '.fp[data-id="talk"]';
+    try {
+      t.ok(ch().token && ch().sprite && ch().token.path === ch().portrait.path && ch().sprite.path === ch().portrait.path, 'token and cut-out are the portrait', ch());
+      t.eq(ch().same, { sprite: 'portrait', token: 'portrait' }, 'marked as the same as the portrait');
+      t.handle('char.set', { name: 'Thorin', patch: { portrait: q.path } });
+      t.ok(ch().token.path === q.path && ch().sprite.path === q.path, 'another portrait: the copies follow');
+      if (!(await t.g(`!!document.querySelector('${W}')`))) { t.gm().webContents.focus(); await t.key('O'); }
+      await t.until(() => t.g(`(() => { const x = document.querySelector('${W} .cs-pc[data-name="Thorin"]'); return !!x && !x.classList.contains('off'); })()`), 4000, 'Thorin on the small TV\'s edge, not greyed');
+      t.handle('char.set', { name: 'Thorin', patch: { token: t.pic('tokens', /Goblin/i) } });
+      t.ok(!(ch().same || {}).token && (ch().same || {}).sprite === 'portrait', 'a token chosen by hand is its own');
+      t.handle('char.set', { name: 'Thorin', patch: { portrait: null } });
+      t.ok(!ch().sprite && ch().token, 'the portrait removed: its copy goes, the own token stays');
+    } finally {
+      t.handle('char.set', { name: 'Thorin', patch: { portrait: null, sprite: null, token: null } });
       t.handle('party.set', { names: party0 });
     }
   });
@@ -413,10 +558,17 @@ module.exports = (area) => {
       await t.sleep(500);
       t.ok(!fx().bloodOn, 'Blood moving: the TV not yet');
       t.ok(await same('.cs-blood'), 'and the slider is still the one in the hand');
+      t.eq(await t.g(`(() => { const v = document.querySelector('${W} .cs-blood .cs-vs-v'); return v && !v.hidden ? v.textContent : ''; })()`), '65 %', 'YK21: its value shows while held');
       const red = await t.until(() => t.g(`(() => { const cv = document.querySelector('${W} .cs-layer.cs-cast.near .cs-npc canvas'); if (!cv || cv.classList.contains('blank')) return 0; const d = cv.getContext('2d').getImageData(0, 0, cv.width, cv.height).data; let n = 0; for (let k = 0; k < d.length; k += 16) if (d[k + 3] > 200 && d[k] > 1.7 * d[k + 1] && d[k] > 1.7 * d[k + 2] && d[k] > 60) n++; return n; })()`), 4000, 'the blood on the small TV');
       t.ok(red > 10, 'the small TV shows the blood already', red);
       await letGo('.cs-blood');
       await t.until(() => fx().blood === 0.65 && fx().bloodOn === true, 3000, 'let go: 65 % on the TV');
+      t.ok(await t.g(`document.querySelector('${W} .cs-blood .cs-vs-v').hidden`), 'let go: the value goes');
+      // YK21: a double-click puts Blood back to 0
+      await t.g(`document.querySelector('${W} .cs-blood input').dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await t.until(() => !fx().bloodOn, 3000, 'a double-click: Blood back to 0');
+      await move('.cs-blood', 650); await letGo('.cs-blood');
+      await t.until(() => fx().blood === 0.65 && fx().bloodOn === true, 3000, 'Blood again');
       await move('.cs-shade', 1000); await letGo('.cs-shade');
       await t.until(() => fx().shade === 1 && fx().shadeOn === true, 3000, 'Shade 100 %');
       // at 100 % the head is black: the top of the figure has no light left
@@ -481,6 +633,7 @@ module.exports = (area) => {
       return { title: w.querySelector('.cs-strip .tok-group span').textContent, wrap: cs.flexWrap, ox: cs.overflowX, n: row.querySelectorAll('.talk-pick').length, tops: [...row.querySelectorAll('.talk-pick')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
     t.eq(v.title, `Ready · ${ch.name}`, 'the shelf says whose Ready list it is');
     t.ok(v.n >= 2 && v.wrap === 'nowrap' && v.ox === 'auto' && new Set(v.tops).size <= 1, 'one row that scrolls sideways', v);
+    t.ok((await t.count(`${W} .cs-one .talk-pick .talk-mirror`)) >= 2, 'Mirror on the Ready thumbnails too (YK8)');
     // Spoke today: who was in a conversation this session, the newest first
     await group('seen');
     await t.until(() => t.findText(`${W} .cs-strip .hint`, 'Nobody has spoken yet today'), 3000, 'nobody yet: it says so');
@@ -492,16 +645,93 @@ module.exports = (area) => {
     // All: the library's portraits, with the search, the Ready tick and From this PC
     await group('all');
     await t.until(() => t.rect(`${W} .cs-all input[type="search"]`), 3000, 'the search of All');
-    t.ok(await t.findText(`${W} .cs-all .btn`, 'From this PC'), 'From this PC is there');
+    t.ok(await t.findText(`${W} .cs-all .btn`, 'Add from PC'), 'Add from PC is there');
     t.ok((await t.count(`${W} .cs-all .pl-it`)) >= 2 && (await t.count(`${W} .cs-all .pl-it .pl-tick`)) >= 2, 'every portrait, each with its Ready tick');
+    // YK8: the same buttons as in Ready: the eye (or the ✕ on the TV) and Mirror
+    t.ok((await t.count(`${W} .cs-all .pl-it .talk-hidden-in`)) >= 2 && (await t.count(`${W} .cs-all .pl-it .talk-mirror`)) >= 2, 'each with the eye and Mirror, as in Ready');
     t.eq(await t.g(`document.querySelector('${W} .cs-one').hidden`), true, 'the row makes room for it');
     const one = await t.g(`(() => { const g = document.querySelector('${W} .cs-all .pl-grid'); const cs = getComputedStyle(g); return { wrap: cs.flexWrap, ox: cs.overflowX, tops: [...g.querySelectorAll('.pl-it')].map((x) => Math.round(x.getBoundingClientRect().top)) }; })()`);
-    t.ok(one.wrap === 'nowrap' && one.ox === 'auto' && new Set(one.tops).size === 1, 'All is one row as well (Glinn, 30 Nov 2026)', one);
+    t.ok(one.wrap === 'nowrap' && one.ox === 'auto' && new Set(one.tops).size === 1, 'All is one row as well (Glinn, 30 Nov 2026; again 14 Dec)', one);
     await t.g(`[...document.querySelectorAll('${W} .cs-all .pl-it')].find((e) => e.getAttribute('aria-label') === ${JSON.stringify(list[0].name)}).click()`);
     await t.until(() => !!t.state.talk && t.state.talk.cast.some((c) => c.path === list[0].path), 3000, 'a click in All brings a portrait in');
     await t.cmd('talk.off', {});
     t.eq((await t.panels()).filter((p) => p.id === 'talklist').length, 0, 'no second window');
     await group('ready');
+  });
+
+  // Review 14 Dec, second walkthrough (Glinn: "I can't just drag it down. It's always tied to the aspect ratio of the
+  // preview picture … I cannot see the portraits at the bottom"; "the scroll bar doesn't do anything"; then "we want one
+  // row"): the window's height is its own and decides the small TV's size (in the TV's shape, centred, as wide as the
+  // window at the most); the one row of portraits always shows; only the row scrolls, sideways
+  area.quick('Conversation: shorter shrinks the small TV, taller grows it up to the window\'s width and no further; the one row always shows; one scroll box; at 1440 × 900 and 1280 × 720 the row shows', async (t) => {
+    const W = '.fp[data-id="talk"]';
+    const win = t.gm(); const max = win.isMaximized(); const was = win.getContentSize();
+    const size = async (w, hh) => { win.setContentSize(w, hh); await t.sleep(500); const ih = await t.g('innerHeight'); if (ih !== hh) { win.setContentSize(Math.round((w * hh) / ih), Math.round((hh * hh) / ih)); await t.sleep(500); } await t.settle(); await t.sleep(300); };
+    const look = () => t.g(`(() => { const fp = document.querySelector('${W}'); const b = fp.querySelector(':scope > .fp-body'); const r = fp.getBoundingClientRect();
+      const st = fp.querySelector('.cs-stage').getBoundingClientRect(); const tv = fp.querySelector('.cs-tv').getBoundingClientRect(); const gEl = fp.querySelector('.cs-all .pl-grid'); const g = gEl.getBoundingClientRect(); const cs = getComputedStyle(gEl);
+      const it = fp.querySelector('.cs-all .pl-it').getBoundingClientRect(); const sr = fp.querySelector('.cs-all input[type="search"]').getBoundingClientRect(); const cr = fp.querySelector('.cs-corner').getBoundingClientRect(); const tb = fp.querySelector(':scope > .cs-tabs').getBoundingClientRect();
+      const vp = document.getElementById('viewport').getBoundingClientRect(); const bar = fp.querySelector('.cs-picked'); const br = bar && bar.offsetHeight ? bar.getBoundingClientRect() : null;
+      return { fw: Math.round(r.width), fh: Math.round(r.height), top: Math.round(r.top), bottom: Math.round(r.bottom), left: Math.round(r.left), right: Math.round(r.right), sw: Math.round(st.width), sh: Math.round(st.height), sl: Math.round(st.left - tv.left), sr: Math.round(tv.right - st.right), tvw: Math.round(tv.width),
+        gh: Math.round(g.height), gbot: Math.round(g.bottom), ih: Math.round(it.height), itTop: Math.round(it.top), itBot: Math.round(it.bottom), search: [Math.round(sr.top), Math.round(sr.bottom)], card: br ? Math.round(br.bottom) : null, corner: Math.round(cr.bottom), tabs: [Math.round(tb.left), Math.round(tb.right), Math.round(tb.top), Math.round(tb.bottom)],
+        wrap: cs.flexWrap, oy: cs.overflowY, body: [b.scrollHeight, b.clientHeight], screen: Math.round(Math.min(innerHeight, vp.bottom)), cramped: fp.classList.contains('cs-cramped') }; })()`);
+    const corner = async (dy) => { const cr = await t.rect(`${W} .cs-corner`); await t.drag({ x: cr.cx, y: cr.cy }, { x: cr.cx, y: cr.cy + dy }); await t.sleep(300); };
+    const tidy = (a, what) => {
+      t.ok(a.body[0] <= a.body[1] + 1, `${what}: the window's body does not scroll`, a);
+      t.ok(a.wrap === 'nowrap' && a.oy === 'hidden' && a.itTop >= a.top && a.itBot <= a.gbot + 1 && a.gbot <= a.bottom && a.search[1] <= a.bottom && (a.card == null || a.card <= a.bottom), `${what}: the one row, the search and the card inside the window`, a);
+      t.ok(a.bottom <= a.screen + 1 && a.corner <= a.screen + 1, `${what}: nothing below the map area or off the screen`, a);
+      t.ok(Math.abs(a.sw / a.sh - 16 / 9) < 0.03 && a.sw <= a.tvw + 1 && Math.abs(a.sl - a.sr) <= 2, `${what}: the small TV in the TV's shape, inside the window, centred`, a);
+      t.ok((a.tabs[0] >= a.right - 3 || a.tabs[1] <= a.left + 3) && a.tabs[3] <= a.bottom + 1 && a.tabs[2] >= a.top, `${what}: Ready, Spoke today and All still at the window's side`, a);
+    };
+    if (t.state.talk) await t.cmd('talk.off', {});
+    try {
+      if (max) { win.unmaximize(); await t.sleep(300); }
+      await size(1440, 1200);
+      if (!(await t.g(`!!document.querySelector('${W}')`))) { win.webContents.focus(); await t.key('O'); }
+      await t.until(() => t.rect(`${W} > .cs-tabs`), 4000, 'the window');
+      await t.g(`document.querySelector('${W} > .cs-tabs [data-v="all"]').click()`);
+      await t.until(() => t.count(`${W} .cs-all .pl-it`).then((n) => n >= 2), 3000, 'All with its portraits');
+      // a narrow window, high on the screen: room for the small TV at its full width
+      await t.g(`localStorage.setItem(TalkStage.KEY_W, '420'); localStorage.removeItem(TalkStage.KEY_H); document.querySelector('${W}').style.top = '12px'; TalkStage.fit()`); await t.sleep(400);
+      const a0 = await look();
+      t.ok(a0.sw >= a0.tvw - 2 && !a0.cramped, 'as it comes: the small TV as wide as the window', a0);
+      tidy(a0, 'as it comes');
+      // no taller than that: the small TV is as wide as it gets
+      await corner(120);
+      const a1 = await look();
+      t.ok(a1.fh <= a0.fh + 2 && Math.abs(a1.sw - a0.sw) <= 1, 'dragged taller: it stays as it was (the small TV already as wide as the window)', { a0, a1 });
+      // shorter: the small TV gives way, the row stays
+      await corner(-50);
+      const a2 = await look();
+      t.ok(Math.abs(a2.fh - (a0.fh - 50)) <= 4 && a2.sw < a0.sw - 20 && Math.abs(a2.gh - a0.gh) <= 2, 'shorter by 50 px: the small TV smaller, the row as it was', { a0, a2 });
+      tidy(a2, 'shorter');
+      t.eq(await t.g(`Number(localStorage.getItem(TalkStage.KEY_H))`), a2.fh, 'the height is remembered');
+      // taller again: the small TV grows back
+      await corner(30);
+      const a3 = await look();
+      t.ok(Math.abs(a3.fh - (a2.fh + 30)) <= 4 && a3.sw > a2.sw + 20 && Math.abs(a3.gh - a0.gh) <= 2, 'taller by 30 px: the small TV bigger, the row as it was', { a2, a3 });
+      // as short as it goes: the bar, a small TV of 240 px and the row
+      await corner(-500);
+      const a4 = await look();
+      t.ok(a4.sw >= 236 && a4.sw <= 246 && a4.fh < a3.fh, 'at its smallest: a small TV of about 240 px, the row below', a4);
+      tidy(a4, 'smallest');
+      // the row's own scroll bar moves what is seen (more portraits than room: copies for the moment)
+      const sc = await t.g(`(() => { const fp = document.querySelector('${W}'); const g = fp.querySelector('.cs-all .pl-grid'); const one = g.querySelector('.pl-it'); const extra = [];
+        for (let i = 0; i < 60 && g.scrollWidth <= g.clientWidth + 300; i++) { const c = one.cloneNode(true); c.dataset.copy = String(i); g.append(c); extra.push(c); }
+        const r = fp.getBoundingClientRect(); const gr = g.getBoundingClientRect(); const lo = Math.max(r.left, gr.left) - 1; const hi = Math.min(r.right, gr.right) + 1;
+        const seen = () => [...g.querySelectorAll('.pl-it')].map((x, i) => { const q = x.getBoundingClientRect(); return q.left >= lo && q.right <= hi ? i : -1; }).filter((i) => i >= 0).join(',');
+        const before = seen(); g.scrollLeft += 200; const after = seen(); const left = g.scrollLeft; g.scrollLeft = 0; extra.forEach((x) => x.remove()); return { before, after, left, sh: g.scrollHeight, ch: g.clientHeight }; })()`);
+      t.ok(sc.left > 0 && sc.before !== sc.after && sc.after.length > 0 && sc.sh <= sc.ch + 1, 'scrolling the row sideways changes which portraits show; nothing to scroll up or down', sc);
+      // low screens: as it comes, the row of portraits is inside the window without any dragging
+      for (const [w, hh] of [[1440, 900], [1280, 720]]) {
+        await size(w, hh);
+        await t.g(`localStorage.removeItem(TalkStage.KEY_W); localStorage.removeItem(TalkStage.KEY_H); TalkStage.fit()`); await t.sleep(400);
+        tidy(await look(), `${w} × ${hh}`);
+      }
+    } finally {
+      await t.g(`localStorage.removeItem(TalkStage.KEY_W); localStorage.removeItem(TalkStage.KEY_H); TalkStage.fit()`);
+      win.setContentSize(was[0], was[1]); if (max) win.maximize(); await t.sleep(500); await t.settle();
+      await t.g(`(() => { const b = document.querySelector('${W} > .cs-tabs [data-v="ready"]'); if (b) b.click(); })()`);
+    }
   });
 
   area.deep('two portraits stand together; ending the talk clears the TV', async (t) => {
@@ -511,9 +741,14 @@ module.exports = (area) => {
     await t.cmd('talk.toggle', { path: list[1].path });
     t.eq(t.state.talk.cast.length, 2, 'portraits on the TV');
     await t.until(async () => { const x = await talk(t); return x && JSON.stringify(x).length > 10; }, 5000, 'the talk on the TV');
-    await t.cmd('talk.off', {});
+    const r = await t.cmd('talk.off', {});
     t.ok(!t.state.talk, 'the talk is over');
     await t.until(async () => !(await talk(t)), 5000, 'the TV to be clear');
+    // YK2: End can be undone: the same two, in the same order, the same speaker
+    t.ok(r.undo && r.undo.type === 'talk.restore', 'End leaves an Undo', r);
+    t.ok((await t.cmd(r.undo.type, r.undo.payload)).ok, 'Undo');
+    t.eq(t.state.talk && t.state.talk.cast.map((c) => c.path), [list[0].path, list[1].path], 'the same cast in the same order');
+    await t.cmd('talk.off', {});
   });
 
   area.deep('portraits need the table: from the home screen the app says so instead of showing one', async (t) => {

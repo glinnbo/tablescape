@@ -90,6 +90,7 @@ const Snapshots = (() => {
       if (!t) return null;
       const parts = [t.moment && (Moments.BY[t.moment] || {}).label, t.sound,
         t.music === 'fight' ? 'Fight music' : t.music === 'calm' ? 'Calm music' : t.music === 'mood' ? (moodName(t.mood) || 'Spotify') : null].filter(Boolean);
+      if (!parts.length && !t.fade) return null; // (YC36: nothing picked is no transition, not "Switch · at once")
       const how = t.fade ? 'fades in 10 s' : 'at once';
       return { main: parts[0] || (t.fade ? 'Fade' : 'Switch'), sub: [...parts.slice(1).map((x) => `+ ${x}`), how].join(' · '), all: [...parts, how].join(' + ').replace(/ \+ (at once|fades in 10 s)$/, ' · $1') };
     }
@@ -142,8 +143,8 @@ const Snapshots = (() => {
           h('button', { type: 'button', class: 'btn', onclick: close }, 'Throw them away'),
           save));
       const back = h('div', { class: 'modal-back snap-keep-back' }, box);
-      // keys stay here until it is answered (Tab, Enter and Space work its buttons)
-      const guard = (e) => { if (!back.isConnected) return; if (['Tab', 'Enter', ' ', 'Spacebar'].includes(e.key)) return; e.stopImmediatePropagation(); e.preventDefault(); };
+      // keys stay here until it is answered (Tab, Enter and Space work its buttons); (YT19) B still blacks out the table
+      const guard = (e) => { if (!back.isConnected) return; if (['Tab', 'Enter', ' ', 'Spacebar'].includes(e.key)) return; e.stopImmediatePropagation(); e.preventDefault(); if (e.code === 'KeyB' && !e.repeat && !e.ctrlKey && !e.altKey && !e.shiftKey && !e.metaKey) cmd('table.blackout'); };
       window.addEventListener('keydown', guard, true);
       document.body.append(back);
       keepOpen = { back, close };
@@ -176,7 +177,7 @@ const Snapshots = (() => {
       }
       const r = await cmd('snap.play', q);
       if (r && r.ok) {
-        const undo = () => cmd('history.undo', { mapId: r.mapId });
+        const undo = () => cmd('history.undo', { mapId: r.mapId, step: r.step });
         if (r.unsaved) askKeep(r, undo); // 2.5: asks and waits for an answer (a message was easy to miss)
         else toast(r.away ? `${r.label} is on this map; the table still shows its own (T sends this one)` : p.quiet ? `${r.label} is on the map (no transition)` : r.label, { ms: r.away ? 3500 : 2200, undo });
       } else if (r && r.error && !o.silent) toast(r.error, { kind: r.last ? null : 'error' });
@@ -196,12 +197,9 @@ const Snapshots = (() => {
       const s = S();
       if (!s.map) { toast('Open a map first.'); return; }
       const list = snapsOf(s.map.id);
-      if (!list.length) { // (UI audit VH11: the name first, then the picture: the screen blinked before anything was asked)
-        const name = await askText('Name the first snapshot', suggestName(s.map, 1), { ok: 'Save snapshot', placeholder: 'Pipe intact' });
-        if (!name) return;
-        done(await cmd('snap.save', { name, thumb: await ctx.capture() }));
-        return;
-      }
+      // (YC36) the first one: the same dialog as later ones, what is kept, no transition; (UI audit VH11: the name
+      // first, then the picture: the screen blinked before anything was asked)
+      if (!list.length) { transDialog({ n: 1, first: true, info: infoOfMap(s.map), name: suggestName(s.map, 1) }); return; }
       const thumb = await ctx.capture();
       transDialog({ n: list.length + 1, thumb, info: infoOfMap(s.map), name: suggestName(s.map, list.length + 1) });
     }
@@ -244,12 +242,12 @@ const Snapshots = (() => {
       const T = o.snap && o.snap.trans ? o.snap.trans : {};
       const t = { moment: T.moment || null, sound: T.soundPath || null, music: T.music || 'keep', mood: T.mood || null, fade: !!T.fade };
       const name = h('input', { type: 'text', class: 'st-name', value: editing ? o.snap.name : (o.name || `Snapshot ${o.n}`), spellcheck: 'false', 'aria-label': 'Name' });
-      const moment = h('select', { 'aria-label': 'Screen effect', onchange: () => { t.moment = moment.value || null; } },
+      const moment = UI.pick({ 'aria-label': 'Screen effect', onchange: () => { t.moment = moment.value || null; } },
         h('option', { value: '' }, 'None'), ...Moments.LIST.filter((d) => d.id !== 'lightning').map((d) => h('option', { value: d.id }, d.label)));
       moment.value = t.moment || '';
-      const sound = h('select', { 'aria-label': 'Sound', onchange: () => { t.sound = sound.value || null; } });
+      const sound = UI.pick({ 'aria-label': 'Sound', onchange: () => { t.sound = sound.value || null; } });
       const fillSounds = () => {
-        sound.replaceChildren(h('option', { value: '' }, 'None'), ...sfx().map((x) => h('option', { value: x.path }, x.name)));
+        sound.replaceChildren(h('option', { value: '' }, sfx().length ? 'None' : 'None (add sounds to Audio/SFX)'), ...sfx().map((x) => h('option', { value: x.path }, x.name)));
         if (t.sound && !sfx().some((x) => x.path === t.sound)) sound.append(h('option', { value: t.sound }, (o.snap && o.snap.trans && o.snap.trans.sound) || 'This sound'));
         sound.value = t.sound || '';
       };
@@ -257,7 +255,7 @@ const Snapshots = (() => {
       if (!lib.length) setTimeout(() => { loadLib().then(fillSounds); }, 0);
       const spo = S().spotify || {};
       const moods = spo.linked ? spo.moods || [] : [];
-      const mood = h('select', { 'aria-label': 'Spotify mood', onchange: () => { t.mood = mood.value || null; } }, ...moods.map((m) => h('option', { value: m.id }, m.name)));
+      const mood = UI.pick({ 'aria-label': 'Spotify mood', onchange: () => { t.mood = mood.value || null; } }, ...moods.map((m) => h('option', { value: m.id }, m.name)));
       mood.value = t.mood || (moods[0] || {}).id || '';
       const moodRow = h('div', { class: 'st-sub' }, mood);
       const showMood = () => { moodRow.hidden = t.music !== 'mood'; if (t.music === 'mood' && !t.mood) t.mood = mood.value || null; };
@@ -274,25 +272,27 @@ const Snapshots = (() => {
       const box = h('div', { class: 'st-box stack' },
         // (R8: no explanation line: every row here may stay empty; the snapshot takes the map as it is now)
         h('label', { class: 'st-name-row' }, h('span', { class: 'ctl-label' }, 'Name'), name),
-        grid);
+        o.first ? null : grid);
       if (o.info) {
         box.append(h('div', { class: 'st-in' }, h('span', { class: 'st-cap' }, 'In the snapshot'),
           h('div', { class: 'snap-chips' }, ...chipsOf(o.info).map((x) => h('span', { class: 'snap-chip' }, x))),
           h('span', { class: 'hint' }, `Not in it: tokens, fog, doors, ${FXDATA.areaWord()}, drawings.`)));
       }
-      const trans = () => ({ moment: t.moment, sound: t.sound, music: t.music, mood: t.mood, fade: t.fade });
+      // (YC36) nothing picked: no transition is stored
+      const trans = () => (!t.moment && !t.sound && (!t.music || t.music === 'keep') && !t.fade ? null : { moment: t.moment, sound: t.sound, music: t.music, mood: t.mood, fade: t.fade });
       const nm = () => name.value.trim();
       async function go(withTrans) {
         if (editing) { await cmd('snap.update', { id: o.snap.id, name: nm() || o.snap.name, trans: withTrans ? trans() : null }); d.close(); return; }
         d.close();
-        done(await cmd('snap.save', { name: nm(), trans: withTrans ? trans() : null, thumb: o.thumb }));
+        const thumb = o.first ? await ctx.capture() : o.thumb; // (the first: the picture after the name, VH11)
+        done(await cmd('snap.save', { name: nm(), trans: withTrans ? trans() : null, thumb }));
       }
       box.append(h('div', { class: 'st-actions' },
         h('button', { type: 'button', class: 'btn', 'data-tip': editing ? 'It just switches, nothing plays' : 'Save it without a transition: it just switches', onclick: () => go(false) }, editing ? 'No transition' : 'Just switch'),
         h('span', { class: 'grow' }),
         h('button', { type: 'button', class: 'btn ghost', onclick: () => d.close() }, 'Cancel'),
         h('button', { type: 'button', class: 'btn primary', onclick: () => go(true) }, iconEl(editing ? 'check' : 'camera'), h('span', {}, editing ? 'Save' : 'Save snapshot'))));
-      const d = dialog(editing ? `How does ${o.snap.name} come in?` : `Snapshot ${o.n}: how does it get there?`, box, { onClose: () => listen(null) });
+      const d = dialog(editing ? `How does ${o.snap.name} come in?` : o.first ? 'Name the first snapshot' : `Snapshot ${o.n}: how does it get there?`, box, { onClose: () => listen(null) });
       d.el.classList.add('snap-dialog');
       name.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); go(true); } });
       setTimeout(() => { name.focus(); name.select(); }, 0);
@@ -333,13 +333,13 @@ const Snapshots = (() => {
       if (sig === pop.sig) return;
       pop.sig = sig;
       const tw = transWords(s.trans);
-      const act = (icon, label, fn, o = {}) => h('button', { class: `snap-act ${o.danger ? 'danger' : ''}`, disabled: !!o.disabled, 'data-tip': o.tip || null, onclick: fn }, iconEl(icon), h('span', {}, label));
+      const act = (icon, label, fn, o = {}) => h('button', { class: `snap-act ${o.danger ? 'danger' : ''}`, disabled: !!o.disabled, 'data-tip': o.tip || null, 'aria-label': o.aria || null, onclick: fn }, iconEl(icon), label ? h('span', {}, label) : null);
       pop.el.replaceChildren(
         h('div', { class: 'sp-head' },
           s.n <= 8 ? h('kbd', { 'data-tip': `F${s.n} plays it` }, `F${s.n}`) : null,
           h('span', { class: 'sp-title ellipsis' }, `${s.n} · ${s.name}`),
           h('button', { class: 'icon-btn', 'aria-label': 'Rename', 'data-tip': 'Rename', onclick: () => rename(s) }, iconEl('pencil')),
-          h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: closeDetails }, iconEl('x'))),
+          h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: closeDetails }, iconEl('x'))), // (YS23.4)
         h('div', { class: 'sp-sec' }, h('span', { class: 'st-cap' }, 'In it'),
           h('div', { class: 'snap-chips' }, ...chipsOf(s).map((x) => h('span', { class: 'snap-chip' }, x))),
           s.missing ? h('span', { class: 'hint danger-text' }, `${plural(s.missing, 'file')} missing (Chapter menu → Missing files)`) : null),
@@ -349,11 +349,12 @@ const Snapshots = (() => {
         h('div', { class: 'sp-sep' }),
         h('div', { class: 'sp-acts' },
           act('player-play', 'Play', () => play(s), { tip: 'Its transition plays, the map goes to the table' }),
-          act('download', 'Load it onto the map (no transition)', () => play(s, { quiet: true }), { tip: 'To look at it or change it; the table does not switch to this map' }),
-          act('device-floppy', 'Save the map into it again', () => resave(s), { tip: 'What is on the map now replaces what it remembered' }),
-          act('chevron-left', 'Move earlier', () => cmd('snap.move', { id: s.id, dir: -1 }), { disabled: s.n <= 1 }),
-          act('chevron-right', 'Move later', () => cmd('snap.move', { id: s.id, dir: 1 }), { disabled: s.n >= list.length }),
-          act('plus', 'Put on the hotbar', () => Hotbar.add(hotItem(s))),
+          // (YC36) short names; what they do is in their tips
+          act('download', 'Show here', () => play(s, { quiet: true }), { tip: 'Load it onto the map here, no transition; the table does not switch to this map' }),
+          act('device-floppy', 'Save again', () => resave(s), { tip: 'What is on the map now replaces what it remembered' }),
+          h('div', { class: 'sp-move' }, act('chevron-left', '', () => cmd('snap.move', { id: s.id, dir: -1 }), { disabled: s.n <= 1, tip: 'Move earlier', aria: 'Move earlier' }),
+            act('chevron-right', '', () => cmd('snap.move', { id: s.id, dir: 1 }), { disabled: s.n >= list.length, tip: 'Move later', aria: 'Move later' })),
+          act('plus', 'Hotbar', () => Hotbar.add(hotItem(s)), { tip: 'Put it on the hotbar' }),
           act('trash', 'Delete', () => remove(s), { danger: true })));
     }
     const hotItem = (s) => ({ kind: 'snap', ref: s.id, label: s.name, icon: 'camera' });
@@ -365,13 +366,13 @@ const Snapshots = (() => {
       const img = s.thumb ? h('img', { class: 'thumb loaded', src: s.thumb, alt: '', draggable: 'false', onerror: (e) => e.currentTarget.replaceWith(fallback()) }) : fallback();
       const state = s.at ? (s.changed ? h('span', { class: 'snap-state changed', 'data-tip': 'The map was changed since: save it again, or save a new snapshot' }, 'changed since') : h('span', { class: `snap-state ${live ? 'live' : ''}` }, live ? 'on the table' : 'on the map')) : null;
       const el = h('article', { class: `snap-card ${s.at ? 'at' : ''}`, dataset: { id: s.id, flash: `snap:${s.id}` } },
-        h('button', { class: 'snap-thumb', 'data-tip': `Play ${s.name}`, 'aria-label': `Play ${s.name}`, onclick: () => play(s) },
-          img, i < 8 ? h('kbd', {}, `F${i + 1}`) : null, state, h('span', { class: 'snap-go' }, iconEl('player-play'))),
+        h('button', { class: 'snap-thumb', 'data-tip': `See details of ${s.name}`, 'aria-label': `See details of ${s.name}`, onclick: (e) => openDetails(s, e.currentTarget) }, // (YC5: the picture shows, only Play plays)
+          img, i < 8 ? h('kbd', {}, `F${i + 1}`) : null, state, h('span', { class: 'snap-go' }, iconEl('eye'))),
         h('span', { class: 'snap-name ellipsis', 'data-tip': 'Double-click to rename', ondblclick: () => rename(s) }, `${i + 1} · ${s.name}`),
         h('span', { class: 'snap-info ellipsis' }, infoLine(s)),
         h('div', { class: 'snap-row' },
           h('button', { class: 'btn small', onclick: () => play(s) }, iconEl('player-play'), h('span', {}, 'Play')),
-          h('button', { class: 'snap-more', onclick: (e) => openDetails(s, e.currentTarget) }, 'See details')));
+          h('button', { class: 'snap-more', onclick: (e) => openDetails(s, e.currentTarget) }, 'Details'))); // (YC36)
       Hotbar.offer(el, () => hotItem(s));
       // drag a card onto another to move it there
       el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-ts-snap', s.id); });

@@ -172,12 +172,12 @@ module.exports = (area) => {
   });
 
   area.quick('the mist and sunshine are kept with each map, within their limits; its weather is the battlemap\'s and falls on the TV', async (t) => {
-    t.eq(M(t, world).atlas, undefined, 'a map starts without any (cloud, half way in, a little at the screen\'s edge)');
+    t.eq(M(t, world).atlas, { mist: 'dark' }, 'a new map starts in dark mist (YO27), half way in, a little at the screen\'s edge');
     t.handle('atlasmap.set', { mapId: world, mist: 'dark', reach: 0.8, rim: 7, weather: { sun: 0.6, rain: 0.7, fire: 1 } });
     t.eq(M(t, world).atlas, { mist: 'dark', reach: 0.8, rim: 1, weather: { sun: 0.6 } }, 'kept, tidied (sunshine is the one weather a world map keeps here)');
     t.handle('atlasmap.set', { mapId: world, mist: 'purple', weather: { sun: 0 } });
     t.eq(M(t, world).atlas, { mist: 'cloud', reach: 0.8, rim: 1, weather: {} }, 'an unknown mist is cloud; sunshine set to nothing is taken away');
-    t.eq(M(t, region).atlas, undefined, 'the other map keeps its own');
+    t.eq(M(t, region).atlas, { mist: 'dark' }, 'the other map keeps its own');
     t.handle('history.undo', { mapId: world });
     t.eq(M(t, world).atlas.weather, { sun: 0.6 }, 'Undo for this map takes the last change back');
     t.eq(t.state.editMapId, battle, 'the battlemap is untouched by it');
@@ -211,6 +211,12 @@ module.exports = (area) => {
     t.eq(t.state.editMapId, battle, 'the battlemap editor still has its map');
     t.eq(await t.g(`Play.state().map.id`), battle, 'and shows it');
     t.eq(await t.g(`Play.view().playing`), false, 'which rests while the window is open');
+    // (audit YP23) folded, the battlemap plays again; unfolded it rests again
+    const fold = await t.rect('.fp[data-id="atlas"] .fp-fold'); await t.click(fold.cx, fold.cy);
+    await t.until(async () => (await t.g(`Play.view().playing`)) === true, 3000, 'the battlemap to play while the window is folded');
+    t.eq(await t.g(`Play.Atlas.isOpen()`), true, 'the window is still there, folded');
+    const fold2 = await t.rect('.fp[data-id="atlas"] .fp-fold'); await t.click(fold2.cx, fold2.cy);
+    await t.until(async () => (await t.g(`Play.view().playing`)) === false, 3000, 'unfolded, it rests again');
     // a world map is never opened in the battlemap editor
     const r = t.handle('edit.open', { id: region });
     t.ok(r && r.ok && r.atlas, 'asked to edit a regional map', r);
@@ -234,6 +240,7 @@ module.exports = (area) => {
     }
     const wx = await t.g(`({ mixes: [...document.querySelectorAll('.mt-opts .wx-presets .tile')].map((e) => e.textContent.trim()), last: [...document.querySelectorAll('.mt-opts .ctl-label')].pop().textContent })`);
     t.ok(wx.mixes.includes('Thunderstorm') && wx.mixes.includes('Blizzard'), 'the weather: the battlemap\'s mixes', wx.mixes);
+    t.eq(await W(t, 'w.debug().mode'), 'tv', 'Weather shows the window As on the TV (audit YP16)');
     t.eq(wx.last, 'Sunshine', 'and sunshine');
     await t.clickText('.mt-opts .wx-presets .tile', 'Snow');
     await t.until(() => M(t, world).weather.layers.some((l) => l.type === 'snow'), 3000, 'a click on Snow to make it snow on the world map');
@@ -399,7 +406,7 @@ module.exports = (area) => {
     const e = await scr(t, at(0.3, 0.7));
     await t.click(e.x, e.y, 'right');
     await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the round menu');
-    t.eq(await t.g(`[...document.querySelectorAll('.radial-item span')].map((x) => x.textContent)`), ['Place here', 'Route from here', 'Write here', 'How far from here', 'Asset here', 'TV looks here'], 'what can be made here'); // (Second Builder (second-cartographer-polish): How far from here)
+    t.eq(await t.g(`[...document.querySelectorAll('.radial-item span')].map((x) => x.textContent)`), ['TV looks here', 'How far from here', 'Place here', 'Route from here', 'Write here', 'Asset here'], 'what can be made here (audit YP30: the TV first)'); // (Second Builder (second-cartographer-polish): How far from here)
     await t.clickText('.radial-item', 'Place here');
     const made = await t.until(() => M(t, world).marks.find((m) => m.kind === 'place' && m.id !== gate), 4000, 'the place');
     t.near(made.x, at(0.3, 0.7).x, R.w * 0.005, 'where the right-click was');
@@ -407,8 +414,8 @@ module.exports = (area) => {
     await t.sleep(300);
     await t.click(s.x, s.y - 14, 'right');
     await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the round menu of the place');
-    t.eq(await t.g(`[...document.querySelectorAll('.radial-item span')].map((x) => x.textContent)`), ['Open The north', 'How far from here', 'Hide', 'Remove'], 'open its map, hide it, remove it');
-    await t.clickText('.radial-item', 'Hide');
+    t.eq(await t.g(`[...document.querySelectorAll('.radial-item span')].map((x) => x.textContent)`), ['Open The north', 'TV looks here', 'How far from here', 'Only me', 'Remove'], 'open its map, the TV looks there, hide it, remove it (audit YP30)');
+    await t.clickText('.radial-item', 'Only me');
     await t.until(() => M(t, world).marks.find((m) => m.id === gate).hidden === true, 3000, 'the place to be hidden');
     t.handle('atlas.hide', {});
     await t.until(async () => { const x = await tvA(t); return !x.on && !x.busy; }, 8000, 'off the TV');
@@ -473,7 +480,7 @@ module.exports = (area) => {
     const h0 = await t.rect('.mt-rh[data-i="3"]'); await t.click(h0.cx, h0.cy, 'right');
     await t.until(() => M(t, world).marks.find((m) => m.id === r.id).pts.length === 6, 4000, 'a point to be taken out');
     // the side: its look, and how far the party has come
-    t.eq(await t.g(`[...document.querySelectorAll('.mt-opts .ctl-label')].map((e) => e.textContent)`), ['Colour', 'Line', 'Width', 'Arrow at the end', 'Rounded bends', 'Travelled'], 'what can be changed about a route');
+    t.eq(await t.g(`[...document.querySelectorAll('.mt-opts .ctl-label')].map((e) => e.textContent)`), ['Name', 'Colour', 'Line', 'Width', 'Arrow at the end', 'Rounded bends', 'Travelled'], 'what can be changed about a route (audit YP29: Name labelled)');
     await t.click(lk.cx, lk.cy);
     // on the TV: its label on a plate at its middle
     t.handle('mark.update', { mapId: world, id: r.id, title: 'The pilgrim road' });
@@ -522,6 +529,8 @@ module.exports = (area) => {
     await t.drag({ x: shape.cx, y: shape.y + shape.h * 0.35 }, { x: shape.cx + 60, y: shape.y + shape.h * 0.35 + 20 });
     t.eq(await t.g(`document.querySelector('.mt-lock[data-k="lockMarks"]').classList.contains('flash')`), true, 'the markers\' lock flashes');
     t.near(M(t, world).marks.find((m) => m.id === place).x, at(0.5, 0.5).x, 0.002, 'and the marker stayed');
+    t.eq(await W(t, 'w.debug().mode'), 'tv', 'a pick from Weather keeps the window As on the TV (audit YP16)');
+    await t.g(`Play.Atlas.win.setMode('flat')`); await t.sleep(150);
     // a route is picked by a click on its line
     await t.key('Escape');
     const on = await scr(t, at(0.3, 0.8));
@@ -624,10 +633,18 @@ module.exports = (area) => {
     t.eq(await t.g(`getComputedStyle(document.querySelector('.mt-measure')).display`), 'none', 'Esc ends it');
     t.eq(JSON.stringify([M(t, world).marks, M(t, world).draw]), before, 'and nothing was kept on the map');
     // the keys pick the tools
-    for (const [k, id] of [['P', 'place'], ['R', 'route'], ['D', 'draw'], ['T', 'write'], ['E', 'erase'], ['V', 'move']]) {
+    for (const [k, id] of [['P', 'place'], ['R', 'route'], ['D', 'draw'], ['W', 'write'], ['E', 'erase'], ['V', 'move']]) {
       await t.key(k);
       t.eq(await W(t, 'w.debug().tool'), id, `${k} picks ${id}`);
     }
+    // (audit YP24) Shift-click keeps Place on for the next one
+    const ids0 = new Set(M(t, world).marks.map((m) => m.id));
+    await t.key('P');
+    for (const f of [0.15, 0.22, 0.29]) { const q = await scr(t, at(f, 0.15)); await t.click(q.x, q.y, 'left', ['shift']); await t.sleep(450); }
+    const made = await t.until(() => { const x = M(t, world).marks.filter((m) => m.kind === 'place' && !ids0.has(m.id)); return x.length === 3 && x; }, 4000, 'three places set with Shift');
+    t.eq(await W(t, 'w.debug().tool'), 'place', 'and Place stays');
+    for (const m of made) t.handle('mark.remove', { mapId: world, id: m.id });
+    await t.g(`Play.Atlas.win.setTool('move')`); await t.g(`document.querySelector('.mt-stage').focus()`);
     // a route walked on by one cell at a time
     const r = t.handle('mark.add', { mapId: world, kind: 'route', title: 'The road', ...at(0.2, 0.3) }).selected;
     t.handle('mark.route', { mapId: world, id: r, x: at(0.2, 0.3).x + 4, y: at(0.2, 0.3).y });
@@ -667,9 +684,14 @@ module.exports = (area) => {
     t.eq(await t.count('.mt-places .mt-prow.is-hidden'), 1, 'the hidden one is marked');
     // a click shows it in the middle of the window and picks it
     await t.clickText('.mt-places .mt-pgo', 'Ashford');
-    const w = await W(t, 'w.debug()');
-    const c = await W(t, `w.screen(${at(0.2, 0.7).x}, ${at(0.2, 0.7).y})`); const st = await t.rect('.mt-wrap');
+    const st = await t.rect('.mt-wrap'); const ash = () => W(t, `w.screen(${at(0.2, 0.7).x}, ${at(0.2, 0.7).y})`);
+    const c0 = await ash();
+    t.ok(Math.hypot(c0.x - (st.x + st.w / 2), c0.y - (st.y + st.h / 2)) > 3, 'it glides there, it does not jump (audit YP26)', c0);
+    const c = await t.until(async () => { const x = await ash(); return x && Math.hypot(x.x - (st.x + st.w / 2), x.y - (st.y + st.h / 2)) < 3 && x; }, 2000, 'Ashford in the middle of the window');
     t.near(c.x, st.x + st.w / 2, 3, 'Ashford in the middle of the window (across)'); t.near(c.y, st.y + st.h / 2, 3, 'and down');
+    const w = await W(t, 'w.debug()');
+    t.eq(w.mode, 'flat', 'the window keeps its mode (audit YP29)');
+    t.eq(await t.text('.mt-opts-head b'), 'Ashford', 'the panel head names the picked place (audit YP29)');
     t.eq(w.sel && w.sel.kind, 'mark', 'and picked');
     // the door: on the GM's place that leads somewhere, never on the TV
     t.eq(await t.count(`.mt-view .atl-s[data-id="${gate}"] .atl-door`), 1, 'North gate wears a door in the Map table');
@@ -692,9 +714,30 @@ module.exports = (area) => {
     const l = await t.until(() => { const x = M(t, world).layers.filter((y) => y.role === 'asset'); return x.length === n0 + 1 && x[x.length - 1]; }, 4000, 'the asset on the map');
     t.near(l.x, spot.x, R.w * 0.01, 'where it was dropped (across)'); t.near(l.y, spot.y, R.w * 0.01, 'and down');
     t.handle('layer.remove', { mapId: world, id: l.id });
+    // (audit YP34) a map picture dropped on the window is a new map of the atlas, opened
+    const mp = t.lib('maps').find((x) => x.kind === 'image');
+    const k0 = A(t).maps.length;
+    await t.g(`(() => { const dt = new DataTransfer(); dt.setData('application/x-ts-asset', JSON.stringify({ path: ${JSON.stringify(mp.path)}, kind: 'image', name: 'Dropped map', cat: 'maps' }));
+      const el = document.querySelector('.mt-wrap'); const o = { bubbles: true, cancelable: true, clientX: ${sp.x}, clientY: ${sp.y}, dataTransfer: dt };
+      el.dispatchEvent(new DragEvent('dragover', o)); el.dispatchEvent(new DragEvent('drop', o)); return true; })()`);
+    const dropped = await t.until(() => A(t).maps.length === k0 + 1 && A(t).maps[k0].id, 4000, 'a dropped map picture: a new map');
+    await t.until(async () => (await W(t, 'w.debug().map')) === dropped, 3000, 'and opened');
+    t.handle('atlas.remove', { id: dropped }); t.handle('atlas.open', { id: world });
+    await t.until(async () => (await W(t, 'w.debug().map')) === world, 3000, 'the world map again');
+    // (audit YP33) Rub out everything asks first: one click wipes nothing
+    t.handle('draw.add', { mapId: world, kind: 'text', text: 'Keep me', x: spot.x, y: spot.y, size: 0.05, color: '#ffffff' });
+    const d0 = M(t, world).draw.length;
+    await W(t, `w.setTool('erase')`);
+    await t.clickText('.mt-opts .btn', 'Rub out everything');
+    await t.until(() => t.count('.modal'), 3000, 'it asks first');
+    t.eq(M(t, world).draw.length, d0, 'one click wipes nothing');
+    await t.clickText('.modal .btn', 'No'); await t.until(async () => !(await t.count('.modal')), 3000, 'the question gone');
+    t.eq(M(t, world).draw.length, d0, 'No keeps it all');
+    t.handle('draw.clear', { mapId: world });
     // off the TV a double click on North gate opens the north at once
     await W(t, `w.setTool('move')`);
     await t.clickText('.mt-places .mt-pgo', 'North gate'); // (shown in the middle of the window)
+    await t.sleep(450); // (it glides there: audit YP26)
     await t.g(`Play.Atlas.win.select(null)`);
     const g = await t.until(() => t.rect(`.mt-view .atl-s[data-id="${gate}"] .atl-plate`), 3000, 'North gate');
     await t.mouse('mouseMove', g.cx, g.cy); await t.mouse('mouseDown', g.cx, g.cy); await t.mouse('mouseUp', g.cx, g.cy);
@@ -703,6 +746,12 @@ module.exports = (area) => {
     t.eq(await t.count('.modal'), 0, 'without asking');
     t.eq(t.state.atlas, null, 'and the TV was not touched');
     t.handle('atlas.open', { id: world });
+    // (audit YP28) nothing picked, the Move tool: Esc closes the window, as the other Toolbox windows (the mouse over it)
+    await t.until(async () => { const x = await W(t, 'w.debug()'); return x.map === world && !x.sel && x.tool === 'move'; }, 3000, 'the world map, nothing picked');
+    const sw = await t.rect('.mt-wrap'); await t.mouse('mouseMove', sw.x + 10, sw.y + 10);
+    await t.g(`document.querySelector('.mt-stage').focus(), true`);
+    await t.key('Escape');
+    await t.until(() => t.g(`!Play.Floats.isOpen('atlas')`), 3000, 'Esc to close the Cartographer');
     await t.g(`Play.Floats.hide('atlas')`);
   }, { ms: 80000 });
 
@@ -741,6 +790,13 @@ module.exports = (area) => {
     t.near(M(t, world).layers.find((x) => x.id === l.id).w, l.w * 1.5, l.w * 0.12, 'half as big again');
     await t.drag(c, { x: c.x + 40, y: c.y + 20 });
     await t.until(() => M(t, world).layers.find((x) => x.id === l.id).x > l.x, 4000, 'dragged, it moves');
+    // (audit YP21) the Move tool picks it too, with its handles
+    await t.g(`Play.Atlas.win.setTool('move')`);
+    await t.until(async () => { const x = await W(t, 'w.debug()'); return x.tool === 'move' && !x.sel; }, 3000, 'the Move tool, nothing picked');
+    const c2 = await scr(t, M(t, world).layers.find((x) => x.id === l.id));
+    await t.click(c2.x, c2.y);
+    await t.until(async () => { const x = await W(t, 'w.debug()'); return x.tool === 'move' && x.sel && x.sel.id === l.id; }, 3000, 'a click with Move picks the asset');
+    await t.until(async () => { const r = await t.rect('.mt-h.size'); return r && r.w > 4; }, 3000, 'with its handles');
     t.gm().webContents.focus(); await t.g(`document.querySelector('.mt-stage').focus()`);
     await t.key('Delete');
     await t.until(() => !M(t, world).layers.some((x) => x.id === l.id), 4000, 'Delete removes it');
@@ -753,9 +809,39 @@ module.exports = (area) => {
     t.eq(Geom.unitLabel({ type: 'hex-flat', size: 1, unit: { n: 1, name: 'day of travel' } }, 1), '1 day of travel', 'one');
     t.eq(Geom.unitLabel({ type: 'hex-flat', size: 1, unit: { n: 0.5, name: 'day' } }, 17), '8.5 days', 'halves');
     t.eq(Geom.unitLabel({ type: 'square', size: 1 }, 3), '3 squares', 'no unit set: cells');
+    // (audit YP19) a world map's route counts only once a cell stands for something, or the grid is shown
+    const road = { pts: [0, 0, 3, 0] };
+    t.eq(Geom.atlasRouteLabel({ type: 'square', size: 1 }, road), '', 'no unit, no grid: no meaningless squares');
+    t.eq(Geom.atlasRouteLabel({ type: 'square', size: 1, show: true }, road), '3 squares', 'the grid shown: its cells');
+    t.eq(Geom.atlasRouteLabel({ type: 'square', size: 1, unit: { n: 1, name: 'day' } }, road), '3 days', 'a unit: in it');
     const set = (u) => { t.handle('grid.update', { mapId: world, unit: u }); return M(t, world).grid.unit; };
     t.eq(set({ n: 2, name: '  league ' }), { n: 2, name: 'league' }, 'tidied');
     t.eq(set({ n: 0, name: 'mile' }), undefined, 'nothing of something is no unit'); t.eq(set({ n: 1, name: '' }), undefined, 'no name, no unit'); t.eq(set(null), undefined, 'taken away');
+  });
+
+  // (audit YP31) showing a hidden place's note shows the place too; off the TV there is no note to show
+  area.quick('a hidden place\'s note shown on the TV shows the place too', async (t) => {
+    const k = t.handle('mark.add', { mapId: world, kind: 'place', title: 'Hidden cove', note: 'Smugglers', hidden: true, x: 0.5, y: 0.5 }).selected;
+    t.handle('atlas.hide', {});
+    t.eq(t.handle('atlas.note', { id: k }).ok, false, 'off the TV: nothing');
+    t.handle('atlas.show', { id: world });
+    t.ok(t.handle('atlas.note', { id: k }).shown, 'the note shown');
+    t.eq(M(t, world).marks.find((x) => x.id === k).hidden, false, 'and the place with it');
+    t.handle('atlas.hide', {}); t.handle('mark.remove', { mapId: world, id: k });
+  });
+
+  // (audit YP18) the map on the TV taken out: the TV shows the battlemap; Undo puts it back on the TV too
+  area.quick('a map taken out while it is on the TV is on the TV again after Undo', async (t) => {
+    t.handle('atlas.show', { id: region });
+    const led = A(t).maps.reduce((n, e) => n + M(t, e.id).marks.filter((k) => k.kind === 'place' && k.to === region).length, 0);
+    const r = t.handle('atlas.remove', { id: region });
+    t.ok(r.ok && r.undo, 'taken out, with a way back', r);
+    t.eq(/(\d+) places? led there/.test(r.label) ? Number(RegExp.$1) : 0, led, 'the toast says how many places led there (audit YP34)');
+    t.eq(t.state.atlas, null, 'the TV shows the battlemap');
+    t.handle(r.undo.type, r.undo.payload);
+    t.eq(A(t).maps.map((x) => x.id), [world, region], 'back in the atlas');
+    t.eq(t.state.atlas && t.state.atlas.id, region, 'and on the TV again');
+    t.handle('atlas.hide', {});
   });
 
   area.deep('a map taken out of the atlas comes back with Undo; the world map passes on and comes back', async (t) => {
@@ -777,4 +863,119 @@ module.exports = (area) => {
     t.ok(mk.ho && mk.ho.path === ho && mk.ho.rel, 'its handout is a library reference (it travels with the campaign)', mk.ho);
     t.handle('mark.remove', { mapId: world, id: p });
   });
+
+  // (audit YO5) the world map takes the session's title off the table, as a battlemap does
+  area.quick('sending the world map over the session title takes the title off', async (t) => {
+    t.handle('title.show', { on: true });
+    t.ok(!!t.state.title, 'the title on the table');
+    t.handle('table.send', { id: world });
+    t.eq(t.state.title, null, 'the title after the world map came');
+    t.handle('table.send', { id: battle });
+  });
+
+  // (audit YO12) players on both long sides: a name in the top half of the TV faces the top edge
+  area.quick('with players on both sides, a world map name in the top half turns to the top edge', async (t) => {
+    const seats0 = t.settings.seats;
+    await t.g(`window.ts.settings({ seats: 'both' })`);
+    t.handle('atlas.show', { id: world });
+    const a = await shownOn(t, world);
+    const R = a.surface.rect; const at = (fx, fy) => ({ x: R.x + R.w * fx, y: R.y + R.h * fy });
+    for (const m of [...M(t, world).marks]) t.handle('mark.remove', { mapId: world, id: m.id });
+    t.handle('mark.add', { mapId: world, kind: 'place', title: 'Up north', ...at(0.5, 0.25) });
+    t.handle('mark.add', { mapId: world, kind: 'place', title: 'Down south', ...at(0.5, 0.75) });
+    await t.until(async () => { const x = await tvA(t); return Math.abs(x.cam.cx - x.camT.cx) + Math.abs(x.cam.cy - x.camT.cy) + Math.abs(x.cam.S - x.camT.S) < 1e-3; }, 6000, 'the camera to rest');
+    const turns = await t.until(async () => { const st = (await tvA(t)).standing.filter((x) => x.shown); const o = {}; for (const x of st) { const tr = await t.t(`(document.querySelector('#table-atlas .atl-s[data-id=${JSON.stringify(x.id)}]') || { style: {} }).style.transform || ''`); const m = /rotate\(([-\d.]+)deg\)/.exec(tr); if (m) o[x.title] = { y: x.y / (await t.t('innerHeight')), rot: Number(m[1]) }; } return o['Up north'] && o['Down south'] && o; }, 6000, 'both names on the TV');
+    if (turns['Up north'].y < 0.47 && turns['Down south'].y > 0.53) t.near(Math.abs(turns['Up north'].rot - turns['Down south'].rot), 180, 0.5, 'the name in the top half is turned half round', turns);
+    else t.ok(true, 'the two places did not fall into both halves of the TV', turns);
+    for (const m of [...M(t, world).marks]) t.handle('mark.remove', { mapId: world, id: m.id });
+    await t.g(`window.ts.settings({ seats: ${JSON.stringify(seats0 || 'both')} })`);
+    t.handle('table.send', { id: battle });
+  });
+
+  // audit 12 Dec 2026 (YP1, YP3, YP4, YP7)
+  area.deep('the Map table: the table keys go on (B); a route left after one click goes; a hidden asset stays pickable; on the TV new things start hidden', async (t) => {
+    for (const m of [...M(t, world).marks]) t.handle('mark.remove', { mapId: world, id: m.id });
+    const d = await openTable(t, world);
+    await t.g(`Play.Atlas.win.setMode('flat')`);
+    const R = d.ed.surface.rect; const at = (fx, fy) => ({ x: R.x + R.w * fx, y: R.y + R.h * fy });
+    // YP1: B reaches the table while the window has the keys
+    t.gm().webContents.focus(); await t.g(`document.querySelector('.mt-stage').focus()`);
+    const was = !!t.state.blackout;
+    await t.key('b');
+    await t.until(async () => !!t.state.blackout !== was || /The table is closed/.test(await t.g(`document.getElementById('toasts').textContent`)), 3000, 'B reaches the table');
+    if (!!t.state.blackout !== was) t.handle('table.blackout', {});
+    await t.key('P');
+    t.eq(await W(t, 'w.debug().tool'), 'place', 'the window keeps its own letters');
+    // YP3: one click of a route, then another tool: no lone dot stays
+    await tool(t, 'route');
+    const p1 = await scr(t, at(0.4, 0.4)); await t.click(p1.x, p1.y);
+    await t.until(() => M(t, world).marks.some((x) => x.kind === 'route'), 3000, 'a route begun');
+    await tool(t, 'place');
+    await t.until(() => !M(t, world).marks.some((x) => x.kind === 'route'), 3000, 'the lone first point goes with the tool');
+    // YP4: a hidden asset is still found by a click in the window
+    const it = t.lib('assets').find((x) => x.kind === 'image');
+    await t.g(`Play.Atlas.addAsset(${JSON.stringify({ path: it.path })})`);
+    const l = await t.until(() => M(t, world).layers.find((x) => x.role === 'asset'), 4000, 'the asset');
+    t.handle('layer.update', { mapId: world, id: l.id, hidden: true });
+    await t.g(`Play.Atlas.win.select(null)`); await tool(t, 'assets');
+    const c = await scr(t, l); await t.click(c.x, c.y);
+    await t.until(async () => { const x = await W(t, 'w.debug()'); return x.sel && x.sel.id === l.id; }, 3000, 'the hidden asset is picked');
+    t.handle('layer.remove', { mapId: world, id: l.id });
+    // YP7: with the map on the TV a new place starts hidden
+    t.handle('atlas.show', { id: world }); await shownOn(t, world);
+    await t.until(async () => (await t.g(`document.querySelector('.mt-bar.live') ? 1 : 0`)) === 1, 4000, 'the window knows the map is on the TV');
+    await tool(t, 'place');
+    const p2 = await scr(t, at(0.6, 0.5)); await t.click(p2.x, p2.y);
+    const pl = await t.until(() => M(t, world).marks.find((x) => x.kind === 'place'), 3000, 'a place set');
+    t.eq(!!pl.hidden, true, 'it starts hidden');
+    t.handle('atlas.hide', {});
+    for (const m of [...M(t, world).marks]) t.handle('mark.remove', { mapId: world, id: m.id });
+    await t.g(`Play.Floats.hide('atlas')`);
+  }, { ms: 60000 });
+  // audit 12 Dec 2026 (YP9, YP10, YP11, YP12)
+  area.deep('the Map table: a word under each tool; the maps as a tree; Leads to brings in a new map; on the TV the party walks to the next day', async (t) => {
+    const wid = A(t).world; const reg = A(t).maps.find((x) => x.id !== wid).id;
+    for (const id of [wid, reg]) for (const m of [...M(t, id).marks]) t.handle('mark.remove', { mapId: id, id: m.id });
+    const pic = t.lib('maps').find((x) => x.kind === 'image');
+    const city = t.handle('atlas.add', { path: pic.path, name: 'The city (tree test)', open: false }).id;
+    const R0 = await openTable(t, wid);
+    // YP12: every tool wears its word
+    t.eq(await t.g(`[...document.querySelectorAll('.mt-tool')].every((b) => (b.querySelector('.mt-tool-word') || {}).textContent)`), true, 'a word under each tool');
+    // YP9: the world map first, the region under it, the city under the region
+    const p1 = t.handle('mark.add', { mapId: wid, kind: 'place', x: R0.ed.surface.rect.x + 1, y: R0.ed.surface.rect.y + 1 }).selected;
+    t.handle('mark.update', { mapId: wid, id: p1, to: reg });
+    const p2 = t.handle('mark.add', { mapId: reg, kind: 'place', x: M(t, reg).view.x || 1, y: 1 }).selected;
+    t.handle('mark.update', { mapId: reg, id: p2, to: city });
+    await tool(t, 'maps');
+    const rows = await t.until(async () => { const r = await t.g(`[...document.querySelectorAll('.atl-row')].map((e) => [e.dataset.id, e.dataset.depth])`); return r && r.length >= 3 && r.some((x) => x[0] === city) && r; }, 3000, 'the list of maps');
+    t.eq(rows.slice(0, 3), [[wid, '0'], [reg, '1'], [city, '2']], 'the world map, its region under it, the city under that');
+    // YP11: Leads to → A new map …: added in the background, the place leads to it, the window stays
+    t.handle('mark.update', { mapId: reg, id: p2, to: null });
+    await t.g(`Play.Atlas.win.select({ kind: 'mark', id: ${JSON.stringify(p1)} })`);
+    await t.until(() => t.rect('.mt-pick'), 3000, 'the place\'s Leads to');
+    await t.clickSel('.mt-pick');
+    await t.until(() => t.findText('#menu.on .menu-item', 'A new map'), 3000, 'A new map … in its menu');
+    await t.clickText('#menu.on .menu-item', 'A new map');
+    await t.until(() => t.g(`!!(Play.ui.drawer && String(Play.ui.drawer.purpose).startsWith('atlasLead:'))`), 4000, 'the library, to pick the new map');
+    const n0 = A(t).maps.length;
+    await t.g(`Play.Drawer.use(Play.Drawer.items.find((x) => x.path === ${JSON.stringify(pic.path)}) || ${JSON.stringify(pic)})`);
+    await t.until(() => A(t).maps.length === n0 + 1, 4000, 'a new map in the atlas');
+    const fresh = A(t).maps[A(t).maps.length - 1].id;
+    await t.until(() => (M(t, wid).marks.find((x) => x.id === p1) || {}).to === fresh, 3000, 'the place leads to it');
+    t.eq(await W(t, 'w.debug().map'), wid, 'the window still shows the world map');
+    // YP10: on the TV, one day on: the walked part glides there
+    const r = t.handle('mark.add', { mapId: wid, kind: 'route', title: 'The road', x: R0.ed.surface.rect.x + R0.ed.surface.rect.w * 0.2, y: R0.ed.surface.rect.y + R0.ed.surface.rect.h * 0.3 }).selected;
+    t.handle('mark.route', { mapId: wid, id: r, x: R0.ed.surface.rect.x + R0.ed.surface.rect.w * 0.7, y: R0.ed.surface.rect.y + R0.ed.surface.rect.h * 0.3 });
+    t.handle('mark.update', { mapId: wid, id: r, walked: 0.25 });
+    t.handle('atlas.show', { id: wid }); await shownOn(t, wid);
+    await t.until(async () => ((await tvA(t)).walked || {})[r] === 0.25, 3000, 'the route on the TV, a quarter walked');
+    t.handle('mark.update', { mapId: wid, id: r, walked: 0.5 });
+    const mid = await t.until(async () => { const v = ((await tvA(t)).walked || {})[r]; return v > 0.25 && v < 0.5 && v; }, 1500, 'the party on its way');
+    t.ok(mid > 0.25 && mid < 0.5, 'between the two days', mid);
+    await t.until(async () => ((await tvA(t)).walked || {})[r] === 0.5, 2000, 'arrived at the next day');
+    t.handle('atlas.hide', {});
+    t.handle('atlas.remove', { id: fresh }); t.handle('atlas.remove', { id: city });
+    for (const id of [wid, reg]) for (const m of [...M(t, id).marks]) t.handle('mark.remove', { mapId: id, id: m.id });
+    await t.g(`Play.Floats.hide('atlas')`);
+  }, { ms: 60000 });
 };

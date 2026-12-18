@@ -194,7 +194,7 @@ const TableShow = (() => {
     const l = view && view.map && view.map.layers.find((x) => x.id === it.id);
     if (!home || !it.to) {
       e.style.transform = now.toString();
-      e.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 400, fill: 'forwards' }).onfinish = () => finish(it);
+      e.animate([{ opacity: 1 }, { opacity: 0, transform: `${now.toString()} scale(0.94)` }], { duration: 450, easing: 'ease-out', fill: 'forwards' }).onfinish = () => finish(it); // (YG41.2: a deleted token eases out like the rest of the show)
       return;
     }
     const path = arc(cur, { x: home.x - it.to.x, y: home.y - it.to.y }, sc, home.size / it.S, 0.06);

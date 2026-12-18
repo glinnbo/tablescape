@@ -322,7 +322,7 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
     try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) { if (['.backups', 'maps', 'drawn'].includes(r) || (kind === 'adventure' && r === 'Notes')) continue; walk(path.join(d, e.name), r); } else if (e.isFile() && r !== 'campaign.json' && !e.name.endsWith('.tmp')) extra.push({ rel: r, abs: path.join(d, e.name) });
+      if (e.isDirectory()) { if (['.backups', 'maps', 'drawn'].includes(r) || (kind === 'adventure' && (r === 'Notes' || r === 'Session logs'))) continue; walk(path.join(d, e.name), r); } else if (e.isFile() && r !== 'campaign.json' && !e.name.endsWith('.tmp')) extra.push({ rel: r, abs: path.join(d, e.name) });
     }
   };
   walk(dir, '');
@@ -417,6 +417,28 @@ function below(root, rel) {
   const back = path.relative(root, to);
   return back && !back.startsWith('..') && !path.isAbsolute(back) ? to : null;
 }
+// YR13: a bought asset pack (.zip) unpacked whole into a folder, its layout kept (one folder around everything is
+// left out: "Forest pack.zip" holding "Forest pack/…"). → the number of files
+async function unpackTo(file, dir) {
+  let Z;
+  try { Z = await openZip(file); } catch { throw new Error('This zip file could not be read (is it damaged?).'); }
+  try {
+    const names = Z.entries.map((e) => e.name.replace(/\\/g, '/')).filter((x) => !x.endsWith('/') && !/(^|\/)(__MACOSX\/|\.DS_Store$|Thumbs\.db$)/i.test(x));
+    const tops = new Set(names.map((x) => x.split('/')[0]));
+    const strip = tops.size === 1 && names.every((x) => x.includes('/')) ? `${[...tops][0]}/` : '';
+    const keep = new Set(names);
+    let n = 0;
+    for (const e of Z.entries) {
+      const name = e.name.replace(/\\/g, '/');
+      if (!keep.has(name)) continue;
+      const to = below(dir, strip && name.startsWith(strip) ? name.slice(strip.length) : name);
+      if (!to) continue;
+      await extract(Z, e, to, () => {}, () => false);
+      n++;
+    }
+    return n;
+  } finally { await Z.close(); }
+}
 // where a library path from the file goes (null: not a safe path)
 const target = (rel) => below(library.root, rel);
 function freeRel(rel) {
@@ -471,6 +493,7 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
     point(meta);
     meta.id = newId('c');
     meta.updated = Date.now();
+    meta.created = Date.now(); // (YA35: the slots go by when a campaign came here; an import is new here)
     meta.imported = { kind: info.kind || 'full', at: Date.now(), from: info.version || null };
     // a name of its own if there is one like it already
     const names = new Set();
@@ -499,4 +522,4 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
   } finally { await Z.close(); }
 }
 
-module.exports = { plan, exportTo, inspect, importFrom, EXT, openZip, readEntry, below };
+module.exports = { plan, exportTo, inspect, importFrom, EXT, openZip, readEntry, below, unpackTo };

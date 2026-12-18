@@ -44,10 +44,33 @@ module.exports = (area) => {
     });
   }
 
+  // (YQ13) one sheet height for every page: the tab row does not jump, and no page flashes "…" first
+  area.quick('the Guide\'s tab row stays put from page to page', async (t) => {
+    await open(t, 'start');
+    const tops = [];
+    for (const [id] of TABS) {
+      await t.g(`[...document.querySelectorAll('.guide-tab')].find((b) => b.textContent.trim() === ${JSON.stringify(TABS.find((x) => x[0] === id)[1])}).click()`);
+      await t.sleep(30);
+      const v = await t.g(`({ top: Math.round(document.querySelector('.guide-tabs').getBoundingClientRect().top), loader: !!document.querySelector('.guide-body .loader, .guide-body [class*="loader"]') })`);
+      tops.push(v.top);
+      if (id === 'start' || id === 'files') t.ok(!v.loader, `${id}: shown at once, without "…"`);
+    }
+    t.ok(Math.max(...tops) - Math.min(...tops) <= 1, 'the tab row at one height', tops);
+  });
+
   area.quick('First evening is a checklist that remembers what is ticked', async (t) => {
     await open(t, 'start');
     const n = await t.count('.guide-checks li, .guide-checks .guide-check');
     t.ok(n >= 3, 'the checklist has steps', n);
+    // (YV9) players, phones and a fight are steps too, and the minis step says both work
+    const txt = await t.g(`document.querySelector('.guide-checks').textContent`);
+    for (const want of ['Players and their cards', 'Player phones', 'Start the fight', 'Minis or tokens: both work']) t.ok(txt.includes(want), `the checklist names ${want}`);
+    const had = await t.g(`localStorage.getItem('guideFirstEvening')`);
+    await t.g(`(() => { const li = [...document.querySelectorAll('.guide-checks .guide-check')].find((x) => x.textContent.includes('Player phones')); const box = li.querySelector('input'); if (box.checked) { box.checked = false; box.dispatchEvent(new Event('change')); } box.checked = true; box.dispatchEvent(new Event('change')); })()`);
+    t.ok(await t.g(`JSON.parse(localStorage.getItem('guideFirstEvening') || '[]').includes('phones')`), 'the phones tick is remembered');
+    await t.g(`(() => { const v = ${JSON.stringify(had)}; if (v == null) localStorage.removeItem('guideFirstEvening'); else localStorage.setItem('guideFirstEvening', v); })()`);
+    // (YU20.1) the minis step also names tokens placed on the map; its players and phones steps are YV9's above
+    t.ok(txt.includes('place tokens on the map'), 'YU20: the minis step names tokens on the map');
   });
 
   area.quick('Help has a section for every tool and panel, and Find narrows it', async (t) => {
@@ -76,10 +99,10 @@ module.exports = (area) => {
     if (!had) await t.g(`Guide.NEWS[0][2] = ['First highlight (test)', 'Second highlight (test)']`);
     try {
       await open(t, 'news');
-      const v = await t.g(`(() => { const b = document.querySelector('.guide-body'); return { top: b.querySelectorAll('.news-now .news-top li').length, all: (b.querySelector('.news-now > details.news-fold > summary') || {}).textContent, closed: [...b.querySelectorAll('details.news-fold')].every((d) => !d.open), old: b.querySelectorAll('.news-older > details.news-old').length }; })()`);
+      const v = await t.g(`(() => { const b = document.querySelector('.guide-body'); return { top: b.querySelectorAll('.news-now .news-top li').length, all: (b.querySelector('.news-now > details.news-fold > summary') || {}).textContent, closed: [...b.querySelectorAll('details.news-fold')].every((d) => !d.open), old: b.querySelectorAll('.news-older details.news-old').length, shown: b.querySelectorAll('.news-older > details.news-old').length, rest: b.querySelectorAll('.news-older > details.news-rest').length }; })()`);
       const n = await t.g('Guide.NEWS.length');
       const count = await t.g('Guide.NEWS[0][1].length');
-      t.eq(v, { top: had ? v.top : 2, all: `All ${count} changes`, closed: true, old: n - 1 }, 'highlights, then "All … changes" and every older version folded');
+      t.eq(v, { top: had ? v.top : 2, all: `All ${count} changes`, closed: true, old: n - 1, shown: Math.min(9, n - 1), rest: n > 10 ? 1 : 0 }, 'highlights, then "All … changes", every older version folded, the last ten shown and the rest under Older (YQ27.1)');
       await t.g('Guide.close()');
       await t.g('App.previewUpdateDone()');
       const card = await t.until(() => t.g(`(() => { const d = document.querySelector('.upd-done'); return d && { h: d.querySelector('h2').textContent, li: d.querySelectorAll('.upd-done-top li').length, btns: [...d.querySelectorAll('.modal-actions .btn')].map((b) => b.textContent.trim()) }; })()`), 3000, 'the card after an update');
@@ -119,4 +142,42 @@ module.exports = (area) => {
     await t.clickSel('#pop .pop-head .help-q');
     await t.until(() => t.g(`Guide.isOpen() && Guide.tab === 'help'`), 3000, 'the Help page');
   });
+
+  // (audit MENU-28) every "?" that can be reached (the rail's panels, Floors, Travel) opens a Help section that is there
+  area.quick('every panel\'s "?" (the rail, Floors, Travel) opens a Help section that exists', async (t) => {
+    t.gm().webContents.focus();
+    const close = () => t.g(`(() => { if (Guide.isOpen()) Guide.close(); return 1; })()`);
+    const tryQ = async (sel, what) => {
+      const name = await t.g(`(() => { const q = document.querySelector(${JSON.stringify(sel)}); return q ? q.getAttribute('aria-label') : null; })()`);
+      if (!name) return null;
+      await t.g(`document.querySelector(${JSON.stringify(sel)}).click()`);
+      const ok = await t.until(() => t.g(`Guide.isOpen() && !!document.querySelector('section.flash')`), 3000, `${what}: its Help section (${name})`).catch(() => false);
+      t.ok(ok, `${what}: "?" finds its section`, name);
+      await close(); await t.sleep(150);
+      return name;
+    };
+    const ids = await t.g(`[...document.querySelectorAll('#rail .rail-btn[data-id]')].filter((b) => b.offsetParent).map((b) => b.dataset.id)`);
+    let n = 0;
+    for (const id of ids) {
+      await t.g(`(() => { Play.closePop(); document.querySelector('#rail .rail-btn[data-id=' + JSON.stringify(${JSON.stringify(id)}) + ']').click(); return 1; })()`);
+      await t.sleep(250);
+      if (await tryQ('#pop .pop-head .help-q', `rail ${id}`)) n++;
+    }
+    await t.g(`(() => { Play.closePop(); Play.setTool('select'); return 1; })()`);
+    for (const [btn, card, what] of [['.fl-set', '.fl-card', 'Floors'], ['.tr-set', '.tr-card', 'Travel']]) {
+      const has = await t.g(`[...document.querySelectorAll('${btn}')].some((x) => x.offsetParent)`);
+      if (!has) { // (its button not on screen here: the section its "?" names must be there all the same)
+        await t.g(`Guide.open('help', ${JSON.stringify(what)})`);
+        t.ok(await t.until(() => t.g(`!!document.querySelector('section.flash')`), 3000, `the ${what} section`).catch(() => false), `${what}: its Help section is there`);
+        await close(); continue;
+      }
+      await close(); await t.g(`(() => { const b = [...document.querySelectorAll('${btn}')].find((x) => x.offsetParent); if (b) b.click(); return !!b; })()`);
+      await t.until(() => t.rect(`${card} .help-q`), 3000, `the ${what} panel`);
+      if (await tryQ(`${card} .help-q`, what)) n++;
+      await t.key('Escape'); await t.sleep(200);
+    }
+    t.ok(n >= 3, 'several "?" were tried', [n, ids]);
+    await close(); await t.g(`(() => { Play.closePop(); Play.setTool('select'); document.activeElement && document.activeElement.blur && document.activeElement.blur(); return 1; })()`); await t.sleep(200);
+  });
+
 };

@@ -61,9 +61,10 @@ window.TalkLayout = (() => {
   }
   // Second Builder (second-conversation-rework): the band of one side is cut in two, its copy in front of this side's
   // portraits just where they stand (their feet rise out of it) and the band under everything else: the clip-paths of both
+  // (review 14 Dec 2026, point 1: the front copy reaches to whole pixels round each portrait, never a sliver short)
   function clips(spans, W) {
     const merged = [];
-    for (const [a0, b0] of spans.map(([a, b]) => [Math.max(0, a), Math.min(W, b)]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
+    for (const [a0, b0] of spans.map(([a, b]) => [Math.max(0, Math.floor(a)), Math.min(Math.ceil(W), Math.ceil(b))]).filter(([a, b]) => b > a).sort((x, y) => x[0] - y[0])) {
       const last = merged[merged.length - 1];
       if (last && a0 <= last[1]) last[1] = Math.max(last[1], b0); else merged.push([a0, b0]);
     }
@@ -73,5 +74,7 @@ window.TalkLayout = (() => {
     const rects = (list) => (list.length ? `polygon(${list.map(([a, b]) => `${Math.round(a)}px 300%, ${Math.round(a)}px -300%, ${Math.round(b)}px -300%, ${Math.round(b)}px 300%`).join(', ')})` : 'inset(0 0 100% 0)');
     return { front: rects(merged), base: merged.length ? rects(gaps) : '' };
   }
-  return { compute, posFor, clips };
+  // YK18: the band of each look, as a share of the TV's height: one table for the TV and the small TV
+  const BAND_H = { parchment: 0.1, city: 0.1, ink: 0.19, stone: 0.13, meadow: 0.22, winter: 0.17, sand: 0.15, dungeon: 0.12, necro: 0.16, forest: 0.24, neon: 0.15, glitch: 0.13, data: 0.1, lockdown: 0.15, crime: 0.18, corp: 0.11 };
+  return { compute, posFor, clips, BAND_H };
 })();

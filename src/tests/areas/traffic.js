@@ -27,11 +27,12 @@ module.exports = (area) => {
     const drive = await t.g(`(() => { const x = [...document.querySelectorAll('#pop .seg')].find((q) => q.getAttribute('aria-label') === 'They drive'); return x ? [...x.querySelectorAll('.seg-btn')].map((b) => b.textContent) : null; })()`);
     t.eq(drive, ['One way', 'Both ways'], 'They drive: one way or both');
     const main = await t.g(`(() => { const out = []; for (const el of document.querySelectorAll('#pop .seg, #pop input[type=range]')) if (el.offsetParent) out.push(el.getAttribute('aria-label')); return out; })()`);
-    t.ok(['Size of the cars', 'Speed', 'They drive', 'Stop for tokens'].every((x) => main.includes(x)), 'in the panel: Size of the cars, Speed, They drive, Stop for tokens', main);
+    t.ok(['Size of the cars', 'Speed', 'They drive'].every((x) => main.includes(x)), 'in the panel: Size of the cars, Speed, They drive', main);
+    t.eq(await t.g(`(() => { const x = [...document.querySelectorAll('#pop .ctl-toggle')].find((q) => q.textContent.trim() === 'Stops for tokens'); return x ? x.querySelector('input').checked : null; })()`), true, 'YF15: a switch Stops for tokens, on (was Yes · No)');
     await t.sleep(800); await t.shot(t.gm(), 'traffic-tile');
     await t.g(`Play.ui.fxFly = true; Play.openPop('fx')`); await t.sleep(250);
     const rows = await t.g(`(() => { const out = []; for (const el of document.querySelectorAll('#pop .seg, #pop input[type=range], .os-fly input[type=range]')) if (el.offsetParent) out.push(el.getAttribute('aria-label')); return out; })()`);
-    t.ok(['Headlights', 'Lens flare', 'Darkness', 'Engine hum'].every((x) => rows.includes(x)) && rows.filter((x) => x === 'Speed').length === 1, 'in its settings: Headlights, Lens flare, Darkness, Engine hum; Speed once', rows);
+    t.ok(['Headlights', 'Lens flare', 'Car shade', 'Engine hum'].every((x) => rows.includes(x)) && rows.filter((x) => x === 'Speed').length === 1, 'in its settings: Headlights, Lens flare, Car shade (YD34), Engine hum; Speed once', rows);
     await t.g(`Play.ui.fxFly = false; Play.closePop(); Play.setTool('select'); Play.ui.looks = {}`);
     const k = M(t).grid.size;
     t.handle('fx.stroke', { mapId: own, id: 'tr-a', preset: 'traffic', sid: 's1', r: 1.6 * k, pts: [10 * k, 0, 10 * k, 30 * k], way: 'both', hum: 0.5, lights: 1.5, dim: 0.4, stop: false, flare: 0.6 });
@@ -85,7 +86,7 @@ module.exports = (area) => {
   });
 
   // (8 Dec 2026, Glinn: "The vehicles jitter when driving curves"; "Rules + Grid = Scale")
-  area.quick('Cars steer through a hand-drawn bend without a jolt; their length is their real one by One square', async (t) => {
+  area.quick('Cars steer through a hand-drawn bend without a jolt; their length is their real one by the game\'s square', async (t) => {
     const m = await clean(t); const k = m.grid.size;
     // a quarter bend as a hand paints it: a point every 0.15 squares, each a little off
     let seed = 7; const rnd = () => ((seed = (seed * 16807) % 2147483647) / 2147483647);
@@ -108,15 +109,15 @@ module.exports = (area) => {
     t.ok(pairs > 20 && worst < 6, 'from one frame to the next a car turns a few degrees at most (it snapped by up to 48 before)', { worst: Math.round(worst * 10) / 10, pairs });
     await t.shot(t.tv(), 'traffic-bend');
     // their length: the vehicle's real one, drawn 1.3 times (8 Dec 2026, Glinn: cars from 2 squares to 3), by the metres
-    // of one square (5 ft here), and by One square set for this map
+    // of one square (5 ft here). (review 14 Dec 2026, point 12) a map's own One square is gone: one that set 3 m counts 5 ft too
     const mpsTv = () => t.t(`(() => { try { return Geom.metresPerCell(null); } catch { return null; } })()`);
     t.eq(await mpsTv(), 1.524, 'the game here counts 5 ft a square');
     const l0 = await t.t(`Traffic.stats.drawn.map((c) => Math.round((c.len - SECURITY_DATA.metres(SECURITY_DATA.of(c.id)) / 1.524) * 1000) / 1000)`);
     t.ok(l0.length && l0.every((d) => Math.abs(d) < 0.01), 'each car 1.3 times as long as it really is, at 5 ft a square', l0);
+    t.eq(await t.t(`Geom.metresPerCell({ real: 3 })`), 1.524, 'a map that set One square 3 m counts the game\'s 5 ft');
     t.handle('grid.update', { mapId: own, real: 3 }); await t.settle(); await t.sleep(300);
-    const l1 = await t.t(`Traffic.stats.drawn.map((c) => Math.round((c.len - SECURITY_DATA.metres(SECURITY_DATA.of(c.id)) / 3) * 1000) / 1000)`);
-    t.ok(l1.length && l1.every((d) => Math.abs(d) < 0.01), 'One square 3 m: each car shorter by as much', l1);
-    t.handle('grid.update', { mapId: own, real: null }); await t.settle();
+    const l1 = await t.t(`Traffic.stats.drawn.map((c) => Math.round((c.len - SECURITY_DATA.metres(SECURITY_DATA.of(c.id)) / 1.524) * 1000) / 1000)`);
+    t.ok(!('real' in M(t).grid) && l1.length && l1.every((d) => Math.abs(d) < 0.01), 'and the grid takes none: each car as long as before', l1);
     await clean(t);
   });
 };

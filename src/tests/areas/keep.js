@@ -53,6 +53,24 @@ module.exports = (area) => {
     t.handle('map.remove', { id: d.id }); t.handle('map.remove', { id: a.id });
   });
 
+  area.quick('YC4: Undo of deleting the map on the table sends it back to the table', async (t) => {
+    const ch = t.store.cur.meta.chapters[0];
+    const before = t.state.liveMapId;
+    const a = t.handle('map.add', { chapterId: ch.id, name: 'Live cellar' });
+    try {
+      t.handle('table.send', { id: a.id });
+      t.eq(t.state.liveMapId, a.id, 'on the table');
+      const gone = t.handle('map.remove', { id: a.id });
+      t.eq(t.state.liveMapId, null, 'deleted: the table is empty');
+      t.eq(gone.undo && gone.undo.payload.wasLive, a.id, 'its Undo remembers it was on the table', gone);
+      t.handle(gone.undo.type, gone.undo.payload);
+      t.eq(t.state.liveMapId, a.id, 'Undo: on the table again');
+    } finally {
+      if (before) t.handle('table.send', { id: before });
+      t.handle('map.remove', { id: a.id });
+    }
+  });
+
   // bug hunt SV8 and MA10 (30 Nov 2026)
   area.quick('a campaign whose name starts with dots is listed; a new campaign does not take the open one\'s conversation along', async (t) => {
     const home = t.store.cur.meta.id;
@@ -104,6 +122,72 @@ module.exports = (area) => {
     } finally { fs.rmSync(dir, { recursive: true, force: true }); fs.rmSync(copy, { recursive: true, force: true }); await t.g('Home.refresh()').catch(() => {}); }
   });
 
+  area.quick('Move chapter up and down keep the chapter menu open: a chapter moves on with each click (audit YA8)', async (t) => {
+    await t.openDemo();
+    const order = () => t.store.cur.meta.chapters.map((c) => c.id);
+    const before = order();
+    const mine = await t.g(`(() => { const b = document.querySelector('.chapter-btn .chapter-name'); return b && b.textContent.trim(); })()`);
+    const ch = t.store.cur.meta.chapters.find((c) => c.name === mine) || t.store.cur.meta.chapters.find((c) => c.maps.includes(t.state.editMapId)) || t.store.cur.meta.chapters[0];
+    const r1 = t.handle('chapter.add', { name: 'Zz one (test)', after: ch.id });
+    const r2 = t.handle('chapter.add', { name: 'Zz two (test)', after: r1.id });
+    try {
+      await t.settle();
+      await t.clickSel('.chapter-btn');
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapter menu');
+      await t.clickText('#menu.on .menu-item', ch.name); // (that chapter is the one the menu works on)
+      await t.sleep(300);
+      await t.clickSel('.chapter-btn');
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapter menu');
+      const i0 = order().indexOf(ch.id);
+      await t.clickText('#menu.on .menu-item', 'Move chapter down');
+      await t.until(() => order().indexOf(ch.id) === i0 + 1, 2000, 'one place down');
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the menu is open again');
+      t.ok(await t.g(`document.activeElement && document.activeElement.textContent.trim() === 'Move chapter down'`), 'the line keeps the focus');
+      await t.clickText('#menu.on .menu-item', 'Move chapter down');
+      await t.until(() => order().indexOf(ch.id) === i0 + 2, 2000, 'and another place, without opening the menu again');
+      await t.key('Escape');
+    } finally {
+      t.handle('chapter.remove', { id: r1.id }); t.handle('chapter.remove', { id: r2.id });
+      while (order().indexOf(ch.id) > before.indexOf(ch.id)) t.handle('chapter.move', { id: ch.id, dir: -1 });
+      await t.settle();
+    }
+  });
+
+  area.quick('a map dropped on the chapter button moves to the chapter picked there, as its last map; its menu keeps one Move to line per chapter (audit YA9)', async (t) => {
+    await t.openDemo();
+    await t.until(() => t.rect('.roster-strip .map-tile[data-id]'), 3000, 'the maps of the chapter');
+    const mid = await t.g(`document.querySelector('.roster-strip .map-tile[data-id]').dataset.id`);
+    const ch = t.store.cur.meta.chapters.find((c) => c.maps.includes(mid));
+    const r1 = t.handle('chapter.add', { name: 'Zz drop (test)', after: ch.id });
+    t.handle('chapter.add', { name: 'Zz other (test)', after: r1.id });
+    const at = ch.maps.indexOf(mid);
+    try {
+      await t.settle();
+      await t.g(`(() => { const dt = new DataTransfer(); dt.setData('application/x-ts-map', ${JSON.stringify(mid)}); const b = document.querySelector('.chapter-btn');
+        b.dispatchEvent(new DragEvent('dragover', { dataTransfer: dt, bubbles: true, cancelable: true })); b.dispatchEvent(new DragEvent('drop', { dataTransfer: dt, bubbles: true, cancelable: true })); })()`);
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapters to pick from');
+      await t.clickText('#menu.on .menu-item', 'Zz drop (test)');
+      await t.until(() => { const c = t.store.cur.meta.chapters.find((x) => x.id === r1.id); return c && c.maps[c.maps.length - 1] === mid; }, 2000, 'the map last in that chapter');
+      t.handle('map.move', { id: mid, chapterId: ch.id, index: at });
+      await t.settle();
+      if (!(await t.rect(`.map-tile[data-id="${mid}"]`))) {
+        await t.clickSel('.chapter-btn');
+        await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapter menu');
+        await t.clickText('#menu.on .menu-item', ch.name);
+      }
+      await t.until(() => t.rect(`.map-tile[data-id="${mid}"]`), 3000, 'the tile back');
+      await t.rightClickSel(`.map-tile[data-id="${mid}"]`);
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the map menu');
+      const lines = await t.g(`[...document.querySelectorAll('#menu.on .menu-item')].map((b) => b.textContent.trim())`);
+      t.ok(['Move to Zz drop (test)', 'Move to Zz other (test)'].every((x) => lines.includes(x)), 'one Move to line per chapter, as before the night', lines);
+      await t.key('Escape');
+    } finally {
+      if (!ch.maps.includes(mid)) t.handle('map.move', { id: mid, chapterId: ch.id, index: at });
+      for (const c of t.store.cur.meta.chapters.filter((x) => /^Zz (drop|other) \(test\)$/.test(x.name))) t.handle('chapter.remove', { id: c.id });
+      await t.settle();
+    }
+  });
+
   area.quick('a chapter can be added, renamed and removed', async (t) => {
     const n0 = t.store.cur.meta.chapters.length;
     const r = t.handle('chapter.add', { name: 'Act two' });
@@ -115,10 +199,36 @@ module.exports = (area) => {
     t.eq(t.store.cur.meta.chapters.length, n0, 'chapters after removing it', r);
   });
 
+  area.quick("a new chapter's empty map takes the first picture added; Send to table waits for a picture; an empty chapter shows its card (audit YA39)", async (t) => {
+    await t.openDemo();
+    const r = t.handle('chapter.add', { name: 'Zz fill (test)' });
+    const c = () => t.store.cur.meta.chapters.find((x) => x.id === r.id);
+    const send = () => t.g(`(() => { const b = [...document.querySelectorAll('#topbar .bar-prep .btn')].find((x) => x.textContent.trim() === 'Send to table'); return b ? (b.disabled ? 'off' : 'on') : null; })()`);
+    try {
+      await t.settle();
+      t.eq(c().maps.length, 1, 'one empty map');
+      await t.until(async () => (await send()) === 'off', 3000, 'Send to table waits for a picture');
+      t.handle('map.add', { chapterId: r.id, path: t.pic('maps', /\.(png|jpe?g|webp)$/i) });
+      t.eq(c().maps.length, 1, 'still one map: the empty one took the picture');
+      t.ok(!!t.store.map(c().maps[0]).bg, 'with the picture');
+      await t.until(async () => (await send()) === 'on', 3000, 'Send to table is back');
+      // an emptied chapter looked at from another chapter's map: its own card
+      const other = t.store.cur.meta.chapters.find((x) => x.id !== r.id && x.maps.length);
+      t.handle('map.remove', { id: c().maps[0] });
+      t.handle('edit.open', { id: other.maps[0] });
+      await t.settle();
+      await t.clickSel('.chapter-btn');
+      await t.until(() => t.g(`!!document.querySelector('#menu.on')`), 2000, 'the chapter menu');
+      await t.clickText('#menu.on .menu-item', 'Zz fill (test)');
+      await t.until(async () => /no maps yet/.test((await t.text('#empty.on h2')) || ''), 3000, 'the "no maps yet" card');
+    } finally { t.handle('chapter.remove', { id: r.id }); await t.settle(); }
+  });
+
   area.deep('a deleted campaign waits under Recently deleted and can be brought back', async (t) => {
     t.handle('campaign.home');
     const made = t.handle('campaign.create', { name: 'To be deleted' });
     const id = t.store.cur.meta.id;
+    const nm = t.store.cur.meta.name; // (audit YA38: "To be deleted (2)" if one is there already)
     t.handle('campaign.home');
     await t.sleep(300);
     const n0 = t.store.list().length;
@@ -127,12 +237,31 @@ module.exports = (area) => {
     t.eq(t.store.list().length, n0 - 1, 'campaigns after deleting');
     const gone = t.handle('campaign.deleted', {});
     const list = (gone && (gone.list || gone.items || gone)) || [];
-    t.ok(Array.isArray(list) && list.some((x) => x.name === 'To be deleted'), 'it waits under Recently deleted', gone);
-    const item = list.find((x) => x.name === 'To be deleted');
+    t.ok(Array.isArray(list) && list.some((x) => x.name === nm), 'it waits under Recently deleted', gone);
+    const item = list.find((x) => x.name === nm);
     const back = t.handle('campaign.undelete', { id: item.id, key: item.key, dir: item.dir });
     t.ok(back && back.ok !== false, 'it can be brought back', back);
     t.eq(t.store.list().length, n0, 'campaigns after bringing it back', made);
     await t.openDemo();
+  });
+
+  area.quick('a delete that fails (a file in use) keeps the campaign open and says why in plain words (audit YA7)', async (t) => {
+    const fs = require('fs');
+    t.handle('campaign.create', { name: 'Busy (test)' });
+    const id = t.store.cur.meta.id;
+    const ren = fs.renameSync;
+    try {
+      fs.renameSync = (from, to) => { if (!/\.trash/.test(String(to))) return ren(from, to); const e = new Error('EBUSY: resource busy or locked, rename C:\\somewhere'); e.code = 'EBUSY'; throw e; };
+      const r = t.handle('campaign.delete', { id });
+      fs.renameSync = ren;
+      t.ok(r && r.ok === false && r.error === 'A file of this campaign is in use. Try again in a moment.', 'the plain sentence', r);
+      t.ok(t.store.cur && t.store.cur.meta.id === id, 'the campaign is still open');
+    } finally {
+      fs.renameSync = ren;
+      t.handle('campaign.delete', { id });
+      for (const d of t.store.deleted().filter((x) => x.name === 'Busy (test)')) t.handle('campaign.purge', { key: d.key });
+      await t.openDemo();
+    }
   });
 
   // Beta 3.1: the demo a new user gets (demo/Demo.tablescape), imported into a library of its own so the test library stays as it is
@@ -248,6 +377,12 @@ module.exports = (area) => {
       t.eq(last.onDisk, fs.statSync(out).size, 'and at the end the whole file is on the drive');
       t.eq(await t.g(`(() => { const d = document.querySelector('.tr-disk'); return d ? [d.hidden, /On the drive/.test(d.textContent)] : null; })()`), [false, true], 'the dialog shows it under the ring');
       await t.shot(t.gm(), 'export-on-the-drive');
+      // (audit YA13) Hide: the ring shrinks to a small pill with the maid; a click on it brings the ring back
+      await t.clickSel('.tr-back .tr-hide');
+      await t.until(() => t.g(`!!document.querySelector('.tr-chip') && document.querySelector('.tr-back').hidden`), 2000, 'the pill instead of the ring');
+      t.ok(/Exporting \d+%/.test(await t.text('.tr-chip')) && (await t.count('.tr-chip .anim-maid')) === 1, 'the maid and how far', await t.text('.tr-chip'));
+      await t.clickSel('.tr-chip');
+      await t.until(() => t.g(`!document.querySelector('.tr-chip') && !document.querySelector('.tr-back').hidden`), 2000, 'the ring back');
       await t.g(`(() => { const b = document.querySelector('.tr-back'); if (b) b.remove(); return 0; })()`);
       const lib = seen.filter((e) => e.name && !e.phase);
       t.ok(lib.length > 0 && lib[lib.length - 1].done >= lib[0].done, 'the files on their way', lib.length);

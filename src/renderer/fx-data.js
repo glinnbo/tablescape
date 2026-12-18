@@ -32,6 +32,9 @@ const FXDATA = (() => {
     vitality: { label: 'Vitality', c: '#ffd45c', l: '#fffbe0', d: '#8a5a00', icon: 'sun', look: 'radiant' },
     void: { label: 'Void', c: '#7d4bb3', l: '#c6a4f0', d: '#140a22', icon: 'ghost', look: 'necrotic' },
     physical: { label: 'Physical', c: '#9a7a52', l: '#e2cfa8', d: '#3a2a18', icon: 'mountain', look: 'earth' },
+    // (YF11) Web and Grease drawn as the Elements' webs and oil slick (fx.js spellGround); they sound as their look
+    web: { label: 'Web', c: '#e9ecf2', l: '#ffffff', d: '#4a4e56', icon: 'spider', look: 'nature', ground: 'web' },
+    grease: { label: 'Grease', c: '#3a2c1e', l: '#c9a86a', d: '#0d0a08', icon: 'droplet-half-2', look: 'acid', ground: 'oil' },
     // 6 Dec 2026: grenades and an EMP for Cyberpunk RED, drawn by grenades.js (cp: only in its Areas tool, not among the
     // spell looks of the other games)
     frag: { label: 'Frag', c: '#ff8a3a', l: '#ffe2b0', d: '#2a1208', icon: 'bomb', cp: true },
@@ -57,6 +60,20 @@ const FXDATA = (() => {
   // the looks a ruleset offers, in its order (the 2014 and 2024 games: the seventeen without a `look`)
   const skinsFor = (rules) => { const r = rulesOf(rules); const ids = r.skins || Object.keys(SKINS).filter((k) => !SKINS[k].look && !SKINS[k].cp); return ids.map((k) => [k, SKINS[k]]); };
 
+  // YI27: the spell level of the 5e presets (0: a cantrip), shown in the list ("1st · 15 ft cone"); the list goes by level, the breaths last
+  const LEVEL_5E = {
+    'Burning Hands': 1, Thunderwave: 1, 'Fog Cloud': 1, 'Faerie Fire': 1, Entangle: 1, Grease: 1, Sleep: 1, 'Color Spray': 1,
+    Darkness: 2, Shatter: 2, Silence: 2, 'Spike Growth': 2, Web: 2, Moonbeam: 2, 'Cloud of Daggers': 2, 'Calm Emotions': 2, 'Gust of Wind': 2, 'Dragon\'s Breath': 2, 'Zone of Truth': 2, 'Pass without Trace': 2,
+    Fireball: 3, 'Lightning Bolt': 3, 'Call Lightning': 3, 'Spirit Guardians': 3, 'Hunger of Hadar': 3, 'Sleet Storm': 3, 'Stinking Cloud': 3, 'Hypnotic Pattern': 3, 'Tidal Wave': 3, 'Erupting Earth': 3, Daylight: 3, Fear: 3, 'Magic Circle': 3, 'Wind Wall': 3, Slow: 3, 'Tiny Hut': 3,
+    'Ice Storm': 4, 'Wall of Fire': 4, 'Black Tentacles': 4, 'Watery Sphere': 4, 'Aura of Life': 4, Confusion: 4, 'Conjure Minor Elementals': 4, 'Conjure Woodland Beings': 4, 'Guardian of Faith': 4, 'Vitriolic Sphere': 4,
+    Cloudkill: 5, 'Cone of Cold': 5, 'Flame Strike': 5, 'Insect Plague': 5, 'Antilife Shell': 5, Maelstrom: 5, 'Wall of Force': 5, 'Mass Cure Wounds': 5,
+    'Circle of Death': 6, Sunbeam: 6, 'Wall of Ice': 6, 'Blade Barrier': 6, 'Globe of Invulnerability': 6, 'Wall of Thorns': 6, 'Freezing Sphere': 6,
+    'Delayed Blast Fireball': 7, 'Conjure Celestial': 7, Forcecage: 7, 'Prismatic Spray': 7, 'Reverse Gravity': 7,
+    'Incendiary Cloud': 8, Sunburst: 8, Earthquake: 8, 'Antimagic Field': 8, 'Holy Aura': 8,
+    'Meteor Swarm': 9, 'Prismatic Wall': 9, Weird: 9, 'Acid Splash': 0,
+  };
+  const byLevel = (a, b) => (a.level ?? 99) - (b.level ?? 99); // (a stable sort: the old order within a level)
+  const levelLabel = (n) => (n == null ? '' : n === 0 ? 'Cantrip' : `${n}${['', 'st', 'nd', 'rd'][n] || 'th'}`);
   // shape: sphere | cylinder | cone | line | cube | aura ; size in feet ; mode: burst | stay
   const SPELLS = [
     ['Burning Hands', 'cone', 15, 'fire', 'burst'],
@@ -64,12 +81,12 @@ const FXDATA = (() => {
     ['Fog Cloud', 'sphere', 20, 'cloud', 'stay'],
     ['Faerie Fire', 'cube', 20, 'arcane', 'stay'],
     ['Entangle', 'cube', 20, 'nature', 'stay'],
-    ['Grease', 'cube', 10, 'acid', 'stay'],
+    ['Grease', 'cube', 10, 'grease', 'stay'],
     ['Darkness', 'sphere', 15, 'darkness', 'stay'],
     ['Shatter', 'sphere', 10, 'thunder', 'burst'],
     ['Silence', 'sphere', 20, 'force', 'stay'],
     ['Spike Growth', 'sphere', 20, 'nature', 'stay'],
-    ['Web', 'cube', 20, 'cloud', 'stay'],
+    ['Web', 'cube', 20, 'web', 'stay'],
     ['Moonbeam', 'cylinder', 5, 'radiant', 'stay'],
     ['Cloud of Daggers', 'cube', 5, 'force', 'stay'],
     ['Calm Emotions', 'sphere', 20, 'psychic', 'burst'],
@@ -109,7 +126,7 @@ const FXDATA = (() => {
     ['Lightning breath (young dragon)', 'line', 60, 'lightning', 'burst', 5],
     ['Poison breath (young dragon)', 'cone', 30, 'poison', 'burst'],
     ['Acid breath (young dragon)', 'line', 30, 'acid', 'burst', 5],
-  ].map(([name, shape, size, skin, mode, width]) => ({ name, shape, size, skin, mode, width: width || 5 }));
+  ].map(([name, shape, size, skin, mode, width]) => ({ name, shape, size, skin, mode, width: width || 5, ...(name in LEVEL_5E ? { level: LEVEL_5E[name] } : {}) })).sort(byLevel);
 
   // 5 Dec 2026: the rulesets a campaign can play by (Campaign settings → Rules). The same engine; what a ruleset changes
   // is listed here and read where it matters (the spell presets, the names of the aura shape and of inspiration, the
@@ -121,28 +138,38 @@ const FXDATA = (() => {
   //   rank           true: the presets carry a rank (cantrip, 1–10), shown and searched
   //   skins          the damage looks offered, in order (SKINS; the Remaster names are labels over the 5e looks)
   //   diag           the ruler's diagonals: 'phb' (every one 5 ft) or 'dmg' (5-10-5)
-  //   move           the second move on the phone: its name and how often a turn (Dash once; Stride twice more)
   //   sizes          the token size menu ([cells, name]); game: the menu's heading
   //   card           the character card: insp (the star's name, null: none), hero (Hero Points), ds (death saves),
   //                  exh (exhaustion), passives (which of pp, ins, inv), pp (the Perception field's name)
   //   conds, valued  the condition list, and which of them carry a value (PF2: Clumsy 1 … 4)
-  //   grid, move, areas, card, turn, dice   see RULE_BASE below (the cell and unit, the phones' second move, the Spells
+  //   grid, move, areas, card, turn, dice   see RULE_BASE below (the cell and unit, the phones' movement, the Spells
   //                  tool's words and looks, the card's fields, the turn order's die, the Dice panel); a ruleset's own
   //                  object fills in only what it names, the rest stays the 5e way (Cyberpunk RED: rules-cpred.js)
   // 5 Dec 2026: the conditions a token can carry, by ruleset (RULES.conds); scene-view.js COND_FX draws them. Pathfinder's
   // valued ones (Clumsy 1 … 4) are stored as the name and its value in one string, "Clumsy 2" (condParts takes it apart)
-  const CONDS_DND = ['Blinded', 'Charmed', 'Concentrating', 'Deafened', 'Exhausted', 'Frightened', 'Grappled', 'Incapacitated', 'Invisible',
-    'Paralyzed', 'Petrified', 'Poisoned', 'Prone', 'Rage', 'Restrained', 'Stunned', 'Unconscious']; // (Rage: Glinn, 11 Dec 2026)
+  // (review 14 Dec 2026, Glinn: "a lot of buffs that don't have a condition") the list, A to Z, and which of it are buffs:
+  // the conditions picker shows them under two headings, Debuffs and Buffs (a ruleset without buffs: one list, no headings)
+  const CONDS_DND = ['Blessed', 'Blinded', 'Burning', 'Charmed', 'Concentrating', 'Cursed', 'Deafened', 'Dodging', 'Enlarged', 'Exhausted', 'Flying',
+    'Frightened', 'Grappled', 'Hasted', 'Heroic', 'Hexed', 'Hidden', 'Incapacitated', 'Inspired', 'Invisible', 'Marked', 'Paralyzed', 'Petrified',
+    'Poisoned', 'Prone', 'Protected', 'Rage', 'Restrained', 'Shielded', 'Sleeping', 'Slowed', 'Stunned', 'Unconscious']; // (Rage: Glinn, 11 Dec 2026; Sleeping: the review of 14 Dec 2026)
+  const BUFFS_DND = ['Blessed', 'Concentrating', 'Dodging', 'Enlarged', 'Flying', 'Hasted', 'Heroic', 'Hidden', 'Inspired', 'Invisible', 'Protected', 'Rage', 'Shielded'];
+  const BUFFS_PF2 = ['Concealed', 'Hidden', 'Invisible', 'Quickened', 'Rage'];
+  // (14 Dec 2026, Glinn: "only the things the player does himself") self: what a player may switch on his own token from the phone;
+  // the rest (debuffs and the like) the GM sets. A ruleset without a self list: every condition, as before
+  const SELF_DND = ['Concentrating', 'Rage', 'Dodging', 'Hidden', 'Flying', 'Shielded', 'Invisible', 'Heroic', 'Prone', 'Enlarged'];
+  const SELF_PF2 = ['Rage', 'Hidden', 'Prone'];
   const CONDS_PF2 = ['Blinded', 'Clumsy', 'Concealed', 'Confused', 'Controlled', 'Dazzled', 'Deafened', 'Doomed', 'Drained', 'Dying', 'Enfeebled',
     'Fascinated', 'Fatigued', 'Fleeing', 'Frightened', 'Grabbed', 'Hidden', 'Immobilized', 'Invisible', 'Off-Guard', 'Paralyzed', 'Persistent Damage',
     'Petrified', 'Prone', 'Quickened', 'Rage', 'Restrained', 'Sickened', 'Slowed', 'Stunned', 'Stupefied', 'Unconscious', 'Wounded'];
   const COND_VALUED = ['Clumsy', 'Doomed', 'Drained', 'Dying', 'Enfeebled', 'Frightened', 'Sickened', 'Slowed', 'Stunned', 'Stupefied', 'Wounded'];
   const COND_MAX = 4;
   const condParts = (c) => { const m = /^(.+?) (\d{1,2})$/.exec(String(c)); return m ? { name: m[1], value: Number(m[2]) } : { name: String(c), value: 0 }; };
-  const SIZES_5E = [[0.5, 'Tiny'], [1, 'Small or Medium'], [2, 'Large'], [3, 'Huge'], [4, 'Gargantuan']];
+  const SIZES_5E = [[0.5, 'Tiny'], [1, 'Small / Medium'], [2, 'Large'], [3, 'Huge'], [4, 'Gargantuan']];
   const CARD_5E = { ac: 'AC', acTip: 'Armour class', insp: 'Inspiration', hero: null, ds: true, exh: true, passives: ['pp', 'ins', 'inv'], pp: 'Passive Perception', dark: true, langs: 'Common, Elvish, Thieves\' cant' }; // (langs: the card editor's example)
   const condsFor = (rules) => rulesOf(rules).conds;
   const condValued = (rules, name) => (rulesOf(rules).valued || []).includes(name);
+  const condBuff = (rules, name) => (rulesOf(rules).buffs || []).includes(condParts(name).name); // (a ruleset names its buffs; the rest are debuffs)
+  const condSelf = (rules) => { const R = rules && typeof rules === 'object' ? rules : rulesOf(rules); const all = R.conds || []; return Array.isArray(R.self) ? all.filter((c) => R.self.includes(c)) : all.slice(); }; // (the phone's switches, in the list's order)
   // (Cyberpunk RED, 5 Dec 2026: its table lives in rules-cpred.js, loaded before this file; the main process requires it)
   const CPRED = typeof RULES_CPRED !== 'undefined' ? RULES_CPRED : (typeof require === 'function' ? require('./rules-cpred') : null);
   const RULES = {
@@ -152,21 +179,21 @@ const FXDATA = (() => {
     pf2: { id: 'pf2', label: 'Pathfinder 2e / Starfinder 2e', short: 'PF2', srd: 'Pathfinder Player Core', game: 'Pathfinder 2e', aura: 'Emanation', sphere: 'Burst', insp: 'Hero Points',
       shapes: ['sphere', 'cone', 'line', 'aura'], cone: 'quarter', rank: true,
       skins: ['fire', 'cold', 'electricity', 'sonic', 'acid', 'poison', 'void', 'vitality', 'spirit', 'mental', 'force', 'physical', 'cloud', 'nature', 'darkness', 'arcane', 'water', 'earth', 'swarm'],
-      diag: 'dmg', sizes: [...SIZES_5E, [6, 'Gargantuan']],
-      card: { insp: null, hero: 'Hero Points', ds: false, exh: false, passives: ['pp'], pp: 'Perception', dark: 'switch' }, conds: CONDS_PF2, valued: COND_VALUED,
+      diag: 'dmg', sizes: [...SIZES_5E, [6, 'Gargantuan, larger']], // (audit YJ32: six distinct names)
+      card: { insp: null, hero: 'Hero Points', ds: false, exh: false, passives: ['pp'], pp: 'Perception', dark: 'switch' }, conds: CONDS_PF2, valued: COND_VALUED, buffs: BUFFS_PF2, self: SELF_PF2,
+      areas: { recent: ['Fireball', 'Breathe Fire', 'Lightning Bolt', 'Darkness', 'Mist', 'Noise Blast', 'Bless'] }, // (audit YJ11: the wheel's seven are this game's own)
       // (5 Dec 2026, the review) no advantage and no death-save reel (Dying is a condition); darkvision has no range in this game: one
       // switch, as under Cyberpunk RED (low-light vision needs nothing: dim light shows as far as bright light does here); no 5e extra moves
-      dice: { adv: false, explode: null, death: false }, move: { second: 'Stride', secondDone: 'Strode', times: 2, extras: [] } },
+      dice: { adv: false, explode: null, death: false }, turn: { bonus: 'Perception' } }, // (audit YJ32: PF2 rolls Perception for the turn order)
     ...(CPRED ? { cpred: CPRED.rules } : {}),
   };
   // What every ruleset has unless it says otherwise (the 5e game as Tablescape grew up with it): the grid's cell and
   // unit with the steps of the size steppers; the movement rule (diag: 'dmg' every second diagonal costs double, 'one'
-  // a diagonal is one square; second: the second move's name on the phones; stat: the card holds a stat times the cell
+  // a diagonal is one square; stat: the card holds a stat times the cell
   // instead of a speed).
   const RULE_BASE = {
     grid: { cell: 5, unit: 'ft', sizes: [5, 10, 15, 20, 25, 30, 40, 50, 60, 70, 80, 90, 100, 120, 150, 200, 300], widths: [1, 5, 10, 15, 20, 30] },
-    move: { diag: 'dmg', second: 'Dash', secondDone: 'Dashed', times: 1, stat: null, statDefault: 0,
-      extras: [['Cunning Action', null], ['Step of the Wind', null], ['Expeditious Retreat', null], ['Haste', null], ['Longstrider', 10], ['Mobile', 10]] }, // (the card editor's extra moves: a name and the feet it adds)
+    move: { diag: 'dmg', stat: null, statDefault: 0 }, // (audit YJ32: no second move or extra moves on the phones since 12 Dec)
     aura: 'Aura', sphere: 'Sphere', insp: 'Inspiration', game: 'D&D 5e', diag: 'phb', // (the shapes' names, the star's, the size menu's heading, the ruler's diagonals)
     // the Spells tool: its name, its words, its looks (null: every skin with its own name) and the radial menu's first seven
     areas: { tool: 'Spells', one: 'spell', many: 'spells', verb: 'cast', verbed: 'cast', find: 'Find a spell: fireball, cone, cold…', tip: 'Spells: spheres, cones, lines, cubes and auras', looks: null,
@@ -178,13 +205,13 @@ const FXDATA = (() => {
     turn: { die: 20, bonus: 'Initiative bonus', foe: 'Goblin', foes: ['Goblins', 'Wolves', 'A dragon'] }, // (foe, foes: the examples in the enemy dialog and the wheel)
     // (5 Dec 2026, the review) Effects → Elements under this game: a family's name, an element's name and tip by its key
     // (r:id a region, e:id an emitter), and the group's tip. FXDATA.setRules(id) tells which game is on (the labels are getters).
-    elements: { families: {}, labels: {}, tips: {}, tip: 'What sits on the map: water, fire, mist, magic, blood …' },
+    elements: { families: {}, labels: {}, tips: {}, tip: 'What sits on the map: water, fire, mist, magic, blood …', more: ['r:traffic', 'r:neon'] }, // (YF25 more: tiles this game hardly needs, under the gallery's More)
     // (8 Dec 2026, Glinn: the weather list was too mixed) Effects → Scene shows this game's weather mixes first (WEATHER
     // ids, in this order); the rest and the GM's own mixes wait under More. The world map's weather shows them all
     weather: ['none', 'rain', 'storm', 'snow', 'blizzard', 'fog', 'sand', 'volcanic', 'autumn', 'blossoms', 'night', 'underwater', 'heat', 'gale'],
     dice: { adv: true, explode: null, death: true },
     // the conditions a token or a fighter can carry (the markers: scene-view.js COND_FX)
-    conds: CONDS_DND, valued: [],
+    conds: CONDS_DND, valued: [], buffs: BUFFS_DND, self: SELF_DND,
     // 5 Dec 2026: the lights. carry: what the party or a token carries (party-tool.js, gm-play.js lightMenu; bright and dim in
     // feet, the engine's unit: a square is 5 ft; tip: the words before the reach). holders, flames, plain: the ids Effects →
     // Lights offers (light-data.js, EMITTERS with a light, LIGHTS; fixtures.js kinds). The card's darkvision is card.dark:
@@ -252,11 +279,11 @@ const FXDATA = (() => {
     ['Weird', 'sphere', 30, 'psychic', 'stay'],
     ['Slow', 'cube', 40, 'arcane', 'stay'],
     ['Tiny Hut', 'aura', 10, 'force', 'stay'],
-  ].map(([name, shape, size, skin, mode, width]) => ({ name, shape, size, skin, mode, width: width || 5 }));
+  ].map(([name, shape, size, skin, mode, width]) => ({ name, shape, size, skin, mode, width: width || 5, ...(name in LEVEL_5E ? { level: LEVEL_5E[name] } : {}) }));
   const SPELLS_2024 = [
     ...SPELLS.filter((s) => !SPELLS_2024_GONE.includes(s.name)).map((s) => (SPELLS_2024_CHANGED[s.name] ? { ...s, ...SPELLS_2024_CHANGED[s.name] } : s)),
     ...SPELLS_2024_NEW,
-  ];
+  ].sort(byLevel); // (YI27: the new ones among the others by level, the breaths last)
   // 5 Dec 2026: the Pathfinder 2e list: the area spells of the Pathfinder Player Core (Paizo, 2023, ORC licence): names,
   // areas and ranks (0: a cantrip). A burst is a sphere from a grid corner, an emanation the aura on a token; the PF2 cone
   // is a quarter circle (RULES.pf2.cone), a line 5 ft wide. The looks are the Remaster's damage names (SKINS).
@@ -349,6 +376,8 @@ const FXDATA = (() => {
     { id: 'portal', get label() { return elName('e:portal', 'Portal'); }, icon: 'galaxy', r: 1.4, color: '#a070ff', tip: 'A swirling rift that throws sparks from its rim' },
     { id: 'shaft', label: 'Light shaft', icon: 'window', r: 1, turn: true, tip: 'A beam of light through a window or a hole, dust floating in it. It lights a dark map' },
     { id: 'arcs', label: 'Crackling arcs', icon: 'waves-electricity', r: 1.5, turn: true, color: '#9fc8ff', tip: 'Electricity jumping between two ends: traps, machines. Size sets how far apart' },
+    // (15 Dec 2026, Glinn: "Remove that as a draw effect and make a placeable effect from it") Live wires, placed: it was a painted glow (zap)
+    { id: 'wire', label: 'Live wires', icon: 'bolt', r: 1, color: '#9fc8ff', tip: 'A loose cable or a broken machine: a small discharge now and then, its sparks lie on the floor a moment and glow away' },
     { id: 'vent', label: 'Vent', icon: 'cloud-up', r: 0.9, kinds: [['steam', 'Steam'], ['gas', 'Gas'], ['fire', 'Fire']], tip: 'Bursts every few seconds: a steam vent, a gas vent, a fire trap' },
     { id: 'falls', label: 'Falling water', icon: 'fountain', r: 1.1, tip: 'Where water lands: splash rings, spray and mist (the foot of a waterfall, a fountain, a dripping ceiling)' },
     // Second Builder (second-water-works): drawn by creatures.js. spin: which way it turns; swirl: the map's own water turns too
@@ -362,6 +391,11 @@ const FXDATA = (() => {
     { id: 'insects', label: 'Insects', icon: 'butterfly', r: 1.5, fly: true, kinds: [['butterflies', 'Butterflies'], ['bees', 'Bees'], ['dragonflies', 'Dragonflies'], ['moths', 'Moths'], ['flies', 'Flies']], kindsLabel: 'Kind', colorKinds: ['butterflies'], tip: 'Butterflies over a meadow, bees at the flowers, dragonflies over water, moths by a lamp, flies over carrion. Size: where they keep to' },
     // 4.9: sunlight through a window: the bright patch on the floor with the shadows of its bars, dust in the air above it
     { id: 'window', label: 'Window light', icon: 'sun-low', r: 1, turn: true, tip: 'Sunlight through a window falling on the floor: the shadows of its bars, dust in the beam. Pick the window\'s shape and its bars; it lights a dark map' },
+    // (review 14 Dec 2026, Glinn: more kinds of daylight) placed with a click in Lights → Daylight; they brighten the map
+    // itself (daylight.js). sun: one of them. Lens flare's kinds are its colour, Stained glass's its colours
+    { id: 'flare', label: 'Lens flare', icon: 'sparkle', r: 1, sun: true, noColor: true, kinds: [['sun', 'Sun'], ['white', 'White'], ['cool', 'Cool'], ['violet', 'Violet']], kindsLabel: 'Colour', tip: 'A glint on its spot: sun on water or metal, a crystal, a lighthouse lamp' },
+    { id: 'glass', label: 'Stained glass', icon: 'building-church', r: 1, turn: true, sun: true, noColor: true, kinds: [['cathedral', 'Cathedral'], ['wizard', 'Wizard tower'], ['autumn', 'Autumn']], kindsLabel: 'Colours', tip: 'A church or wizard-tower window thrown in colours on the floor' },
+    { id: 'sunpatch', label: 'Sun patch', icon: 'sun-high', r: 1.5, sun: true, noColor: true, tip: 'A plain warm pool of sun: a hole in the roof, a clearing' },
   ];
   // Atmosphere you paint over an area
   // 4.9: the window light's shapes (w × h in effect sizes: across, and how far it reaches before it is stretched) and its bars
@@ -408,6 +442,13 @@ const FXDATA = (() => {
     { id: 'shimmer', label: 'Shimmer', icon: 'sparkles', live: 'shimmer', noColor: true, tip: 'Bright spots in the map picture shine, each in its own rhythm: crystals, runes, glowing moss' },
     { id: 'pulse', label: 'Pulse', icon: 'activity-heartbeat', live: 'pulse', noColor: true, tip: 'Bright spots in the map picture shine and breathe together' },
     { id: 'ripple', label: 'Ripple', icon: 'target', live: 'ripple', noColor: true, tip: 'Bright spots in the map picture light up in rings that run outward from the middle of what you paint' },
+    // (15 Dec 2026, Glinn: more of the kind of Ember glow) they react to what glows in the map picture as well; their
+    // colour (Glow smoke, Wisps, Live wires, Void tendrils) is the map's setting on their card, Auto by default
+    { id: 'gsmoke', label: 'Glow smoke', icon: 'cloud', live: 'gsmoke', noColor: true, tip: 'Pale smoke in the glow\'s colour rises off what glows in the map picture and drifts with the wind' },
+    { id: 'wisps', label: 'Wisps', icon: 'bubble', live: 'wisps', noColor: true, tip: 'Small soft lights are born on what glows in the map picture, float a little way and fade' },
+    { id: 'firelight', label: 'Firelight', icon: 'campfire', live: 'firelight', noColor: true, tip: 'Fires, torches and lit windows in the map picture throw a flickering warm light on the floor round them' },
+    { id: 'flicker', label: 'Neon flicker', icon: 'bulb', live: 'flicker', noColor: true, tip: 'Signs and screens in the map picture stutter now and then, with a halo in their own colour' },
+    { id: 'void', label: 'Void tendrils', icon: 'ripple', live: 'void', noColor: true, tip: 'Thin dark tendrils stir along what glows, reach out and pull back. Rarely an eye opens' },
     { id: 'wet', label: 'Wet floor', icon: 'droplet-half-2', live: 'wet', noColor: true, tip: 'Shallow water in the low places of the map picture, from damp to a mirror; the lights mirror in it' }, // (7 Dec 2026: Draw's Wet floor on a picture map)
     { id: 'drop', label: 'Drop', icon: 'arrow-bar-to-down', live: 'drop', noColor: true, tip: 'Paint where the ground falls away: walls go down from the roofs to a street far below' }, // (9 Dec 2026, Glinn: battlemaps very high up)
     { id: 'rise', label: 'Rise', icon: 'arrow-bar-to-up', live: 'rise', noColor: true, tip: 'Paint ground that stands up: a plateau, a crag or a hill, with its walls and its shadow' }, // (10 Dec 2026, Glinn: "a cliff upwards option … so we can make plateaus")
@@ -425,7 +466,11 @@ const FXDATA = (() => {
     { id: 'sway', label: 'Sway', icon: 'wind', tip: 'Paint over tree tops, reeds or banners: the map itself sways there, the way you paint the stroke', noColor: true },
     // Second Builder (second-sun-sand-gears)
     { id: 'turn', label: 'Turning parts', icon: 'rotate-clockwise', kinds: [['steady', 'Steady'], ['windmill', 'Windmill'], ['ticking', 'Ticking']], kindsLabel: 'Kind', spin: true, noBrush: true, noColor: true, tip: 'Draw a Round over windmill sails, a wheel or a gear: the map turns there. A Box rolls it the way you drag (a conveyor, a mill race). Windmill follows the wind' },
-    { id: 'dapple', label: 'Sun through leaves', icon: 'sun', kinds: [['sunlight', 'Sunlight'], ['moonlight', 'Moonlight'], ['rays', 'Rays']], kindsLabel: 'Kind', tip: 'Soft spots of light under a canopy, shifting as the leaves move. Rays: soft beams in a clearing. Amount: smaller, more spots' },
+    // (review 14 Dec 2026) Sun through leaves and God rays: painted in Lights → Daylight; they brighten the map itself
+    // (daylight.js). An old area of the kind Rays draws as God rays
+    { id: 'leafsun', label: 'Sun through leaves', icon: 'trees', sun: true, noColor: true, kinds: [['sunlight', 'Sunlight'], ['moonlight', 'Moonlight']], kindsLabel: 'Kind', tip: 'The shadow of branches swaying in the wind' }, // (14 Dec 2026, Glinn: the real shadow of a canopy, his approved mock-up 25c; daylight.js)
+    { id: 'dapple', label: 'Dappled light', icon: 'leaf', sun: true, noColor: true, kinds: [['sunlight', 'Sunlight'], ['moonlight', 'Moonlight']], kindsLabel: 'Kind', tip: 'Soft spots of light, swaying gently' }, // (14 Dec 2026, Glinn: these spots stay as a kind of their own, "Dappled light"; Sun through leaves is to be the real shadow of leaves)
+    { id: 'godrays', label: 'God rays', icon: 'sunrise', sun: true, noColor: true, turn: true, tip: 'Wide soft beams over a big area: a clearing, a hall with a broken roof' },
     { id: 'drift', label: 'Drifting sand', icon: 'wind', kinds: [['sand', 'Sand'], ['snow', 'Snow'], ['ash', 'Ash']], kindsLabel: 'Kind', tip: 'Low streamers sliding over dunes the way the wind blows (the way you paint when the air is calm), puffs off the crests' },
     { id: 'oil', label: 'Oil', icon: 'droplet-half-2', tip: 'A dark slick with a rainbow sheen. Its card can set it alight' },
   ];
@@ -449,16 +494,16 @@ const FXDATA = (() => {
     // Beta 2
     { id: 'caustics', label: 'Underwater light', icon: 'ripple-down', dir: 30, color: '#bfefff', nogust: true },
     { id: 'bubbles', label: 'Bubbles', icon: 'bubble', dir: 270, color: '#e6f8ff', still: true },
-    { id: 'wind', label: 'Wind', icon: 'wind', dir: 10, color: '#ffffff' },
+    { id: 'wind', label: 'Wind streaks', icon: 'wind', dir: 10, color: '#ffffff' },
     { id: 'haze', label: 'Heat shimmer', icon: 'haze', dir: 270, color: '#ffd9a0', nogust: true },
     // Second Builder (second-birds): sky: drawn on the fly layer (creatures.js), not under Indoors; a flock now and then
-    { id: 'birds', label: 'Birds', icon: 'feather', dir: 200, color: null, sky: true, nogust: true, noColor: true, kinds: [['small', 'Small birds'], ['crows', 'Crows'], ['gulls', 'Gulls'], ['doves', 'Doves'], ['geese', 'Geese'], ['bats', 'Bats']] },
+    { id: 'birds', label: 'Birds', icon: 'feather', dir: 200, color: null, sky: true, nogust: true, noColor: true, kinds: [['small', 'Small birds'], ['crows', 'Crows'], ['gulls', 'Gulls'], ['doves', 'Doves'], ['geese', 'Geese'], ['bats', 'Bat flock']] }, // (YF16: Wind streaks, Bat flock: Wind and Bats each named two things)
     // Second Builder (second-sun-sand-gears): drawn on the fly layer (creatures.js); rolls with the map's wind, none in calm air
     { id: 'tumble', label: 'Tumbleweeds', icon: 'circle-dotted', dir: 0, color: null, sky: true, nogust: true, noColor: true },
     // 8 Dec 2026: Neon fog, the lights of the map in thick air: haze, a faint streak below, lens flares (neon.js fog;
     // drawn on the map, scene-view.js drawWet). It was Wet ground (6 Dec), which mirrored the lights in the street: that
     // is Draw's Wet floor alone now
-    { id: 'neon', label: 'Neon fog', icon: 'mist', dir: 90, color: null, still: true, nogust: true, noColor: true },
+    { id: 'neon', label: 'Neon haze', icon: 'mist', dir: 90, color: null, still: true, nogust: true, noColor: true },
   ];
   // Ready-made mixes (the GM can save their own)
   const WEATHER = [
@@ -515,9 +560,19 @@ const FXDATA = (() => {
     { id: 'night', label: 'Night blue', hex: '#0a1634' },
     { id: 'underdark', label: 'Underdark', hex: '#1b0a2a' },
     { id: 'swamp', label: 'Murky green', hex: '#07160d' },
+    { id: 'dawn', label: 'Dawn violet', hex: '#3a1d48' }, // (YE31: Dawn's and Dusk's own colours, so after either one a swatch is lit)
+    { id: 'dusk', label: 'Dusk amber', hex: '#5c2c08' },
+    // (review 14 Dec 2026, second walkthrough, Glinn: "add two or three more colors so the whole line is set": nine and
+    // Any colour fill Map light's row; each as dark as Dawn violet or darker, so a lit area still stands out)
+    { id: 'blood', label: 'Blood red', hex: '#3a0a0c' },
+    { id: 'deep', label: 'Deep sea', hex: '#04222c' },
+    { id: 'ash', label: 'Ash grey', hex: '#1e1f24' },
   ];
 
-  // the light of a whole scene, changed with a 10 second transition (or at once)
+  // (review 14 Dec 2026, second walkthrough, Glinn: "I want it just to be a default that it just comes in over two
+  // seconds") new weather and a change of the map's light come in over these seconds; there is no setting any more
+  const CHANGE_S = 2;
+  // the light of a whole scene (it comes in over CHANGE_S)
   const MOODS = [
     { id: 'day', label: 'Day', icon: 'sun', darkness: 0, tint: '#03040a', tip: 'Full daylight' },
     { id: 'dawn', label: 'Dawn', icon: 'sunrise', darkness: 0.32, tint: '#3a1d48', tip: 'A cool, violet morning light' },
@@ -581,18 +636,18 @@ const FXDATA = (() => {
     { id: 'magic', get label() { return cur().elements.families.magic || 'Magic'; }, color: '#b07cff' },
   ];
   const ELEMENTS = [
-    ['region', 'water', 'elements'], ['region', 'wet', 'elements'], ['region', 'current', 'elements'], ['region', 'surf', 'elements'], ['region', 'swamp', 'elements'], ['region', 'ice', 'elements'], ['emitter', 'falls', 'elements'], ['region', 'rapids', 'elements'], ['emitter', 'whirl', 'elements'], ['region', 'bubbling', 'elements'], ['emitter', 'geyser', 'elements'], // (second-water-works; 7 Dec 2026: Wet floor beside Water)
-    ['region', 'lava', 'elements'], ['region', 'ember', 'elements'], ['region', 'burning', 'elements'], ['emitter', 'vent', 'elements'], ['emitter', 'smoke', 'elements'], ['emitter', 'steam', 'elements'],
-    ['region', 'acid', 'elements'], ['region', 'oil', 'elements'], ['region', 'blood', 'elements'], // (8 Dec 2026: were Battle)
-    ['region', 'drop', 'nature'], // (9 Dec 2026: Drop, where the ground falls away)
+    ['region', 'drop', 'nature'], // (9 Dec 2026: Drop, where the ground falls away; YF14: first, they were below the fold)
     ['region', 'rise', 'nature'], // (10 Dec 2026: Rise, ground that stands up)
-    ['region', 'mist', 'nature'], ['region', 'dust', 'nature'], ['region', 'grass', 'nature'], ['region', 'sway', 'nature'], ['region', 'turn', 'nature'], ['region', 'drift', 'nature'], ['emitter', 'devil', 'nature'], // (Beta 3.63, Glinn: Sun through leaves ('dapple') has no tile yet: as white laid over the map it read as mist. It comes back with the one engine, where it can brighten the map itself; its drawing stays in creatures.js)
+    ['region', 'water', 'elements'], ['region', 'wet', 'elements'], ['region', 'current', 'elements'], ['region', 'surf', 'elements'], ['region', 'swamp', 'elements'], ['region', 'ice', 'elements'], ['emitter', 'falls', 'elements'], ['region', 'rapids', 'elements'], ['emitter', 'whirl', 'elements'], ['region', 'bubbling', 'elements'], ['emitter', 'geyser', 'elements'], // (second-water-works; 7 Dec 2026: Wet floor beside Water)
+    ['region', 'lava', 'elements'], ['region', 'ember', 'elements'], ['region', 'firelight', 'elements'], ['region', 'burning', 'elements'], ['emitter', 'vent', 'elements'], ['emitter', 'smoke', 'elements'], ['emitter', 'steam', 'elements'],
+    ['region', 'acid', 'elements'], ['region', 'oil', 'elements'], ['region', 'blood', 'elements'], ['emitter', 'wire', 'elements'], // (8 Dec 2026: were Battle)
+    ['region', 'mist', 'nature'], ['region', 'dust', 'nature'], ['region', 'grass', 'nature'], ['region', 'sway', 'nature'], ['region', 'turn', 'nature'], ['region', 'drift', 'nature'], ['emitter', 'devil', 'nature'], // (Beta 3.63, Glinn: Sun through leaves ('dapple') has no tile here: as white laid over the map it read as mist. Review 14 Dec 2026: it is in Lights → Daylight, brightening the map itself, daylight.js)
     // (second-sun-sand-gears: Turning parts after Sway; Sun through leaves, Drifting sand, Dust devil)
     ['region', 'fish', 'life'], // (second-ground-life)
     ['emitter', 'circling', 'life'], // (second-birds)
     ['region', 'batflight', 'life'], ['emitter', 'bats', 'life'], ['region', 'critters', 'life'], ['region', 'crowd', 'life'], ['region', 'traffic', 'life'], ['emitter', 'insects', 'life'], // (second-bats-insects; second-ground-life: Critters)
     ['emitter', 'fireflies', 'life'], ['region', 'web', 'life'], // (8 Dec 2026: Fireflies were Nature, Webs Battle)
-    ['region', 'glow', 'magic'], ['region', 'neon', 'magic'], ['region', 'darkness', 'magic'], ['emitter', 'glow', 'magic'], ['emitter', 'sparkles', 'magic'], ['emitter', 'runes', 'magic'], ['emitter', 'portal', 'magic'], ['emitter', 'arcs', 'magic'], ['region', 'shimmer', 'magic'], ['region', 'pulse', 'magic'], ['region', 'ripple', 'magic'], // (Beta 3.65: the map's own light, drawn by the engine)
+    ['region', 'glow', 'magic'], ['region', 'neon', 'magic'], ['region', 'darkness', 'magic'], ['emitter', 'glow', 'magic'], ['emitter', 'sparkles', 'magic'], ['emitter', 'runes', 'magic'], ['emitter', 'portal', 'magic'], ['emitter', 'arcs', 'magic'], ['region', 'shimmer', 'magic'], ['region', 'pulse', 'magic'], ['region', 'ripple', 'magic'], ['region', 'gsmoke', 'magic'], ['region', 'wisps', 'magic'], ['region', 'flicker', 'magic'], ['region', 'void', 'magic'], // (Beta 3.65: the map's own light, drawn by the engine)
   ].map(([kind, id, family]) => { const d = (kind === 'region' ? REGIONS : EMITTERS).find((x) => x.id === id); return { key: `${kind === 'region' ? 'r' : 'e'}:${id}`, kind, id, family, get label() { return d.label; }, icon: d.icon, get tip() { return d.tip || null; }, live: d.live || null }; });
   // I8: a spell look's built-in sound (made anew as .wav; Lightning and Arcane keep their old .ogg, Glinn)
   const SPELL_OGG = new Set(['lightning', 'arcane']);
@@ -605,6 +660,6 @@ const FXDATA = (() => {
   // explosion (the Frag), that is the bang: nothing plays it twice.
   const BANG_AFTER = { frag: 120, flashbang: 120, smoke: 350, emp: 120 };
   const spellBang = (skin, url) => { const k = lookOf(skin); if (BANG_AFTER[k] == null) return null; return /(^|\/)moment-explosion\.wav$/.test(String(url || spellSound(k))) ? null : { url: 'sfx/grenade-bang.wav', after: BANG_AFTER[k] }; };
-  return { spellSound, spellBang, SKINS, lookOf, skinsFor, looksFor, SPELLS, SPELLS_2024, SPELLS_PF2, spellsFor, rankLabel, RULES, rulesOf, setRules, current: cur, areaWord, CARRIES, carryOf, DARK_FAR, condsFor, condValued, condParts, COND_MAX, SHAPES, EMITTERS, FLAMES, isLight, givesLight, WINDOW_SHAPES, WINDOW_GRIDS, REGIONS, WEATHER, WEATHER_TYPES, LIGHTS, COLORS, TINTS, MOODS, TBASE, SPEED_MAX, wxTravel, phaseT, phaseAnchor, CROWD, crowdBase, FAMILIES, ELEMENTS };
+  return { CHANGE_S, spellSound, spellBang, SKINS, lookOf, skinsFor, looksFor, SPELLS, SPELLS_2024, SPELLS_PF2, spellsFor, rankLabel, levelLabel, RULES, rulesOf, setRules, current: cur, areaWord, CARRIES, carryOf, DARK_FAR, condsFor, condValued, condBuff, condSelf, condParts, COND_MAX, SHAPES, EMITTERS, FLAMES, isLight, givesLight, WINDOW_SHAPES, WINDOW_GRIDS, REGIONS, WEATHER, WEATHER_TYPES, LIGHTS, COLORS, TINTS, MOODS, TBASE, SPEED_MAX, wxTravel, phaseT, phaseAnchor, CROWD, crowdBase, FAMILIES, ELEMENTS };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = FXDATA;

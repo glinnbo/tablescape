@@ -64,6 +64,17 @@ module.exports = (area) => {
     t.ok(d.gains.fight > 0.5, 'the fight music is up', d.gains);
     t.handle('init.end', {});
     await t.until(async () => (await t.sound()).gains.music > 0.95, 8000, 'the ambience to come back');
+    // (YL34) the chapter also has a Spotify fight mood, but Spotify is not linked: the file still plays
+    const sp = t.settings.spotify; const moodsWas = sp && sp.moods;
+    if (sp) {
+      sp.moods = [...(moodsWas || []), { id: 'yl34-mood', name: 'Fight test', items: [] }]; ch.fightMood = 'yl34-mood';
+      t.handle('init.start', { mapId: t.L().id, list: [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }] });
+      const f2 = await t.until(async () => { const x = await t.sound(); const f = (x.tracks || []).find((y) => y.key.startsWith('fight:')); return f && f.playing ? f : null; }, 8000, 'the fight file with an unlinked Spotify mood');
+      t.ok(!!f2, 'a fight mood without Spotify linked: the chapter\'s file plays');
+      t.handle('init.end', {});
+      delete ch.fightMood; sp.moods = moodsWas;
+      await t.until(async () => (await t.sound()).gains.music > 0.95, 8000, 'the ambience to come back again');
+    }
     t.handle('chapter.fight', { id: ch.id, path: null });
   });
 
@@ -116,7 +127,14 @@ module.exports = (area) => {
     const ch = t.store.chapterOf(m.id);
     if (ch && ch.ambience) {
       const a = await t.until(row, 6000, 'the chapter\'s ambience in a row');
-      t.ok(a.text.includes(ch.ambience.name) && a.from === 'chapter' && /chapter's ambience/.test(a.tip) && a.green && !a.x, 'the chapter\'s ambience: its name, its volume, green, no ✕ (it is the chapter\'s)', a);
+      t.ok(a.text.includes(ch.ambience.name) && a.from === 'chapter' && /chapter's ambience/.test(a.tip) && a.green && a.x, 'the chapter\'s ambience: its name, its volume, green, a ✕ (YL20)', a);
+      // (YL20) its ✕ silences it for this session, the chapter keeps it; unmuted it is back
+      await t.g(`document.querySelector('#table-ctl .hud-sound .icon-btn[aria-label="Stop it"]').click()`);
+      await t.until(() => !!(t.state.chMuted || {})[ch.id], 3000, '✕ silences the chapter\'s ambience');
+      await t.until(async () => !(await row()), 4000, 'nothing sounds: no row');
+      t.ok(!!t.store.chapterOf(m.id).ambience, 'the ambience stays in the chapter');
+      await t.cmd('chapter.mute', { id: ch.id, on: false });
+      await t.until(async () => { const x = await row(); return x && x.from === 'chapter'; }, 4000, 'unmuted, it is back');
     }
     const file = t.library.listLibrary().find((x) => x.kind === 'audio' && /Ambience/.test(x.path) && !(m.layers || []).some((l) => l.path === x.path)) || t.library.listLibrary().find((x) => x.kind === 'audio');
     const id = (await t.cmd('layer.add', { mapId: m.id, path: file.path, role: 'audio' })).selected;
@@ -125,8 +143,43 @@ module.exports = (area) => {
       t.ok(/%/.test(r.text), 'with its volume', r);
       await t.g(`document.querySelector('#table-ctl .hud-sound .icon-btn[aria-label="Stop it"]').click()`);
       await t.until(() => (t.L().layers.find((l) => l.id === id) || {}).muted === true, 4000, '✕ mutes it');
-      await t.until(async () => !(await row()), 4000, 'nothing sounds: no row');
+      if (ch && ch.ambience && !ch.ambience.missing) await t.until(async () => { const x = await row(); return x && x.from === 'chapter'; }, 4000, '(YL19) the map\'s sound muted: the chapter\'s ambience comes back');
+      else await t.until(async () => !(await row()), 4000, 'nothing sounds: no row');
     } finally { await t.cmd('layer.remove', { mapId: m.id, id }); }
+  });
+
+  // YL5: the sound window says a chosen speaker is not connected: a red row under the preview says so, with Test, as long as it lasts
+  area.quick('a lost speaker shows as a red row under the preview while it lasts', async (t) => {
+    const tell = (music) => t.W().sound.webContents.executeJavaScript(`window.ts.soundEvent({ kind: 'device', lost: { music: ${music}, fx: false } })`);
+    const row = () => t.g(`(() => { const r = document.querySelector('#table-ctl .hud-lost'); return r && !r.classList.contains('leave') ? { red: r.classList.contains('c-red'), test: [...r.querySelectorAll('button')].some((b) => b.textContent === 'Test') } : null; })()`);
+    try {
+      await tell(true);
+      const r = await t.until(row, 4000, 'the red row');
+      t.ok(r.red && r.test, 'red, with Test', r);
+    } finally { await tell(false); }
+    await t.until(async () => !(await row()), 4000, 'the row goes when the speaker is back');
+  });
+
+  // YL4: while another map is open, the Ambience panel has a card for the map on the table: its sound mutes from there
+  area.quick('Ambience reaches the table\'s sound while another map is open', async (t) => {
+    const m = t.L();
+    const file = t.library.listLibrary().find((x) => x.kind === 'audio' && /Ambience/.test(x.path) && !(m.layers || []).some((l) => l.path === x.path)) || t.library.listLibrary().find((x) => x.kind === 'audio');
+    const id = (await t.cmd('layer.add', { mapId: m.id, path: file.path, role: 'audio' })).selected;
+    const other = t.store.allMapIds().find((x) => x !== m.id);
+    try {
+      t.handle('edit.open', { id: other });
+      await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(other)}`), 5000, 'the other map open');
+      await t.g(`Play.openPop('sound')`);
+      const card = `document.querySelector('#pop .snd-card[data-v="table"]')`;
+      await t.until(() => t.g(`!!(${card} && !${card}.hidden && ${card}.querySelector('.icon-btn[aria-label^="Mute"]'))`), 4000, 'the card for the table\'s map with its sound');
+      await t.g(`${card}.querySelector('.icon-btn[aria-label^="Mute"]').click()`);
+      await t.until(() => (t.L().layers.find((l) => l.id === id) || {}).muted === true, 4000, 'its mute reaches the table\'s map');
+    } finally {
+      await t.g(`Play.closePop()`);
+      await t.cmd('layer.remove', { mapId: m.id, id });
+      t.handle('edit.open', { id: m.id });
+      await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(m.id)}`), 5000, 'back on the map on the table');
+    }
   });
 
   area.deep('the ambience\'s volume slider is heard: quieter in the sound window', async (t) => {
@@ -152,17 +205,66 @@ module.exports = (area) => {
       await t.until(() => t.g(`[...document.querySelectorAll('.fp[data-id="sound"] .pad b')].some((b) => b.textContent === 'Pad test hit')`), 6000, 'one pad for the three files');
       key = await t.g(`${pad}.key`);
       t.eq(await t.g(`${pad}.files.length`), 3, 'with its three files');
+      // (YR17) a file starred in the Library leaves the pad unstarred (its Ctrl Shift numbers stay); the pad's own star stars no file
+      await t.until(() => t.settings.padStarsKept, 3000, 'the pads keep their own stars');
+      await t.g(`(async () => { await ts.library('fav', { path: ${JSON.stringify(made[1])}, on: true }); await Play.TB.loadLib(true); })()`);
+      t.ok(!(await t.g(`${pad}.fav`)), 'a file starred in the Library does not star its pad');
+      await t.g(`ts.library('fav', { path: ${JSON.stringify(made[1])}, on: false })`);
+      await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { star: true } } })`);
+      await t.until(() => ((t.settings.soundPads || {})[key] || {}).star, 3000, 'the pad star is kept');
+      await t.g(`Play.TB.loadLib(true)`);
+      t.ok(await t.g(`${pad}.fav && ${pad}.files.every((f) => !f.fav)`), 'the pad is starred, its files are not');
+      // (YL33) a pad starred later gets the next number, even when it comes first in the library
+      const other = await t.g(`(Play.TB.boardPads().find((p) => p.key !== ${JSON.stringify(key)}) || {}).key || null`);
+      if (other) {
+        const was = (t.settings.soundPads || {})[other] || null;
+        await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { star: true, at: 1000 } } })`);
+        await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(other)}, pad: { star: true, at: 2000 } } })`);
+        await t.until(() => ((t.settings.soundPads || {})[other] || {}).at === 2000, 3000, 'the second star is kept');
+        await t.g(`Play.TB.loadLib(true)`);
+        const order = await t.until(() => t.g(`(() => { const k = Play.TB.starredPads().map((p) => p.key); return k.includes(${JSON.stringify(other)}) ? k : null; })()`), 3000, 'both starred');
+        t.ok(order.indexOf(key) < order.indexOf(other), 'the pad starred first keeps the lower Ctrl Shift number', order);
+        await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(other)}, pad: ${JSON.stringify(was)} } })`);
+      }
+      await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: null } })`);
+      await t.until(() => !((t.settings.soundPads || {})[key] || {}).star, 3000, 'unstarred');
+      // (YL6) its ⋯ opens the same sheet as a right-click, and does not play it
+      const nb = t.state.board.length;
+      await t.g(`[...document.querySelectorAll('.fp[data-id="sound"] .pad')].find((x) => x.dataset.key === ${JSON.stringify(key)}).querySelector('.pad-more').click()`);
+      await t.until(() => t.g(`!!document.querySelector('.pad-sheet')`), 3000, 'the ⋯ opens the pad\'s sheet');
+      t.eq(t.state.board.length, nb, 'and plays nothing');
+      await t.g(`Play.TB.closeSoundSheet()`);
       const played = [];
-      for (let i = 0; i < 3; i++) { await t.g(`Play.TB.playPad(${pad})`); await t.until(() => t.state.board.filter((b) => b.key === key).length === i + 1, 3000, 'it plays'); played.push(t.state.board.filter((b) => b.key === key).pop().path); }
+      for (let i = 0; i < 3; i++) { await t.g(`Play.TB.playPad(${pad}, null, ${i > 0})`); await t.until(() => t.state.board.filter((b) => b.key === key).length === i + 1, 3000, 'it plays'); played.push(t.state.board.filter((b) => b.key === key).pop().path); } // (YL16: again on top, as Shift + click)
       t.ok(played[0] !== played[1] && played[1] !== played[2], 'never the same file twice in a row', played.map((x) => path.basename(x)));
+      // (YL16) a plain click on a pad still playing once stops it
+      await t.g(`Play.TB.playPad(${pad})`);
+      await t.until(() => !t.state.board.some((b) => b.key === key), 3000, 'a click on a playing pad stops it');
       await t.cmd('sound.stop');
       await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { loop: true, vol: 0.5 } } })`);
       await t.until(() => ((t.settings.soundPads || {})[key] || {}).loop, 3000, 'Loop kept');
+      await t.until(() => t.g(`!!((Play.state().settings.soundPads || {})[${JSON.stringify(key)}] || {}).loop`), 3000, 'the GM screen knows it loops');
       await t.g(`Play.TB.playPad(${pad})`);
       await t.until(async () => (await t.sound()).boardNow.some((b) => b.key === key && b.loop), 4000, 'it loops on the table');
       const vol = (await t.sound()).boardNow.find((b) => b.key === key && b.loop).vol; // (not one still fading out from Stop all)
       t.ok(Math.abs(vol - (t.settings.boardVolume ?? 0.8) * 0.5) < 0.03, 'at its own volume (half of the Soundboard\'s)', vol);
       await t.until(() => t.g(`[...document.querySelectorAll('.fp[data-id="sound"] .pad')].some((x) => x.dataset.key === ${JSON.stringify(key)} && x.classList.contains('on'))`), 3000, 'its pad shows it plays');
+      // (YL9) its volume moved while it loops is heard at once; 25 once-clicks later the loop is still known
+      await t.cmd('sound.vol', { key, vol: 1 });
+      await t.until(async () => { const b = (await t.sound()).boardNow.find((x) => x.key === key && x.loop); return b && Math.abs(b.vol - (t.settings.boardVolume ?? 0.8)) < 0.03; }, 3000, 'the playing loop follows its volume');
+      for (let i = 0; i < 25; i++) await t.cmd('sound.play', { path: made[0], key: 'yl9-once', vol: 0 });
+      t.ok(t.state.board.some((b) => b.key === key && b.loop), 'after 25 once-clicks the loop is still lit and stoppable');
+      await t.cmd('sound.stopone', { key: 'yl9-once' });
+      // (YL2) the loop is named under the preview and the Soundboard tile is live; (YL1) its hotbar slot is lit and stops it, and starts it looping again
+      await t.until(() => t.g(`!!document.querySelector('#table-ctl .hud-loops')`), 3000, 'a row under the preview names the loop');
+      t.ok(await t.g(`Play.TB.running('sound')`), 'the Soundboard tile shows it runs');
+      const hot = `{ kind: 'sound', ref: { pad: ${JSON.stringify(key)}, path: ${JSON.stringify(made[0])}, kind: 'audio', cat: 'sounds' }, label: 'Pad test hit' }`;
+      t.ok(await t.g(`Play.hotLive(${hot})`), 'its hotbar slot is lit');
+      await t.g(`Play.hotRun(${hot})`);
+      await t.until(async () => !(await t.sound()).boardNow.some((b) => b.key === key && b.loop), 4000, 'the hotbar slot stops the loop');
+      await t.until(() => t.g(`!document.querySelector('#table-ctl .hud-loops')`), 3000, 'the loops row goes');
+      await t.g(`Play.hotRun(${hot})`);
+      await t.until(async () => (await t.sound()).boardNow.some((b) => b.key === key && b.loop), 4000, 'the hotbar slot loops it as the pad does');
       // (Glinn: set back to Once while it loops, a click still stops it)
       await t.g(`ts.settings({ soundPad: { key: ${JSON.stringify(key)}, pad: { vol: 0.5 } } })`);
       await t.until(() => !((t.settings.soundPads || {})[key] || {}).loop, 3000, 'back to Once');
@@ -188,8 +290,8 @@ module.exports = (area) => {
     const loops = async () => (await t.sound()).boardNow.some((b) => /^mo:/.test(b.key || '') && b.loop);
     await t.cmd('moment.play', { id: 'dread' });
     await t.until(loops, 4000, 'Dread\'s sound again');
-    for (let i = 0; i < 6; i++) t.handle('moment.play', { id: 'nat20', sound: false }); // (at once: the list holds six, and each of these is over after three seconds)
-    t.ok(!t.state.moments.some((m) => m.id === 'dread'), 'six later effects: Dread is no longer among the effects');
+    for (const id of ['gas', 'frost', 'madness', 'timestop', 'lightsout', 'nat20']) t.handle('moment.play', { id, sound: false, toggle: false }); // (at once: six may play. YG13: a short burst goes before a lasting one, so it takes the five other lasting effects and one more to push Dread out)
+    t.ok(!t.state.moments.some((m) => m.id === 'dread' && !m.stop), 'six later effects: Dread is no longer among the effects'); // (YG13: it fades out, stopped, as it always does)
     await t.until(async () => !(await loops()), 4000, 'its sound stops with it');
     await t.sleep(1200);
     await t.cmd('moment.stop', {});

@@ -45,6 +45,7 @@ const CommandSearch = (() => {
       fresh();
       if (open) render();
     }
+    if (window.ts.onEvent) window.ts.onEvent((e) => { if (e && e.kind === 'library' && libAt) { libAt = 0; if (open) loadLib(); } }); // (YR18: the Library changed: at once)
     // ---------- what was used lately (on this computer) ----------
     // (UI audit VC3: read once per opening, not for every line on every key)
     let recentNow = null;
@@ -84,7 +85,7 @@ const CommandSearch = (() => {
         for (const ch of camp.chapters || []) {
           if ((ch.maps || []).length) put({ key: `ch:${ch.id}`, group: 'Campaign', rank: 1, label: ch.name, sub: `Chapter · ${ch.maps.length} map${ch.maps.length === 1 ? '' : 's'}`, icon: 'book', acts: [act('Go to', () => ctx.cmd('edit.open', { id: ch.maps[0].id }))] });
           for (const mp of ch.maps || []) {
-            put({ key: `map:${mp.id}`, group: 'Campaign', rank: 1, label: mp.name, sub: `Map · ${ch.name}${mp.id === liveId ? ' · on the table' : ''}`, icon: 'map-2',
+            put({ key: `map:${mp.id}`, group: 'Campaign', rank: 1, label: mp.name, sub: `Map · ${mp.floor ? `Floor ${mp.floor.i + 1} of ${mp.floor.n}` : ch.name}${mp.id === liveId ? ' · on the table' : ''}`, icon: 'map-2',
               acts: [act('Go to', () => ctx.cmd('edit.open', { id: mp.id })), act('Send to the table', () => ctx.hot({ kind: 'map', ref: mp.id, label: mp.name }))] });
           }
         }
@@ -102,22 +103,37 @@ const CommandSearch = (() => {
       }
       // screen effects, Soundboard sounds
       for (const d of Moments.LIST) put({ key: `mo:${d.id}`, group: 'Screen effects', rank: 2.6, label: d.label, sub: `Screen effect${d.dur ? '' : ' · until stopped'}`, icon: d.icon, acts: [act('Play', () => ctx.hot({ kind: 'moment', ref: d.id, label: d.label }))] });
-      for (const p of ctx.boardPads()) put({ key: `pad:${p.key}`, group: 'Sounds', rank: 2.7, label: p.name, sub: `Soundboard${p.files.length > 1 ? ` · one of ${p.files.length}` : ''}`, icon: 'volume', acts: [act('Play', () => ctx.playPad(p))] });
+      for (const p of ctx.boardPads()) put({ key: `pad:${p.key}`, group: 'Sounds', rank: 2.7, label: p.name, fav: p.fav, sub: `Soundboard${p.files.length > 1 ? ` · one of ${p.files.length}` : ''}`, icon: 'volume', acts: [act('Play', () => ctx.playPad(p))] });
       // the library
-      const LIB = { tokens: ['Tokens', 'Place', (x) => ctx.place(x, 'token')], assets: ['Assets', 'Place', (x) => ctx.place(x, 'asset')],
-        portraits: ['Portraits', 'Into the Conversation', (x) => ctx.talk(x)], handouts: ['Handouts', 'Show on the table', (x) => ctx.cmd('handout.show', { path: x.path })],
+      const LIB = { maps: ['Maps', 'New map from this', (x) => ctx.libActs(x)[0].action()], tokens: ['Tokens', 'Place', (x) => ctx.place(x, 'token')], assets: ['Assets', 'Place', (x) => ctx.place(x, 'asset')],
+        portraits: ['Portraits', 'Into the Conversation', (x) => ctx.talk(x)], handouts: ['Handouts', 'Show on the table', (x) => ctx.cmd('handout.show', { path: x.path }).then((r) => { if (r && r.undo) UI.toast(r.label, { undo: () => ctx.cmd(r.undo.type, r.undo.payload) }); return r; })], // (YK6)
         overlays: ['Overlays', 'On this map', (x) => ctx.hot({ kind: 'overlay', ref: { path: x.path, kind: x.kind, cat: x.cat }, label: niceName(x.name) })],
         sounds: ['Sounds', 'Play on this map', (x) => ctx.hot({ kind: 'sound', ref: { path: x.path, kind: 'audio', cat: 'sounds' }, label: niceName(x.name) })] };
+      // YR19: the Library's own verbs (Tab: the others, its Ready list, Show in the Library); what needs a map is greyed, not left out
+      const ch = ctx.ready && ctx.ready.chapter();
       for (const x of lib) {
         const L = LIB[x.cat];
         if (!L || (x.cat === 'sounds' && /^Audio\/SFX\//i.test(x.rel))) continue; // (Audio/SFX: the Soundboard's pads above)
-        if ((x.cat === 'tokens' || x.cat === 'assets' || x.cat === 'overlays') && !m) continue;
-        put({ key: `lib:${x.rel || x.path}`, group: 'Library', rank: 4, label: niceName(x.name), sub: `${L[0]}${x.rel ? ` · ${x.rel.split('/').slice(1, -1).join(' / ') || L[0]}` : ''}`.replace(/ · (\w+)$/, (a, b) => (b === L[0] ? '' : a)),
-          thumb: x.kind === 'image' ? x.path : null, round: x.cat === 'tokens', icon: x.cat === 'sounds' ? 'volume' : x.cat === 'portraits' ? 'user' : x.cat === 'handouts' ? 'script' : 'photo', acts: [act(L[1], () => L[2](x))] });
+        const off = (x.cat === 'tokens' || x.cat === 'assets' || x.cat === 'overlays') && !m;
+        const own = ctx.libActs ? ctx.libActs(x).map((a) => act(a.label.replace(/ \(.*\)$/, ''), a.action)) : [];
+        const acts = [...(own.length ? own : [act(L[1], () => L[2](x))]),
+          ...(ch && x.cat !== 'maps' ? [act(`Ready for ${ch.name}`, () => ctx.ready.add(ctx.ready.kindOf(x.cat), [{ path: x.path, name: niceName(x.name) }]))] : []),
+          ...(ctx.showInLibrary ? [act('Show in the Library', () => ctx.showInLibrary(x))] : [])];
+        put({ key: `lib:${x.rel || x.path}`, group: 'Library', rank: 4, label: niceName(x.name), off, fav: !!x.fav, sub: off ? `${L[0]} · Open a map first` : `${L[0]}${x.rel ? ` · ${x.rel.split('/').slice(1, -1).join(' / ') || L[0]}` : ''}`.replace(/ · (\w+)$/, (a, b) => (b === L[0] ? '' : a)),
+          thumb: x.kind === 'image' ? x.path : null, round: x.cat === 'tokens', icon: x.cat === 'sounds' ? 'volume' : x.cat === 'portraits' ? 'user' : x.cat === 'handouts' ? 'script' : x.cat === 'maps' ? 'map-2' : 'photo', acts });
+      }
+      // YR19: the party, each hero once: placed in the middle of the map, or picked when already there
+      for (const c of s.chars || []) {
+        if (!c.here || !c.token) continue;
+        const own = [c.token, c.fight].filter(Boolean).map((t) => String(t.path || '').replace(/\//g, '\\').toLowerCase());
+        const on = m && (m.layers || []).find((l) => l.role === 'token' && own.includes(String(l.path || '').replace(/\//g, '\\').toLowerCase()));
+        if (on) continue; // (on this map: its line is above, with Select)
+        put({ key: `party:${c.id || c.name}`, group: 'Party', rank: 1.5, label: c.name, sub: m ? 'Party' : 'Party · Open a map first', off: !m, thumb: c.token.path, round: true,
+          acts: [act('Place in the middle', () => ctx.place({ path: c.token.path, kind: 'image', name: c.name }, 'token'))] });
       }
       // panels, tools, the table's actions, settings
       for (const p of ctx.panels()) put({ key: `panel:${p.id}`, group: 'Panels and tools', rank: 3, label: p.label, sub: 'Panel', icon: p.icon, acts: [act('Open', () => ctx.openPanel(p.id))] });
-      for (const t of ctx.tools()) put({ key: `tool:${t.id}`, group: 'Panels and tools', rank: 3, label: t.label, sub: 'Tool', icon: t.icon, acts: [act('Open', () => ctx.pressRail(t.id))] });
+      for (const t of ctx.tools()) put({ key: `tool:${t.id}`, group: 'Panels and tools', rank: 3, label: t.label, sub: 'Tool', icon: t.icon, hotkey: t.key, acts: [act('Open', () => ctx.pressRail(t.id))] }); // (YB13: its key shows)
       for (const [k, d] of Object.entries(ctx.doActions())) put({ key: `do:${k}`, group: 'Panels and tools', rank: 3.2, label: d.label, sub: 'On the table', icon: d.icon, acts: [act('Do it', () => ctx.hot({ kind: 'do', ref: k, label: d.label }))] });
       for (const o of ctx.settings()) put({ key: `set:${o.id}`, group: 'Settings', rank: 5, label: o.title || o.label, sub: `Settings${o.scope === 'camp' ? ' · this campaign' : ''}`, icon: o.icon || 'settings', acts: [act('Open', () => ctx.openSettings(o.id))] });
       // (UI audit VC3) and every single setting: its section opens and the line lights up
@@ -144,6 +160,7 @@ const CommandSearch = (() => {
       sc /= words.length;
       if (L === q) sc += 30;
       sc -= it.rank * 4;
+      if (it.fav) sc += 10; // (YR19: starred things first)
       const r = recent().indexOf(it.key); if (r >= 0) sc += 14 - Math.min(10, r);
       return sc;
     }
@@ -151,7 +168,7 @@ const CommandSearch = (() => {
       const q = norm(qRaw);
       const rows = [];
       const dice = parseDice(qRaw);
-      if (dice) rows.push({ key: 'dice', group: '', label: `Roll ${dice.text}`, sub: 'On the table, with the dice', icon: 'dice', acts: [act('Roll', () => ctx.cmd('dice.roll', { pool: { [dice.sides]: dice.n }, bonus: dice.bonus }))] });
+      if (dice) rows.push({ key: 'dice', group: '', label: `Roll ${dice.text}`, sub: 'On the table, with the dice', icon: 'dice', acts: [act('Roll', () => ctx.cmd('dice.roll', { pool: { [dice.sides]: dice.n }, bonus: dice.bonus }).then((x) => (ctx.rollSaid ? ctx.rollSaid(x) : x)))] }); // (YG4: the result as a message)
       const secs = parseTime(qRaw);
       if (secs) rows.push({ key: 'timer', group: '', label: `Countdown ${clock(secs)}`, sub: 'On the table', icon: 'hourglass', acts: [act('Start', () => ctx.cmd('timer.start', { seconds: secs }))] });
       if (!q) return { lead: rows, groups: [] }; // (UI audit VC2: "-" or "_" alone is no text to look for; the plain list made the drawing throw)
@@ -167,30 +184,43 @@ const CommandSearch = (() => {
     const kbd = h('span', { class: 'ck-kbd' }, 'Ctrl K');
     const list = h('div', { class: 'ck-list', role: 'listbox', hidden: true });
     const bar = h('div', { id: 'cmdk', class: 'ck' }, h('label', { class: 'ck-bar' }, iconEl('search'), input, kbd), list);
-    const TRY = () => { const R = ctx.rules ? ctx.rules() : FXDATA.current(); return [['search', 'a name', `a token, a map, a ${R.areas.one}, a sound, a panel, a setting`], ['dice', `d${R.turn.die}, 2d6+3`, 'to roll'], ['hourglass', '5 min, 90 s', 'a countdown']]; }; // (5 Dec 2026, the review: the ruleset's words)
+    // (YB13: moving the mouse or the arrows only moves the highlight; the list is built again only when the words, the results or Tab change)
+    let rowEls = [];
+    function dress(i, on) {
+      const r = rowEls[i]; const it = rowsNow[i]; if (!r) return;
+      r.classList.toggle('on', on); r.setAttribute('aria-selected', String(on));
+      if (r._verb) r._verb.textContent = `${it.acts[on ? alt : 0].label}${on ? ' ⏎' : ''}`;
+      if (r._alts) { r._alts.remove(); r._alts = null; }
+      if (on && it.acts && it.acts.length > 1) {
+        r._alts = h('div', { class: 'ck-alts' }, 'Tab', ...it.acts.map((a, k) => h('button', { class: k === alt ? 'on' : '', onmousedown: (e) => e.preventDefault(), onclick: () => run(i, k) }, a.label)));
+        r.after(r._alts);
+      }
+    }
+    function mark(i, scroll) {
+      if (i === active || !rowEls[i]) return;
+      const was = active; active = i; alt = 0;
+      dress(was, false); dress(i, true);
+      if (scroll) rowEls[i].scrollIntoView({ block: 'nearest' });
+    }
     function render() {
       const q = input.value;
-      list.replaceChildren(); rowsNow = [];
+      list.replaceChildren(); rowsNow = []; rowEls = [];
       const row = (it, hl) => {
         const i = rowsNow.length; rowsNow.push(it);
-        const on = i === active;
         const pic = it.thumb ? Thumbs.img(it.thumb, it.thumbKind || 'image', null, 'ck-pic') : iconEl(it.icon || 'search'); // (VC3: the small copy, not the original file)
         const label = hl ? highlight(it.label, hl) : [it.label];
-        const r = h('div', { class: `ck-row ${on ? 'on' : ''}`, role: 'option', 'aria-selected': String(on), dataset: { key: it.key },
-          onmousemove: () => { if (active !== i) { active = i; alt = 0; render(); } }, onmousedown: (e) => e.preventDefault(), onclick: () => run(i, 0) },
+        const verb = it.acts && it.acts.length ? h('span', { class: 'ck-verb' }) : null;
+        const r = h('div', { class: `ck-row ${it.off ? 'off' : ''}`, role: 'option', 'aria-selected': 'false', dataset: { key: it.key },
+          onmousemove: () => mark(i), onmousedown: (e) => e.preventDefault(), onclick: () => run(i, 0) },
         h('span', { class: `ck-ic ${it.round ? 'round' : ''}` }, pic), h('div', { class: 'ck-txt' }, h('b', {}, ...label), it.sub ? h('small', {}, it.sub) : null),
-        it.acts && it.acts.length ? h('span', { class: 'ck-verb' }, it.acts[on ? alt : 0].label, on ? ' ⏎' : '') : null);
-        list.append(r);
-        if (on && it.acts && it.acts.length > 1) {
-          list.append(h('div', { class: 'ck-alts' }, 'Tab', ...it.acts.map((a, k) => h('button', { class: k === alt ? 'on' : '', onmousedown: (e) => e.preventDefault(), onclick: () => run(i, k) }, a.label))));
-        }
+        verb ? h('span', { class: 'ck-end' }, it.hotkey ? h('kbd', { class: 'ck-key' }, it.hotkey) : null, verb) : null);
+        r._verb = verb;
+        list.append(r); rowEls.push(r);
+        dress(i, i === active);
       };
       if (!q.trim()) {
-        const all = allItems(); const byKey = new Map(all.map((x) => [x.key, x]));
-        const rec = recent().map((k) => byKey.get(k)).filter(Boolean).slice(0, 5);
-        if (rec.length) { list.append(h('div', { class: 'ck-grp' }, 'Just now')); rec.forEach((it) => row(it)); }
-        list.append(h('div', { class: 'ck-grp' }, 'Try'));
-        for (const [icon, b, sm] of TRY()) list.append(h('div', { class: 'ck-row ck-try' }, h('span', { class: 'ck-ic' }, iconEl(icon)), h('div', { class: 'ck-txt' }, h('b', {}, b), h('small', {}, sm))));
+        // (review 14 Dec 2026, Glinn: "The search bar should just be a search bar, nothing else") an empty bar shows
+        // nothing: no "Just now", no "Try" lines
       } else {
         const res = found(q);
         for (const it of res.lead) row(it);
@@ -207,7 +237,7 @@ const CommandSearch = (() => {
         }
         if (!rowsNow.length) list.append(h('div', { class: 'ck-none' }, `Nothing called "${q.trim()}".`));
       }
-      if (active >= rowsNow.length) active = Math.max(0, rowsNow.length - 1);
+      if (active >= rowsNow.length) { const a = Math.max(0, rowsNow.length - 1); if (a !== active) { active = a; alt = 0; dress(a, true); } }
       list.append(h('div', { class: 'ck-foot' }, h('span', {}, h('b', {}, '↑ ↓'), ' pick'), h('span', {}, h('b', {}, '⏎'), ' do it'), h('span', {}, h('b', {}, 'Tab'), ' other things to do'), h('span', {}, h('b', {}, 'Esc'), ' back to the map')));
       list.hidden = !open;
       const on = list.querySelector('.ck-row.on'); if (on) on.scrollIntoView({ block: 'nearest' });
@@ -225,6 +255,7 @@ const CommandSearch = (() => {
     async function run(i, k) {
       const it = rowsNow[i];
       if (!it || !it.acts || !it.acts[k]) return;
+      if (it.off && k === 0) { UI.toast('Open a map first', { ms: 2000 }); return; } // (YR19: greyed, it needs a map; Tab's other things still work)
       remember(it.key);
       close(true);
       try { await it.acts[k].run(); } catch (e) { UI.toast(`${it.label}: ${(e && e.message) || 'that did not work'}`, { kind: 'error' }); }
@@ -248,9 +279,9 @@ const CommandSearch = (() => {
       e.stopPropagation(); // typing here is for the search, not for the map's keys
       const n = rowsNow.length;
       if (e.key === 'Escape') { e.preventDefault(); close(true); return; }
-      if (e.key === 'ArrowDown') { e.preventDefault(); if (n) { active = (active + 1) % n; alt = 0; render(); } return; }
-      if (e.key === 'ArrowUp') { e.preventDefault(); if (n) { active = (active - 1 + n) % n; alt = 0; render(); } return; }
-      if (e.key === 'Tab') { e.preventDefault(); const it = rowsNow[active]; if (it && it.acts && it.acts.length > 1) { alt = (alt + (e.shiftKey ? -1 : 1) + it.acts.length) % it.acts.length; render(); } return; }
+      if (e.key === 'ArrowDown') { e.preventDefault(); if (n) mark((active + 1) % n, true); return; }
+      if (e.key === 'ArrowUp') { e.preventDefault(); if (n) mark((active - 1 + n) % n, true); return; }
+      if (e.key === 'Tab') { e.preventDefault(); const it = rowsNow[active]; if (it && it.acts && it.acts.length > 1) { alt = (alt + (e.shiftKey ? -1 : 1) + it.acts.length) % it.acts.length; dress(active, true); } return; }
       if (e.key === 'Enter') { e.preventDefault(); run(active, alt); }
     });
     function focus() { input.focus(); input.select(); }

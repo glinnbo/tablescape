@@ -12,6 +12,7 @@ const Table = (() => {
   const views = new Map(); // mapId -> { view, layer }
   const prepStats = { prepKept: 0, prepSet: 0, patches: 0, states: 0 }; // (WE3: states that left the hidden map as it was, and ones that set it up)
   let liveId = null;
+  let below = null; // (Floors, first try) the floor below the map on the table (floors.js)
   let last = null;
 
   function start() {
@@ -19,6 +20,7 @@ const Table = (() => {
     const root = document.getElementById('table-root');
     root.hidden = false;
     stage = document.getElementById('table-stage');
+    below = new FloorBelow.Stack(stage);
     black = document.getElementById('table-black');
     calib = document.getElementById('table-calib');
     testEl = document.getElementById('table-test');
@@ -30,10 +32,10 @@ const Table = (() => {
     dice = DiceFX.mount(document.getElementById('table-dice'), { sound: (name, args) => window.ts.soundEvent({ kind: 'synth', name, args }) });
     window.ts.onEvent(onEvent);
     window.ts.onTableState(apply);
-    window.ts.onFog((d) => SceneView.fogDelta(d, [...views.values()].map((x) => x.view)));
-    window.ts.onDrag((d) => { const v = views.get(d.mapId); if (v) v.view.dragLive(d.id, d.x, d.y); }); // Prototype 14
+    window.ts.onFog((d) => { SceneView.fogDelta(d, [...views.values()].map((x) => x.view).concat(below ? below.views() : [])); if (below) below.fogOf(d.mapId); });
+    window.ts.onDrag((d) => { const v = views.get(d.mapId); if (v) v.view.dragLive(d.id, d.x, d.y, true, d.at); }); // Prototype 14
     window.ts.onPatch((d) => { const v = d.mapId === liveId ? views.get(d.mapId) : null; if (v) { v.view.patch(d.kind, d.items, d.value, d); prepStats.patches++; } }); // (Speed 5, WE1: a thing moved, alone)
-    window.ts.onView((d) => { const v = views.get(d.mapId); if (v) v.view.setViewLive(d.view); if (atlas) atlas.viewLive(d); }); // 4.4: the map moving
+    window.ts.onView((d) => { const v = views.get(d.mapId); if (v) v.view.setViewLive(d.view); if (d.mapId === liveId && below && below.on) below.follow(d.view, v ? v.view.cam : null, !!d.stack); /* (Floors: the floor below moves with it; with the table's frame, the whole stack) */ if (atlas) atlas.viewLive(d); }); // 4.4: the map moving
     window.ts.onPing((p) => { const v = views.get(liveId); if (v && p.mapId === liveId) v.view.ping(p); });
     // 4.11.1: the room lights' picture of the table, drawn here when main asks (a capture of the window made it flicker)
     // K5 (open point): the layers (on the graphics card) are composed on a canvas there too, copied once into a small
@@ -83,6 +85,7 @@ const Table = (() => {
       const view = new SceneView(layer, { gm: false });
       view.playing = playing;
       if (prepMove) view.prepareMove(true); // 4.8
+      view.on('render', () => { if (map.id === liveId) { FloorBelow.hole(view, !!(last && last.below)); if (below && below.on) below.camera(view.cam); } }); // (Floors: its holes; the floors below where it lies, also after the window changed size)
       view.on('thunder', (f) => { if (map.id === liveId) thunder(0.5 + Math.random() * 1.6, 0.55 + 0.25 * Math.min(1, f.size || 1)); });
       v = { view, layer };
       views.set(map.id, v);
@@ -144,14 +147,27 @@ const Table = (() => {
     for (const [id, x] of views) {
       if (id === keepId) continue;
       x.layer.classList.add('instant'); x.layer.classList.remove('shown', 'fading', 'warm');
-      if (!last.prep || last.prep.id !== id) { x.view.destroy(); x.layer.remove(); views.delete(id); } else x.view.setPlaying(false);
+      if (!spare(id)) { x.view.destroy(); x.layer.remove(); views.delete(id); } else x.view.setPlaying(false);
     }
+  }
+  // (audit YO7) waits for a map to be ready; should it take a while, the GM's status says "Loading on the table", and if
+  // the TV gives up waiting, the GM reads that it opened without the map picture
+  function readyTold(v, id) {
+    if (v.view.map && !v.view.map.bg) return v.view.whenReady(1000).then(() => ({ ok: true, ms: 0, missing: [] })); // (Floors: an empty new floor has no picture to wait for, and nothing to complain about)
+    let told = false;
+    const t = setTimeout(() => { told = true; window.ts.cmd('table.loading', { id, on: true }); }, 600);
+    return v.view.whenReady(MAP_WAIT).then((r) => { clearTimeout(t); if (told || !r.ok) window.ts.cmd('table.loading', { id, on: false, timedOut: !r.ok }); return r; });
   }
   // States that arrive while the table is covered are taken in here: the map that opens is the newest one.
   async function coverChange(look, kind) {
     covering = true; changeStats.runs++; changeStats.loadedCovered = null; changeStats.settled = false;
+    const ovRoot = document.getElementById('table-overlays');
+    ovRoot.classList.add('map-cover'); // (audit YO13) the old map's turn order and handouts fade out while the cover closes
     const t0 = performance.now();
     try {
+      // (audit YO6) a cover still opening from the change before finishes first: closing it again at once rebuilt it from
+      // the edges, and for a frame the wrong map stood there with no cover at all
+      for (let i = 0; i < 80 && look.debug().phase === 'revealing'; i++) await new Promise((k) => setTimeout(k, 50));
       await closeCover(look, kind, last.live ? last.live.name : '');
       for (let turn = 0; turn < 5; turn++) {
         const want = last.live;
@@ -163,7 +179,7 @@ const Table = (() => {
         v.view.setPlaying(true);
         stage.appendChild(v.layer); // on top
         v.layer.classList.add('instant', 'shown'); // (under the cover: drawn, so its pictures reach the graphics card now)
-        const r = await v.view.whenReady(MAP_WAIT);
+        const r = await readyTold(v, want.id);
         changeStats.ready = r; if (!r.ok) changeStats.timedOut++;
         if (!last.live || last.live.id !== want.id) continue; // (another map was sent meanwhile: that one, under the same cover)
         atlasNow(last, true); // (Beta 3.12: a world map leaves under the same cover)
@@ -180,6 +196,7 @@ const Table = (() => {
       covering = false;
       changeStats.ms = Math.round(performance.now() - t0);
       watchOpen();
+      ovRoot.classList.remove('map-cover');
       openCover(look); // (nothing else happens now: the opening has the TV to itself)
     }
   }
@@ -195,12 +212,68 @@ const Table = (() => {
         old.layer.classList.remove('fading');
         if (oid === liveId || views.get(oid) !== old) return; // (it came back meanwhile, or is gone)
         old.layer.classList.remove('shown');
-        if (last.prep && last.prep.id === oid) { old.view.setPlaying(false); return; }
+        if (spare(oid)) { old.view.setPlaying(false); return; }
         old.view.destroy(); old.layer.remove(); views.delete(oid);
       }, FADE_MS + 50);
     }
   }
+
+  // ---- (Floors, 14 Dec 2026; the floor stack, 16 Dec 2026) up or down a floor: the stack moves (FloorBelow.Stack).
+  // The floor left is a still of itself from the click on; the floor you arrive on is live and fades in over its still
+  // once it shows itself whole. The move starts at the click; only a floor this screen has no still of yet (going up to
+  // it for the first time) is waited for, at most 1.5 s, so it does not come in empty.
+  let floorBusy = false;
+  let floorRun = null; // (one move at a time: a newer one takes over)
+  // (16 Dec 2026, Glinn: "going down makes it blink again") the floor last left keeps its view, paused, while you stay in its
+  // stack: going back to it, its engine has its Rise built already and nothing is built at the click (a new view held
+  // both screens for 0.2 s). spare(id): a view kept although not on the table (the prep or this one)
+  let keptFloor = null;
+  const spare = (id) => (!!last && !!last.prep && last.prep.id === id) || (id === keptFloor && id !== liveId);
+  async function floorChange(s, prevId) {
+    const mv = s.floorMove; const up = mv.dir !== 'down'; const id = s.live.id;
+    const run = {}; floorRun = run; const mine = () => floorRun === run;
+    for (const [oid, o] of views) { // (an older move stopped half way: every other layer goes now)
+      if (oid === id || oid === prevId || !o.layer.classList.contains('shown')) continue;
+      o.layer.classList.add('instant'); o.layer.classList.remove('shown', 'fading'); o.layer.style.opacity = '';
+      if (spare(oid)) o.view.setPlaying(false); else { o.view.destroy(); o.layer.remove(); views.delete(oid); }
+    }
+    const old = views.get(prevId);
+    floorBusy = true;
+    let v = null;
+    try {
+      // the floor left, as it is on the screen now: its floors below seen through its holes
+      below.halt(); // (a move still running ends first: the floor left is pictured unscaled)
+      const left = old && old.view.map ? FloorBelow.capture(old.view, stage, { cut: below.on || !up }) : null;
+      v = ensureView(s.live, s.view, true);
+      v.view.setPlaying(true);
+      v.layer.classList.add('instant'); v.layer.classList.remove('fading', 'warm');
+      stage.appendChild(v.layer); // (over the stack and every other layer)
+      let ok = false;
+      const ready = readyTold(v, id).then((r) => { changeStats.ready = r; ok = true; return r; });
+      const arrive = up ? below.still(id) : null; // (a floor been on before: its still comes in, the live floor fades in over it)
+      const moved = below.move({ up, from: prevId, to: id, left, leftMap: old ? old.view.map : null, look: mv.look || {}, live: v.layer, after: v.layer, arrive, arriveV: s.live.view,
+        wait: up && !arrive ? () => Promise.race([ready, new Promise((k) => setTimeout(k, 1500))]) : null, ready: () => ok && FloorBelow.riseReady(v.view) });
+      // (the stack shows the floor left from now on, in this frame: its own layer goes)
+      v.layer.classList.add('shown');
+      if (prevId !== id) keptFloor = prevId; // (the floor left is kept, paused, for the way back: no new view to build at that click)
+      if (old && prevId !== id) { old.layer.classList.add('instant'); old.layer.classList.remove('shown', 'fading'); old.layer.style.opacity = ''; old.view.setPlaying(false); }
+      finishApply(last); // (the stack takes the new floors below at the move's end)
+      const how = await moved;
+      if (!mine() || how !== 'finished' || liveId !== id) return;
+      requestAnimationFrame(() => v.layer.classList.remove('instant'));
+    } finally {
+      if (mine()) {
+        floorRun = null; floorBusy = false;
+        if (last) finishApply(last);
+      }
+    }
+  }
+
+  let belowWas = null; // (batch 3, S10: the floor below comes only when it changed)
   async function apply(s) {
+    if (s.below && s.below.same) { s.below = belowWas && belowWas.map && belowWas.map.id === s.below.id ? belowWas : null; prepStats.belowKept = (prepStats.belowKept || 0) + 1; if (!s.below) SceneView.needResync(); }
+    else { belowWas = s.below || null; if (s.below) prepStats.belowSent = (prepStats.belowSent || 0) + 1; }
+    const titleBefore = !!(last && last.title); // (audit YO10)
     last = s; prepStats.states++;
     Geom.setUnit(FXDATA.rulesOf(s.rules).grid); // (5 Dec 2026, rulesets: 5 ft or 2 m a square)
     { const id = FXDATA.rulesOf(s.rules).id; if (document.body.dataset.rules !== id) document.body.dataset.rules = id; } // (7 Dec 2026: the accents follow the game, styles.css body.table[data-rules])
@@ -214,13 +287,16 @@ const Table = (() => {
         // ink: two brush strokes sweep in from both long sides, the maps change underneath, the ink drips away
         // (4.4: or smoke, parchment, embers and the others: table-looks.js)
         const kind = s.transition || 'ink';
-        if (kind !== 'fade' && prevId && views.has(prevId) && !s.blackout) { coverChange(lookOf(kind), kind); return; }
+        // (audit YO10) the first map after the session's title comes in with the table's look too; the title leaves as the cover closes
+        const fromTitle = titleBefore && !s.title;
+        if (kind === 'glide' && s.floorMove && prevId && views.has(prevId) && !s.blackout) { floorChange(s, prevId); return; } // (Floors: the zoom between two floors)
+        if (kind !== 'fade' && kind !== 'glide' && ((prevId && views.has(prevId)) || (!prevId && fromTitle)) && !s.blackout) { if (fromTitle && overlays) overlays.setTitle(null); coverChange(lookOf(kind), kind); return; }
         // a plain fade (chosen, the first map, or under a blackout): the new map is made ready unseen, then fades in
         const v = ensureView(s.live, s.view, true);
         v.view.setPlaying(true);
         stage.appendChild(v.layer); // on top
         if (!v.layer.classList.contains('shown')) v.layer.classList.add('warm'); // (drawn, all but unseen: its pictures reach the graphics card before it fades in; bug hunt TV2: not a map that is on the TV already, it blinked)
-        const r = await v.view.whenReady(MAP_WAIT);
+        const r = await readyTold(v, s.live.id);
         changeStats.runs++; changeStats.ready = r; changeStats.loadedCovered = null; changeStats.settled = false; if (!r.ok) changeStats.timedOut++;
         if (liveId === s.live.id && !covering) { finishApply(last); changeStats.settled = true; changeStats.calm = await calm(); } // (29 Nov 2026, evening: the state is applied before the fade, not as it begins)
         v.layer.classList.remove('warm');
@@ -243,7 +319,7 @@ const Table = (() => {
         setTimeout(() => {
           old.layer.classList.remove('fading');
           if (liveId === oldId || views.get(oldId) !== old) return;
-          if (last.prep && last.prep.id === oldId) { old.view.setPlaying(false); return; }
+          if (spare(oldId)) { old.view.setPlaying(false); return; }
           old.view.destroy(); old.layer.remove(); views.delete(oldId);
         }, FADE_MS + 50);
       }
@@ -304,18 +380,25 @@ const Table = (() => {
     else if (s.prep) {
       const v = ensureView(s.prep, s.view, false);
       prepStats.prepSet++;
-      if (s.prep.id !== liveId) { v.view.setPlaying(false); v.layer.classList.remove('shown'); warmSoon(s.prep.id); }
+      // (15 Dec 2026, night: not during a change of floor. The map the GM has open can be the floor that is being left:
+      // hidden here, it was gone for the whole move and the floors under it showed bare; the move hides it at its end)
+      if (s.prep.id !== liveId && !floorBusy) { v.view.setPlaying(false); v.layer.classList.remove('shown'); warmSoon(s.prep.id); }
     }
 
     // ---- drop views that are neither live nor prep ----
+    { const stackOf = (m) => (m && m.floor ? m.floor.stack : null); const k = keptFloor && views.get(keptFloor);
+      if (keptFloor && (!k || !stackOf(s.live) || stackOf(k.view.map) !== stackOf(s.live))) keptFloor = null; } // (out of the stack: no floor kept)
     for (const [id, v] of views) {
-      if (id === liveId || (s.prep && id === s.prep.id)) continue;
+      if (id === liveId || (s.prep && id === s.prep.id) || id === keptFloor) continue;
       if (v.layer.classList.contains('shown') || v.layer.classList.contains('fading')) continue; // still fading out
       v.view.destroy();
       v.layer.remove();
       views.delete(id);
     }
 
+    // (Floors, first try) the floor below shows through the holes of the map on the table
+    below.set(s.live && liveId === s.live.id ? s.below : null, s.view, views.has(liveId) ? views.get(liveId).view.cam : null, s.live && s.live.view); // (during a move between floors the stack takes it at the move's end)
+    { const lv = views.get(liveId); if (lv && !floorBusy) FloorBelow.hole(lv.view, below.on); } // (during a move between floors the move sets them)
     black.classList.toggle('on', !!s.blackout);
     // (Speed 6, WF6: under a blackout the maps rest once the black has faded in (0.4 s), and go on the moment it lifts)
     if (!!s.blackout !== darkWant) { darkWant = !!s.blackout; clearTimeout(darkT); if (darkWant) darkT = setTimeout(() => { darkNow = true; for (const v of views.values()) v.view.setDark(true); }, 700); else darkNow = false; }
@@ -335,7 +418,7 @@ const Table = (() => {
     FX.setQuality(s.quality);
     Moments.setQuality(s.quality);
     if (typeof SpellGL === 'object') SpellGL.setOff(s.spellGpu === false); // Second Builder (second-spell-warmup)
-    for (const [id, v] of views) { v.view.setQuality(s.quality); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); v.view.setCursors(s.cursors || []); }
+    for (const [id, v] of views) { v.view.setQuality(s.quality); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setTokCols(s.tokCols); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); v.view.setCursors(s.cursors || []); }
     if (typeof AnimCache === 'object' && s.view) AnimCache.setMemory(s.view.memGB);
     const lvw = views.get(liveId);
     if (lvw) lvw.view.setTurn(s.init ? s.init.glow : [], !!s.init);
@@ -580,6 +663,7 @@ const Table = (() => {
   function onEvent(e) {
     if (e.kind === 'handout') { if (overlays) overlays.moveHandout(e); return; } // Beta 3.6: a handout dragged in the Handout table
     if (e.kind === 'lookTry') { tryLook(e); return; }
+    if (e.kind === 'floorLook') { if (below.on) below.look(e.look); return; } // (Floors: a slider of the floor below in the GM's hand)
     if (e.kind === 'prepMove') { prepMove = !!e.on; for (const x of views.values()) x.view.prepareMove(prepMove); return; } // 4.8
     if (e.kind === 'lookPeek') { // 4.5: the map without its colours while the GM holds the button (never stuck: 15 s at most)
       clearTimeout(peekT);
@@ -612,7 +696,9 @@ const Table = (() => {
     const cw = s.calibrating.cardWidthIn * px;
     const chh = cw * (53.98 / 85.6);
     const squares = Array.from({ length: 6 }, (_, i) => `<span style="width:${px}px;height:${px}px"></span>`).join('');
-    calib.innerHTML = `
+    // (YO24.2) the words face the far side too when players sit on both
+    const far = s.seats === 'one' ? '' : '<div class="calib-text small far">Each square should be one inch</div><div class="calib-text far">Hold a bank card inside the frame</div>';
+    calib.innerHTML = `${far}
       <div class="calib-card" style="width:${cw}px;height:${chh}px"></div>
       <div class="calib-text">Hold a bank card inside the frame</div>
       <div class="calib-ruler">${squares}</div>
@@ -630,6 +716,9 @@ const Table = (() => {
     if (look.style === 'picture' && look.pic) {
       const m = look.pic.kind === 'video' ? Object.assign(document.createElement('video'), { muted: true, loop: true, autoplay: true, src: look.pic.url }) : Object.assign(document.createElement('img'), { alt: '', src: look.pic.url });
       m.className = `blk-pic ${look.pic.builtin ? 'fit' : ''}`;
+      // (audit YO21) the picture fades in once it is ready, instead of popping in while it loads
+      const ready = () => m.classList.add('ready');
+      if (m.tagName === 'VIDEO') m.addEventListener('loadeddata', ready, { once: true }); else if (m.complete && m.naturalWidth) ready(); else { m.addEventListener('load', ready, { once: true }); m.addEventListener('error', ready, { once: true }); }
       black.append(m);
     }
     for (const side of ['near', 'far']) {
@@ -649,6 +738,7 @@ const Table = (() => {
     const media = (v) => v && { t: v.currentTime, paused: v.paused, readyState: v.readyState };
     return {
       liveId,
+      covering, floorBusy, floor: below ? { on: below.on, below: below.mapId, ...FloorBelow.stats, layers: belowWas && belowWas.map ? belowWas.map.layers.map((l) => [l.id, l.x, l.y]) : null } : null, // (Floors, first try)
       dark: !!(lv && lv.view.dark), // (WF6: the live map rests under a blackout)
       prep: { ...prepStats }, frames: lv ? lv.view.stats.frames : 0, // (WE3: for the self-test)
       ink: lv ? { counted: lv.view.osInkShown ? lv.view.osInkShown.size : 0, inked: lv.view.osInk ? lv.view.osInk.size : 0 } : null, // (WI4: drawn things counted as in the picture, and inked)
@@ -689,7 +779,7 @@ const Table = (() => {
       // 0.6: talk, handouts, break, initiative, soundboard, lightning
       over: overlays.debug(),
       atlas: atlas ? { ...atlas.debug(), resting, busy: atlasBusy } : null,
-      events: { strikes: events.strikes, thunders: events.thunders },
+      events: { strikes: events.strikes, thunders: events.thunders, tries: events.tries || 0 },
       turnGlow: lv ? lv.view.tokensEl.querySelectorAll('.sv-token.is-turn').length : 0,
       weather: lv ? lv.view.stats.weather : null,
       vision: lv ? lv.view.visionInfo() : null,

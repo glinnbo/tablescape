@@ -11,20 +11,349 @@ const Guide = (() => {
   let noteDraft = ''; // 4.0.1: what was typed for a problem report stays when the Guide closes
 
   const KEYS = () => { const R = FXDATA.current(); const A = R.areas; const one = A.one === 'spell' ? 'a spell' : 'an area'; const Verb = A.verb.charAt(0).toUpperCase() + A.verb.slice(1); return [ // (5 Dec 2026, the review: the ruleset's words)
-    ['Build', [['M', 'Move the map (also while Build is folded)'], ['S', 'Assets: trees, rocks, furniture'], ['E', 'Effects, lights and weather'], ['W', 'Walls and doors (W again: next mode)'], ['K', 'Layers'], ['G', 'Grid on or off']]],
-    ['Play', [['V', 'Select and move tokens'], ['N', 'Tokens: click to drop NPCs'], ['U', 'Party marker: where it is (arrow keys: one square)'], ['R / C', 'Reveal / cover fog'], ['A', A.tool], ['P', 'Point: ping, laser, spotlight, ruler (P again: next)'], ['D', 'Sketch: chalk, pen, eraser (D again: next)'], ['X', 'Marks: pins, numbers, labels, counters'], ['J', 'Marks: a note only you see'], ['O', 'Conversation: NPC portraits on the table'], ['Q', 'Toolbox: map tools and panels'], ['I', 'Initiative'], ['Enter', 'Next turn / next round']]], // Third Builder (third-marks-tool): D, X, J
+    ['Build', [['M', 'Move the map (also while Build is folded)'], ['S', 'Assets: trees, rocks, furniture'], ['E', 'Effects, lights and weather'], ['W', 'Walls and doors (W again: next mode)'], ['Y', 'Draw, on a drawn map (Y again: next tool)'], ['K', 'Layers'], ['G', 'Grid on or off']]],
+    ['Play', [['V', 'Select and move tokens'], ['N', 'Tokens: click to drop NPCs'], ['U', 'Party marker: where it is (arrow keys: one square)'], ['R / C', 'Reveal / cover fog'], ['A', A.tool], ['P', 'Point: ping, laser, ruler (P again: next)'], ['Shift P', 'Ruler'], ['D', 'Sketch: chalk, pen, eraser (D again: next)'], ['X', 'Marks: pins, numbers, labels, counters'], ['J', 'Marks: a note only you see'], ['O', 'Conversation: NPC portraits on the table'], ['Shift O', 'Handouts'], ['Shift J', 'Session log'], ['Q', 'Toolbox: map tools and panels'], ['I', 'Initiative'], ['Enter', 'Next turn / next round']]], // Third Builder (third-marks-tool): D, X, J
     [`${A.tool} and assets`, [['Click', `${Verb} or stamp`], ['Drag', `Aim a cone, line${R.shapes && !R.shapes.includes('cube') ? '' : ' or cube'} / scatter assets`], ['Ctrl + wheel', 'Turn by 15° (Shift: 5°), also placed areas and assets'], ['Shift while aiming', 'Snap to 15°'], ['+  −', `${A.one === 'spell' ? 'Spell' : 'Area'} size in ${Geom.dist(R.grid.sizes[0])} steps`], ['[  ]', 'Asset size'], ['A picked asset\'s frame', 'Sides: flat or long · corners: size · knob: turn'], ['Shift + drag', 'Select several assets'], ['Alt', 'Place or measure without snapping']]],
-    ['Draw (Oldschool maps)', [['Drag', 'A room, a round room, a wall, stairs (Shift: square, circle, straight)'], ['Click', 'A shape corner by corner; Enter, double-click or right-click closes it'], ['Alt while drawing', 'Erase instead'], ['Backspace / Esc', 'Take the last corner back / drop the shape']]],
+    ['Draw (drawn maps)', [['Drag', 'A room, a round room, a wall, stairs (Shift: square, circle, straight)'], ['Click', 'A shape corner by corner; Enter, double-click or right-click closes it'], ['Alt while drawing', 'Erase instead'], ['Backspace / Esc', 'Take the last corner back / drop the shape']]],
     ['Walls', [['Click', 'Wall corner by corner (Alt: no snapping)'], ['Double-click / Enter', 'End the line of walls'], ['Click a door', 'Open or close it (also with V)'], ['Delete', 'Remove the selected wall']]],
-    ['Table', [['T', 'Send this map to the table'], ['B', 'Blackout on or off'], ['1 – 0', 'Use the hotbar (3 pages: the mouse wheel over it)'], ['Alt 1 – 9', 'Open a map of this chapter'], ['Ctrl Shift 1 – 9', 'Play a starred Soundboard sound'], ['F1 – F8', 'Play snapshot 1 to 8 of the map on the table'], ['Shift 1 – 9', 'Play a starred screen effect'], ['Ctrl 1 – 9', 'Play a Spotify mood'], ['F', 'Fit the view to the table'], ['Shift F', 'Show everything, also off the table'], ['Esc in the table window', 'Closes it, when it is a window on this screen']]],
+    ['Table', [['T', 'Send this map to the table'], ['Shift T', 'Send it with a quick fade'], ['B', 'Blackout on or off'], ['PageUp / PageDown', 'A floor up or down'], ['Shift B', 'Mute the table, or bring its sound back'], ['1 – 0', 'Use the hotbar (3 pages: the mouse wheel over it)'], ['Alt 1 – 9', 'Open a map of this chapter'], ['Ctrl Shift 1 – 9', 'Play a starred Soundboard sound'], ['F1 – F8', 'Play snapshot 1 to 8 of the map on the table'], ['Shift 1 – 9', 'Play a starred screen effect'], ['Ctrl 1 – 9', 'Play a Spotify mood'], ['F', 'Fit the view to the table'], ['Shift F', 'Show everything, also off the table'], ['Esc in the table window', 'Closes it, when it is a window on this screen']]],
     ['Panels', [['Ctrl K or /', `Find or do anything: a token, a map, ${one}, a sound, a panel, a setting; d${R.turn.die}, 5 min`], ['L', 'Library'], ['Shift L', 'Library full screen'], ['Tab', 'Map thumbnails on or off'], ['Shift I', 'Character cards: the party at a glance (only for you)'], ['?', 'This guide'], ['Ctrl ,', 'Tablescape settings: the TV, picture, sound, performance'], ['Ctrl + / Ctrl − / Ctrl 0', 'Size of everything on your screen (not the TV)']]],
     ['Editing', [['Ctrl Z', 'Undo (also the arrows on top of the tools)'], ['Ctrl Y', 'Redo'], ['H', 'Hide or show what is selected'], ['Ctrl D', 'Duplicate the selected token'], ['Delete / Backspace', 'Remove what is selected'], ['[  ]', 'Brush size']]],
     ['Mouse', [['Right-click', 'Radial menu'], ['Right-drag or Space-drag', 'Pan the view'], ['Wheel', 'Zoom the view'], ['Alt + wheel', 'With the Map tool: scale the map (with everything on it)'], ['Double-click', 'Ping'], ['Alt while dragging a token', 'Place it without snapping']]],
-    ['Cartographer', [['V P R D T E', 'Move, Place, Route, Draw, Write, Erase'], ['M', 'How far: measure from the pointer (a click adds a bend)'], ['Enter / Esc', 'End a route or a measuring line'], ['Delete', 'Remove what is picked']]], // Second Builder (second-cartographer-polish)
+    ['Cartographer', [['V P R D W E', 'Move, Place, Route, Draw, Write, Erase'], ['T', 'Show this map on the TV or take it off'], ['M', 'How far: measure from the pointer (a click adds a bend)'], ['Enter / Esc', 'End a route or a measuring line'], ['Delete', 'Remove what is picked']]], // Second Builder (second-cartographer-polish)
   ]; };
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['Beta 3.77', [
+      'A click only looks: maps, handouts, portraits and overlays open big first, and only a named button such as Show on the table sends them to the TV',
+      'The tool stays in your hand after you place something: tokens, portals, neon signs, security pieces',
+      'A right-click opens that thing\'s own menu or sheet and never takes anything away',
+      'Every slider works the same: click its number to type it, and a small arrow after the number puts it back to its default',
+      'Every pick-one list opens the app\'s own dark menu with the current choice checked, instead of the grey Windows list',
+      'Colours are picked in the app\'s own colour panel: swatches, a shade square, a hue strip, a hex field and a pipette. The lamp, grass or grid changes while you drag',
+      '"On" looks the same in every panel, and every menu marks its current line with the same orange check',
+      'Panels, menus, the Library and dialogs come and go at the same few speeds. Submenus slide out, panels glide when a fold opens, and dialogs fade out',
+      'A pressed button darkens and dips. Greyed buttons look greyed everywhere, and their tip says why',
+      'With Windows animations off, nothing on the GM screen\'s menus and panels or on the phones flashes or slides. The map and the TV keep their life',
+      'Every question\'s way out says Cancel, and the safe button sits on the left. Every close button says Close (Esc)',
+      'Tips show when you Tab onto a button, flip above when there is no room below, and come at once from one button to the next',
+      'Hold − or + on a counter and it keeps counting. Click the number of a counter, the Dice bonus, the Countdown or a trigger\'s wait to type it',
+      'Tab steps through a panel\'s buttons, and the keyboard goes back to its button after a menu or dialog closes',
+      'Messages slide together. The same message no longer piles up, and an error message has a close ✕',
+      'Pictures in lists no longer blink when a panel refreshes',
+      'The folds in the panels are rows like buttons now: a click slides their settings out as a card beside the panel, and Esc or ✕ slides it back',
+      'The short question ("Delete …?") has its own look: in the middle, an orange icon by the title, two big buttons',
+      'Holding a button down no longer makes a scroll bar flash up, in dialogs, the map strip, the Library, Conversation, Tokens or the Soundboard',
+      'With Sharp corners, a closing window stays square to the end',
+      'A message\'s Undo takes back exactly the step it names. If something else happened since, it says so',
+      'Ctrl Z and Ctrl Y say what they took back, or "Nothing to undo on this map"',
+      'Dragging the map is no longer an undo step: Ctrl Z goes straight to your last real change, and the TV view stays put',
+      'A deleted map or chapter comes back with Ctrl Z, or from Deleted maps in the chapter menu',
+      'Undo names what it brings back: "Goblin moved", Door, the map you are working on',
+      'Turn order, conditions, handouts, Conversation, the deck editor, wheel entries, settings resets and picture removals all have Undo now',
+      'Every Undo message stays at least 5 seconds',
+      'Library: a click on a map, handout, portrait or overlay shows it big, with buttons like Show on the table or New map from this. Space shows any card big',
+      'Library: a click on a token picks it up, and the next click on the map places it. Clicked several times, tokens land side by side',
+      'Library: while you pick something (fight music, a tile), what does not fit is dimmed',
+      'Library: Search puts the best match first, and Enter takes it. A search with no results offers the whole library and Clear search',
+      'Library: a whole folder or a zipped asset pack goes into Packs as it comes. A new Packs shelf shows each pack',
+      'Library: Move to … can move a file to another kind, and sounds you add ask whether they are Ambience, Music or a Sound effect',
+      'A picture dropped on the map says what it became, with chips to make it a token, asset, overlay or map picture instead',
+      'A picture dropped with no map open becomes a new map',
+      'Library: deleting a file warns when the hotbar, a character card or a spell sound uses it, and has Undo, star included',
+      'Library: Missing shows in the side list when files have moved. Use all found fixes every file found again in one click',
+      'L opens the Library and a second L closes it. The arrow keys move between cards. Shift L toggles full screen',
+      'Library: the overview starts with Recent, Starred, This campaign and Fits this map. Kinds with no files are dimmed',
+      'Library: it opens again where you left it. Typing and starring no longer make the pictures flicker',
+      'Library: animated maps start their preview after a short rest and fade in. A picture that cannot be shown says so',
+      'Library: files copied in with the Explorer show up when you come back to Tablescape',
+      'Library: Tiles and Party show their pictures in a grid. A Party picture can go to a character as their map token',
+      'Tokens, portraits and handouts can be dragged from the panels\' All lists onto the map',
+      'Ctrl K finds library maps and your party too. What needs a map is greyed instead of hidden',
+      'Moving the library shows how far it is and can be stopped',
+      'The search bar (Ctrl K) opens empty: just a search bar',
+      'A hotbar key acts exactly like the thing it stands for: a Soundboard pad plays and loops like its pad, a countdown starts as set up, a fog area reveals and covers',
+      'Elements, Tactical pieces, countdowns and Pause phones can go on the hotbar',
+      'A new campaign\'s hotbar has all ten slots filled, and the hotbar is there before the first map',
+      'A click on an empty hotbar slot opens the list to fill it. A slot dragged only a little off the bar stays',
+      'TV box: a click on the preview opens the big preview, and a right-click opens TV settings',
+      'Fight row: End sits apart as a red cross, and Next shows its key, Enter. The countdown\'s Stop is a red cross too',
+      'The rows under the preview stay put on each turn. A looping pad and a lost speaker each show as a row there',
+      'The first map with water or grass of the evening opens at once, without the GM screen standing still',
+      'A floating panel that grows moves up above the map bar and scrolls when it is too tall. A panel opened for the first time sits beside the open one',
+      'The map bar no longer blinks when you open, send or black out a map',
+      'Initiative can be pinned to the rail. The house button says Home',
+      'With the Library open, B and the number keys still fire',
+      'G says Grid on or Grid off, and H on a token says shown or hidden, with Undo',
+      'Shift + 7 on a Swiss keyboard plays starred effect 7',
+      'Travel maps: the Travel button under Floors lets the ground slide under a still table, west, east, north or south, at a speed a round. A boat or cart set to Goes with the map stays put, and so does whoever stands on it; the rest falls behind. In a fight each round slides it on while the party is on the way; Go and Halt work in the fight too',
+      'Travel maps: on the GM screen a thin dashed line shows where the map picture repeats. Lights, fires and assets near the join show on both sides, so nothing pops in. A video map repeats as it travels too',
+      'Travel maps: Repeat sideways (off by default) repeats the map across the way as well, with its lights, assets and trees',
+      'Travel maps: Reset to normal in the Travel card puts the map, its effects, assets and tokens back as before the first Go, with Undo',
+      'Travel maps: a token left behind gets a slim arrow at the table\'s edge with its picture and its distance, grey or in the player\'s colour. Its menu has Catch up by so many feet and Move to the edge',
+      'Travel maps: the players\' phones step freely while the map travels',
+      'Travel maps: the Travel card stays small. A strip for each feature (Repeat sideways, Flying high, Spawning) and for each travel asset says what it is set to and has its switch; a click puts its settings out beside the card, Esc or a second click puts them back',
+      'Travel assets: every boat, cart or flyer is a strip in the Travel card. Add, then click the asset on the map. Over or under the effects, an own speed, and its settings in three parts, one open at a time: Motion, Wake (Dust on land, Trail in the air) and Glow. Hiding a boat keeps its riders aboard',
+      'Travel assets: motions for water (Drift, Row, Rapids, Sail, Swim), land (Walk, Trot, Gallop, Lumber, Skitter) and air (Wingbeat, Hover, Sway), each with a Strength. Riders go with the whole motion. Land motions raise dust; flyers cast a shadow and can leave sparkles, embers or mist',
+      'Travel assets: the wake is real waves on the graphics card, made by the boat\'s shape, its way and its speed: rings round one that only bobs, a strong V with crest lines behind one under way. The water is uneven, foam forms behind and fizzles out, the waves bend the map under them and follow the map\'s light. Size, Height, Foam and Width, and Fine-tune its place. On Low and on weaker graphics cards the wake is drawn the plain way',
+      'Travel assets: at a Halt on River current or Rapids the water runs past the boat and its wake turns downstream',
+      'Flying high in the Travel card shows the map from far above. Two layers of cloud hang below the ship and fall away as Height goes up, their shadows lie on the land, haze pales it, and the ship\'s small shadow lies far below and catches on the clouds. Ground: the map\'s own picture, or a land the app draws: five landmasses (Sea, Islands, Coast, Inland, Mountains) in five biomes (Green, Desert, Snow, Jungle, Volcanic with lava veins), and a button for another land. Chips for Haze, Far shadow, Wisps (a thin cloud over the deck) and Dark clouds (bad weather). The light follows the map\'s light. No wake or dust while flying',
+      'Spawning in the Travel card scatters assets over the ground of a travel map, and new ones come in ahead as the party travels. A row for each asset with how many a minute: that many come past at the set Speed. Library picks assets from the library; Living adds living trees, bushes and mushrooms, which sway in the wind (about 60 on the table at the most). Look: Size, Mixed sizes, Random turn, Shadow, and Shuffle for another scatter. Where: everywhere on the map\'s picture, or only in an area painted on it (Paint, Erase, Clear). The TV and the GM screen show the same things at the same places, and a place looks the same on the way back',
+      'Magic glow: any travel asset can glow as if held up by magic. Glow in its settings: five colours, Strength, Reach and Pulse, rings that leave the hull, a shimmer that bends what lies below, or both, motes, and a light on the hull\'s edge. The glow hugs the asset\'s own outline, goes with its motion, shows in the dark, and works with or without Flying high',
+      'A double-click on a map only opens it. Sending is Send to table or T',
+      'Deleting the map on the table, a map with snapshots or a chapter with maps asks first',
+      'A map whose picture is missing says so on the map, with Find missing files and Pick another picture',
+      'Replace the picture keeps the new one where the old one lay, so walls and tokens still line up',
+      'A new picture for the map on the table fades in on the TV',
+      'A new chapter\'s empty map takes the first picture you add, and a New map takes that picture\'s name',
+      'A new map gets a plain black grid, 1 px wide',
+      'Drag a map onto the chapter button to move it to another chapter. Moving says where it went, with Undo',
+      'Grid on the rail puts the grid tool in your hand. A new map\'s Grid opens on Match, ready to drag across the printed grid',
+      'Grid: Fit is called Match, Cell size on the table is Grid size, and By itself is No grid on',
+      'Grid: a Box to erase or paint the grid lies exactly where the mouse is, off the half squares',
+      'Loading walls onto a map with walls asks: Replace them, Add to them or Cancel',
+      'Walls → Edit: a picked wall can become a window or invisible. Arrow keys nudge it half a square',
+      'Erase on a door leaves a wall, and a second click erases the wall too',
+      'W cycles Walls, Room, Door and Edit, never Erase',
+      'Layers: tokens and lights come first, sliders take typed numbers, assets have To front and To back',
+      'A placed asset\'s card has a Special effects row. Its Motion Bob rocks a boat gently on the water, each one out of step with the others, on the TV too',
+      'Snapshots: a click on the picture shows its details, and only Play plays. The first snapshot gets the full dialog',
+      'Deleting a map always asks first. Ctrl Z still brings it back',
+      'Grid: One square is gone. Every map counts the game\'s square (2 m in Cyberpunk RED, 5 ft in D&D and Pathfinder), so security pieces, cars and crowds have their usual size',
+      'Floors: maps can be stacked over each other as the floors of one place. The floor below shows through the see-through parts of the map picture, and through the undrawn part of a drawn floor. The floor buttons stand in a grey column left of the table preview: they add a floor above or below, and the arrows (PageUp / PageDown) go up and down while the table zooms from one floor to the next. Smaller, Dimmer and Blur in the Floors card set how the floor below shows; Zoom sets how long the move takes',
+      'Floors: a stack of floors is one tile in the map row, has one place on the table, one snapshot for all its floors, and one fight across them. Each floor keeps its own grid, weather and darkness, and its own size and place; a floor can be lined up with the one below',
+      'Floors: moving the table\'s frame moves the floors below with the map, each at its own depth; the Map tool still moves one floor alone',
+      'Floors: a move only moves and fades the floors\' pictures, on the GM screen and the TV alike, with no black or blinking at its end; the effects and the grid of the floor you arrive on fade in softly. A double-click on a floor several away goes there floor by floor',
+      'Floors: right-click a floor to Rename, Move or Take out; drag a floor onto another to reorder. Remove this floor in the Floors card: Take out (it becomes a map of its own) or Delete. Reset puts the look of the floor below back',
+      'Floors: a hero has one token on a stack: placing them (or the party) on another floor brings theirs along. A token or a picked group goes to the floor above or below, or to any floor of the stack, from its right-click list; Ctrl Z sends it back',
+      'Floors: when the floor the table went to has no party tokens, a note offers Place the party',
+      'A click on a token shows two rows: its name, and its parts (Sight, Light, Vision, Conditions, Size, Turn); a click on a part folds out its choices. A right-click opens a list of big tiles: Turn order, Conditions, Light, Ping, Spotlight, Size, Middle and ring, Duplicate, Remove and more',
+      'Hit points and AC are no longer on the token sheet; the turn order keeps them',
+      'Death saves can be ticked on a downed player\'s card',
+      'The Tokens tool places a row of goblins click after click. The sheet waits until you click a token',
+      'Shift + click picks several tokens without opening a sheet; they drag and nudge together, with one Undo',
+      'Arrow keys step a token to the next hex on a hex grid. A Large token\'s copy lands beside it',
+      'A token from the Library, a drop or the Ready ring follows the Tokens panel: size, Place hidden and numbers',
+      'The Tokens panel remembers each token\'s size, so an ogre stays Large',
+      'Every condition has its own colour, and the conditions picker works by keyboard and has Clear',
+      'Duplicate gives a fresh copy without conditions',
+      'On the TV, tokens fade in and out when shown, hidden or removed. Condition markers fade in, and Prone tips over',
+      'Hidden tokens are faded on your screen, so you see at a glance what the players cannot',
+      'An eye on the Tokens banner places the next token hidden',
+      'The party marker has the same two rows as a token (its name; Light, Vision, Grid) with fold-outs, and a list of big tiles on right-click. Parties can be renamed',
+      'Removing a token that carries a light offers to remove the light too',
+      'A hidden token no longer stops cars or parts crowds',
+      'When only one of a kind is left on the map, it loses its number: a lone Goblin 3 is just Goblin again',
+      'Condition marks on tokens (flames, hearts, smoke, Z\'s) rise outward from the table\'s middle. Drops fall inward',
+      'Conditions are split into Debuffs and Buffs. D&D gets Burning, Cursed, Hexed, Marked and Slowed, and the buffs Blessed, Dodging, Enlarged, Flying, Hasted, Heroic, Hidden, Inspired, Protected and Shielded, each with its own look on the token and icon on the phones. Burning (and Cyberpunk RED\'s On fire) is a fire burning up the token from its bottom, as the map\'s Fire, with embers and a little smoke',
+      'Enlarged makes a token one size bigger while it is on, whether you, the turn order or a player\'s phone set it: a Medium goblin stands 2 × 2. Off, it is its own size on its own square again. Growing never puts it past a wall or a closed door',
+      'Many token looks redrawn: painted pictures for Blinded, Grappled and Cyberpunk RED\'s injuries, a honeycomb shield, real fog, bubbling poison, a scarier Doomed skull and more. D&D gets Sleeping; Unconscious is now knocked out and bloodied (greyed under Cyberpunk RED and Pathfinder)',
+      'Exhaustion is one thing: the character card\'s level shows as "Exhausted 2" on the hero\'s token, and taking it off the token sets the level to 0',
+      'On the TV a hidden or removed token\'s name and condition marks fade out with it; a new condition fades in without the others blinking',
+      'A token can have its own middle and ring: right-click its picture in the Library (or the token\'s right-click list, or the small ring button on a character card\'s Normal and Fight pictures) → Middle and ring, drag the dashed ring onto the token\'s ring or press Find the ring, then Done or Enter. The ring then fills the token\'s square, what sticks out (an axe, spikes) hangs over the neighbours, and the select ring, conditions and looks sit on the ring. Every copy of that token follows',
+      'Condition marks darken with their token in the dark; only the name tag stays above the darkness',
+      'End the fight stands apart in red. Start the fight names the players who have no number yet',
+      'Turn order Undo brings back exactly what it names: sort, drag, rolls, groups and removals',
+      'Turn order: rows glide to their new place, and on the TV the turn order slides on to the next fighter',
+      'Shift + Enter goes back one turn, and Undo after a new round puts the round back',
+      'Enemy names: one setting for the TV and the phones, Shown or Hidden until you reveal one in the turn order',
+      'Remove an enemy\'s tokens and it drops out like a defeated one. A token\'s Turn order part has Never joins a fight by itself',
+      'On a downed player\'s turn the fight row offers Death save. A 20 and a 1 are called out',
+      'ROUND 1 sweeps across the TV at Start. A long turn order ends with +3 instead of a cut name',
+      'When a hidden monster has the turn, the TV shows a nameless "…" in front',
+      'Start the fight during a fight no longer resets to round 1. Enter outside a fight asks before Round 1',
+      '+ Enemy stays open for the next kind of monster, with Used before on top',
+      'Spell areas fade in and out. One cast in a fight ends on its caster\'s turn',
+      'Spells: Place it hidden, Burst or Stays everywhere, one Rounds setting, and + and − on a picked area',
+      'After a Burst you are back on Select. Areas that stay keep Spells in hand',
+      'The D&D spell list goes by level, and Up and Down move through the search',
+      'Shift + P is the ruler. It counts diagonals the way your game does, and fades out when let go',
+      'Ending a fight offers to clear the spell areas still on the map',
+      'Switching the fog off or Reveal all on the table asks first, and a stray Enter keeps the fog',
+      'A Box or circle of fog grows from its middle on the TV, and Reveal all and Cover all fade',
+      'Covered fog is a cool blue on your screen',
+      'Revealing a spot on a map without fog no longer covers the rest. A note offers Fog on',
+      'A map whose fog is off says so above the map before you send it',
+      'When a phone moves a token, the fog opens with it as it glides',
+      'The Fog panel has a Sight fold with every sight setting. A right-click on a marked area opens its menu',
+      'A marked area lights up in its list and on the hotbar while it is open',
+      'New weather and a new light always come in over 2 seconds',
+      'Remember lit areas and Forget lit areas are together in Fog → Sight. On a drawn map, "Rock in sight" is now called "Rock behind walls"',
+      'Colour of the dark has three more colours: Blood red, Deep sea, Ash grey',
+      'The Darkness slider glides the table to the new dark and marks 50 %. Darkvision comes in with the dark',
+      'A light\'s reach reads "20 ft bright, 20 ft dim" everywhere. Its rings stop at the walls',
+      'A torch that goes out fades. Flicker is one choice: Steady, Flicker, Pulse or Sputter',
+      'Dawn and Dusk colours for the dark. Darkvision 30 and 90 ft for the party',
+      'Party tool on the live map: a stray click shows where the party would go, and a second click moves it',
+      'The map\'s light (time of day, Darkness, the colour of the dark) moved from Effects → Scene to the top of Effects → Lights',
+      'The colour of the dark can be any colour',
+      'Daylight has five new kinds: Dappled light, God rays, Lens flare, Stained glass and Sun patch. They brighten the map in its own colours; four of them have a Hue slider, Dappled light a Blur',
+      'Sun through leaves: a new Daylight kind, the shadow of a canopy of branches that sway and bend in the wind, with a wave through the leaves when the wind is strong',
+      'Daylight\'s settings are on a card beside the panel; the panel shows only the kinds. The tiles for wall torches, lanterns and lamps show the object itself',
+      'Rain, hail, snow, ash, leaves and petals fall straight in toward the middle of the table until you turn their Direction; a double click on the dial takes the wind away again',
+      'Every colour row in Effects is one line, with Any colour at its end',
+      'Cards beside a panel stand level with their row and never hang below the panel',
+      'Turning parts: Strength is now Opacity (up to 100 %); a Box has Soft edges for its two ends',
+      'Effects fade in and out on the TV, and so does weather you hide or show',
+      'Hidden weather and hidden effects (smoke, fire, areas, Rise, lights) no longer show on your screen either; their handle and the eye in the lists still show them. Hidden spells stay faint',
+      'Smoke, Sparkles and other elements clicked onto a token ride along with it',
+      'A Portal, Smoke or any click effect in hand shows a ring where and how big it lands',
+      'Effects: two pools of the same kind in different rooms are two areas',
+      'A Blood box looks like blood, and Web and Grease look like webs and an oil slick',
+      'Effects has one column of side tabs. On this map slides out beside Elements too',
+      'Effects → On this map: a double-click on an effect opens its settings',
+      '[ and ] size the effect in hand or the one you picked. Arrow keys nudge it',
+      'Each effect remembers its colour and size after a restart',
+      'Effects that need the graphics card or a still picture stay in the gallery, greyed, and say why',
+      'The wind compass says in words which way the wind blows. Rise heights show in your game\'s unit',
+      'In D&D and Pathfinder, Traffic and Neon sign wait under More',
+      'Lasting screen effects can be dragged to a new spot. With many at once, the oldest burst fades first',
+      'Shift + click a spot effect like Explosion, then click the map, and it goes off right there',
+      'Embers, sparks, smoke and steam rise outward from the middle of the table, as seen from above, instead of drifting toward one side',
+      'Flames no longer lean one way: a fire near the edge leans a little outward, one in the middle not at all',
+      'Elements: Box, Round and Shape of a painted effect land exactly where the mouse is, off the grid. Shift still makes a square or a circle',
+      'Light: a Flame or a Just light is always placed lit. Unlit is there for a Holder, and for a light that is already on the map',
+      'Turning parts: a Box really rolls. What lies in it travels from one end to the other and comes in again at the start. A new Blend slider sets how the end meets the start, from a hard cut to a two-square blend',
+      'A spell picked in the open panel after a Burst is in your hand again',
+      'Five new effects that bring the map picture\'s own lights to life, painted like Ember glow: Glow smoke (smoke in the glow\'s colour rises off what glows and drifts with the wind), Wisps (little lights drift up from glowing crystals), Firelight (painted fires flicker and throw a warm pool of light), Neon flicker (bright signs stutter and go out now and then, each as one piece, with a soft halo) and Void tendrils (many small, hazy dark tendrils creep out of everything that glows, writhe and pull back; now and then a small eye opens)',
+      'Glow smoke, Wisps and Void tendrils find the map\'s strongest glowing colour by themselves; Colour picks another',
+      'The glowing effects are real light: on a dark map Shimmer, Pulse, Ripple, Ember glow, Firelight, Wisps, Neon flicker and Glow smoke throw a soft light round what glows in the map picture, in the glow\'s own colour, with no edge, as a placed light does, on the players\' screen as on yours. Each has two sliders for it: Light for how bright, Reach for how far. Firelight\'s light flickers',
+      'Live wires is a new effect you place (Elements): a loose cable or a broken machine. Now and then a small discharge, its sparks fly a little way, lie on the floor for a second and glow away; on a dark map it flashes',
+      'Glow smoke has a Wind switch: on, the wind carries the smoke off as a plume, longer the harder it blows, with nothing left upwind in a strong wind; off, the smoke rises toward you in one steady stream',
+      'Shimmer has Glints: star glints and a slow sheen run over what shines. Ripple has Floor light: the glow lights the floor round it, travelling with the rings. Both at 0 look as before',
+      'Tokens on painted Water, River current or Rapids make waves too; the water\'s card has Wake of tokens (Height, Foam, Width)',
+      'Draw: Alt erases in every tab, also with Wall, Door, Pillar, Stairs, Window and Light',
+      'Draw has its own key, Y. Pressing Y again steps through the tools',
+      'Draw: Erase has Box, Round and Brush in every group, and shows in orange what will go',
+      'Water and grass can be erased from Draw or from Effects, whichever drew them',
+      'Walls you change by hand on a drawn map stay that way when you keep drawing',
+      'Draw: doors and windows go only on a wall. Painting over empty space says No floor here',
+      'Draw: door and window kinds are picked from small pictures',
+      'Draw: Texture → Fill can change a floor\'s edge or height after it is drawn',
+      'Draw: turning the sun shows a sun arrow and the shadows while you turn',
+      'Draw fits a laptop screen, opens ready to draw and no longer jumps when you pick something',
+      'Draw: every slider shows its number. Texture and Style brushes paint a clean edge',
+      'When a drawing cannot be painted, the maid looks worried and offers Try again',
+      'New drawn maps are numbered: Drawn map, Drawn map 2',
+      'Draw → Stairs: the arrow follows the mouse, so even a 2 × 2 stair can point up or down',
+      'Draw → Style: the seven effects sit on two rows, with bigger pictures and every name readable',
+      'A double-click on Roll rolls once. Advantage goes back to Normal after every roll',
+      'Dice: the hand shows chips, and a click takes a die out. d8, d10 and d100 have their own shapes',
+      'A roll from the hotbar or the search tells you its result',
+      'The countdown fades onto the TV and off. A running one can lose time, and Stop can be undone',
+      'Death save: a 20 says up with 1 HP, a 1 says two failures',
+      'Turning a token big on the TV is called Spotlight',
+      'A trigger step shows what it picked on the map. A waiting trigger shows Stop',
+      'A trigger\'s sound or handout is picked in the library. Add step is grouped by task',
+      'A trigger\'s mark on the map runs only in Select. In other tools a click goes to the token under it',
+      'Conversation: drag its corner wider or taller on its own; a lower window makes the small TV smaller, the row of portraits always stays in view',
+      'Conversation: a click on a portrait standing behind picks it. Speaks or a double-click brings it forward',
+      'A portrait key on the hotbar, the Library and Ctrl K act like a click in Conversation',
+      'Conversation: End, Take out and "five at most" can be undone, and the same portraits come back',
+      'Conversation: a portrait brought in Hidden shows no name on the TV until you switch Hidden off',
+      'Conversation: As it came puts size, place, blood, shade and Hidden back in one click',
+      'Handouts has its own rail button (Shift + O). The Session log opens with Shift + J',
+      'Showing a handout alone, Clear the table and a spread can be undone',
+      'A thing in the Party bag can get a name for the players. They never see the file\'s name',
+      'Handouts: a long letter as a hologram lies on the TV in readable pages',
+      'Handouts glide on the TV when turned or sized. Ctrl + wheel sizes and Shift + wheel turns',
+      'The session log writes the date, exports only tonight\'s part, and saves to Session logs',
+      'Conversation: a portrait moved sideways, or taken out, no longer shows through the band at the bottom of the TV while it glides',
+      'A looping pad shows as a row under the preview, with a stop button',
+      'A click on a pad that still plays stops it. Shift + click plays it on top',
+      'Pads come first on the Soundboard, glow green while they play and stay stoppable',
+      'Shift + B mutes the table from anywhere. A crossed-out speaker means muted everywhere',
+      'Fades and looping ambience sound even, with no dip at the loop point',
+      'Ambience shows the sounds of the map on the table while you prepare another map',
+      'A chapter\'s ambience can be muted for the evening. Muting a map\'s own sound brings it back',
+      'A ▶ on each ambience track plays it on your PC only',
+      'After a fight with Spotify fight music, the music from before comes back',
+      'A lost Spotify link says so and links again in one click. Moods move down as well as up',
+      'If the TV or a speaker is not connected, a red row under the preview says so, with Test',
+      'Room lights: No flashing switch, one-line mode buttons, a warning when the lamps cannot be reached',
+      'Room lights: the scene maker asks before throwing changes away',
+      'Every phone shows whose turn it is, who comes next and "Next: you"',
+      'Player phones: hold the stick and the token keeps walking. The ghost glides from square to square',
+      'A hidden token never shows its place on the TV through its phone',
+      'Player phones: the join card shows who has joined and leaves by itself once everyone is in',
+      'A player\'s seat goes with the character to a new phone and a new evening',
+      'Player phones: something new in the Party bag keeps a dot until they look',
+      'Player phones: text handouts have A− and A+, and a swipe down closes them',
+      'Phones cannot move tokens during a blackout, a break or the title, and they say why',
+      'The GM screen says when a phone joins or drops off',
+      'Player phones: Your turn shows over an open handout or menu',
+      'Player phones: screens, menus and the Party bag open and close with one short motion',
+      'Undo after Forget brings a phone back without a new scan',
+      'Players switch only what they do themselves, like Rage, Concentrating or Hidden. What the GM puts on them shows on their phone as a chip they cannot switch off',
+      'Player phones: Move checks the path again (a door shut or a monster stepped in: "No way there"), and a walk stops when the GM pauses. Ping, Aim, the turn and own conditions wait while the table is paused. A token left on another floor says which',
+      'Player phones: one word, Leave, everywhere (a second tap within 3 s). The Settings panel has an X. A character on a phone that went to sleep a moment ago is marked, and a second tap takes it over',
+      'The Player phones panel: one tile per character (green dot: phone on, yellow: away, dim: no phone); a click opens its card beside the panel. Pace and the switches fold under Phone rules; a chip says Fight: turns, Paused or Hex',
+      'GM remote: a key that could not do its job shakes and says why',
+      'GM remote: the deck editor has Undo, and adding a button never overwrites another',
+      'GM remote: Arrange the deck greys keys that work only on the PC',
+      'GM remote: a new phone deck starts with the fight keys, Blackout, Mute and Stop effects',
+      'GM remote: the deck offers Countdown, Break, Darkness, portraits, handouts, overlays and Triggers',
+      'GM remote: one line above the keys says what is on the table',
+      'GM remote: Prepare the fight and End (tap twice) right on the strip. Next turn slides the names',
+      'GM remote: the PC\'s messages for you show on your phone too',
+      'GM remote: a phone can switch between GM deck and Player without a new scan',
+      'A map sent during a blackout stays hidden. B shows it',
+      'Every way of sending a map says "On the table" with Undo',
+      'Shift + T sends a map with a quick fade',
+      'The turn order leaves the TV while another map or the title is on it',
+      'Looks: each style card has a small play button. A style asks whether every part should follow it',
+      'The break screen, join card and blackout picture fade in and out',
+      'The first map after Start session comes in with the table\'s cover',
+      'The TV status says "Loading on the table …" while a map is slow',
+      'When the TV goes away, a red note says so at once, with Open here',
+      'Calibration: arrow keys fine-tune the frame, and the words on the TV are bigger and readable from both sides',
+      'A new world map opens in dark mist',
+      'A recorded loop of a lit map no longer jumps where it starts over',
+      'Blackout, Next turn, the hotbar keys, L and Ctrl K work while the Cartographer is open',
+      'Cartographer: T shows the map on the TV or takes it off. Write is W',
+      'Cartographer: with the map on the TV, a new place, route or label starts hidden until you show it',
+      'Cartographer: places, notes and labels fade in and out on the TV',
+      'Cartographer: the party\'s marker walks along the road to the next day',
+      'Cartographer: a place picked in the list glides there. Flat and As on the TV fade over',
+      'Cartographer: the Maps list shows the world map first, with the maps its places lead to under it',
+      'Cartographer: hidden places wear the dashed yellow edge, as Marks do',
+      'Cartographer: every tool has its word under the icon, and opening the window the first time stalls much less',
+      'Cartographer: drop a map picture from the library onto the window to add it as a new map',
+      'Folding the Cartographer while the world map still loads no longer leaves the map too small',
+      'New campaign asks which game it plays. Each campaign card shows its game',
+      'Switching the game keeps every placed area the same size and says "Now playing …" with Undo',
+      'Each game keeps its own spell in hand and its own dice',
+      'Pathfinder: Shift + click lowers a condition by one. Six size names, and the turn order asks for Perception',
+      'Cyberpunk RED: pieces sit on the squares (Alt for free), and a right-click opens their sheet',
+      'Cyberpunk RED: Fire on a hidden turret shows it. A piece shot to 0 HP is Broken',
+      'Cyberpunk RED: a piece\'s hit points are typed right in its HP bar',
+      'Cyberpunk RED: an EMP knocks out cameras and turrets. The darkness effect is called Power cut',
+      'Cyberpunk RED: the NET grows in without a stutter. Jacking out keeps the run',
+      'A Flashbang whites out the TV, not your own map',
+      'End the session: a line under Back to the table ends the evening and offers the session log export',
+      'Players marked not here today are back when you press Play on a new day',
+      'With one screen, the table window opens small at the right side and remembers its place',
+      'Restoring a backup asks first and has Undo. Backups say what each copy is',
+      'Closing Tablescape during a session asks first',
+      'A failed save keeps a red dot on the Campaign button and tries again every 30 seconds',
+      'Renaming a campaign renames its folder. A name already taken gets "(2)"',
+      'The home screen: the campaign row scrolls with the wheel, Tab and Enter work, the running campaign has a live dot',
+      'The Players list shows each token and a green dot for a connected phone',
+      'One picture is enough for a character: it also becomes the map token and the cut-out',
+      'Settings on the maps opens the panel you used there last',
+      'Table check: every warning has its button, including the players\' phones',
+      'Switches that do nothing right now are greyed with the reason',
+      'The round settings have clearer names',
+      'Settings → Sound names both effect volumes, has a Spotify line, and Test says which speaker played',
+      'Guide: First evening walks you through players, phones and a first fight',
+      'Guide: What\'s new shows the last ten versions, and the Guide opens where you left it',
+      'A download that breaks off says so, with Try again',
+    ], [
+      'Floors: stack maps as the floors of one place',
+      'Travel maps: the ground slides, boats leave a wake, ships fly high',
+      'A click only looks: only a named button sends to the TV',
+    ]],
     ['Beta 3.76', [
       'Tokens → Party → All here: the next click puts the whole party on the map in a tight cluster of free squares, one Undo takes it back. The map\'s right-click → Place → The party does the same where you clicked',
       'A hero goes on the map once: the Party tray marks who is already there, and picking them again moves their token to your click instead of adding a second one. All here places only the ones missing',
@@ -841,8 +1170,9 @@ const Guide = (() => {
 
   async function startTab() {
     const item = (...c) => h('li', {}, ...c);
-    const s = await ts.state().catch(() => null);
+    const s = (typeof App === 'object' && App.state) || await ts.state().catch(() => null); // (YQ13: at once, without the loader)
     const v = s && s.view;
+    const camps = await ts.cmd('campaign.list').then((r) => (r && r.ok ? r.campaigns : null)).catch(() => null); // (YQ27.5)
     // Prototype 26: a checklist; what is ticked is remembered on this computer
     let done = new Set();
     try { done = new Set(JSON.parse(localStorage.getItem('guideFirstEvening') || '[]')); } catch {}
@@ -862,31 +1192,42 @@ const Guide = (() => {
       h('ul', { class: 'guide-checks' },
         li('screens', b('Two screens. '), 'Tablescape runs on your laptop; the table shows on a TV lying flat (or a projector). ', b('Tablescape settings → TV'), ' picks the TV and opens the table there. With one screen only, the table opens as a window, so you can try everything.'),
         li('inch', b('One inch is one inch. '), 'Hold a bank card against the TV and match the outline (Tablescape settings → TV → Calibrate). The grid then fits your miniatures: one square is one inch.'),
-        li('campaign', b('A campaign has chapters, chapters have maps. '), 'Pick the demo campaign on the home screen, press ', b('Prepare the maps'), ', pick a map, and press ', kbd('T'), ' to send it to the table. What you prepare stays on your screen until you send it.'),
+        li('campaign', b('A campaign has chapters, chapters have maps. '), 'Pick the demo campaign on the home screen, press ', b('Prepare the maps'), ', pick a map, and press ', kbd('T'), ' to send it to the table. What you prepare stays on your screen until you send it.',
+          camps && !camps.some((c) => /Demo/.test(c.name || '')) && typeof TransferUI === 'object' ? h('button', { class: 'btn small guide-demo', onclick: (e) => { e.preventDefault(); close(); TransferUI.importDemo(); } }, iconEl('plus'), 'Add the demo campaign') : null), // (YQ27.5: when the demo was deleted)
+        li('players', b('Players and their cards. '), 'Home screen → ', b('Players'), ': one card per player. The card\'s ', b('Map token'), ' is their token on the map.'), // (YV9)
+        li('phones', b('Phones. '), 'Toolbox → ', b('Player phones'), ' → ', b('Join code'), '. Each player scans it and picks a character.'),
+        li('fight', b('A fight. '), 'Toolbox → ', b('Initiative'), ', give everyone a number, then ', b('Start the fight'), '.'),
         li('rail', b('The rail on the left. '), 'Build tools on top, Play tools below. Hover a button for what it does and its key; right-click anything on the map for its menu.'),
         li('sound', b('Sound. '), 'Tablescape settings → Sound picks the speakers, one for ambience and music, one for effects. Spotify is optional and needs Premium.'),
-        li('minis', b('Keep your minis. '), 'Tokens are only for NPCs and monsters you don\'t have as miniatures. Everything else is cardboard, dice and people around the TV.')),
+        li('minis', b('Minis or tokens: both work. '), 'Put your miniatures on the TV, or place tokens on the map, or mix them. The players can move their own tokens from their phones. Everything else is cardboard, dice and people around the TV.')), // (YV9, YU20.1)
       h('h3', {}, 'While you play'),
       h('ul', { class: 'guide-list' },
         item(b('Fog '), '(', kbd('R'), ' / ', kbd('C'), '): reveal with a brush, a rectangle or a whole room (rooms need walls). The party marker (', kbd('U'), ') reveals what it sees by itself.'),
         item(b('Snapshots '), 'keep how a map looks (its picture, assets, effects, lights and weather; not tokens, fog or doors) and play it back with a transition: ', kbd('F1'), ' – ', kbd('F8'), '.'),
         item(b('Screen effects '), 'cover the whole table, with sound (earthquake, explosion, blood, gas): Toolbox → Screen effects, starred ones with ', kbd('Shift'), ' + a number.'),
         item(b('The hotbar '), 'above the map bar: drag tokens, assets, sounds and maps onto it; ', kbd('1'), ' – ', kbd('0'), ' use them.'),
-        item(b('Blackout '), '(', kbd('B'), ') hides the table while you move things; Break puts a dial on the table.')),
+        item(b('Blackout '), '(', kbd('B'), ') hides the table while you move things; Break puts a dial on the table.'),
+        item(b('Floors '), 'stack maps over each other: the floor below shows through the see-through parts of the picture. Floors at the top right lists them: a click picks one, a double-click goes there, a drag moves it up or down, a right-click has the rest. The arrows beside the table preview (', kbd('PageUp'), ' / ', kbd('PageDown'), ') go up and down; the table comes along when it shows the floor you are on. Zoom, and The floor below (Smaller, Dimmer, Blur), set how the floors show.')), // (Floors)
       v ? h('p', { class: 'hint' }, `Table: ${v.windowed ? 'as a window on this screen (no second screen found)' : `${v.world.w}×${v.world.h} on the TV`}${v.calibrated ? ', calibrated' : ', size from the diagonal: calibrate it'}.`) : null);
   }
 
   async function filesTab() {
-    const s = await ts.state().catch(() => null);
+    const s = (typeof App === 'object' && App.state) || await ts.state().catch(() => null); // (YQ13: at once, without the loader)
     const root = s && s.view && s.view.libraryRoot;
     const folders = [
       ['Maps', 'Battle maps: pictures or videos (webm, mp4)'], ['Tokens', 'NPCs and monsters, round or cut out (png with transparency)'],
       ['Assets', 'Trees, rocks, furniture, traps; animated ones (webm with transparency) in Assets/Animated. Living trees come with Tablescape: they move in the wind'], ['Overlays', 'Rain, fog, embers over the whole table'],
-      ['Sounds', 'Ambience, Music, SFX'], ['Portraits', 'NPC faces for conversations'], ['Handouts', 'Letters and pictures to show the players'], ['Tiles', 'Seamless floors for Oldschool maps (Tablescape brings seventeen)'], ['Campaigns', 'Your campaigns: one folder each, with backups inside'],
+      ['Sounds', 'Ambience, Music, SFX'], ['Portraits', 'NPC faces for conversations'], ['Handouts', 'Letters and pictures to show the players'], ['Tiles', 'Seamless floors for Oldschool maps (Tablescape brings over a hundred)'], ['Campaigns', 'Your campaigns: one folder each, with backups inside'],
     ];
     return h('div', { class: 'guide-text' },
       h('h3', {}, 'The library'),
       p('Everything Tablescape shows lives in one folder, the library. Put your own files into its folders, or drop them onto the map or the library drawer (', kbd('L'), '): they are copied in.'),
+      p('A map, an asset or a tile picked in the library closes it: the map is next. A token, an overlay, a sound, a handout or a portrait is used at once: the library stays open and its card flashes.'), // (YR41)
+      h('ul', { class: 'guide-list' }, // (YR49: the drawer itself)
+        li(b('Ctrl-click '), 'tokens and portraits to pick several; put them on the Ready list at once.'),
+        li(b('The tick '), 'on a picture puts it on this chapter\'s Ready list, the strip at the bottom of the library.'),
+        li(b('The star '), 'keeps a file on the Starred shelf.'),
+        li(b('Right-click '), 'a file to rename it, move it to another folder or delete it.')),
       root ? h('p', { class: 'guide-path' }, iconEl('folder'), h('code', {}, root), h('button', { class: 'btn small ghost', onclick: () => ts.library('open') }, 'Open')) : null,
       h('div', { class: 'guide-table' }, ...folders.map(([n, d]) => h('div', { class: 'guide-row' }, h('b', {}, n), h('span', {}, d)))),
       p('Tablescape settings → Library shows where the library is and can ', b('move'), ' it, to another disk for instance. A sync folder (OneDrive, Dropbox) works, but syncing while you play can make files busy for a moment.'),
@@ -896,7 +1237,7 @@ const Guide = (() => {
       h('ul', { class: 'guide-list' },
         li(b('Backups '), '(right-click a campaign, or Campaign settings → Campaign): a copy is made each time you open a campaign: the last 10 are kept, and one a day for two weeks and one a week for three months.'),
         li(b('Recently deleted '), 'on the home screen keeps deleted campaigns until you empty it.'),
-        li(b('Missing files '), 'are listed in Tablescape settings → Table check when a map, token or sound moved; open its map to find it again.')));
+        li(b('Missing files '), 'show in the Library as Missing, and in the chapter menu → Missing files, when a map, token or sound moved: point each at its new file.')));
   }
 
   const keyCols = () => h('div', { class: 'help-cols' }, ...KEYS().map(([title, rows]) => h('section', {}, h('h3', {}, title),
@@ -935,16 +1276,18 @@ const Guide = (() => {
         const hit = secs.map((x) => ({ title: x.title, tips: !t || x.title.toLowerCase().includes(t) ? x.tips : x.tips.filter((tip) => tip.toLowerCase().includes(t)) })).filter((x) => x.tips.length);
         if (!hit.length) continue;
         out.push(h('h3', { class: 'guide-help-group' }, group));
-        out.push(h('div', { class: 'guide-help-cols' }, ...hit.map((x) => h('section', { dataset: { title: x.title.toLowerCase() } }, h('h4', {}, x.title), h('ul', { class: 'guide-list' }, ...x.tips.map((tip) => h('li', {}, tip)))))));
+        out.push(h('div', { class: 'guide-help-cols' }, ...hit.map((x) => h('section', { dataset: { title: x.title.toLowerCase(), group: group.toLowerCase() } }, h('h4', {}, x.title), h('ul', { class: 'guide-list' }, ...x.tips.map((tip) => h('li', {}, tip)))))));
       }
       list.replaceChildren(...(out.length ? out : [h('p', { class: 'hint' }, t ? 'Nothing found.' : 'Open a campaign to see the help for the map tools.')]));
     };
     q.addEventListener('input', () => { helpQuery = q.value; draw(); });
     draw();
     const at = helpAt; helpAt = null;
-    if (at) setTimeout(() => { const sec = list.querySelector(`section[data-title="${CSS.escape(String(at).toLowerCase())}"]`); if (sec) { sec.scrollIntoView({ block: 'start' }); sec.classList.add('lit'); } }, 30);
+    // (YQ11: "Tablescape settings › Tokens" finds its own group's Tokens, not the map's)
+    const [atGroup, atTitle] = String(at || '').includes(' › ') ? String(at).toLowerCase().split(' › ') : [null, String(at || '').toLowerCase()];
+    if (at) setTimeout(() => { const sec = list.querySelector(`section[data-title="${CSS.escape(atTitle)}"]${atGroup ? `[data-group="${CSS.escape(atGroup)}"]` : ''}`) || list.querySelector(`section[data-title="${CSS.escape(atTitle)}"]`); if (sec) { sec.scrollIntoView({ block: 'start' }); sec.classList.add('flash'); setTimeout(() => sec.classList.remove('flash'), 1700); } }, 30); // (YQ27.4: it glows and fades like other lit rows)
     else setTimeout(() => q.focus(), 30);
-    return h('div', { class: 'guide-text' }, q, list);
+    return h('div', { class: 'guide-text guide-help-page' }, q, list); // (YQ27.6: the full width)
   }
 
   // G5 (open point): the newest version with its two or three highlights (the third part of an entry), every change
@@ -957,6 +1300,8 @@ const Guide = (() => {
         h('details', { class: 'news-fold' }, h('summary', {}, `All ${items.length} changes`), newsList(items))] : [newsList(items)]));
     const older = NEWS.slice(1).map(([v, its]) => h('details', { class: 'news-fold news-old' },
       h('summary', {}, v, h('span', { class: 'faint' }, ` · ${its.length}`)), newsList(its)));
+    const rest = older.splice(9); // (YQ27.1: the last ten versions, the rest under one Older fold)
+    if (rest.length) older.push(h('details', { class: 'news-fold news-rest' }, h('summary', {}, 'Older', h('span', { class: 'faint' }, ` · ${rest.length}`)), ...rest));
     return h('div', { class: 'guide-text news' }, now, h('div', { class: 'news-older' }, ...older));
   }
   // the highlights of a version (for the card after an update), or none
@@ -970,9 +1315,10 @@ const Guide = (() => {
     const make = h('button', { class: 'btn primary', onclick: async () => {
       make.disabled = true;
       try {
-        const r = await ts.app('report.make', { note: note.value });
-        out.hidden = false;
-        out.textContent = r && r.ok ? `Written: ${r.file} (${Math.max(1, Math.round(r.bytes / 1024))} KB). Add that file to your post in #bug-reports.` : 'That did not work: the log folder has what there is.';
+        let r; try { r = await ts.app('report.make', { note: note.value }); } catch (err) { r = { ok: false, error: String((err && err.message) || err).replace(/^Error invoking remote method '[^']*': (Error: )?/, '') }; }
+        out.hidden = false; // (YQ27.2: why it failed; the file by a button, not its path)
+        if (r && r.ok) out.replaceChildren(`Written (${Math.max(1, Math.round(r.bytes / 1024))} KB). Add that file to your post in #bug-reports. `, h('button', { class: 'link-btn', onclick: () => ts.library('reveal', r.file) }, 'Show the file'));
+        else out.textContent = `That did not work${r && r.error ? `: ${r.error}` : ''}. The log folder has what there is.`;
         if (r && r.ok) noteDraft = '';
       } finally { make.disabled = false; }
     } }, iconEl('package'), 'Make the report');
@@ -1039,10 +1385,11 @@ const Guide = (() => {
 
   const TABS = [['start', 'First evening', 'book'], ['files', 'Your files', 'folder'], ['keys', 'Keys', 'keyboard'], ['help', 'Help', 'help'], ['news', 'What\'s new', 'sparkles'], ['problem', 'Report a problem', 'lifebuoy'], ['about', 'About', 'info-circle']];
   async function fill(body) {
-    body.innerHTML = '';
-    body.append(UI.loader('…'));
     const make = { start: startTab, files: filesTab, keys: keysTab, help: helpTab, news: newsTab, problem: problemTab, about: aboutTab }[tab] || keysTab;
+    let ready = false; // (YQ13: the "…" only when a tab really takes a while, not a flash before every tab)
+    const slow = setTimeout(() => { if (!ready && el) body.replaceChildren(UI.loader('…')); }, 200);
     const content = await make();
+    ready = true; clearTimeout(slow);
     if (!el) return;
     body.innerHTML = '';
     body.append(content);
@@ -1055,22 +1402,47 @@ const Guide = (() => {
     const tabs = h('div', { class: 'guide-tabs', role: 'tablist' });
     const draw = () => { tabs.replaceChildren(...TABS.map(([id, label, icon]) => h('button', { class: `guide-tab ${id === tab ? 'on' : ''}`, role: 'tab', 'aria-selected': id === tab, onclick: () => { tab = id; draw(); fill(body); } }, iconEl(icon), label))); };
     draw();
+    tabs.addEventListener('keydown', (e) => { // (YQ27.3: Left and Right go through the tabs)
+      if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+      e.preventDefault(); const i = TABS.findIndex(([id]) => id === tab); tab = TABS[(i + (e.key === 'ArrowRight' ? 1 : TABS.length - 1)) % TABS.length][0];
+      draw(); fill(body); const on = tabs.querySelector('.guide-tab.on'); if (on) on.focus();
+    });
     const ver = h('span', { class: 'help-ver' });
     // Prototype 20: the version, and updates from GitHub
     const upd = h('button', { class: 'link-btn help-upd' });
-    const UPD = { idle: 'Check for updates', latest: 'Up to date · check again', checking: 'Checking …', available: 'Update available: see the home screen', downloading: 'Downloading the update …', ready: 'Update ready: restart on the start screen', error: 'Update check failed · try again', off: '' };
-    const showUpd = (u) => { const st = (u && u.status) || 'off'; upd.hidden = st === 'off'; upd.textContent = UPD[st] || ''; upd.dataset.tip = st === 'error' && u.error ? u.error : ''; };
-    upd.onclick = async () => { const r = await ts.app('update.check'); if (r && !r.ok && r.error) UI.toast(r.error); setTimeout(() => ts.app('about').then((a) => a && showUpd(a.update)).catch(() => {}), 2500); };
+    // (YA36) the start screen's words, and Install / Restart now right here
+    const updAct = h('button', { class: 'btn small help-upd-act', hidden: true });
+    const updAgain = () => setTimeout(() => ts.app('about').then((a) => a && showUpd(a.update)).catch(() => {}), 2500);
+    const showUpd = (u) => {
+      const st = (u && u.status) || 'off'; const nm = (u && (u.label || u.version)) || 'The update';
+      const dlFail = st === 'error' && u.failed === 'download';
+      const UPD = { idle: 'Check for updates', latest: 'Up to date · check again', checking: 'Looking …', available: `${nm} is available`, downloading: `${nm} · ${(u && u.percent) || 0} %`, ready: `${nm} is ready`, error: dlFail ? 'The download stopped' : 'Couldn\'t check for updates · try again', off: '' };
+      upd.hidden = st === 'off'; upd.textContent = UPD[st] || ''; upd.dataset.tip = st === 'error' && u.error ? u.error : '';
+      upd.disabled = ['checking', 'available', 'downloading', 'ready'].includes(st) || dlFail;
+      const act = st === 'available' ? ['Install', 'download', () => ts.app('update.download')]
+        : dlFail ? ['Try again', 'refresh', () => ts.app('update.download')]
+          : st === 'ready' ? ['Restart now', 'refresh', async () => {
+            const live = typeof App === 'object' && App.state && App.state.campaign && App.state.campaign.session; // (YA27: mid-session it asks first)
+            if (live && !(await UI.confirm('Restart now?', 'The session ends and the table closes until Tablescape is back.', { ok: 'Restart now', danger: true }))) return;
+            return ts.app('update.install');
+          }] : null;
+      updAct.hidden = !act;
+      if (act) { updAct.replaceChildren(iconEl(act[1]), act[0]); updAct.onclick = async () => { const r = await act[2](); if (r && r.ok === false) UI.toast('That did not work', { kind: 'error' }); updAgain(); }; }
+    };
+    upd.onclick = async () => { const r = await ts.app('update.check'); if (r && !r.ok && r.error) UI.toast(r.error); updAgain(); };
+    updLive = showUpd; // (YQ28.2: the line follows the live state, as the start screen does)
     ts.app('about').then((a) => { if (a) { ver.textContent = `Tablescape ${a.label} (${a.version})`; showUpd(a.update); } }).catch(() => {});
     el = h('div', { class: 'modal-back help guide', onpointerdown: (e) => { if (e.target === el) close(); } },
       h('div', { class: 'help-sheet' },
-        h('div', { class: 'guide-head' }, h('h2', {}, 'Guide'), tabs, h('button', { class: 'icon-btn', 'aria-label': 'Close', onclick: close }, iconEl('x'))),
+        h('div', { class: 'guide-head' }, h('h2', {}, 'Guide'), tabs, h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: close }, iconEl('x'))), // (YS23.3: the ✕ says Esc; no line of words at the foot)
         body,
-        h('div', { class: 'help-foot' }, ver, upd, h('span', { class: 'grow' }), h('span', { class: 'hint' }, 'Esc closes · ? opens this on any screen'))));
+        h('div', { class: 'help-foot' }, ver, upd, updAct, h('span', { class: 'grow' })))); // (YQ27.3: no explanation in the foot)
     document.body.append(el);
     fill(body);
+    window.dispatchEvent(new Event('ts-panels')); // (YQ11: the rail's Guide is lit while open)
   }
-  function close() { if (el) { el.remove(); el = null; } }
+  let updLive = null;
+  function close() { if (el) { UI.leave(el); el = null; /* (YS23.1: it fades out) */ updLive = null; window.dispatchEvent(new Event('ts-panels')); } }
   const isOpen = () => !!el;
-  return { open, close, isOpen, get KEYS() { return KEYS(); }, NEWS, keySheet, highlights, get tab() { return tab; } };
+  return { open, close, isOpen, update: (u) => { if (updLive && el && u) updLive(u); }, get KEYS() { return KEYS(); }, NEWS, keySheet, highlights, get tab() { return tab; } };
 })();

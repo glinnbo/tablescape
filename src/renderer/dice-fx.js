@@ -40,14 +40,17 @@ const DiceFX = (() => {
     function set(r, o = {}) {
       opts = { ...opts, ...o };
       if (r && (!roll || roll.id !== r.id)) { roll = r; stats.kind = r.kind; stats.ticks = 0; stats.sounds = []; stats.cells = []; start(); }
-      else if (!r && roll) { roll = null; stats.kind = null; }
+      else if (!r && roll && !roll.leaving) { // (YG33: taken off the table: it fades in 0.7 s, as a roll that ends by itself)
+        const t = Date.now() - roll.t0;
+        if (t < 0 || !raf) { roll = null; stats.kind = null; } else { roll = { ...roll, leaving: true, dur: Math.min(roll.dur, t + 700) }; start(); }
+      }
       el.classList.toggle('on', !!roll);
       if (!roll) { ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.clearRect(0, 0, cv.width, cv.height); }
     }
     function start() { if (!raf) raf = requestAnimationFrame(frame); }
     // a sound once, only while its moment is fresh (a window that joins late stays quiet)
     function once(key, at, t, name, args) {
-      if (t < at || t > at + 350) return;
+      if (t < at || t > at + 350 || roll.leaving) return; // (YG33: quiet while it fades away)
       const k = `${roll.id}:${key}`;
       if (fired.has(k)) return;
       fired.add(k);
@@ -122,7 +125,7 @@ const DiceFX = (() => {
         const cell = Math.floor(r.p + 0.5);
         if (stats.cells[i] !== cell) { if (stats.cells[i] != null) moved = true; stats.cells[i] = cell; }
       });
-      if (moved && Date.now() - (stats.lastTick || 0) > 50) { stats.lastTick = Date.now(); stats.ticks++; sound('reel', [opts.volume]); }
+      if (moved && !roll.leaving && Date.now() - (stats.lastTick || 0) > 50) { stats.lastTick = Date.now(); stats.ticks++; sound('reel', [opts.volume]); }
     }
     const mod = (a, n) => ((a % n) + n) % n;
     // shorten a label to a width
@@ -325,8 +328,8 @@ const DiceFX = (() => {
       stats.phase = revealed ? 'result' : 'rolling';
       const P = place(true);
       sides(() => {
-        const m = machine(P.top, [reel], { h: P.h, names: ['Death save'] });
-        if (revealed) result(v === 20 ? 'Natural 20' : v === 1 ? 'Natural 1' : good ? 'Success' : 'Failure', null, m, clamp((t - reveal) / 380, 0, 1), col, col, 0.5);
+        const m = machine(P.top, [reel], { h: P.h, names: [roll.name ? `${roll.name}: death save` : 'Death save'] }); // (YI18: whose it is)
+        if (revealed) result(v === 20 ? 'Natural 20' : v === 1 ? 'Natural 1' : good ? 'Success' : 'Failure', roll.meaning || null, m, clamp((t - reveal) / 380, 0, 1), col, col, 0.5);
       });
       if (revealed) once('result', reveal, t, v === 20 ? 'crit' : v === 1 ? 'fumble' : good ? 'good' : 'bad');
     }

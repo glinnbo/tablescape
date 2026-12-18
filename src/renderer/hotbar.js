@@ -14,7 +14,7 @@ const Hotbar = (() => {
   // what each kind shows when it has no picture of its own
   const ICON = {
     token: 'user', asset: 'trees', portrait: 'user-circle', handout: 'script', overlay: 'sparkles', sound: 'volume', mood: 'brand-spotify',
-    moment: 'flare', cue: 'keyframes', wheel: 'chart-pie', roll: 'dice', death: 'heart-broken', spell: 'flame', weather: 'cloud-rain',
+    moment: 'flare', cue: 'keyframes', wheel: 'chart-pie', roll: 'dice', death: 'heart-broken', spell: 'flame', weather: 'cloud-rain', element: 'sparkles',
     light: 'sun-moon', map: 'map-2', panel: 'briefcase', snap: 'camera', fog: 'cloud-fog', lights: 'bulb', tool: 'pointer', do: 'bolt', door: 'door', trigger: 'bolt',
   };
   let active = null; // the GM screen's bar
@@ -42,12 +42,14 @@ const Hotbar = (() => {
     el.addEventListener('dragend', () => document.body.classList.remove('dragging-hot'));
     // UI audit VK6: a hurried click with a few pixels of movement became a drag and did nothing. A drag that ends where
     // it began (within 20 px) and was not dropped on the bar is the click it was meant to be.
-    let from = null;
+    // (YC30) the button pressed inside it (a snapshot's Play) is the one clicked, not the card around it
+    let from = null; let pressed = null;
+    el.addEventListener('pointerdown', (e) => { const b = e.target.closest && e.target.closest('button'); pressed = b && b !== el && el.contains(b) ? b : null; });
     el.addEventListener('dragstart', (e) => { from = { x: e.clientX, y: e.clientY, t: performance.now() }; });
     el.addEventListener('dragend', (e) => {
       const f = from; from = null;
       if (!f || performance.now() - lastDrop < 400 || (!e.clientX && !e.clientY)) return;
-      if (Math.hypot(e.clientX - f.x, e.clientY - f.y) < 20 && performance.now() - f.t < 1200) el.click();
+      if (Math.hypot(e.clientX - f.x, e.clientY - f.y) < 20 && performance.now() - f.t < 1200) (pressed && pressed.isConnected ? pressed : el).click();
     });
     if (menu) {
       el.addEventListener('contextmenu', (e) => {
@@ -81,7 +83,7 @@ const Hotbar = (() => {
     // ---------- the bar ----------
     const slotEls = KEYS.map((k, i) => {
       const el = h('button', { class: 'hb-slot', dataset: { i }, 'aria-label': `Hotbar slot ${k}` });
-      el.addEventListener('click', () => use(page * SLOTS + i));
+      el.addEventListener('click', () => { const at = page * SLOTS + i; if (!slots()[at] && ctx.pick) ctx.pick(at); else use(at); }); // (YB14: a click on an empty slot opens the picker; its key keeps the short word)
       el.addEventListener('contextmenu', (e) => { if (!slots()[page * SLOTS + i]) return; e.preventDefault(); slotMenu(page * SLOTS + i, e.clientX, e.clientY); }); // (an empty one: the bar's menu, its shape)
       el.addEventListener('dragover', (e) => {
         const t = [...e.dataTransfer.types];
@@ -117,7 +119,9 @@ const Hotbar = (() => {
         const f = slotFrom; slotFrom = null; const self = selfDrop; selfDrop = false;
         const tiny = !!f && (e.clientX || e.clientY) && Math.hypot(e.clientX - f.x, e.clientY - f.y) < 20 && performance.now() - f.t < 1200;
         if (tiny && from != null && (self || !dropped)) { use(from); return; } // (the click it was meant to be)
+        el.classList.remove('hb-going');
         if (from == null || dropped || e.dataTransfer.dropEffect !== 'none') return;
+        if (!farOff(e)) return; // (YB14: only let go well away from the bar takes it off; a little beside it keeps it)
         // dropped off the bar: taken off it
         const list = slots();
         const gone = list[from];
@@ -127,19 +131,21 @@ const Hotbar = (() => {
         save(list);
         toast(`${gone.label} taken off the hotbar`, { undo: () => save(before), ms: 4000 });
       });
+      el.addEventListener('drag', (e) => { if (dragFrom != null && (e.clientX || e.clientY)) el.classList.toggle('hb-going', farOff(e)); }); // (YB14: the slot shows it would go)
       el.draggable = true;
       return el;
     });
     let dragFrom = null;
     let dropped = false;
+    const farOff = (e) => { const r = bar.getBoundingClientRect(); const dx = Math.max(r.left - e.clientX, 0, e.clientX - r.right); const dy = Math.max(r.top - e.clientY, 0, e.clientY - r.bottom); return Math.hypot(dx, dy) > 60; };
     // (bug hunt PA5, 30 Nov 2026) VK6 for the slots themselves: a hurried click that moved a few pixels became a drag
     // of the slot onto itself and did nothing (or, let go beside the slot, took it off the bar)
     let slotFrom = null; let selfDrop = false;
     const pageOut = h('b', { class: 'hb-page-n' });
     const pageCtl = h('div', { class: 'hb-pages' },
-      h('button', { class: 'icon-btn', 'aria-label': 'Hotbar page up', 'data-tip': 'Page up (or the mouse wheel over the bar)', onclick: () => setPage(page - 1) }, iconEl('chevron-up')),
+      h('button', { class: 'icon-btn', 'aria-label': 'Hotbar page up', 'data-tip': 'Page up (or the mouse wheel over the bar)', onclick: () => setPage(page - 1, true) }, iconEl('chevron-up')),
       pageOut,
-      h('button', { class: 'icon-btn', 'aria-label': 'Hotbar page down', 'data-tip': 'Page down', onclick: () => setPage(page + 1) }, iconEl('chevron-down')));
+      h('button', { class: 'icon-btn', 'aria-label': 'Hotbar page down', 'data-tip': 'Page down', onclick: () => setPage(page + 1, true) }, iconEl('chevron-down')));
     const fold = h('button', { class: 'icon-btn hb-fold', 'aria-label': 'Fold the hotbar', 'data-tip': 'Fold the hotbar away', onclick: () => setFold(true) }, iconEl('chevron-down'));
     const tab = h('button', { class: 'hb-tab', 'data-tip': 'The hotbar: drag things here, use them with 1 – 0', onclick: () => setFold(false) }, iconEl('chevron-up'), 'Hotbar');
     // 2.2: the grip moves the bar anywhere (remembered); a double-click puts it back at the bottom
@@ -156,7 +162,7 @@ const Hotbar = (() => {
       if (now - wheelAt > 300) wheelSum = 0;
       wheelAt = now; wheelSum += e.deltaY;
       if (Math.abs(wheelSum) < 60) return;
-      setPage(page + Math.sign(wheelSum)); wheelSum = 0; wheelHold = now + 220;
+      setPage(page + Math.sign(wheelSum), true); wheelSum = 0; wheelHold = now + 220;
     }, { passive: false });
     // right-click on the bar (not on a filled slot): its shape
     bar.addEventListener('contextmenu', (e) => {
@@ -168,11 +174,12 @@ const Hotbar = (() => {
       openMenu(e.clientX, e.clientY, [
         ...(at != null && ctx.pick ? [{ icon: 'plus', label: `Add to slot ${KEYS[at % SLOTS]} …`, action: () => ctx.pick(at) }, '-'] : []),
         { header: 'Hotbar' },
-        { icon: !dock ? 'check' : 'arrows-move', label: 'Floating (drag it anywhere)', action: () => setDock(null) },
-        { icon: dock === 'left' ? 'check' : 'arrow-left', label: 'Fixed at the bottom left', action: () => setDock('left') },
-        { icon: dock === 'right' ? 'check' : 'arrow-right', label: 'Fixed at the bottom right', action: () => setDock('right') },
-        ...(dock ? [] : ['-', { header: 'Hotbar shape' },
-          ...Object.keys(SHAPES).map((k) => ({ icon: k === shape ? 'check' : 'layout-grid', label: `${k.replace('x', ' × ')}${k === '10x1' ? ' (a row)' : k === '1x10' ? ' (a column)' : ''}`, action: () => setShape(k) }))])]);
+        // (YB14: the choice ticked like in other menus; short words; the shape lines greyed while it is fixed in the strip)
+        { icon: 'arrows-move', label: 'Floating', checked: !dock, action: () => setDock(null) },
+        { icon: 'arrow-left', label: 'Fixed at the bottom left', checked: dock === 'left', action: () => setDock('left') },
+        { icon: 'arrow-right', label: 'Fixed at the bottom right', checked: dock === 'right', action: () => setDock('right') },
+        '-', { header: 'Hotbar shape' },
+        ...Object.keys(SHAPES).map((k) => ({ icon: 'layout-grid', label: k === '10x1' ? 'Row' : k === '1x10' ? 'Column' : k.replace('x', ' × '), checked: !dock && k === shape, disabled: !!dock, action: () => setShape(k) }))]);
     });
     function setShape(k) {
       if (!SHAPES[k]) return;
@@ -239,7 +246,9 @@ const Hotbar = (() => {
         // far as it has to (a place you gave it yourself is left alone)
         const pop = document.querySelector('#pop.on');
         if (pop && host && pop.offsetParent === root.offsetParent) {
-          const right = pop.offsetLeft + Math.max(pop.offsetWidth, ...[...pop.children].map((c) => c.offsetLeft + c.offsetWidth));
+          // (14 Dec 2026: a card beside the panel that ends above the bar, as the list On this map, is not in its way)
+          const low = (c) => c.offsetParent !== pop || pop.offsetTop + c.offsetTop + c.offsetHeight > root.offsetTop;
+          const right = pop.offsetLeft + Math.max(pop.offsetWidth, ...[...pop.children].filter(low).map((c) => c.offsetLeft + c.offsetWidth));
           const w = root.offsetWidth || 700;
           const at = host.clientWidth / 2 - w / 2;
           const need = right + 10 - at;
@@ -296,12 +305,14 @@ const Hotbar = (() => {
     });
     grip.addEventListener('dblclick', () => { pos = null; try { localStorage.removeItem('hotbarPos'); } catch {} if (dock) setDock(null); else place(); });
     addEventListener('resize', () => place());
+    root.addEventListener('transitionend', (e) => { if (e.target === root && e.propertyName === 'left') toastsHere(); }); // (YB11: the bar glides aside; its messages follow where it lands)
 
-    function setPage(p) {
+    function setPage(p, say) {
       page = (p + PAGES) % PAGES;
       try { localStorage.setItem('hotbarPage', String(page)); } catch {}
       sig = '';
       render();
+      if (say) toast(`Hotbar page ${page + 1}`, { ms: 1200 }); // (YB14: the wheel no longer turns pages unseen)
     }
     function setFold(on) {
       folded = on;
@@ -323,28 +334,34 @@ const Hotbar = (() => {
       mine.forEach((it, i) => {
         const el = slotEls[i];
         // (UI audit VM4: "run": it runs on the table (green); a token, asset, spell or tool in hand and an open panel stay amber)
-        const hand = it && (['token', 'asset', 'spell', 'tool', 'panel'].includes(it.kind) || (it.kind === 'fog' && it.ref !== 'toggle'));
-        el.className = `hb-slot ${it ? 'full' : 'empty'} ${live[i] ? (hand ? 'live' : 'live run') : ''} ${it && it.missing ? 'missing' : ''}`;
+        const hand = it && (['token', 'asset', 'spell', 'tool', 'panel', 'element', 'tac'].includes(it.kind) || (it.kind === 'fog' && typeof it.ref === 'string' && it.ref !== 'toggle')); // (YE14: an open area runs on the table: green; YF10: an element in hand is amber; YJ6: so is a Tactical piece)
+        const fire = el.classList.contains('fire'); // (YB8: a press flashes to the end, even when the slot turns live meanwhile)
+        el.className = `hb-slot ${it ? 'full' : 'empty'} ${live[i] ? (hand ? 'live' : 'live run') : ''} ${it && it.missing ? 'missing' : ''}${fire ? ' fire' : ''}`;
+        const name = it ? (ctx.label ? ctx.label(it) : it.label) : '';
+        if (it) el.dataset.tip = `${name}${it.missing ? ' (missing)' : ''}: ${ctx.what(it)}. Right-click: rename, remove`;
+        else el.removeAttribute('data-tip');
+        el.setAttribute('aria-label', it ? `${KEYS[i]}: ${it.label}` : `Hotbar slot ${KEYS[i]} (empty)`);
+        const ico = it && it.kind === 'do' && it.ref === 'quiet' ? (live[i] ? 'volume-off' : 'volume') : it && it.icon; // (YL22: Mute shows a crossed-out speaker only while muted, as everywhere)
+        const own = JSON.stringify([it, name, ico]);
+        if (el._hbSig === own) return; // (YB8: only the slot whose own thing changed is made anew: the pictures do not blink)
+        el._hbSig = own;
         el.innerHTML = '';
-        el.removeAttribute('data-tip');
         if (it) {
           const r = it.ref || {};
           const pic = r.path && r.kind && r.kind !== 'audio' && it.kind !== 'sound' ? Thumbs.img(r.path, r.kind) : null;
-          const name = ctx.label ? ctx.label(it) : it.label;
-          el.append(h('span', { class: 'hb-pic' }, pic || iconEl(it.icon || ICON[it.kind] || 'help')), h('span', { class: 'hb-name' }, name));
-          el.dataset.tip = `${name}${it.missing ? ' (missing)' : ''}: ${ctx.what(it)}. Right-click: rename, remove`;
+          el.append(h('span', { class: 'hb-pic' }, pic || iconEl(ico || ICON[it.kind] || 'help')), h('span', { class: 'hb-name' }, name));
         }
         el.append(h('i', { class: 'hb-key' }, KEYS[i]));
-        el.setAttribute('aria-label', it ? `${KEYS[i]}: ${it.label}` : `Hotbar slot ${KEYS[i]} (empty)`);
       });
     }
     // ---------- using, adding, removing ----------
     function use(at) {
       const it = slots()[at];
-      if (!it) { toast(`Slot ${KEYS[at % SLOTS]} is empty: drag something onto it`, { ms: 3200 }); return; }
+      if (!it) { toast(`Slot ${KEYS[at % SLOTS]} is empty`, { ms: 1800 }); return; }
       if (it.missing) { toast(`${it.label} is gone (the file or the thing it was is no longer there)`, { kind: 'error' }); return; }
       const el = slotEls[at % SLOTS];
-      if (Math.floor(at / SLOTS) === page) { el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire'); }
+      if (Math.floor(at / SLOTS) === page) { el.classList.remove('fire'); void el.offsetWidth; el.classList.add('fire'); const off = (e) => { if (e.target !== el) return; el.classList.remove('fire'); el.removeEventListener('animationend', off); }; el.addEventListener('animationend', off); }
+      if (folded && !root.classList.contains('docked')) toast(`${KEYS[at % SLOTS]} · ${ctx.label ? ctx.label(it) : it.label}`, { ms: 1200 }); // (YB14: a key on the folded bar says what it fired)
       ctx.run(it);
     }
     function press(n) { use(page * SLOTS + n); }
@@ -380,7 +397,7 @@ const Hotbar = (() => {
       const list = slots();
       const order = [...Array(SLOTS * PAGES).keys()].sort((a, b) => (Math.floor(a / SLOTS) === page ? -1 : 0) - (Math.floor(b / SLOTS) === page ? -1 : 0) || a - b);
       const at = order.find((i) => !list[i]);
-      if (at == null) { toast('The hotbar is full: drag one off to make room', { kind: 'error' }); return null; }
+      if (at == null) { toast('Hotbar full', { ms: 2200 }); return null; }
       list[at] = it;
       save(list);
       if (folded) setFold(false);

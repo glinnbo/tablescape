@@ -44,7 +44,7 @@ const LightsSetup = (() => {
         const el = h('div', { class: `rl-chip ${x.online ? '' : 'off'}`, draggable: 'true', 'data-tip': `${x.name}: ${k.speed}. Drag it into a group; right-click for more`, oncontextmenu: (e) => menuFor(x, e) },
           iconEl(k.icon), h('span', { class: 'rl-chip-name ellipsis' }, x.name),
           from === 'pool'
-            ? h('span', { class: 'rl-badges' }, x.fx ? h('i', { 'data-tip': 'In Effects' }, iconEl('bolt')) : null, x.amb ? h('i', { 'data-tip': 'In Ambience' }, iconEl('sun')) : null,
+            ? h('span', { class: 'rl-badges' }, ...[['fx', 'bolt', 'Effects'], ['amb', 'sun', 'Ambience']].map(([g, ic, gname]) => h('button', { class: `icon-btn rl-tg ${x[g] ? 'on' : ''}`, 'aria-pressed': String(!!x[g]), 'aria-label': `${x.name} in ${gname}`, 'data-tip': x[g] ? `In ${gname}: click to take it out` : `Click to put it in ${gname}`, onclick: () => act('member', { id: x.id, [g]: !x[g] }) }, iconEl(ic))), // (YL12: a click on ⚡ or ☀)
               h('button', { class: 'icon-btn rl-blink', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it twice, to see which lamp it is', onclick: () => act('test', { id: x.id }) }, iconEl('bulb')))
             : h('button', { class: 'icon-btn rl-x', 'aria-label': `Take ${x.name} out`, 'data-tip': 'Take it out of this group', onclick: () => act('member', { id: x.id, [from]: false }) }, iconEl('x')));
         el.addEventListener('dragstart', (e) => { e.dataTransfer.setData('application/x-ts-lamp', JSON.stringify({ id: x.id, from })); e.dataTransfer.effectAllowed = 'copyMove'; el.classList.add('dragging'); });
@@ -75,7 +75,7 @@ const LightsSetup = (() => {
       return h('div', { class: 'rl-groups' },
         h('div', { class: 'rl-zones' },
           zone('fx', 'Effects', 'bolt', 'Flash with lightning, explosions, area effects, a critical …', ls.filter((x) => x.fx)),
-          zone('amb', 'Ambience', 'sun', v.ambience === 'mood' ? 'The colours of the moods' : 'The colours on the TV', ls.filter((x) => x.amb))),
+          zone('amb', 'Ambience', 'sun', v.ambience === 'mood' ? 'The colours of the Light' : 'The colours on the TV', ls.filter((x) => x.amb))),
         pool,
         h('small', { class: 'rl-zone-tip' }, 'A lamp can be in both groups. In neither: left alone.'));
     }
@@ -122,14 +122,25 @@ const LightsSetup = (() => {
           node.onlostpointercapture = (ev) => end(ev, false);
         });
       }
+      // (YL8) drawn anew only when lamps, places, names or the pick change; the 0.7 s ticks only change the colours in
+      // place, so a tooltip or a hovered button under the mouse stays
+      let shape = ''; let tvNow = null; const lampNow = new Map();
       function render(v, nsel) {
         if (dragging || pressed) return;
         if (nsel !== undefined) sel = nsel;
         const plan = v.plan || { rot: 0, dm: { x: 0.5, y: 0.8 } };
+        const nshape = JSON.stringify([plan, sel, (v.lamps || []).map((x) => [x.id, x.name, x.kind, x.pos, !!x.online])]);
+        if (nshape === shape && tvNow) {
+          tvNow.style.setProperty('--tv', (v.tv && v.tv.rgb) || '#1b2230');
+          for (const x of v.lamps || []) { const n = lampNow.get(x.id); if (n) n.style.setProperty('--lc', x.color || '#3a3f4a'); }
+          return;
+        }
+        shape = nshape; lampNow.clear();
         const tv = h('div', { class: 'lp-tv', style: `--tv:${(v.tv && v.tv.rgb) || '#1b2230'}` },
           h('div', { class: 'lp-top', style: `transform: rotate(${plan.rot}deg)`, 'data-tip': 'The top of the picture points this way' }, iconEl('arrow-up')),
           h('span', { class: 'lp-tv-label' }, 'TV'),
           o.edit ? h('button', { class: 'icon-btn lp-rot', 'aria-label': 'Turn the TV', 'data-tip': 'Turn it until the arrow points where the top of the picture is', onclick: (e) => { e.stopPropagation(); act('plan', { rot: (plan.rot + 90) % 360 }); } }, iconEl('rotate-clockwise')) : null);
+        tvNow = tv;
         const table = h('div', { class: 'lp-table', style: `left:${pct(TABLE.x0)};top:${pct(TABLE.y0)};width:${pct(TABLE.x1 - TABLE.x0)};height:${pct(TABLE.y1 - TABLE.y0)}` }, tv);
         const dm = h('div', { class: 'lp-dm', style: `left:${pct(plan.dm.x)};top:${pct(plan.dm.y)}`, 'data-tip': o.edit ? 'Your seat: drag it where you sit' : 'Your seat' }, iconEl('armchair'), h('small', {}, 'GM'));
         if (o.edit) drag(dm, (e) => { if (inRoom(e)) act('plan', { dm: toXY(e) }); });
@@ -138,6 +149,7 @@ const LightsSetup = (() => {
         for (const x of v.lamps || []) {
           const node = h('div', { class: `lp-lamp ${x.id === sel ? 'sel' : ''} ${x.online ? '' : 'off'}`, style: `--lc:${x.color || '#3a3f4a'}`, 'data-tip': `${x.name}${o.edit ? ': drag it where it stands, click it to name it' : ': click to set its colour'}` },
             h('span', { class: 'lp-bulb' }, iconEl(x.kind === 'ikea' ? 'bulb' : x.kind === 'cloud' ? 'cloud' : 'bulb')), h('small', { class: 'ellipsis' }, x.name));
+          lampNow.set(x.id, node);
           const click = () => { sel = x.id; if (o.onSelect) o.onSelect(x.id); render(V(), sel); };
           drag(node, (e) => { if (inRoom(e)) act('pos', { id: x.id, ...toXY(e) }); else if (x.pos) act('pos', { id: x.id, remove: true }); }, click);
           if (x.pos) { node.style.left = pct(x.pos.x); node.style.top = pct(x.pos.y); nodes.push(node); } else loose.push(node);
@@ -162,15 +174,16 @@ const LightsSetup = (() => {
       const next = h('button', { class: 'btn primary', onclick: () => go(1) });
       const foot = h('div', { class: 'modal-actions ls-foot' }, back, h('span', { class: 'grow' }), next);
       const wrap = h('div', { class: 'ls-setup' }, steps, body, foot);
-      let plan = null; let sig = '';
+      let plan = null; let sig = ''; let fxList = null;
       function go(d) {
         const i = STEPS.findIndex(([id]) => id === step) + d;
         if (i >= STEPS.length) { act('set', { setupDone: true }); dlg.close(); toast('Room lights are set up. The Toolbox panel switches them during the game.', { ms: 3500 }); return; }
         step = STEPS[Math.max(0, i)][0];
-        draw();
+        draw(); fade();
       }
+      const fade = () => body.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 160, easing: 'ease-out' }); // (YL13: the steps swap with a short fade)
       function drawSteps() {
-        steps.replaceChildren(...STEPS.map(([id, label, ic], i) => h('button', { class: `ls-step ${id === step ? 'on' : ''}`, onclick: () => { step = id; draw(); } }, h('b', {}, String(i + 1)), iconEl(ic), h('span', {}, label))));
+        steps.replaceChildren(...STEPS.map(([id, label, ic], i) => h('button', { class: `ls-step ${id === step ? 'on' : ''}`, 'aria-current': id === step ? 'step' : null, onclick: () => { if (step === id) return; step = id; draw(); fade(); } }, h('b', {}, String(i + 1)), iconEl(ic), h('span', {}, label))));
         back.hidden = step === STEPS[0][0];
         next.replaceChildren(...(step === 'try' ? [iconEl('check'), 'Done'] : ['Next', iconEl('chevron-right')]));
       }
@@ -178,6 +191,7 @@ const LightsSetup = (() => {
       // ---- 1 Find
       function findStep(v) {
         const ls = v.lamps || [];
+        const looking = [v.lan, v.cloud, v.ikea].some((x) => x && x.state === 'searching') || !(v.lan && v.lan.state); // (YL12: not "Looking …" forever)
         const nf = h('input', { type: 'checkbox', role: 'switch', checked: !!v.noFlash, 'aria-label': 'No flashing' });
         nf.addEventListener('change', () => act('set', { noFlash: nf.checked }));
         return [
@@ -185,8 +199,9 @@ const LightsSetup = (() => {
           hint('Lamps on your network are found by themselves; some only after the next step.'),
           h('label', { class: 'ls-card ls-noflash' }, iconEl('eye-off'), h('div', { class: 'grow' }, h('b', {}, 'No flashing'), h('small', {}, 'Lightning, explosions and area effects become soft colour swells. Turn it on if someone at the table is sensitive to flashing light.')), nf, h('span', { class: 'switch' })),
           h('div', { class: 'ls-found' },
-            h('div', { class: 'ls-found-head' }, h('b', { class: 'grow' }, ls.length ? `${ls.length} lamp${ls.length === 1 ? '' : 's'} found` : 'Looking for lamps …'), c().btn('Search again', 'refresh', () => act('scan'), { kind: 'small ghost' })),
+            h('div', { class: 'ls-found-head' }, h('b', { class: 'grow' }, ls.length ? `${ls.length} lamp${ls.length === 1 ? '' : 's'} found` : looking ? 'Looking for lamps …' : 'Nothing found yet'), c().btn('Search again', 'refresh', () => act('scan'), { kind: 'small ghost' })),
             ...ls.map((x) => { const k = KIND[x.kind] || { icon: 'bulb', brand: '', speed: '' }; return h('div', { class: 'ls-lamp' }, iconEl(k.icon), h('b', { class: 'grow ellipsis' }, x.name), h('small', {}, k.brand), h('span', { class: `ls-speed ${x.fast ? 'fast' : ''}` }, k.speed), h('button', { class: 'icon-btn', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it', onclick: () => act('test', { id: x.id }) }, iconEl('bulb'))); })),
+          ls.length || looking || !(v.lan && v.lan.msg) ? null : hint(v.lan.msg),
           ls.length ? null : hint('Nothing yet? Go to Connect: most lamps need one switch or button first.'),
         ];
       }
@@ -196,7 +211,6 @@ const LightsSetup = (() => {
         const host = h('input', { type: 'text', placeholder: 'Gateway address, e.g. 192.168.1.20', 'aria-label': 'Gateway address', spellcheck: 'false', value: v.ikea.host || '' });
         const code = h('input', { type: 'text', placeholder: 'Security code (label under the gateway)', 'aria-label': 'Security code', spellcheck: 'false', autocomplete: 'off' });
         const card = (ic, title, state, ...kids) => h('div', { class: 'ls-card ls-brand' }, h('div', { class: 'ls-brand-head' }, iconEl(ic), h('b', { class: 'grow' }, title), state ? h('span', { class: `rl-status ${state === 'Connected' ? 'ok' : ''}` }, state) : null), ...kids);
-        const soon = (title) => h('div', { class: 'ls-card ls-soon' }, iconEl('bulb'), h('b', {}, title), h('small', {}, 'Coming in a later beta'));
         return [
           h('h3', {}, 'Connect them'),
           hint('Once per brand. Connected lamps appear in the list by themselves.'),
@@ -210,12 +224,12 @@ const LightsSetup = (() => {
               v.cloud.msg ? hint(v.cloud.msg) : null)),
           card('router', 'IKEA (TRÅDFRI gateway)', v.ikea.paired ? statusWord(v.ikea) : null,
             ...(v.ikea.paired
-              ? [hint(`Paired with ${v.ikea.host}. ${v.ikea.msg || ''}`), h('div', { class: 'ctl-row' }, c().btn('Forget the gateway', 'trash', async () => { if (await UI.confirm('Forget the gateway?', 'To pair it again you need the security code from the label under it.', { ok: 'Forget it', cancel: 'Keep it', icon: 'trash' })) act('ikea.forget'); }, { kind: 'small ghost' }))]
+              ? [hint(`Paired with ${v.ikea.host}. ${v.ikea.msg || ''}`), h('div', { class: 'ctl-row' }, c().btn('Forget the gateway', 'trash', async () => { if (await UI.confirm('Forget the gateway?', 'To pair it again you need the security code from the label under it.', { ok: 'Forget it', icon: 'trash' })) act('ikea.forget'); }, { kind: 'small ghost' }))]
               : [h('ol', { class: 'ls-how' }, h('li', {}, 'Find the gateway (or type its address from the IKEA app or your router).'), h('li', {}, 'Type the security code from the label under it, then Pair.')),
                 h('div', { class: 'ctl-row' }, host, c().btn('Find', 'search', async () => { const r = await window.ts.lights('ikea.find'); if (r && r.ok) host.value = r.host; else toast((r && r.error) || 'No gateway found', { ms: 4000 }); }, { kind: 'small' })),
                 h('div', { class: 'ctl-row' }, code, c().btn('Pair', 'link', async () => { if (!host.value.trim() || !code.value.trim()) { toast('The address and the security code, please'); return; } const r = await act('ikea.pair', { host: host.value, code: code.value }); if (r && r.ok) toast('Gateway paired'); }, { kind: 'small primary' })),
                 v.ikea.msg ? hint(v.ikea.msg) : null])),
-          h('div', { class: 'ls-soon-row' }, soon('Philips Hue'), soon('IKEA DIRIGERA'), soon('WiZ'), soon('LIFX'), soon('Nanoleaf')),
+          h('p', { class: 'hint ls-soon-line' }, 'In a later beta: Philips Hue, IKEA DIRIGERA, WiZ, LIFX, Nanoleaf.'), // (YL12: one line, not five cards)
         ];
       }
       // ---- 3 Room
@@ -227,16 +241,17 @@ const LightsSetup = (() => {
         name.addEventListener('change', () => act('name', { id: x.id, name: name.value }));
         name.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); name.blur(); } });
         const lim = later((p) => call('lamp', { id: x.id, ...p }), 250);
-        const sl = (label, min, max, value, onInput) => {
+        const sl = (label, min, max, value, onInput, def) => {
           const out = h('output', {}, `${value}%`);
           const input = h('input', { type: 'range', min, max, step: 1, value, 'aria-label': label });
           input.addEventListener('input', () => { out.textContent = `${input.value}%`; onInput(Number(input.value)); });
-          return h('label', { class: 'rl-sl' }, h('span', {}, label), input, out);
+          const kit = UI.rangeKit(input, out, { fmt: (v) => `${v}%`, label, def }); // (YS9, YS15)
+          return h('label', { class: `rl-sl${kit.back ? ' has-def' : ''}` }, h('span', {}, label), input, out, kit.back);
         };
         editor.replaceChildren(
           h('div', { class: 'ctl-row' }, iconEl((KIND[x.kind] || {}).icon || 'bulb'), name, c().btn('Blink', 'bulb', () => act('test', { id: x.id }), { kind: 'small' }),
             x.pos ? c().btn('Off the plan', 'x', () => { act('pos', { id: x.id, remove: true }); }, { kind: 'small ghost' }) : null),
-          h('div', { class: 'ls-lim' }, sl('Brightest', 5, 100, x.max ?? 100, (n) => lim({ max: n })), sl('Darkest', 1, 60, x.min ?? 1, (n) => lim({ min: n }))));
+          h('div', { class: 'ls-lim' }, sl('Brightest', 5, 100, x.max ?? 100, (n) => lim({ max: n }), 100), sl('Darkest', 1, 60, x.min ?? 1, (n) => lim({ min: n }), 1)));
       }
       function roomStep(v) {
         plan = planWidget({ edit: true, selected: sel, onSelect: (id) => { sel = id; drawEditor(); } });
@@ -255,7 +270,7 @@ const LightsSetup = (() => {
           h('h3', {}, 'What should each lamp do?'),
           hint('Ambience follows the TV\'s colours. Effects flashes for lightning, explosions, area effects and a critical. A lamp can be in both.'),
           groupsEl(v),
-          segEl('Ambience shows', [{ value: 'table', label: 'Colours on the TV' }, { value: 'mood', label: 'Time-of-day colours', tip: 'The colour of the map\'s time of day (Day, Dusk, Night, Cave …)' }], v.ambience, (x) => act('set', { ambience: x })),
+          segEl('Ambience shows', [{ value: 'table', label: 'Colours on the TV' }, { value: 'mood', label: 'Light colours', tip: 'The colour of the map\'s Light (Day, Dusk, Night, Cave …)' }], v.ambience, (x) => act('set', { ambience: x })),
           v.ambience === 'mood' ? null : areaSeg(v, (x) => act('set', { tvArea: x })),
         ];
       }
@@ -263,23 +278,34 @@ const LightsSetup = (() => {
       function tryStep(v) {
         const restore = h('input', { type: 'checkbox', role: 'switch', checked: v.restore, 'aria-label': 'Put the lamps back when Tablescape closes' });
         restore.addEventListener('change', () => act('set', { restore: restore.checked }));
-        const fx = [['lightning', 'Lightning'], ['explosion', 'Explosion'], ['nat20', FXDATA.current().turn.die === 20 ? 'Natural 20' : 'Critical'], ['holy', 'Holy light'], ['teleport', 'Teleport'], ['roar', 'Dragon roar'], ['flood', 'Flood']];
+        // (YL13: the same effects and spells as Fine-tuning → Effects, from the one list in roomlights.js)
+        const fxBox = h('div', { class: 'ls-fx' });
+        const fillFx = (list) => fxBox.replaceChildren(...list.filter((f) => f.id !== 'spell').map((f) => c().btn(f.id === 'nat20' && FXDATA.current().turn.die !== 20 ? 'Critical' : f.label, 'player-play', () => act('try', { fx: f.id }), { kind: 'small' })),
+          ...Object.entries(FXDATA.SKINS).slice(0, 8).map(([, sk]) => h('button', { class: 'rl-sk', style: `--c:${sk.c}`, 'data-tip': `A ${sk.label.toLowerCase()} spell`, 'aria-label': `Try a ${sk.label} spell`, onclick: () => act('try', { fx: 'spell', color: sk.c }) })));
+        if (fxList) fillFx(fxList); else window.ts.lights('tune').then((r) => { fxList = (r && r.tune && r.tune.effects) || []; fillFx(fxList); });
         return [
           h('h3', {}, 'Try it'),
           h('div', { class: 'ls-demo' }, c().btn('Demo storm', 'cloud-storm', () => act('demo'), { kind: 'primary', tip: 'A stormy night with lightning for a few seconds, then back' }),
             h('small', {}, 'A stormy night with lightning for a few seconds, then back to the table.')),
           h('div', { class: 'ctl-label' }, 'Effects one by one'),
-          h('div', { class: 'ls-fx' }, ...fx.map(([id, label]) => c().btn(label, 'player-play', () => act('try', { fx: id }), { kind: 'small' })),
-            ...Object.entries(FXDATA.SKINS).slice(0, 6).map(([, sk]) => h('button', { class: 'rl-sk', style: `--c:${sk.c}`, 'data-tip': `A ${sk.label.toLowerCase()} spell`, 'aria-label': `Try a ${sk.label} spell`, onclick: () => act('try', { fx: 'spell', color: sk.c }) }))),
-          h('label', { class: 'ls-card' }, iconEl('power'), h('div', { class: 'grow' }, h('b', {}, 'Put the lamps back when Tablescape closes'), h('small', {}, 'They return to how they were before the game. Off in the panel does the same at once.')), restore, h('span', { class: 'switch' })),
-          h('div', { class: 'ctl-row' }, c().btn('Fine-tuning …', 'adjustments', () => ctx.openTune(), { kind: 'small ghost', tip: 'Time-of-day colours, each effect on or off, lamps by hand' })),
+          fxBox,
+          h('label', { class: 'ls-card' }, iconEl('power'), h('div', { class: 'grow' }, h('b', {}, 'Put the lamps back when Tablescape closes'), h('small', {}, 'They return to how they were before the game. Let go in the panel does the same at once.')), restore, h('span', { class: 'switch' })),
+          h('div', { class: 'ctl-row' }, c().btn('Fine-tuning …', 'adjustments', () => ctx.openTune(), { kind: 'small ghost', tip: 'Light colours, each effect on or off, lamps by hand' })),
         ];
       }
+      let drawnStep = null;
       function draw() {
         drawSteps();
         const v = V();
         sig = live(v);
+        // (YE29: a redraw of the same step, as a lamp's status changes, keeps what was typed and the folds that were opened)
+        const same = drawnStep === step;
+        const typed = same ? [...body.querySelectorAll('input[type="text"], input[type="password"]')].map((x) => [x.getAttribute('aria-label'), x.value]) : [];
+        const opened = same ? [...body.querySelectorAll('details')].map((d) => [d.querySelector('summary') && d.querySelector('summary').textContent, d.open]) : [];
         body.replaceChildren(...(step === 'find' ? findStep(v) : step === 'connect' ? connectStep(v) : step === 'room' ? roomStep(v) : step === 'groups' ? groupsStep(v) : tryStep(v)).filter(Boolean));
+        drawnStep = step;
+        for (const [label, value] of typed) { const x = [...body.querySelectorAll('input')].find((y) => y.getAttribute('aria-label') === label); if (x && value) x.value = value; }
+        for (const [title, open] of opened) { const d = [...body.querySelectorAll('details')].find((y) => y.querySelector('summary') && y.querySelector('summary').textContent === title); if (d) d.open = open; }
       }
       // while the window is open: new lamps, statuses, colours come in
       const live = (v) => JSON.stringify([step, (v.lamps || []).map((x) => [x.id, x.name, x.fx, x.amb, x.online, x.pos]), v.lan, v.cloud, v.ikea, v.plan, v.ambience, v.tvArea, v.noFlash, v.restore]);
@@ -294,6 +320,8 @@ const LightsSetup = (() => {
       }, 700);
       const dlg = dialog('Room lights: setup', wrap, { wide: true, onClose: () => { clearInterval(timer); window.ts.lights('release', {}); } });
       dlg.el.classList.add('ls-dlg');
+      // (YL13) Enter moves on, unless a field, a list or a button has the keyboard
+      dlg.el.addEventListener('keydown', (e) => { if (e.key !== 'Enter' || e.defaultPrevented || e.ctrlKey || e.altKey || e.shiftKey) return; const t = e.target; if (t && /^(INPUT|TEXTAREA|SELECT|BUTTON|SUMMARY|A)$/.test(t.tagName)) return; e.preventDefault(); go(1); });
       draw();
     }
 
@@ -307,28 +335,37 @@ const LightsSetup = (() => {
       const name = h('input', { type: 'text', value: sc ? sc.name : '', placeholder: 'Tavern, Crypt, Boss fight …', 'aria-label': 'Name of the scene', spellcheck: 'false' });
       const plan = planWidget({ edit: false, onSelect: (lid) => { sel = lid; drawLamp(); } });
       const lampBox = h('div', { class: 'ls-lamp-edit' });
-      const sendLamp = later((p) => call('hold', p));
+      let touched = false; // (YL35: a lamp was set: ✕ and Esc ask first)
+      const sendLamp = later((p) => { touched = true; call('hold', p); });
       function drawLamp() {
         const x = (V().lamps || []).find((y) => y.id === sel);
         if (!x) { lampBox.replaceChildren(hint('Click a lamp on the plan to give it a colour.')); return; }
-        const on = h('input', { type: 'checkbox', role: 'switch', checked: true, 'aria-label': `${x.name} on` });
-        on.addEventListener('change', () => call('hold', { id: x.id, on: on.checked }));
-        const col = h('input', { type: 'color', value: x.color || '#ffac62', 'aria-label': `Colour of ${x.name}` });
+        if (!x.fx && !x.amb) { // (YL12: a lamp in no group never shows a scene: greyed, with a way in)
+          lampBox.replaceChildren(h('div', { class: 'ctl-row ls-scene-lamp ls-nogroup' }, h('b', { class: 'ellipsis' }, x.name), h('span', { class: 'hint grow' }, 'Not in a group'),
+            c().btn('Into Ambience', 'sun', async () => { await act('member', { id: x.id, amb: true }); drawLamp(); }, { kind: 'small' })));
+          return;
+        }
+        const hd = x.hold || { on: x.lit !== false, rgb: x.color || '#ffac62', bri: x.bri ?? 80 }; // (YL28: as the scene has this lamp; YE33: else the lamp as it is now)
+        const on = h('input', { type: 'checkbox', role: 'switch', checked: hd.on, 'aria-label': `${x.name} on` });
+        on.addEventListener('change', () => { touched = true; call('hold', { id: x.id, on: on.checked }); });
+        const col = UI.colour({ value: hd.rgb, 'aria-label': `Colour of ${x.name}` });
         col.addEventListener('input', () => sendLamp({ id: x.id, rgb: col.value, on: true }));
-        const out = h('output', {}, '80%');
-        const bri = h('input', { type: 'range', min: 1, max: 100, value: 80, 'aria-label': `Brightness of ${x.name}` });
+        const out = h('output', {}, `${Math.round(hd.bri)}%`);
+        const bri = h('input', { type: 'range', min: 1, max: 100, value: Math.round(hd.bri), 'aria-label': `Brightness of ${x.name}` });
         bri.addEventListener('input', () => { out.textContent = `${bri.value}%`; sendLamp({ id: x.id, bri: Number(bri.value) }); });
+        UI.rangeKit(bri, out, { fmt: (v) => `${v}%` }); // (YS9)
         lampBox.replaceChildren(h('div', { class: 'ctl-row ls-scene-lamp' }, h('b', { class: 'ellipsis' }, x.name), col, h('label', { class: 'rl-sl' }, h('span', {}, 'Brightness'), bri, out), h('label', { class: 'ctl-toggle rl-sw' }, on, h('span', { class: 'switch' }))));
       }
-      const allCol = h('input', { type: 'color', value: '#ffac62', 'aria-label': 'Colour for all lamps' });
+      const allCol = UI.colour({ value: '#ffac62', 'aria-label': 'Colour for all lamps' });
       const allOut = h('output', {}, '80%');
       const allBri = h('input', { type: 'range', min: 1, max: 100, value: 80, 'aria-label': 'Brightness for all lamps' });
-      const sendAll = later((p) => call('hold.all', p));
+      const sendAll = later((p) => { touched = true; call('hold.all', p); });
       allCol.addEventListener('input', () => sendAll({ rgb: allCol.value, bri: Number(allBri.value) }));
       allBri.addEventListener('input', () => { allOut.textContent = `${allBri.value}%`; sendAll({ rgb: allCol.value, bri: Number(allBri.value) }); });
+      UI.rangeKit(allBri, allOut, { fmt: (v) => `${v}%` }); // (YS9)
       const save = async () => {
         const r = await call('scene.save', { id: sc ? sc.id : null, name: name.value.trim() || 'Lamp scene' });
-        if (r && r.ok) { toast(`${name.value.trim() || 'Lamp scene'} saved.`, { ms: 3000 }); dlg.close(); ctx.refresh(); }
+        if (r && r.ok) { const sid = r.id; toast(`${name.value.trim() || 'Lamp scene'} saved.`, { ms: 5000, action: { label: 'Show it', run: () => act('mode', { mode: 'scene', sceneId: sid }) } }); dlg.close(); ctx.refresh(); } // (YL12: the lamps go back to Table; Show it lights the scene)
       };
       const wrap = h('div', { class: 'ls-scene' },
         h('div', { class: 'ctl-row' }, h('span', { class: 'ctl-label' }, 'Name'), name),
@@ -337,7 +374,19 @@ const LightsSetup = (() => {
         hint('The lamps show the scene as you make it. Untouched lamps keep what they had.'),
         h('div', { class: 'modal-actions' }, h('span', { class: 'grow' }), h('button', { class: 'btn primary', onclick: save }, iconEl('check'), sc ? 'Save the scene' : 'Save as a scene')));
       const timer = setInterval(() => { if (!wrap.isConnected) { clearInterval(timer); return; } if (!plan.isDragging()) plan.render(V()); }, 700);
-      const dlg = dialog(sc ? `Lamp scene: ${sc.name}` : 'New lamp scene', wrap, { wide: true, keep: () => true, onClose: () => { clearInterval(timer); window.ts.lights('release', {}); } }); // (UI audit VH7: a click beside it no longer throws the scene away; its ✕ and Esc still close it)
+      // (YL35) with a lamp set, ✕ and Esc ask: Save · Throw away · Back
+      let asking = null;
+      const guard = () => {
+        if (!touched) return true;
+        if (asking) return false;
+        const pick = (fn) => () => { const a = asking; asking = null; a.close(); fn(); };
+        asking = dialog('Keep this scene?', h('div', { class: 'modal-actions' },
+          h('button', { class: 'btn', onclick: pick(() => {}) }, 'Back'), h('span', { class: 'grow' }),
+          h('button', { class: 'btn danger', onclick: pick(() => dlg.close()) }, iconEl('trash'), 'Throw away'),
+          h('button', { class: 'btn primary', onclick: pick(save) }, iconEl('check'), 'Save')), { onClose: () => { asking = null; } });
+        return false;
+      };
+      const dlg = dialog(sc ? `Lamp scene: ${sc.name}` : 'New lamp scene', wrap, { wide: true, keep: () => true, guard, onClose: () => { clearInterval(timer); window.ts.lights('release', {}); } }); // (UI audit VH7: a click beside it no longer throws the scene away; its ✕ and Esc still close it)
       dlg.el.classList.add('ls-dlg');
       plan.render(V());
       drawLamp();

@@ -484,8 +484,7 @@ const AnimPill = (() => {
         ...q.slice(0, 8).map((it) => h('div', { class: `anim-li ${busy && busy.path === it.path ? 'now' : ''}` },
           h('span', { class: 'anim-li-name' }, it.name), h('span', { class: 'anim-li-where' }, it.where || ''),
           busy && busy.path === it.path ? h('span', { class: 'anim-li-pct' }, `${Math.round((busy.progress || 0) * 100)} %`) : null)),
-        q.length > 8 ? h('div', { class: 'anim-li more' }, `and ${left - 8} more`) : null,
-        h('p', { class: 'anim-hint' }, 'Each animated asset a map uses is played once and kept as frames, so the TV and your screen draw it instead of playing the video. Done once per file and size.')].filter(Boolean));
+        q.length > 8 ? h('div', { class: 'anim-li more' }, `and ${left - 8} more`) : null].filter(Boolean)); // (YS25.5: the list, no explanation)
       return;
     }
     if (shown && !ok) {

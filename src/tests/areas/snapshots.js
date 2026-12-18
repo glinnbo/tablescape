@@ -48,6 +48,65 @@ module.exports = (area) => {
     t.eq((M(t).snaps || []).map((s) => s.name), ['Day'], 'the map\'s snapshots');
     await t.g(`Play.TB.openPanel('snaps')`);
     await t.until(async () => /Day/.test((await t.g(`document.body.textContent`)) || ''), 3000, 'the snapshot in the panel');
+    // YC5: a click on its picture opens the details; it does not play it on the TV
+    await t.cmd('light.update', { mapId: own, darkness: 0.6 });
+    await t.clickSel('.snap-card .snap-thumb');
+    await t.until(() => t.g(`!!document.querySelector('.snap-pop')`), 2000, 'the details to open');
+    await t.sleep(400);
+    t.near(M(t).light.darkness, 0.6, 0.001, 'the picture did not play the snapshot');
+    await t.g(`document.querySelector('.snap-pop .icon-btn[aria-label="Close"]').click()`);
+    // YC30: a shaky press on Play (it moved 5 px and became a drag) still plays
+    await t.g(`(() => { const card = document.querySelector('.snap-card'); const play = [...card.querySelectorAll('.snap-row button')].find((b) => /Play/.test(b.textContent));
+      const r = play.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+      play.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: x, clientY: y }));
+      card.dispatchEvent(new DragEvent('dragstart', { bubbles: true, clientX: x, clientY: y, dataTransfer: new DataTransfer() }));
+      card.dispatchEvent(new DragEvent('dragend', { bubbles: true, clientX: x + 5, clientY: y })); })()`);
+    await t.until(() => M(t).light.darkness < 0.001, 3000, 'Play to play the snapshot after a shaky press');
+    await t.until(() => t.g(`!!document.querySelector('.modal-back')`), 3000, 'the question about the changed light');
+    await t.g(`[...document.querySelectorAll('.modal-back button')].find((b) => b.textContent.trim() === 'Throw them away').click()`);
+    await t.until(async () => !(await t.g(`!!document.querySelector('.modal-back')`)), 2000, 'the question to close');
+    // YC31: the folded bar dragged by a snapshot chip moves and plays nothing
+    await t.cmd('light.update', { mapId: own, darkness: 0.6 });
+    await t.g(`document.querySelector('.fp[data-id="snaps"] .fp-fold').click()`);
+    await t.until(() => t.g(`!!document.querySelector('.fp.folded[data-id="snaps"] .sc-snap')`), 2000, 'the folded bar with its chip');
+    const moved = await t.g(`(async () => { const fp = document.querySelector('.fp[data-id="snaps"]'); const chip = fp.querySelector('.sc-snap');
+      const x0 = fp.getBoundingClientRect().left; const r = chip.getBoundingClientRect(); const x = r.left + r.width / 2; const y = r.top + r.height / 2;
+      chip.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: y }));
+      window.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, pointerId: 1, clientX: x - 60, clientY: y }));
+      window.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, pointerId: 1, clientX: x - 60, clientY: y }));
+      fp.querySelector('.fp-head').dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      chip.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await new Promise((ok) => setTimeout(ok, 50));
+      return x0 - fp.getBoundingClientRect().left; })()`);
+    t.ok(moved > 20, 'the bar moved', moved);
+    await t.sleep(400);
+    t.near(M(t).light.darkness, 0.6, 0.001, 'nothing played');
+    await t.g(`document.querySelector('.fp[data-id="snaps"] .fp-fold').click()`);
+  });
+
+  // YC36 (UX audit, 12 Dec 2026)
+  area.quick('YC36: the first snapshot gets the same dialog without transitions; Save with nothing picked adds none; short names', async (t) => {
+    await clean(t);
+    t.eq(await t.g(`Play.Snaps.transWords({ moment: null, sound: null, music: 'keep', fade: false })`), null, 'nothing picked: no transition words');
+    await t.g(`Play.Snaps.save()`);
+    await t.until(() => t.g(`!!document.querySelector('.snap-dialog')`), 3000, 'the dialog for the first snapshot');
+    t.eq(await t.count('.snap-dialog .st-grid'), 0, 'the first: no transition rows');
+    t.ok(await t.count('.snap-dialog .snap-chip'), 'it shows what is kept');
+    t.ok(await t.findText('.snap-dialog .btn', 'Just switch'), 'the first has Just switch too, as every snapshot dialog');
+    await t.g(`document.querySelector('.snap-dialog .btn.primary').click()`);
+    await t.until(() => (M(t).snaps || []).length === 1, 5000, 'the first snapshot saved');
+    await t.g(`Play.Snaps.save()`);
+    await t.until(() => t.g(`!!document.querySelector('.snap-dialog .st-grid')`), 3000, 'the dialog for the second, with its transition rows');
+    await t.g(`document.querySelector('.snap-dialog .btn.primary').click()`);
+    await t.until(() => (M(t).snaps || []).length === 2, 5000, 'the second snapshot saved');
+    await t.g(`Play.TB.openPanel('snaps')`);
+    await t.until(() => t.count('.snap-card'), 3000, 'the cards');
+    await t.sleep(300);
+    t.eq(await t.g(`document.querySelector('.snap-link:not(.end)').classList.contains('on')`), false, 'no transition between them: "+ Transition"');
+    t.ok(await t.findText('.snap-card .snap-more', 'Details'), 'the card says Details');
+    t.eq(await t.g(`document.querySelector('.snap-track').scrollWidth <= document.querySelector('.snap-track').clientWidth + 1`), true, 'no sideways scrollbar');
+    for (const sn of [...(M(t).snaps || [])]) t.handle('snap.remove', { mapId: own, id: sn.id });
+    await t.settle();
   });
 
   area.deep('F1 and F2 bring back light, weather and effects as they were saved; tokens stay where they are', async (t) => {

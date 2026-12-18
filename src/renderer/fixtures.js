@@ -28,7 +28,7 @@ const Fixtures = (() => {
     if (group === 'holder') {
       const d = BY[id] || HOLDERS[0]; if (!d) return null;
       // (5 Dec 2026: no picture yet: its icon; wave, flicker, intensity: how its light lives when placed, the kind's own)
-      return { group, id: d.id, label: d.label, thumb: d.thumb ? thumb(d) : null, icon: d.icon || holderIcon(d), bright: d.fx.bright, dim: d.fx.dim, color: d.fx.color || null, r: d.fx.r, wall: d.wall, preset: d.fx.preset, w: d.w, h: d.h, wave: d.fx.wave || null, flicker: d.fx.flicker, intensity: d.fx.intensity };
+      return { group, id: d.id, label: d.label, thumb: d.thumb ? thumb(d) : null, pic: d.file ? picture(d) : null, icon: d.icon || holderIcon(d), bright: d.fx.bright, dim: d.fx.dim, color: d.fx.color || null, r: d.fx.r, wall: d.wall, preset: d.fx.preset, w: d.w, h: d.h, wave: d.fx.wave || null, flicker: d.fx.flicker, intensity: d.fx.intensity };
     }
     if (group === 'flame') {
       const e = FLAMES.find((x) => x.id === id) || FLAMES[0];
@@ -44,6 +44,7 @@ const Fixtures = (() => {
   const kindOf = (group, id, L) => { const ids = idsOf(group, L); return ids.includes(id) ? id : ids[0]; };
   const defOfLight = (f) => (f.preset === 'party' ? { group: 'plain', id: 'party', label: 'Party light', icon: 'users-group', bright: f.bright, dim: f.dim, color: '#ffcf8a', preset: 'party' } : defOf(groupOf(f), f.holder || f.preset));
   function labelOf(f, map) {
+    if (f.preset === 'party' && !f.eye) return f.name || 'Party'; // (YE32: each party by its own name: Party, Party 2)
     const d = defOfLight(f);
     const t = f.attachTo && map ? (map.layers || []).find((l) => l.id === f.attachTo) : null;
     return `${d ? d.label : 'Light'}${t ? ` · carried by ${t.name || 'a token'}` : f.attachTo ? ' · carried' : ''}`;
@@ -120,7 +121,10 @@ const Fixtures = (() => {
     el.style.top = `${round(above > 8 ? above : cy + 18)}px`;
     ask = { el, id: f.id,
       away: (e) => { if (!el.contains(e.target)) closeAsk(); },
-      key: (e) => { if (e.key === 'Escape') { e.stopPropagation(); closeAsk(); } else if (e.key === 'Enter') { e.stopPropagation(); e.preventDefault(); go(); } } };
+      key: (e) => { // (YD28: Y and N as the door's ask)
+        const k = e.key.toLowerCase();
+        if (k === 'escape' || k === 'n') { e.stopPropagation(); e.preventDefault(); closeAsk(); } else if (k === 'enter' || k === 'y') { e.stopPropagation(); e.preventDefault(); go(); }
+      } };
     setTimeout(() => { if (ask && ask.el === el) { window.addEventListener('pointerdown', ask.away, true); window.addEventListener('keydown', ask.key, true); } }, 0);
     yes.focus();
   }

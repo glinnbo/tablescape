@@ -15,14 +15,14 @@ const PlayTools = (() => {
 
   const SIZES = [
     { id: 'tiny', label: 'Tiny', short: 'T', cells: 0.5 },
-    { id: 'small', label: 'Small', short: 'S', cells: 1 },
+    { id: 'small', label: 'Small', short: 'S', cells: 1 }, // (Glinn's rule: the Small and Medium buttons both stay; the readouts below name the one size Small / Medium, YD31)
     { id: 'medium', label: 'Medium', short: 'M', cells: 1 },
     { id: 'large', label: 'Large', short: 'L', cells: 2 },
     { id: 'huge', label: 'Huge', short: 'H', cells: 3 },
     { id: 'garg', label: 'Gargantuan', short: 'G', cells: 4 },
   ];
-  const sizeName = (cells) => ({ 0.5: 'Tiny', 1: 'Medium', 2: 'Large', 3: 'Huge', 4: 'Gargantuan' }[cells] || `${cells} cells`);
-  const sizeShort = (cells) => ({ 0.5: 'T', 1: 'M', 2: 'L', 3: 'H', 4: 'G' }[cells] || String(cells)); // 4.10: the compact toolbar
+  const sizeName = (cells) => ({ 0.5: 'Tiny', 1: 'Small / Medium', 2: 'Large', 3: 'Huge', 4: 'Gargantuan' }[cells] || `${cells} cells`);
+  const sizeShort = (cells) => ({ 0.5: 'T', 1: 'S/M', 2: 'L', 3: 'H', 4: 'G' }[cells] || String(cells)); // 4.10: the compact toolbar
   const INK = [
     { hex: '#ffffff', label: 'White chalk' }, { hex: '#e3963e', label: 'Torch' }, { hex: '#e4675e', label: 'Red' },
     { hex: '#f2d14b', label: 'Yellow' }, { hex: '#5cc382', label: 'Green' }, { hex: '#6fb4ff', label: 'Blue' },
@@ -46,8 +46,8 @@ const PlayTools = (() => {
 
     // ---------- preferences (remembered between sessions) ----------
     const prefs = {
-      tok: { brush: null, size: 'medium', hidden: false, number: true, tag: 'off', recent: [] },
-      point: { mode: 'ping', spotR: 7, spotDim: 0.85, rule: 'phb', ring: true, share: true },
+      tok: { brush: null, size: 'medium', hidden: false, number: true, tag: 'off', recent: [], sizes: {}, sizeDef: null }, // (YD22: sizes, the last size of each picture; sizeDef, a new picture's: Options → Tokens)
+      point: { mode: 'ping', spotR: 7, spotDim: 0.85, rule: null, ring: true, share: true }, // (YI37.1: rule null: the ruleset's own diagonals, until the GM picks one)
       draw: { mode: 'chalk', color: '#ffffff', width: 'mid', textSize: 'm' },
       mark: { mode: 'marker', shape: 'pin', color: '#e3963e', label: 'Counter', value: 3, auto: null, text: '', me: false, ink: '#ffffff' }, // (Third Builder (third-marks-tool): text, me = Only me, ink = a label's colour)
       timer: { mode: 'dramatic', seconds: 30, label: '', sound: true, side: 'right' },
@@ -62,9 +62,14 @@ const PlayTools = (() => {
       // Prototype 30: new tokens come without a name tag (a choice remembered from Beta 4.7 kept showing names); Options → Tokens → New tokens still sets it
       if (localStorage.getItem('tokTagOff30') !== '1') { prefs.tok.tag = 'off'; localStorage.setItem('tokTagOff30', '1'); }
     } catch {}
+    if (!prefs.tok.sizeDef) prefs.tok.sizeDef = prefs.tok.size || 'medium'; // (YD22: until Options sets it, the size there was the one size for all)
+    if (!prefs.tok.sizes || typeof prefs.tok.sizes !== 'object') prefs.tok.sizes = {};
+    if (prefs.point.rule === 'phb' && !prefs.point.ruleSet) prefs.point.rule = null; // (YI37.1: the old default, never picked: the ruleset decides)
     if (prefs.mark.byJ) { prefs.mark.me = false; prefs.mark.byJ = false; } // (UI audit VF6: J's "Only me" does not come back with the next start)
     Object.assign(ui, prefs, { selMark: null });
-    const tellRuler = () => { try { if (window.ts && window.ts.players) window.ts.players('ruler', { rule: ui.point.rule }); } catch { /* */ } }; // (12 Dec 2026: the phones' Aim measures as the ruler does)
+    const ruleNow = () => ui.point.rule || (S() && FXDATA.rulesOf(S().settings && S().settings.rules).diag) || 'phb'; // (YI37.1)
+    let ruleTold = null;
+    const tellRuler = () => { try { if (!S() && !ui.point.rule) return; const rule = ruleNow(); if (window.ts && window.ts.players && rule !== ruleTold) { ruleTold = rule; window.ts.players('ruler', { rule }); } } catch { /* */ } }; // (12 Dec 2026: the phones' Aim measures as the ruler does)
     tellRuler();
     let pickedByHand = false; // (VF6) the picked mark was picked by a click on it, not just placed
     // 4.10: Options → Tokens
@@ -130,7 +135,7 @@ const PlayTools = (() => {
     const swatchRow = (get, set, list = INK) => {
       const wrap = h('div', { class: 'swatches color-row' });
       for (const col of list) wrap.append(h('button', { class: 'swatch', style: `background:${col.hex}`, dataset: { v: col.hex }, 'aria-label': col.label, 'data-tip': col.label, onclick: () => set(col.hex) }));
-      const pick = h('input', { type: 'color', 'aria-label': 'Any colour', oninput: (e) => set(e.target.value) });
+      const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => set(e.target.value) });
       const box = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
       wrap.append(box);
       c().bind(() => {
@@ -153,9 +158,14 @@ const PlayTools = (() => {
       try { libTokens = (await ts.library('list')).filter((it) => it.cat === 'tokens'); } catch { libTokens = []; }
       ctx.refreshPop();
     }
-    const tokenCells = () => (SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]).cells;
+    if (ts.onEvent) ts.onEvent((e) => { if (e && e.kind === 'library' && libAt) { libAt = 0; loadLibTokens(); } }); // (YR18: the Library changed: at once)
+    const tokenCells = (id = ui.tok.size) => (SIZES.find((x) => x.id === id) || SIZES[2]).cells;
+    // (YD22) the size follows the token in hand: each picture keeps the size it was last placed at; a new one the Options' size
+    const sizeFor = (p) => (p && ui.tok.sizes[p]) || ui.tok.sizeDef || 'medium';
+    const keepSize = (p) => { if (!p) return; delete ui.tok.sizes[p]; ui.tok.sizes[p] = ui.tok.size; const ks = Object.keys(ui.tok.sizes); for (const k of ks.slice(0, Math.max(0, ks.length - 300))) delete ui.tok.sizes[k]; };
     function setTokenBrush(it) {
       partyArmed = false;
+      ui.tok.size = sizeFor(it.path);
       const url = it.url || UI.pathToUrl(it.path);
       ui.tok.brush = { path: it.path, name: it.name, kind: it.kind || 'image', url };
       ui.tok.recent = [ui.tok.brush, ...(ui.tok.recent || []).filter((b) => b.path !== it.path)].slice(0, 8);
@@ -187,7 +197,7 @@ const PlayTools = (() => {
     // free squares around a spot, nearest first: none under a token
     function freeCells(pt, n) {
       const g = grid(); const s = g.size; const c0 = Geom.snap(g, pt.x, pt.y, 1); const a0 = Geom.toLocal(g, c0.x, c0.y);
-      const toks = map().layers.filter((l) => l.role === 'token').map((l) => ({ a: Geom.toLocal(g, l.x, l.y), r: ((l.size || 1) * s) / 2 }));
+      const V = view(); const toks = map().layers.filter((l) => l.role === 'token').map((l) => { const sh = V && V.trv && V.travelShown ? V.travelShown(l.id) : null; const p = sh || l; return { a: Geom.toLocal(g, p.x, p.y), r: ((l.size || 1) * s) / 2 }; }); // (audit TOKEN-2: where they show)
       const taken = (a) => toks.some((q) => Math.abs(q.a.u - a.u) < q.r + s * 0.45 && Math.abs(q.a.v - a.v) < q.r + s * 0.45); // (the square overlaps the token's)
       const seen = new Set(); const out = [];
       for (let ring = 0; ring <= 8 && out.length < n; ring++) {
@@ -210,13 +220,16 @@ const PlayTools = (() => {
       if (!map() || !list.length) { updateGhost(); ctx.refreshPop(); return null; }
       const at = freeCells(pt, list.length);
       const key = `party-${Date.now()}`; const mapId = S().editMapId;
-      let n = 0;
+      let n = 0; let added = 0; const back = [];
       for (let i = 0; i < list.length && i < at.length; i++) {
+        // (Glinn, 17 Dec 2026: one token a hero on a stack) one on another floor comes here instead of a second one
+        const h = await cmd('hero.here', { path: list[i].token.path, x: at[i].x, y: at[i].y });
+        if (h && h.moved) { n += 1; if (h.undo) back.push(h.undo); continue; }
         const r = await cmd('layer.add', { path: list[i].token.path, role: 'token', x: at[i].x, y: at[i].y, size: 1, tag: ui.tok.tag || 'off', coalesce: key, held: true, stepLabel: 'The party' });
-        if (r && r.ok) n += 1;
+        if (r && r.ok) { n += 1; added += 1; }
       }
       updateGhost(); ctx.refreshPop();
-      if (n) toast(n === list.length ? 'The party is here' : `${n} of ${list.length} placed: no more free squares`, { ms: 2600, undo: () => cmd('history.undo', { mapId }) });
+      if (n) toast(n === list.length ? 'The party is here' : `${n} of ${list.length} placed: no more free squares`, { ms: 2600, undo: async () => { if (added) await cmd('history.undo', { mapId }); for (const u of back) await cmd(u.type, u.payload); } });
       return n;
     }
     // 4.7: the small panel shows the party's tokens and this chapter's Ready list; List … opens every token in a window of its own
@@ -239,7 +252,7 @@ const PlayTools = (() => {
     }
     // Tokens → List: every token in the library; click: pick it up (the next click on the map places it), tick: ready
     const tokListDef = () => ({
-      id: 'toklist', title: 'Tokens', icon: 'user-plus',
+      id: 'toklist', title: 'All tokens', icon: 'user-plus',
       tips: ['Click a token to pick it up: the next click on the map places it.', 'The tick puts it on this chapter\'s Ready list, or takes it off.',
         'The party\'s tokens come from their cards (Party folder).'],
       build: () => {
@@ -257,9 +270,10 @@ const PlayTools = (() => {
           pick: (it) => setTokenBrush(it),
           state: (it) => ({ on: !!(ui.tok.brush && ui.tok.brush.path === it.path), tip: `${it.name}: click to pick it up` }),
           ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('tokens').some((x) => x.path === p), toggle: (it, on) => (on ? ctx.ready.add('tokens', [{ path: it.path, name: it.name }]) : ctx.ready.remove('tokens', it.path)) },
+          onFav: () => ctx.refreshPop(), // (YD18, YR42: the star the Starred group speaks of is drawn by PickList for every list with a Starred shelf)
           dragCat: 'tokens',
           empty: 'No tokens yet. Put PNG or WEBP tokens into the Tokens folder of your library.',
-          foot: [c().btn('From this PC …', 'folder', async () => { const r = await ts.library('import', { cat: 'tokens' }); if (r && r.ok) { libAt = 0; loadLibTokens(); toast(`${r.items.length} token${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Tokens' }),
+          foot: [c().btn('Add from PC', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'tokens' }); if (r && r.ok) { libAt = 0; loadLibTokens(); toast(`${r.items.length} token${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Tokens' }),
             c().btn('Forget the recent ones', 'clock', () => clearRecent(), { kind: 'small ghost' })],
         });
       },
@@ -270,11 +284,12 @@ const PlayTools = (() => {
       { value: 'ready', label: 'Ready', icon: 'checklist', tip: 'The tokens you ticked for this chapter' },
       { value: 'party', label: 'Party', icon: 'users', tip: 'The party\'s own tokens, from their cards' },
       { value: 'recent', label: 'Recent', icon: 'clock', tip: 'The tokens you picked last' },
-      { value: 'starred', label: 'Starred', icon: 'star', tip: 'The tokens you starred in All tokens' }];
+      { value: 'starred', label: 'Starred', icon: 'star', tip: 'The tokens you starred in All tokens' }]; // (audit TOKEN-12, Glinn 17 Dec 2026: one All, the All tokens window with its folders; the side group All is gone)
     function tokenGroup(id) {
       if (id === 'party') return (S().chars || []).filter((c) => c.here && c.token).map((c) => ({ path: c.token.path, name: c.name, kind: 'image', url: c.token.url }));
       if (id === 'ready') return ctx.ready.chapter() ? ctx.ready.list('tokens') : [];
       if (id === 'starred') return libTokens.filter((t) => t.fav);
+      if (id === 'all') return libTokens;
       const mine = ui.tok.recent || []; const has = new Set(mine.map((b) => b.path));
       return [...mine, ...libTokens.filter((t) => t.recent >= 0 && !has.has(t.path)).sort((x, y) => x.recent - y.recent)].slice(0, 15);
     }
@@ -296,11 +311,11 @@ const PlayTools = (() => {
         const rdy = new Set(ch ? ctx.ready.list('tokens').map((x) => x.path) : []);
         const party = g === 'party';
         const onMap = new Set(party ? list.filter((x) => onMapTok(x.path)).map((x) => x.path) : []);
-        const sig = JSON.stringify([g, showAll, ch && ch.name, list.slice(0, 48).map((x) => [x.path, !!x.missing, rdy.has(x.path), onMap.has(x.path)]), ui.tok.brush && ui.tok.brush.path, partyArmed]);
+        const sig = JSON.stringify([g, showAll, ch && ch.name, list.length, list.slice(0, 48).map((x) => [x.path, !!x.missing, rdy.has(x.path), onMap.has(x.path)]), ui.tok.brush && ui.tok.brush.path, partyArmed]);
         if (strip.dataset.sig === sig) return;
         strip.dataset.sig = sig;
         strip.innerHTML = '';
-        const title = showAll ? 'All tokens' : ready ? (ch ? `Ready · ${ch.name}` : 'Ready') : g === 'party' ? 'The party' : g === 'recent' ? 'Recent' : 'Starred'; // (R5: one name: the side tab says Starred)
+        const title = showAll ? 'All tokens' : ready ? (ch ? `Ready · ${ch.name}` : 'Ready') : g === 'party' ? 'The party' : g === 'recent' ? 'Recent' : g === 'all' ? 'All tokens' : 'Starred'; // (R5: one name: the side tab says Starred)
         strip.append(h('div', { class: 'tok-group' }, h('span', { class: 'grow ellipsis' }, title),
           ready && list.length ? h('button', { class: 'tg-clear', 'data-tip': 'Empty this chapter\'s Ready list', onclick: () => ctx.ready.clear('tokens') }, 'Clear') : null,
           party && list.length ? h('button', { class: `tg-clear tg-all ${partyArmed ? 'on' : ''}`, disabled: onMap.size >= list.length, 'data-tip': onMap.size >= list.length ? 'All of them are on this map' : 'The next click places the ones not on this map', onclick: () => { if (partyArmed) { partyArmed = false; updateGhost(); ctx.refreshPop(); } else armParty(); } }, 'All here') : null));
@@ -312,11 +327,14 @@ const PlayTools = (() => {
           row.append(h('button', {
             class: `tok-pick ${!partyArmed && ui.tok.brush && ui.tok.brush.path === it.path ? 'on' : ''} ${it.missing ? 'missing' : ''} ${onMap.has(it.path) ? 'is-on-map' : ''}`, 'data-tip': it.missing ? `${it.name}: no longer in the library (✕ takes it off)` : onMap.has(it.path) ? `${it.name}: on the map. Click, then the map: they move there` : it.name, 'aria-label': it.name,
             onclick: () => (it.missing ? toast(`${it.name} is no longer in the library: ✕ takes it off the Ready list`, { ms: 3500 }) : setTokenBrush(it)),
-          }, it.missing ? h('span', { class: 'miss-thumb' }, iconEl('alert-triangle')) : Thumbs.img(it.path, it.kind, it.thumb), h('span', {}, it.name),
-          ready ? h('span', { class: 'ready-x', role: 'button', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('tokens', it.path); } }, iconEl('x')) : tick(it),
+          }, it.missing ? h('span', { class: 'miss-thumb' }, iconEl('alert-triangle')) : Thumbs.img(it.path, it.kind, it.thumb), h('span', { class: 'tok-name' }, it.name), // (YD31: on two lines)
+          ready ? h('span', { class: 'ready-x', role: 'button', tabindex: '0', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('tokens', it.path); },
+            onkeydown: (e) => { if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); e.stopPropagation(); ctx.ready.remove('tokens', it.path); } } }, iconEl('x')) : tick(it), // (YS24.3: reached by Tab too)
           onMap.has(it.path) ? h('span', { class: 'tok-onmap', 'aria-label': 'On the map' }, iconEl('map-pin')) : null));
         }
-        if (!list.length) row.append(h('p', { class: `hint tok-empty ${ready ? 'ready-empty' : ''}` }, ready ? 'No tokens yet: All tokens → From this PC …' : g === 'party' ? 'No party tokens yet: they come from the character cards' : g === 'recent' ? 'No token picked yet: All tokens has every one' : 'Nothing starred yet: the star in All tokens'));
+        // (YD31) more than the tray shows: a last tile says how many, and opens All tokens
+        if (list.length > 48) row.append(h('button', { class: 'tok-pick tok-more', 'data-tip': 'All tokens', onclick: () => { if (!ctx.panelOpen('toklist')) ctx.togglePanel(tokListDef()); } }, h('span', { class: 'tok-more-n' }, `+${list.length - 48}`), h('span', { class: 'tok-name' }, 'more')));
+        if (!list.length) row.append(h('p', { class: `hint tok-empty ${ready ? 'ready-empty' : ''}` }, ready ? 'No tokens yet: All tokens → Add from PC' : g === 'party' ? 'No party tokens yet: they come from the character cards' : g === 'recent' ? 'No token picked yet: All tokens has every one' : g === 'all' ? 'No tokens yet: All tokens → Add from PC' : 'Nothing starred yet: the star in All tokens'));
         if (ready && ch) ctx.ready.drop(row, 'tokens');
         strip.append(row);
       });
@@ -326,15 +344,19 @@ const PlayTools = (() => {
       const cap = h('div', { class: 'cap' });
       const ban = h('div', { class: 'os-prev pop-ban tok-ban' });
       c().bind(() => {
-        const b = ui.tok.brush; const sz = SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]; const size = FXDATA.current().squares && sz.cells >= 1 ? `${sz.cells} × ${sz.cells}` : sz.label; // (5 Dec 2026, the review: squares under Cyberpunk RED)
+        const b = ui.tok.brush; const sz = SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]; const size = FXDATA.current().squares && sz.cells >= 1 ? `${sz.cells} × ${sz.cells}` : sizeName(sz.cells); // (5 Dec 2026, the review: squares under Cyberpunk RED; YD31: one name for 1 × 1, Small / Medium)
         const n = partyArmed ? partyMissing().length : 0;
         const moves = !partyArmed && b && onMapTok(b.path); // (YD4: a hero already on the map moves there)
         const text = partyArmed ? `a click places ${n}` : moves ? 'a click moves them' : b ? ['a click', size, ui.tok.hidden ? 'hidden' : null].filter(Boolean).join(' · ') : 'pick one below, or in All tokens';
-        const sig = JSON.stringify([partyArmed, b && b.path, text]);
+        const sig = JSON.stringify([partyArmed, b && b.path, text, !!ui.tok.hidden]);
         if (ban.dataset.sig === sig) return;
         ban.dataset.sig = sig; ban.dataset.path = !partyArmed && b ? b.path : '';
         cap.replaceChildren(h('b', { class: 'ellipsis' }, partyArmed ? 'All here' : b ? b.name : 'No token in hand'), text);
-        ban.replaceChildren(partyArmed ? h('span', { class: 'pop-ban-none' }, iconEl('users')) : b ? Thumbs.img(b.path, b.kind) : h('span', { class: 'pop-ban-none' }, iconEl('user')), cap);
+        // (YU17.2) Place hidden one click away, on the banner (the switch under More stays)
+        const hid = !!ui.tok.hidden;
+        const eye = h('span', { class: 'pop-ban-btn' }, h('button', { class: `btn small tok-hide-eye ${hid ? 'on' : ''}`, 'aria-label': 'Place hidden', 'aria-pressed': String(hid), 'data-tip': hid ? 'Placed hidden: the players don\'t see it yet. Click to place it seen' : 'Place hidden',
+          onclick: () => { ui.tok.hidden = !ui.tok.hidden; save(); ctx.refreshPop(); updateGhost(); } }, iconEl(hid ? 'eye-off' : 'eye')));
+        ban.replaceChildren(partyArmed ? h('span', { class: 'pop-ban-none' }, iconEl('users')) : b ? Thumbs.img(b.path, b.kind) : h('span', { class: 'pop-ban-none' }, iconEl('user')), eye, cap);
       });
       const count = h('span', { class: 'grow hint' });
       c().bind(() => { const n = map() ? map().layers.filter((l) => l.role === 'token').length : 0; count.textContent = n ? `${n} token${n === 1 ? '' : 's'} on this map` : 'No tokens on this map yet'; });
@@ -343,9 +365,11 @@ const PlayTools = (() => {
         c().seg({ label: 'Size', cls: 'seg-sizes named', options: SIZES.map((x) => ({ value: x.id, label: x.id === 'garg' ? 'Garg.' : x.label, tip: `${x.label}: ${x.cells === 0.5 ? 'half a square' : `${x.cells} × ${x.cells} squares`}` })),
           // (5 Dec 2026) under a ruleset without size names (Cyberpunk RED): squares, one to four, no half
           ...(FXDATA.rulesOf(S().settings && S().settings.rules).squares ? { label: 'Squares', options: SIZES.filter((x) => x.cells >= 1).map((x) => ({ value: x.id, label: `${x.cells} × ${x.cells}`, tip: x.cells === 1 ? 'One square' : `A vehicle or a big thing: ${x.cells} × ${x.cells} squares` })) } : {}),
-          get: () => (FXDATA.rulesOf(S().settings && S().settings.rules).squares && ui.tok.size === 'tiny' ? 'medium' : ui.tok.size), set: (v) => { ui.tok.size = v; save(); ctx.refreshPop(); updateGhost(); } }),
-        c().popFold('tokMore', 'More',
-          c().toggle({ label: 'Place hidden', tip: 'The players don\'t see it yet', get: () => ui.tok.hidden, set: (v) => { ui.tok.hidden = v; save(); ctx.refreshPop(); updateGhost(); } }),
+          get: () => (FXDATA.rulesOf(S().settings && S().settings.rules).squares && ['tiny', 'small'].includes(ui.tok.size) ? 'medium' : ui.tok.size), set: (v) => { ui.tok.size = v; if (ui.tok.brush) keepSize(ui.tok.brush.path); save(); ctx.refreshPop(); updateGhost(); } }),
+        c().popFold('tokMore', 'More', // (audit TOKEN-12: Place hidden only as the banner's eye)
+          // (YD19) the next token's name tag (the pref Options → Tokens → New tokens sets); all tokens on the map have a line of their own
+          c().seg({ label: 'Name tag', cls: 'tag-next', options: [{ value: 'off', label: 'Off' }, { value: 'gm', label: 'Only me', tip: 'Under the token on your screen' }, { value: 'all', label: 'Players too', tip: 'On the table as well (not while the token is hidden)' }],
+            get: () => ui.tok.tag || 'off', set: (v) => { ui.tok.tag = v; save(); ctx.refreshPop(); } }),
           allTags()),
         c().popFoot(count, listBtn));
     }
@@ -357,8 +381,14 @@ const PlayTools = (() => {
         cmd('layer.many', { patches: list.map((l) => ({ id: l.id, tag: t })), stepLabel: 'Name tags' });
         toast(t === 'off' ? 'Name tags off on this map' : t === 'gm' ? 'Name tags on your screen' : 'Name tags on the table too', { ms: 1800 });
       };
-      return h('div', { class: 'ctl', 'data-tip': 'For all tokens on this map at once' }, h('span', { class: 'ctl-label' }, 'Name tags'), // Third Builder (third-small-labels): D2, say what Off turns off
+      return h('div', { class: 'ctl', 'data-tip': 'For all tokens on this map at once' }, h('span', { class: 'ctl-label' }, 'All on this map'), // (YD19: Name tag above is the next token's) // Third Builder (third-small-labels): D2, say what Off turns off
         h('div', { class: 'ctl-row tag-all' }, c().btn('Off', null, () => set('off'), { kind: 'small' }), c().btn('Only me', null, () => set('gm'), { kind: 'small' }), c().btn('Players too', null, () => set('all'), { kind: 'small' })));
+    }
+    // YD1: what a new token gets from the Tokens panel (size, hidden, numbers, snap), however it comes onto the map
+    function tokenProps(pt, path) {
+      const cells = tokenCells(path && !(ui.tok.brush && ui.tok.brush.path === path) ? sizeFor(path) : ui.tok.size); // (YD22: a token not in hand, dropped or from the Library: its own size)
+      const p = snapOn() ? Geom.snap(grid(), pt.x, pt.y, cells) : pt; // (4.10: Options → Tokens can turn snapping off)
+      return { x: p.x, y: p.y, size: cells, hidden: !!ui.tok.hidden, number: ui.tok.number, tag: ui.tok.tag || 'off' };
     }
     async function placeToken(pt) {
       if (partyArmed) { await placeParty(pt); return; }
@@ -368,17 +398,21 @@ const PlayTools = (() => {
       if (was) { // YD4: a hero's token goes on the map once: the one there moves to the click
         const q = snapOn() ? Geom.snap(grid(), pt.x, pt.y, was.size || 1) : pt;
         const r = await cmd('layer.update', { id: was.id, x: q.x, y: q.y });
-        if (r && r.ok !== false) { ui.selected = was.id; view().setSelected(was.id); ctx.placeCard(); }
+        if (r && r.ok !== false) { ui.selected = was.id; view().setSelected(was.id); ctx.holdSheet(was.id); ctx.placeCard(); }
         return;
       }
-      const cells = tokenCells();
-      const p = snapOn() ? Geom.snap(grid(), pt.x, pt.y, cells) : pt; // (4.10: Options → Tokens can turn snapping off)
-      const r = await cmd('layer.add', { path: b.path, role: 'token', x: p.x, y: p.y, size: cells, hidden: ui.tok.hidden, number: ui.tok.number, tag: ui.tok.tag || 'off' });
+      if (charOfTok(b.path)) { // (Glinn, 17 Dec 2026: one token a hero on a stack) theirs on another floor comes here
+        const q = tokenProps(pt, b.path); const h = await cmd('hero.here', { path: b.path, x: q.x, y: q.y });
+        if (h && h.moved) { ui.selected = h.id; view().setSelected(h.id); ctx.holdSheet(h.id); ctx.placeCard(); toast(h.label, h.undo ? { undo: () => cmd(h.undo.type, h.undo.payload) } : { ms: 2600 }); return; }
+      }
+      const r = await cmd('layer.add', { path: b.path, role: 'token', ...tokenProps(pt) });
       if (r && r.ok) {
+        keepSize(b.path); // (YD22)
         ui.tok.recent = [b, ...(ui.tok.recent || []).filter((x) => x.path !== b.path)].slice(0, 8);
         save();
         ui.selected = r.selected;
         view().setSelected(r.selected);
+        ctx.holdSheet(r.selected); // YD2: only its ring; the sheet opens when it is clicked, so the next click places the next one
         ctx.placeCard();
         window.ts.library('touch', b.path);
       }
@@ -427,10 +461,11 @@ const PlayTools = (() => {
       if (ctx.renderCtl) ctx.renderCtl();
     }
     function measureMsg(a, b, free, done) {
-      const m = Geom.measure(grid(), a, b, ui.point.rule, free);
+      tellRuler();
+      const m = Geom.measure(grid(), a, b, ruleNow(), free);
       // (Beta 3.11: a map whose grid cells stand for something, "1 day of travel", measures in that)
-      const label = grid().unit ? Geom.unitLabel(grid(), Math.round(m.cells * 10) / 10) : `${ui.point.rule === 'real' && !Geom.isHex(grid()) ? '≈ ' : ''}${m.ft} ${m.unit}`;
-      return { mapId: S().editMapId, kind: 'measure', a: m.a, b: m.b, ft: m.ft, label, ring: ui.point.ring, done: !!done };
+      const label = grid().unit ? Geom.unitLabel(grid(), Math.round(m.cells * 10) / 10) : `${ruleNow() === 'real' && !Geom.isHex(grid()) ? '≈ ' : ''}${m.ft} ${m.unit}`;
+      return { mapId: S().editMapId, kind: 'measure', a: m.a, b: m.b, ft: m.ft, label, ring: ui.point.ring, done: !!done, shared: !!ui.point.share }; // (YI37.3: shared: the GM's label shows an eye)
     }
     function showMeasure(msg) {
       if (ui.point.share) ts.ping(msg); else view().measureIn(msg);
@@ -466,8 +501,8 @@ const PlayTools = (() => {
             c().slider({ label: 'Darkness around it', min: 0.3, max: 0.97, step: 0.01, get: () => ui.point.spotDim, set: (v) => { ui.point.spotDim = v; save(); }, fmt: (v) => `${Math.round(v * 100)}%` }));
         } else if (ui.point.mode === 'measure') {
           opts.append(
-            c().seg({ label: 'Diagonals', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
-              get: () => ui.point.rule, set: (v) => { ui.point.rule = v; save(); tellRuler(); ctx.refreshPop(); } }),
+            c().seg({ label: 'Diagonals (ruler)', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
+              get: () => ruleNow(), set: (v) => { ui.point.rule = v; ui.point.ruleSet = true; save(); tellRuler(); ctx.refreshPop(); } }),
             c().toggle({ label: 'Show a range ring around the start', get: () => ui.point.ring, set: (v) => { ui.point.ring = v; save(); } }),
             c().toggle({ label: 'Players see the ruler', get: () => ui.point.share, set: (v) => { ui.point.share = v; save(); } }));
         }
@@ -586,7 +621,7 @@ const PlayTools = (() => {
           const name = h('input', { type: 'text', value: ui.mark.label, placeholder: 'Ritual, Reinforcements, Torches …', 'aria-label': 'Counter name', oninput: (e) => { ui.mark.label = e.target.value; save(); } });
           extra.append(...[
             h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Name'), name),
-            c().stepper({ name: 'Start', label: 'Starts at', get: () => ui.mark.value, prev: (v) => v - 1, next: (v) => v + 1, set: (v) => { ui.mark.value = v; save(); ctx.refreshPop(); }, fmt: (v) => String(v) }),
+            c().stepper({ name: 'Start', label: 'Starts at', get: () => ui.mark.value, prev: (v) => v - 1, next: (v) => v + 1, set: (v) => { ui.mark.value = Math.round(v); save(); ctx.refreshPop(); }, fmt: (v) => String(v), typed: true }), // (YS19)
             c().toggle({ label: 'Moves on Next round', get: () => !!ui.mark.auto, set: (v) => { ui.mark.auto = v ? 'down' : null; save(); ctx.refreshPop(); } }),
             ui.mark.auto ? c().seg({ options: [{ value: 'down', label: 'Count down', icon: 'trending-down' }, { value: 'up', label: 'Count up', icon: 'trending-up' }],
               get: () => ui.mark.auto, set: (v) => { ui.mark.auto = v; save(); ctx.refreshPop(); } }) : null].filter(Boolean)); // (append would write "null")
@@ -620,9 +655,18 @@ const PlayTools = (() => {
         }
       });
       const count = h('span', { class: 'grow hint' });
+      // (UI audit VF6: Clear takes what is on the table; your own notes and "Only me" marks stay, and go by a second
+      // Clear once nothing else is left)
+      const clear = c().btn('Clear', 'trash', () => {
+        const onTable = allMarks().some((m) => !isMe(m));
+        undoable('mark.clear', { kinds: ['pin', 'x', 'dot', 'counter', 'note'], labels: true, shown: onTable }, onTable ? 'The table\'s marks cleared' : 'Your notes cleared'); selectMark(null);
+      }, { kind: 'danger', tip: 'Remove the marks and labels on the table. Yours ("Only me") stay: Clear once more takes them too (Ctrl + Z brings them back)' });
       c().bind(() => {
         const all = allMarks(); const me = all.filter(isMe).length;
         count.textContent = all.length ? `${all.length} mark${all.length === 1 ? '' : 's'}${me ? ` · ${me} only for you` : ''}` : 'No marks on this map';
+        const mine = !!all.length && me === all.length; // (YB16: only your own notes are left: the button says so)
+        const word = mine ? 'Clear my notes' : 'Clear'; if (clear.lastChild.textContent !== word) clear.lastChild.textContent = word;
+        clear.classList.toggle('mk-clear-mine', mine);
       });
       return h('div', { class: 'stack' },
         kinds,
@@ -631,12 +675,7 @@ const PlayTools = (() => {
         c().sep(),
         h('span', { class: 'ctl-label' }, 'On this map'),
         list,
-        // (UI audit VF6: Clear takes what is on the table; your own notes and "Only me" marks stay, and go by a second
-        // Clear once nothing else is left)
-        c().row(count, c().btn('Clear', 'trash', () => {
-          const onTable = allMarks().some((m) => !isMe(m));
-          undoable('mark.clear', { kinds: ['pin', 'x', 'dot', 'counter', 'note'], labels: true, shown: onTable }, onTable ? 'The table\'s marks cleared' : 'Your notes cleared'); selectMark(null);
-        }, { kind: 'danger', tip: 'Remove the marks and labels on the table. Yours ("Only me") stay: Clear once more takes them too (Ctrl + Z brings them back)' })));
+        c().row(count, clear));
     }
     async function placeMark(pt, mode = markMode()) {
       const m = ui.mark;
@@ -679,7 +718,11 @@ const PlayTools = (() => {
       if (t === 'token') {
         const tokEl = e.target.closest('.sv-token');
         if (tokEl) return ctx.startTokenDrag(tokEl.dataset.id, pt);
-        if (ui.selected) { ui.selected = null; view().setSelected(null); ctx.placeCard(); }
+        if (ui.selected) {
+          const open = ctx.sheetFor() === ui.selected; // YD3: a click beside an open sheet only closes it; the next click places
+          ui.selected = null; view().setSelected(null); ctx.placeCard();
+          if (open) return null;
+        }
         placeToken(pt);
         return null;
       }
@@ -809,7 +852,7 @@ const PlayTools = (() => {
       if (t === 'draw') { if (!DRAW_MODES.includes(v)) return; ui.draw.mode = v; save(); document.body.dataset.drawMode = v; ctx.refreshPop(); if (ctx.updateCursor) ctx.updateCursor(); }
     }
     function cycle(t) {
-      if (t === 'point') { setPointMode(POINT_MODES[(POINT_MODES.indexOf(ui.point.mode) + 1) % POINT_MODES.length]); return { ping: 'Ping', laser: 'Laser pointer', spot: 'Spotlight', measure: 'Ruler' }[ui.point.mode]; }
+      if (t === 'point') { const ring = POINT_MODES.filter((m) => m !== 'spot'); setPointMode(ring[(ring.indexOf(ui.point.mode) + 1) % ring.length]); return { ping: 'Ping', laser: 'Laser pointer', spot: 'Spotlight', measure: 'Ruler' }[ui.point.mode]; } // (YI29: P again never passes the Spotlight, which darkens the TV)
       if (t === 'draw') { ui.draw.mode = DRAW_MODES[(DRAW_MODES.indexOf(ui.draw.mode) + 1) % DRAW_MODES.length]; save(); document.body.dataset.drawMode = ui.draw.mode; ctx.refreshPop(); return { chalk: 'Chalk', pen: 'Pen', erase: 'Eraser' }[ui.draw.mode]; }
       return null;
     }
@@ -868,14 +911,14 @@ const PlayTools = (() => {
         const others = A.maps.filter((x) => x.id !== st.editMapId);
         const onTv = A.on === st.editMapId;
         const leadMenu = (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 6, [
-          ...others.map((x) => ({ icon: x.id === m.to ? 'check' : 'map-2', checked: x.id === m.to, label: x.name, action: () => upd({ to: x.id }) })),
+          ...others.map((x) => ({ icon: 'map-2', checked: x.id === m.to, label: x.name, action: () => upd({ to: x.id }) })),
           ...(others.length ? [] : [{ icon: 'info-circle', label: 'No other map in the atlas yet', disabled: true }]),
           ...(m.to ? ['-', { icon: 'x', label: 'Leads nowhere', action: () => upd({ to: null }) }] : [])]); };
         const hoMenu = async (e) => {
           const r = e.currentTarget.getBoundingClientRect();
           let list = []; try { list = (await ts.library('list')).filter((x) => x.cat === 'handouts'); } catch {}
           openMenu(r.left, r.bottom + 6, [
-            ...list.map((x) => ({ icon: m.ho && m.ho.path === x.path ? 'check' : 'script', checked: !!(m.ho && m.ho.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
+            ...list.map((x) => ({ icon: 'script', checked: !!(m.ho && m.ho.path === x.path), label: x.name, action: () => upd({ ho: { path: x.path, name: x.name } }) })),
             ...(list.length ? [] : [{ icon: 'info-circle', label: 'No handouts in the library yet', disabled: true }]),
             ...(m.ho ? ['-', { icon: 'x', label: 'No handout', action: () => upd({ ho: null }) }] : [])]);
         };
@@ -953,31 +996,34 @@ const PlayTools = (() => {
       const running = h('div', { class: 'stack timer-running' });
       const chips = h('div', { class: 'chips' }, ...TIMES.map((s) => h('button', { class: 'chip', dataset: { v: String(s) }, onclick: () => { ui.timer.seconds = s; save(); ctx.refreshPop(); } }, s < 60 ? `${s} s` : `${s / 60} min`)));
       c().bind(() => { for (const b of chips.children) b.classList.toggle('on', Number(b.dataset.v) === ui.timer.seconds); });
-      const label = h('input', { type: 'text', value: ui.timer.label, placeholder: 'What happens at zero? (optional)', 'aria-label': 'Label', oninput: (e) => { ui.timer.label = e.target.value; save(); } });
+      const label = h('input', { type: 'text', value: ui.timer.label, placeholder: 'What happens at zero? (optional)', 'aria-label': 'Label', oninput: (e) => { ui.timer.label = e.target.value; save(); }, onkeydown: (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); startTimer(); } } }); // (YG38: Enter starts it)
       setup.append(
-        c().seg({ options: [{ value: 'normal', label: 'Normal', icon: 'clock', tip: 'A small clock at the top of the TV' }, { value: 'dramatic', label: 'Dramatic', icon: 'heartbeat', tip: 'A big number in the middle, a pulse every second that gets deeper' }],
+        c().seg({ options: [{ value: 'normal', label: 'Normal', icon: 'clock', tip: 'A round dial at a short end or in the middle of the TV' }, { value: 'dramatic', label: 'Dramatic', icon: 'heartbeat', tip: 'A big number in the middle, a pulse every second that gets deeper' }],
           get: () => ui.timer.mode, set: (v) => { ui.timer.mode = v; save(); ctx.refreshPop(); } }),
         chips,
-        c().stepper({ name: 'Time', label: 'Time', get: () => ui.timer.seconds, prev: (v) => stepTime(v, -1), next: (v) => stepTime(v, 1), set: (v) => { ui.timer.seconds = v; save(); ctx.refreshPop(); }, fmt: clock }),
+        c().stepper({ name: 'Time', label: 'Time', get: () => ui.timer.seconds, prev: (v) => stepTime(v, -1), next: (v) => stepTime(v, 1), set: (v) => { ui.timer.seconds = v; save(); ctx.refreshPop(); }, fmt: clock, typed: c().stepper.time }), // (YS19: 1:30, or minutes)
         h('label', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Label on the table'), label),
         (() => {
-          const box = h('div', {}, c().seg({ label: 'Dial at', options: [{ value: 'left', label: 'Left end', icon: 'arrow-left' }, { value: 'center', label: 'Middle', icon: 'circle' }, { value: 'right', label: 'Right end', icon: 'arrow-right' }], get: () => ui.timer.side || 'right', set: (v) => { ui.timer.side = v; save(); ctx.refreshPop(); } }));
+          const box = h('div', {}, c().seg({ label: 'Dial at', options: [{ value: 'left', label: 'Left', icon: 'arrow-left' }, { value: 'center', label: 'Middle', icon: 'circle' }, { value: 'right', label: 'Right', icon: 'arrow-right' }], get: () => ui.timer.side || 'right', set: (v) => { ui.timer.side = v; save(); ctx.refreshPop(); } }));
           c().bind(() => { box.hidden = ui.timer.mode !== 'normal'; });
           return box;
         })(),
         c().toggle({ label: 'Sound', get: () => ui.timer.sound, set: (v) => { ui.timer.sound = v; save(); } }),
         c().row(
-          c().btn('Start', 'player-play', startTimer, { kind: 'primary', tip: 'Start the countdown on the table' }),
+          Hotbar.offer(c().btn('Start', 'player-play', startTimer, { kind: 'primary', tip: 'Start the countdown on the table' }), () => ({ kind: 'do', icon: 'hourglass', // (YG18: drag it onto the hotbar to keep this countdown as it is set up)
+            ref: `timer:${ui.timer.seconds}:${ui.timer.mode}:${ui.timer.side || 'right'}:${ui.timer.sound ? 1 : 0}:${encodeURIComponent(ui.timer.label.trim().slice(0, 80))}`,
+            label: ui.timer.label.trim() ? `${ui.timer.label.trim().slice(0, 30)} ${clock(ui.timer.seconds)}` : `Countdown ${clock(ui.timer.seconds)}` })),
           c().btn('Listen', 'volume', () => (ui.timer.mode === 'dramatic' ? Countdown.demo((S().settings && S().settings.sfxVolume) ?? 0.7) : Countdown.chime((S().settings && S().settings.sfxVolume) ?? 0.7)), { tip: ui.timer.mode === 'dramatic' ? 'Hear how the pulse darkens towards zero (here, not on the table)' : 'Hear the chime (here, not on the table)' })));
       const big = h('div', { class: 'timer-big' });
       const sub = h('div', { class: 'hint' });
       const pauseBtn = c().btn('Pause', 'player-pause', () => cmd(timer() && timer().endsAt ? 'timer.pause' : 'timer.resume'));
       // a running dial can move too
-      const sideSeg = c().seg({ label: 'Dial at', options: [{ value: 'left', label: 'Left end', icon: 'arrow-left' }, { value: 'center', label: 'Middle', icon: 'circle' }, { value: 'right', label: 'Right end', icon: 'arrow-right' }],
+      const sideSeg = c().seg({ label: 'Dial at', options: [{ value: 'left', label: 'Left', icon: 'arrow-left' }, { value: 'center', label: 'Middle', icon: 'circle' }, { value: 'right', label: 'Right', icon: 'arrow-right' }], // (YG38: short, one line)
         get: () => (timer() && timer().side) || 'right', set: (v) => { ui.timer.side = v; save(); cmd('timer.side', { side: v }); } });
       running.append(big, sub, sideSeg,
         c().row(pauseBtn, c().btn('+10 s', null, () => cmd('timer.add', { seconds: 10 })), c().btn('+1 min', null, () => cmd('timer.add', { seconds: 60 }))),
-        c().btn('Stop', 'player-stop', () => cmd('timer.stop'), { kind: 'wide danger' }));
+        c().row(c().btn('−10 s', null, () => cmd('timer.add', { seconds: -10 })), c().btn('−1 min', null, () => cmd('timer.add', { seconds: -60 }))), // (YG16: time off too)
+        c().btn('Stop', 'player-stop', stopTimer, { kind: 'wide danger' }));
       const paint = () => {
         const t = timer();
         setup.hidden = !!t;
@@ -1000,6 +1046,9 @@ const PlayTools = (() => {
       return h('div', { class: 'stack' }, setup, running);
     }
     let popTick = null;
+    function stopTimer() { // (YG17: with Undo)
+      cmd('timer.stop').then((r) => { if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); });
+    }
     function startTimer() {
       cmd('timer.start', { mode: ui.timer.mode, seconds: ui.timer.seconds, label: ui.timer.label.trim(), sound: ui.timer.sound, side: ui.timer.side || 'right' });
     }
@@ -1007,16 +1056,29 @@ const PlayTools = (() => {
     // =====================================================================
     // HUD rows under the table preview: round counter and running timer
     // =====================================================================
+    // YI30: End the fight; areas still on the fight map are offered for clearing in the same message (one undo step)
+    function endFight() {
+      return cmd('init.end').then((r) => {
+        if (!r || !r.ok) return r;
+        const clear = r.areas ? [{ label: 'Clear the areas', run: () => cmd('spell.clear', { mapId: r.mapId, lasting: true }).then((x) => { if (x && x.ok) toast(x.label || 'Cleared', { undo: () => cmd('history.undo', { mapId: r.mapId, step: x.step }) }); }) }] : null;
+        toast(r.areas ? `${r.label}. ${r.areas} ${FXDATA.areaWord(r.areas)} still on the map` : r.label, { undo: () => cmd(r.undo.type, r.undo.payload), actions: clear, ms: r.areas ? 8000 : undefined });
+        return r;
+      });
+    }
+    // (YI35: back one turn, from Shift + Enter or the fight row; on the first turn it stays and says so)
+    function prevTurn() {
+      cmd('init.prev').then((r) => { if (r && !r.ok && r.error) toast(r.error, { ms: 1800 }); else if (r && r.ok && r.label) toast(r.label, { ms: 1600 }); });
+    }
     function nextRound() {
       if (S() && S().init && S().init.running) { // in a fight, Enter moves to the next turn (and the next round after the last one)
-        cmd('init.next').then((r) => { if (r && r.ok && r.round) toast(r.label, { undo: () => cmd('history.undo', { mapId: r.mapId }), ms: 3500 }); });
+        cmd('init.next').then((r) => { if (r && r.ok && r.round) toast(r.label, { undo: () => cmd('init.prev'), ms: 3500 }); }); // (YI21: Undo puts back the round and whose turn it was)
         return;
       }
       const cb = S() && S().combat;
       if (!cb) return;
       if (cb.n == null) { cmd('round.set', { mapId: cb.mapId, n: 1 }).then((r) => r && r.ok && toast('Round 1. Next round: Enter', { undo: () => cmd('history.undo', { mapId: cb.mapId }) })); return; }
       cmd('round.next', { mapId: cb.mapId }).then((r) => {
-        if (r && r.ok) toast(r.label, { undo: () => cmd('history.undo', { mapId: cb.mapId }), ms: r.ended && r.ended.length ? 7000 : 3500 });
+        if (r && r.ok) toast(r.label, { undo: () => cmd('history.undo', { mapId: cb.mapId }), ms: r.ended && r.ended.length ? 7000 : undefined }); // (YI19.9: Undo messages stay the usual 5 s)
       });
     }
     // Beta 3.15: every row has a colour (red: combat; green: what lies on the TV: a world map, handouts, a conversation;
@@ -1035,29 +1097,45 @@ const PlayTools = (() => {
       const sh = s.show && s.show.phase === 'show' ? s.show : null;
       const join = s.players && s.players.join ? s.players : null;
       const unit = fight && I.cur >= 0 ? I.units[I.cur] : null;
+      const downPc = unit && FXDATA.rulesOf((s.settings || {}).rules).dice.death !== false ? ((I.entries || []).find((e) => unit.ids.includes(e.id) && e.pc && e.down) || null) : null; // (YI18: a downed player's turn: their death save)
       const snd = s.sound && s.sound.now; const quiet = !!(s.sound && s.sound.quiet);
-      const sig = JSON.stringify([cb, t && [t.id, t.mode, !!t.endsAt], fight && [unit && unit.name, I.cur], talk && talk.cast.map((x) => x.name), hos.map((x) => x.path), s.brk && s.brk.id,
-        world && [world.id, world.name, A.world], sh && sh.ids, !!spotLast, !!join, snd, quiet]);
+      const lost = s.sound && s.sound.lost; // (YL5: a chosen speaker is not connected)
+      const loops = [...new Set((s.board || []).filter((b) => b.loop && b.key).map((b) => b.key))]; // (YL2: looping Soundboard pads)
+      const sig = JSON.stringify([lost, loops, cb, t && [t.id, t.mode, !!t.endsAt], fight && [unit && unit.name, I.cur, downPc && downPc.name], talk && talk.cast.map((x) => x.name), hos.map((x) => x.path), s.brk && s.brk.id,
+        world && [world.id, world.name, A.world], sh && sh.ids, !!spotLast, !!join, snd, quiet, s.dice && s.dice.id]);
       if (box.dataset.sig !== sig) {
         box.dataset.sig = sig;
-        box.innerHTML = '';
+        // (audit YB4) the rows stay put: each is built new, then an old row of the same kind takes over its texts and
+        // actions in place (the Next button under the mouse stays the same button, its tip stays); a row that ends fades out
         const keys = new Set();
-        const add = (key, colour, cls, ...kids) => { keys.add(key); box.append(h('div', { class: `hud-row ${cls} c-${colour}${hudKeys.has(key) ? '' : ' arrive'}` }, ...kids.filter(Boolean))); };
-        const ib = (ic, label, tip, run) => h('button', { class: 'icon-btn', 'aria-label': label, 'data-tip': tip, onclick: run }, iconEl(ic));
+        const rows = [];
+        const add = (key, colour, cls, ...kids) => { keys.add(key); rows.push(h('div', { class: `hud-row ${cls} c-${colour}${hudKeys.has(key) ? '' : ' arrive'}`, dataset: { hud: key } }, ...kids.filter(Boolean))); };
+        const ib = (ic, label, tip, run) => { const b = h('button', { class: 'icon-btn', 'aria-label': label, 'data-tip': tip, onclick(e) { this.__run(e); } }, iconEl(ic)); b.__run = run; return b; };
         // ---- red: combat
         if (fight) {
           add('fight', 'red', 'hud-fight', iconEl('swords'),
             // (two short lines: the box is narrow, and whose turn it is must stay readable)
-            h('span', { class: 'grow hud-fight-text', 'data-tip': `The fight${cb && cb.n != null ? `: round ${cb.n}` : ''}${unit ? `, ${unit.name}'s turn` : ''}` },
-              h('small', {}, cb && cb.n != null ? `Round ${cb.n}` : 'Fight'), h('span', { class: 'ellipsis' }, unit ? unit.name : '')),
-            ib('player-stop', 'End the fight', 'End the fight (it can be brought back)', () => cmd('init.end').then((r) => { if (r && r.ok) toast(r.label, { undo: () => cmd('init.restore') }); })),
-            h('button', { class: 'btn primary small hud-next', 'data-tip': 'Next turn (Enter)', onclick: nextRound }, 'Next', iconEl('player-track-next')));
+            h('span', { class: 'grow hud-fight-text', role: 'button', onclick: () => ctx.openPop('init'), 'data-tip': `The fight${cb && cb.n != null ? `: round ${cb.n}` : ''}${unit ? `, ${unit.name}'s turn` : ''}` },
+              h('small', {}, cb && cb.n != null ? `Round ${cb.n}` : 'Fight'), h('span', { class: 'ellipsis' }, unit ? unit.name : '')), // (YI22: a click opens the turn order)
+            h('button', { class: 'icon-btn hud-end', 'aria-label': 'End the fight', 'data-tip': 'End the fight (it can be brought back)', onclick: () => endFight() }, iconEl('player-stop')), // (YI2: apart from Next, in red; YI30. Glinn's rule: it stays where it was, after the round text)
+            downPc ? h('button', { class: 'btn small hud-death', 'data-tip': `${downPc.name}'s death save: a d20 reel on the table`, onclick: () => cmd('death.roll', { name: downPc.name }).then((r) => { if (r && !r.ok && r.error) toast(r.error, { kind: 'error' }); }) }, iconEl('heart-broken'), 'Death save') : null, // (YI18; the card is ticked by hand)
+            ib('player-skip-back', 'Back one turn', 'Back one turn (Shift + Enter)', prevTurn), // (YI35.2: away from End, beside Next)
+            h('button', { class: 'btn primary small hud-next', 'data-tip': 'Next turn', 'data-key': 'Enter', onclick: nextRound }, 'Next', iconEl('player-track-next')));
+        }
+        // YL5: the sound went to this PC because a chosen speaker is not connected: said as long as it lasts
+        if (lost) {
+          const st = s.settings || {};
+          const which = lost.music ? 'music' : 'fx';
+          const names = [...new Set([lost.music ? st.soundOutLabel || 'The chosen speaker' : null, lost.fx ? st.fxOutLabel || st.soundOutLabel || 'The chosen speaker' : null].filter(Boolean))];
+          add('lost', 'red', 'hud-lost', iconEl('volume-off'),
+            h('span', { class: 'grow ellipsis', 'data-tip': `Sound plays on this PC: ${names.join(' and ')} ${names.length > 1 ? 'are' : 'is'} not connected` }, `${names.join(', ')} not connected`),
+            h('button', { class: 'btn small', 'data-tip': 'Plays a chime on the chosen speaker', onclick: () => ts.sound('test', { which }) }, 'Test'));
         }
         // 2.2: no "Count rounds" button here (Enter starts counting); while rounds are counted outside a fight, this row shows the round
         if (cb && !fight && cb.n != null) {
           add('round', 'red', 'hud-round',
             h('span', { class: 'grow hud-label', 'data-tip': cb.show ? `Round ${cb.n}, shown on the table` : `Round ${cb.n}, hidden from players` }, h('small', { class: 'hud-r' }, 'Round'), ' ', h('b', {}, String(cb.n)), cb.show ? null : iconEl('eye-off', 'hud-hid')),
-            ib('drag-drop-2', 'Round on the table', 'Where and how big the round shows on the table', () => ctx.openPop('round')),
+            ib('drag-drop-2', 'Round badge', 'Where and how big the round shows on the table', () => ctx.openPop('round')),
             ib('x', 'Stop counting', 'Stop counting rounds', () => cmd('round.set', { mapId: cb.mapId, n: null })),
             Hotbar.offer(h('button', { class: 'btn primary small hud-next', 'data-tip': `Next round: counts ${FXDATA.areaWord()} and counters along`, 'data-key': 'Enter', onclick: nextRound }, 'Next', iconEl('player-track-next')), ctx.doHot('next')));
         }
@@ -1066,37 +1144,47 @@ const PlayTools = (() => {
           // (a regional map is left the way the Map table's Zoom out leaves it: to the map whose place leads here, the world map first)
           const lead = A.maps.filter((x) => x.id !== world.id && (x.to || []).includes(world.id));
           const back = world.id === A.world ? null : (lead.find((x) => x.id === A.world) || lead[0] || A.maps.find((x) => x.id === A.world && x.id !== world.id) || null);
-          add('atlas', 'green', 'hud-atlas', iconEl('world'), h('span', { class: 'grow ellipsis' }, world.name),
+          add('atlas', 'green', 'hud-atlas', iconEl('world'), h('button', { class: 'grow ellipsis hud-open', 'data-tip': `Open ${world.name} in the Cartographer`, onclick: () => { ctx.openPanel('atlas'); cmd('atlas.open', { id: world.id }); } }, world.name), // (audit YP15: the name opens it in the Cartographer)
             back ? ib('zoom-out', 'Zoom out', `Zoom out to ${back.name}`, () => cmd('atlas.show', { id: back.id, via: 'out' })) : null,
-            ib('x', 'Take it off the table', 'Take the world map off the table: the battlemap is there again', () => cmd('atlas.hide')));
+            ib('player-stop', 'Take off the TV', 'Take this map off the TV: the battlemap is there again', () => cmd('atlas.hide'))); // (audit YP31: the Cartographer's words and icon)
         }
         if (hos.length > 1) {
           add('handouts', 'green', 'hud-handout', iconEl('script'), h('span', { class: 'grow ellipsis', 'data-tip': hos.map((x) => x.name).join(', ') }, `${hos.length} handouts`),
             ib('script', 'Handouts', 'Open Handouts', () => ctx.openPanel('handouts')),
-            ib('x', 'Put them all away', 'Put all handouts away', () => cmd('handout.hide')));
+            ib('x', 'Put them all away', 'Put all handouts away', () => cmd('handout.hide').then((r) => { if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }))); // (YK6)
         } else if (s.handout) {
           add('handouts', 'green', 'hud-handout', iconEl('script'), h('span', { class: 'grow ellipsis' }, s.handout.name),
-            ib('x', 'Put it away', 'Put the handout away', () => cmd('handout.hide')));
+            ib('script', 'Handouts', 'Open Handouts', () => ctx.openPanel('handouts')), // (YB15: Open also with one shown)
+            ib('x', 'Put it away', 'Put the handout away', () => cmd('handout.hide').then((r) => { if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }))); // (YK6)
         }
         if (talk) {
           add('talk', 'green', 'hud-talk', iconEl('messages'),
-            h('span', { class: 'grow ellipsis' }, talk.cast.length ? talk.cast.map((x) => x.name).reverse().join(', ') : 'Conversation: nobody on stage yet'),
+            h('span', { class: 'grow ellipsis', 'data-tip': talk.cast.length ? talk.cast.map((x) => x.name).reverse().join(', ') : null }, talk.cast.length ? talk.cast[talk.cast.length - 1].name : 'Conversation: nobody on stage yet'), // (YU14.7: the speaker only; all of them in the tip)
             ib('user-circle', 'Conversation', 'Choose portraits', () => ctx.openPop('talk')),
-            ib('player-stop', 'End the conversation', 'End the conversation', () => cmd('talk.off')));
+            ib('player-stop', 'End the conversation', 'End the conversation', () => TalkStage.endTalk(cmd)));
         }
         // F6 (open point): what sounds on the table: the map's, the chapter's or the fight music, its volume; ⚙ the
-        // Ambience panel; ✕ stops it where that is one sound's own switch (the chapter's ambience and a fight's music:
-        // the panel, or Mute under the preview)
+        // Ambience panel; ✕ stops it where that is one sound's own switch (YL20: the chapter's ambience is muted for
+        // this session; a fight's music: the panel, or Mute under the preview)
         if (snd) {
           const from = { map: 'this map\'s sound', video: 'this map\'s video', chapter: 'the chapter\'s ambience', fight: 'the fight music' }[snd.kind] || '';
           const stop = snd.kind === 'map' ? () => { for (const id of snd.ids || []) cmd('layer.update', { mapId: snd.mapId, id, muted: true }); }
             : snd.kind === 'video' ? () => cmd('bg.update', { mapId: snd.mapId, volume: 0 })
-              : snd.kind === 'fight' && snd.byHand ? () => cmd('sound.fight', { on: false }) : null;
+              : snd.kind === 'chapter' && snd.chapterId ? () => cmd('chapter.mute', { id: snd.chapterId, on: true }) // (YL20: silenced for this session, Ambience brings it back)
+                : snd.kind === 'fight' && snd.byHand ? () => cmd('sound.fight', { on: false }) : null;
           add('sound', 'green', `hud-sound ${quiet ? 'muted' : ''}`, iconEl(quiet ? 'volume-off' : 'music'),
             h('span', { class: 'grow ellipsis', dataset: { from: snd.kind }, 'data-tip': `${snd.name}: ${from}${snd.volume != null ? `, at ${Math.round(snd.volume * 100)} %` : ''}${quiet ? ' (muted)' : ''}` },
               snd.name, quiet ? h('small', {}, ' · muted') : snd.volume != null ? h('small', {}, ` · ${Math.round(snd.volume * 100)} %`) : null),
             ib('adjustments', 'Ambience', 'Open Ambience', () => ctx.openPop('sound')),
             stop ? ib('x', 'Stop it', snd.kind === 'fight' ? 'Stop the fight music' : 'Stop this sound (Ambience brings it back)', stop) : null);
+        }
+        // YL2: a looping Soundboard pad plays on after its panel is closed: the row names it; ✕ stops the loops, ⚙ the Soundboard
+        if (loops.length) {
+          const padName = (k) => String(k).split('/').pop();
+          add('loops', 'green', 'hud-sound hud-loops', iconEl('repeat'),
+            h('span', { class: 'grow ellipsis', 'data-tip': loops.map(padName).join(', ') }, loops.length === 1 ? padName(loops[0]) : `${loops.length} loops`),
+            ib('adjustments', 'Soundboard', 'Open the Soundboard', () => ctx.openPanel('sound')),
+            ib('x', 'Stop the loops', loops.length === 1 ? 'Stop this loop' : 'Stop all loops', () => { for (const key of loops) cmd('sound.stopone', { key }); }));
         }
         // ---- pale orange: the rest
         if (sh) {
@@ -1110,21 +1198,52 @@ const PlayTools = (() => {
             ib('x', 'Spotlight off', 'Take the spotlight off the table', () => spotOff()));
         }
         if (join) {
-          add('join', 'pale', 'hud-join', iconEl('qrcode'), h('span', { class: 'grow ellipsis' }, 'Join code on the TV ', h('b', { class: 'hud-join-t' })),
+          add('join', 'pale', 'hud-join', iconEl('qrcode'), h('span', { class: 'grow ellipsis', 'data-tip': 'The join code is on the table' }, 'Join code ', h('b', { class: 'hud-join-t' })), // (YU14.7: short, so its time is not cut)
             ib('x', 'Take the code off the table', 'Take the join code off the table', () => ts.players('join', { on: false })));
         }
         if (s.brk) {
           add('brk', 'pale', 'hud-break', iconEl('coffee'), h('span', {}, 'Break'), h('b', { class: 'hud-brk grow' }),
             ib('player-stop', 'End the break', 'End the break', () => cmd('break.end')));
         }
+        const dc = s.dice;
+        if (dc) { // (YG21: a roll on the TV can be cleared from here, wherever it was rolled)
+          const what = dc.kind === 'dice' ? dc.label : dc.kind === 'wheel' ? dc.title : dc.name ? `${dc.name}: death save` : 'Death save';
+          add('dice', 'pale', 'hud-dice', iconEl(dc.kind === 'wheel' ? 'chart-pie' : dc.kind === 'death' ? 'heart-broken' : 'dice'), h('span', { class: 'grow ellipsis' }, `${what || ''} → `, h('b', { class: 'hud-dice-res' })),
+            ib('x', 'Take it off the table', 'Take the roll off the table', () => cmd('dice.clear', {})));
+        }
         if (t) {
+          const stop = ib('player-stop', 'Stop', 'Stop and remove it from the table', stopTimer); stop.classList.add('hud-stop'); // (YG17: apart from Pause, with Undo; it stays at the end of its row, where it was)
           add('timer', 'pale', `hud-timer ${t.mode}`, iconEl(t.mode === 'dramatic' ? 'heartbeat' : 'clock'), h('b', { class: 'hud-time grow' }),
-            ib(t.endsAt ? 'player-pause' : 'player-play', t.endsAt ? 'Pause' : 'Resume', t.endsAt ? 'Pause the countdown' : 'Resume', () => cmd(t.endsAt ? 'timer.pause' : 'timer.resume')),
-            ib('player-stop', 'Stop', 'Stop and remove it from the table', () => cmd('timer.stop')));
+            ib(t.endsAt ? 'player-pause' : 'player-play', t.endsAt ? 'Pause' : 'Resume', t.endsAt ? 'Pause the countdown' : 'Resume', () => cmd(t.endsAt ? 'timer.pause' : 'timer.resume')), stop);
         }
         hudKeys = keys;
+        const was = new Map([...box.children].filter((r) => r.dataset.hud && !r.classList.contains('leave')).map((r) => [r.dataset.hud, r]));
+        let at = box.firstChild;
+        for (const row of rows) {
+          const old = was.get(row.dataset.hud);
+          const glow = old && old.classList.contains('arrive'); // (a row still arriving keeps its glow when it changes)
+          const el = old && hudSync(old, row) ? old : row;
+          if (el === old) { was.delete(row.dataset.hud); if (glow) old.classList.add('arrive'); }
+          while (at && at !== el && at.classList && at.classList.contains('leave')) at = at.nextSibling;
+          if (at === el) at = at.nextSibling; else box.insertBefore(el, at);
+        }
+        for (const r of was.values()) { r.classList.add('leave'); r.classList.remove('arrive'); setTimeout(() => r.remove(), 160); }
       }
       tickHud(box);
+    }
+    // YB4: make a (old) like b (new) in place: texts, attributes, the icon buttons' actions; a part that differs in kind is swapped
+    function hudSync(a, b) {
+      if (a.nodeType !== b.nodeType || a.nodeName !== b.nodeName) return false;
+      if (a.nodeType === 3) { if (a.data !== b.data) a.data = b.data; return true; }
+      if (a.nodeType !== 1) return false;
+      if (a.namespaceURI !== b.namespaceURI || a.nodeName === 'svg') return a.isEqualNode(b);
+      for (const at of [...a.attributes]) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
+      for (const at of [...b.attributes]) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
+      if (b.__run) a.__run = b.__run;
+      const ak = [...a.childNodes]; const bk = [...b.childNodes];
+      if (ak.length !== bk.length) { a.replaceChildren(...bk); return true; }
+      ak.forEach((x, i) => { if (!hudSync(x, bk[i])) a.replaceChild(bk[i], x); });
+      return true;
     }
     let hudTimer = 0;
     function tickHud(box) {
@@ -1137,15 +1256,19 @@ const PlayTools = (() => {
       const j = S() && S().players && S().players.join ? S().players.joinUntil : null; // (the join code leaves the TV by itself)
       const joinOut = box.querySelector('.hud-join-t');
       if (joinOut && j) joinOut.textContent = clock(Math.ceil(Math.max(0, j - Date.now()) / 1000));
+      const dc = S() && S().dice;
+      const diceOut = box.querySelector('.hud-dice-res');
+      if (diceOut && dc) { const res = Date.now() < dc.t0 + (dc.reveal || 0) ? '…' : String(dc.kind === 'dice' ? dc.total : dc.kind === 'wheel' ? dc.label : dc.value); if (diceOut.textContent !== res) diceOut.textContent = res; }
       const inPop = ctx.popId() === 'timer' || ctx.popId() === 'toolbox';
       if (popTick && inPop) popTick();
       if (inPop && ctx.tick) ctx.tick();
-      if ((t || b || j) && !hudTimer) hudTimer = setInterval(() => tickHud(box), 250);
-      if (!t && !b && !j && hudTimer) { clearInterval(hudTimer); hudTimer = 0; if (popTick && inPop) popTick(); if (inPop && ctx.tick) ctx.tick(); }
+      if ((t || b || j || dc) && !hudTimer) hudTimer = setInterval(() => tickHud(box), 250);
+      if (!t && !b && !j && !dc && hudTimer) { clearInterval(hudTimer); hudTimer = 0; if (popTick && inPop) popTick(); if (inPop && ctx.tick) ctx.tick(); }
     }
 
     function update() {
       if (ui.selMark && !markOf(ui.selMark)) { ui.selMark = null; view().setSelectedMark(null); }
+      tellRuler(); // (YI37.1: another ruleset: the phones' Aim follows, when the GM never picked the diagonals)
     }
 
     document.body.dataset.pointMode = ui.point.mode;
@@ -1156,9 +1279,9 @@ const PlayTools = (() => {
       pointerDown, pointerMove, pointerUp, hover, leave, toolChanged, cycle, setMode, owns: (k) => OWN.has(k), leaveNoteMode, rulerFrom, rulerEnd, get rulerOn() { return !!armed; },
       cancelDrag: (d) => { if (!OWN.has(d.kind)) return; clearTimeout(d.sendT); if (d.kind === 'chalk') flushChalk(d, true); },
       cardTarget, cardAnchor, card, markRadial, removeSelected, toggleSelectedHidden, selectMark, routeEnd, onAtlas,
-      setTokenBrush, placeToken, placeParty, armParty, partyMissing, get partyArmed() { return partyArmed; }, counterStep, nextRound, renderHud, update, spotOff, sizeName, SIZES,
+      setTokenBrush, placeToken, tokenProps, placeParty, armParty, partyMissing, get partyArmed() { return partyArmed; }, counterStep, nextRound, prevTurn, endFight, renderHud, update, spotOff, spotOn: () => !!spotLast, sizeName, SIZES,
       // 4.10: Options → Tokens sets what new tokens get (size, hidden, numbers, name tag)
-      tokPref: (k) => ui.tok[k], setTokPref: (k, v) => { ui.tok[k] = v; save(); ctx.refreshPop(); updateGhost(); },
+      tokPref: (k) => (k === 'size' ? ui.tok.sizeDef : ui.tok[k]), setTokPref: (k, v) => { ui.tok[k] = v; if (k === 'size') ui.tok.sizeDef = v; save(); ctx.refreshPop(); updateGhost(); }, // (YD22: Options' Size: a new picture's)
     };
   }
 

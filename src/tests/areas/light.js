@@ -18,7 +18,7 @@ module.exports = (area) => {
     return M(t);
   };
   // (Beta 3.60) Effects → Elements: pick an effect by its tile ('r:mist', 'e:smoke'), a shape tool at the side
-  const element = async (t, key) => { await t.g(`(() => { Play.setTool('fx'); if (Play.ui.fxMode !== 'place' && Play.ui.fxMode !== 'paint') Play.ui.fxMode = 'paint'; if (Play.ui.region === 'roof') Play.ui.region = 'mist'; if (Play.ui.emitter === 'window' || Play.ui.emitter === 'shaft') Play.ui.emitter = 'smoke'; Play.ui.fxFam = 'all'; Play.openPop('fx'); document.querySelector('#pop .fx-gal .fx-t[data-v="${key}"]').click(); })()`); await t.sleep(250); }; // (Beta 3.64: a daylight in hand is Lights)
+  const element = async (t, key) => { await t.g(`(() => { Play.setTool('fx'); if (Play.ui.fxMode !== 'place' && Play.ui.fxMode !== 'paint') Play.ui.fxMode = 'paint'; if (['roof', 'dapple', 'godrays'].includes(Play.ui.region)) Play.ui.region = 'mist'; if (['window', 'shaft', 'flare', 'glass', 'sunpatch'].includes(Play.ui.emitter)) Play.ui.emitter = 'smoke'; Play.ui.fxFam = 'all'; Play.openPop('fx'); document.querySelector('#pop .fx-gal .fx-t[data-v="${key}"]').click(); })()`); await t.sleep(250); }; // (Beta 3.64: a daylight in hand is Lights; review 14 Dec 2026: so are the five new kinds)
   const select = async (t) => { await t.g(`(() => { if (!document.querySelector('#pop .os-tabs2')) { Play.setTool('fx'); Play.ui.fxMode = 'light'; Play.ui.lightTab = 'sources'; Play.openPop('fx'); } const b = document.querySelector('#pop .os-tabs2 .tile[data-v="fxt-select"]'); if (b && !b.classList.contains('on')) b.click(); })()`); await t.sleep(250); }; // (Beta 3.66: markers and outlines show with the Select tool, and only it picks)
   const shape = async (t, v) => { await t.g(`document.querySelector('#pop .os-tabs2 .tile[data-v="fxt-${v}"]').click()`); await t.sleep(250); };
   // how dark the TV is at a point of the map: 0 (lit) to 255 (black)
@@ -53,6 +53,12 @@ module.exports = (area) => {
     await t.drag({ x: h.cx, y: h.cy }, { x: h.cx + 60, y: h.cy + 30 }, 6);
     const b = M(t).fx[0];
     t.ok(Math.hypot(b.x - a.x, b.y - a.y) > 0.2 * k, 'the effect moved', [a.x, a.y, b.x, b.y, r]);
+    // YF22: E again, with Effects open, switches between Select and the effect in hand
+    const selOn = () => t.g(`[Play.ui.fxSel, !!document.querySelector('#pop .os-tabs2 .tile[data-v="fxt-select"].on')]`);
+    await t.key('E'); await t.sleep(250);
+    t.eq(await selOn(), [false, false], 'E: Select off, the effect in hand');
+    await t.key('E'); await t.sleep(250);
+    t.eq(await selOn(), [true, true], 'E again: Select on, its tab lit');
   });
 
   // M2 (open point): an effect's Speed changed: its own clock goes on from where it was (no jump), at the new pace
@@ -139,6 +145,39 @@ module.exports = (area) => {
     } finally { await t.cmd('layer.remove', { mapId: own, id: tid }); }
   });
 
+  // (YF12) Sparkles in hand, a click on a token: the token carries them; it moves, they follow; Leave here drops them
+  area.quick('YF12: Sparkles clicked on a token ride on it, and Leave here drops them', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const tid = (await t.cmd('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: 12.5 * k, y: 8.5 * k, size: 1 })).selected;
+    try {
+      t.gm().webContents.focus();
+      await element(t, 'e:sparkles');
+      t.eq([await t.g('Play.ui.fxMode'), await t.g('Play.ui.emitter')], ['place', 'sparkles'], 'Sparkles in hand');
+      const tk = await t.until(() => t.rect(`.sv-token[data-id="${tid}"]`), 3000, 'the token');
+      await t.click(tk.cx, tk.cy);
+      await t.until(() => M(t).fx.some((f) => f.preset === 'sparkles'), 3000, 'the sparkles');
+      const f = M(t).fx.find((x) => x.preset === 'sparkles');
+      t.eq(f.attachTo, tid, 'the token carries them');
+      t.handle('layer.update', { mapId: own, id: tid, x: 16.5 * k, y: 8.5 * k }); await t.settle();
+      const p = await t.g(`Play.view().fxPos(${JSON.stringify(f)})`);
+      t.near(p.x, 16.5 * k, 0.5, 'they follow the token');
+      t.handle('fx.update', { mapId: own, id: f.id, attachTo: null, x: p.x, y: p.y }); // (what Leave here sends)
+      t.eq(M(t).fx.find((x) => x.id === f.id).attachTo, null, 'left there');
+    } finally { await t.cmd('layer.remove', { mapId: own, id: tid }); }
+  });
+
+  // (YF14) ] sizes what is in hand: Portal's Size; the look is kept for the next start
+  area.quick('YF14: Portal in hand, ] makes it bigger; its look is kept', async (t) => {
+    await clean(t);
+    t.gm().webContents.focus();
+    await element(t, 'e:portal');
+    await t.g(`Play.ui.look.size = 1`);
+    await t.key(']'); await t.sleep(200);
+    t.near(await t.g('Play.ui.look.size'), 1.1, 0.001, 'Size after ]');
+    t.ok(await t.g(`JSON.parse(localStorage.getItem('fxLooks') || '{}')['e:portal'].size === 1.1`), 'kept for the next start');
+    await t.key('['); await t.g(`Play.closePop(); Play.setTool('select')`);
+  });
+
   // Beta 3.9: a map turned with everything on it. A painted area away from the middle kept its old cut-out (its
   // points moved, their number did not), so it showed nothing at its new place.
   area.quick('painted areas follow when the map is turned, also away from the middle (Beta 3.9)', async (t) => {
@@ -165,21 +204,30 @@ module.exports = (area) => {
     }
   });
 
-  // bug hunt MP5 (30 Nov 2026)
-  area.quick('moths round a steady light keep the map moving', async (t) => {
-    const m = await clean(t); const k = m.grid.size;
-    const moths0 = !!m.light.moths;
-    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: 10 * k, y: 6 * k, bright: 20, dim: 40, flicker: false });
-    t.handle('light.update', { mapId: own, darkness: 0.7, moths: false });
-    await t.settle(); await t.sleep(600);
-    const still = await t.g('Play.view().hasAnimation()');
-    t.handle('light.update', { mapId: own, darkness: 0.7, moths: true });
-    await t.settle(); await t.sleep(300);
-    const lamps = await t.g('Play.view().mothLights().length');
-    t.ok(lamps >= 1, 'the light has moths round it', lamps);
-    t.eq([still, await t.g('Play.view().hasAnimation()')], [false, true], 'animation without moths, and with them');
-    t.handle('light.update', { mapId: own, darkness: 0, moths: moths0 });
-    await clean(t);
+  // review 14 Dec 2026, second walkthrough (Glinn: "I want it just to be a default that it just comes in over two
+  // seconds"): new weather fades in and the old out over FXDATA.CHANGE_S; a snapshot "At once" stays at once; the
+  // command weather.fade does nothing. On a map in memory, no window
+  area.quick('Weather and light come in over 2 s; a snapshot at once stays at once', async (t) => {
+    const MS = require('../../mapstate'); const FD = require('../../renderer/fx-data'); const was = MS.CHANGE.s;
+    try {
+      MS.CHANGE.s = FD.CHANGE_S;
+      const m = MS.emptyMap('x'); const now = Date.now();
+      MS.apply(m, 'weather.preset', { name: 'Rain', layers: [{ type: 'rain' }] });
+      t.ok(m.weather.layers.length === 1 && m.weather.layers[0].born >= now, 'new weather is born now and fades in', m.weather.layers);
+      MS.apply(m, 'weather.preset', { name: 'Snow', layers: [{ type: 'snow' }] });
+      t.eq(m.weather.layers.map((l) => [l.type, !!l.dying]), [['rain', true], ['snow', false]], 'the old fades out meanwhile');
+      t.eq(MS.expire(m, Date.now() + 2100) && m.weather.layers.map((l) => l.type), ['snow'], 'gone after 2 s');
+      MS.apply(m, 'light.update', { darkness: 0.8, fade: true });
+      t.eq(m.light.from && m.light.from.s, 2, 'light.update fade: true: over 2 s');
+      t.eq(MS.apply(m, 'weather.fade', { fade: 10 }).changed, null, 'weather.fade does nothing');
+      t.ok(!('fade' in MS.emptyMap('y').weather), 'a new map has no weather.fade');
+      const snap = MS.sceneOf(MS.emptyMap('z')); // (a snapshot of a bright map without weather)
+      MS.apply(m, 'scene.apply', { scene: snap, fade: 0 });
+      t.eq([m.weather.layers.length, !!m.light.from], [0, false], 'a snapshot At once: weather and light at once');
+      MS.CHANGE.s = 0;
+      MS.apply(m, 'weather.preset', { name: 'Rain', layers: [{ type: 'rain' }] });
+      t.eq(m.weather.layers.map((l) => l.born), [0], 'the self-test\'s own: at once');
+    } finally { MS.CHANGE.s = was; }
   });
 
   // bug hunt MP3 and FX2 (30 Nov 2026)
@@ -402,6 +450,12 @@ module.exports = (area) => {
     t.ok(g1 && !g1.box && Math.abs(g1.ring.x - 10 * k) < 0.1 * k && Math.abs(g1.ring.y - 6 * k) < 0.1 * k, 'just light: a ring at the pointer', g1);
     await t.g(`Play.ui.fxSel = true; Play.openPop('fx')`);
     t.eq(await ghost(10 * k, 6 * k), null, 'none with the Select tool');
+    // YF19: a Portal in hand: a dashed ring of the size it lands at follows the pointer
+    await t.g(`Play.ui.fxSel = false; Play.ui.fxMode = 'place'; Play.ui.emitter = 'portal'; Play.ui.look.size = 2; Play.openPop('fx')`);
+    g1 = await ghost(10 * k, 6 * k);
+    const rr = await t.g(`(() => { const r = document.querySelector('.lt-ghost .fx-ghost-ring'); return r ? +r.getAttribute('r') : null; })()`);
+    t.ok(g1 && Math.abs(g1.ring.x - 10 * k) < 0.1 * k && rr && Math.abs(rr - 1.4 * 2 * k) < 0.01 * k, 'YF19: a Portal in hand: a ring where and how big it lands', [g1, rr]);
+    await t.g(`Play.ui.look.size = 1`);
     await t.g(`Play.ui.fxSel = false; Play.setTool('select')`);
     for (const w of [...M(t).walls]) t.handle('wall.remove', { mapId: own, id: w.id });
   }, { ms: 60000 });
@@ -602,41 +656,43 @@ module.exports = (area) => {
     await t.until(async () => (await t.t(`window.__table.coverage('atmo')`)) > 0.002, 8000, 'the mist on the TV');
   });
 
-  area.deep('Beta 3.41: Paint → Box and Round snap to the grid; Erase takes painted effects away, with the brush or (Alt) with a box', async (t) => {
+  area.deep('Paint → Box and Round lie where the mouse is, off the grid (review 14 Dec, point 5; they snapped since Beta 3.41); Erase takes painted effects away, with the brush or (Alt) with a box', async (t) => {
     const m = await clean(t); const k = m.grid.size;
     // (in squares of the map's grid, which need not begin at the map's corner)
     const ox = m.grid.ox || 0; const oy = m.grid.oy || 0; const X = (n) => ox + n * k; const Y = (n) => oy + n * k;
     const sq = (pts) => pts.map((v, i) => Math.round(((v - (i % 2 ? oy : ox)) / k) * 100) / 100);
+    const near = (a, b) => a.length === b.length && a.every((v, i) => Math.abs(v - b[i]) < 0.06); // (in squares: a pixel or so of the mouse)
     await t.g(`Play.setTool('fx'); Play.ui.fxMode = 'paint'; Play.ui.paintShape = 'brush'; Play.openPop('fx')`);
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Select', 'Box', 'Round', 'Brush', 'Erase'], 'Select and four ways to paint, at the side (Beta 3.60; 3.66: Select)');
     t.ok(await t.findText('#pop .ctl-label', 'Brush size'), 'the brush has a size');
     await element(t, 'r:acid');
     await shape(t, 'box');
-    t.ok(!(await t.findText('#pop .ctl-label', 'Brush size')), 'no brush size for a box');
-    // a drag that begins and ends a little off the grid's lines: the box lies on them
+    t.ok(await t.g(`[...document.querySelectorAll('#pop .ctl')].some((c) => c.classList.contains('ctl-grey') && /Brush size/.test(c.textContent) && c.querySelector('input[type=range]').disabled)`), 'YF14: a box: the brush size stays in place, greyed (was: gone, and the panel jumped)');
+    // a drag that begins and ends a little off the grid's lines: the box lies where the mouse was, not on the lines
     await t.drag(await t.scr(X(16.2), Y(5.1)), await t.scr(X(20.9), Y(8.8)), 8);
     const acid = () => M(t).fx.find((f) => f.kind === 'region' && f.preset === 'acid');
     await t.until(() => acid(), 3000, 'the box of acid');
     const outline = acid().strokes[0];
     t.ok(outline.poly && !outline.cut, 'an outline, filled');
-    t.eq(sq(outline.pts), [16, 5, 21, 5, 21, 9, 16, 9], 'on the grid\'s lines');
+    t.ok(near(sq(outline.pts), [16.2, 5.1, 20.9, 5.1, 20.9, 8.8, 16.2, 8.8]), 'its corners where the mouse began and ended, not on the grid\'s lines', sq(outline.pts));
     t.ok(outline.line && outline.line[2] > outline.line[0] && outline.line[1] === outline.line[3], 'it flows along its longer side, the way it was dragged', outline.line);
     const alpha = (x, y) => t.t(`(window.__table.probeMap('atmo', ${X(x)}, ${Y(y)}) || [0, 0, 0, 0])[3]`);
     await t.until(async () => (await alpha(18.5, 7)) > 40, 8000, 'the acid on the TV');
     t.ok((await alpha(22.5, 7)) < 8 && (await alpha(18.5, 10.5)) < 8 && (await alpha(14.5, 7)) < 8, 'nothing of it outside the box', [await alpha(22.5, 7), await alpha(18.5, 10.5), await alpha(14.5, 7)]);
     // a round with Shift: a circle; it joins the same area
     await shape(t, 'round');
-    await t.drag(await t.scr(X(23), Y(5)), await t.scr(X(25.9), Y(9.2)), 8, ['shift']);
+    await t.drag(await t.scr(X(21.8), Y(5)), await t.scr(X(24.7), Y(9.2)), 8, ['shift']); // (YF4: it starts within a square of the box)
     await t.until(() => acid().strokes.filter((st) => st.poly).length === 2, 3000, 'the round');
     const ring = acid().strokes.filter((st) => st.poly)[1].pts; const xs = ring.filter((_, i) => i % 2 === 0); const ys = ring.filter((_, i) => i % 2 === 1);
-    t.eq(sq([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]), [23, 5, 27, 9], 'a circle four squares across (the longer side of the drag)');
+    const rb = sq([Math.min(...xs), Math.min(...ys), Math.max(...xs), Math.max(...ys)]);
+    t.ok(near(rb, [21.8, 5, 26, 9.2]), 'a circle 4.2 squares across (the longer side of the drag), from where the drag began', rb);
     t.eq(M(t).fx.filter((f) => f.kind === 'region').length, 1, 'box and round are one area');
     // Alt with Box erases a box: the middle of the acid goes, its rim stays
     await shape(t, 'box');
     await t.drag(await t.scr(X(17.5), Y(6)), await t.scr(X(19.5), Y(8)), 8, ['alt']);
     await t.until(() => acid().strokes.some((st) => st.cut), 3000, 'the erased box');
     const cut = acid().strokes.find((st) => st.cut);
-    t.eq(sq(cut.pts), [17.5, 6, 19.5, 6, 19.5, 8, 17.5, 8], 'half squares too');
+    t.ok(near(sq(cut.pts), [17.5, 6, 19.5, 6, 19.5, 8, 17.5, 8]), 'the erasing box where the mouse was too', sq(cut.pts));
     await t.until(async () => (await alpha(18.5, 7)) < 8, 8000, 'the middle free of acid on the TV');
     t.ok((await alpha(16.6, 7)) > 40 && (await alpha(20.4, 7)) > 40, 'the rest stays', [await alpha(16.6, 7), await alpha(20.4, 7)]);
     // Erase: the brush takes the round away altogether, in one step that undo brings back
@@ -660,21 +716,69 @@ module.exports = (area) => {
     await noCard(t, true); try { // (written for a PC without a graphics card: with one the engine draws these, see Trees)
     const m = await clean(t); const k = m.grid.size;
     t.gm().webContents.focus();
-    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxFly = false; Play.ui.paintShape = 'box'`);
+    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.folds = {}; Play.ui.looks = {}; Play.ui.fxFam = 'all'; Play.ui.fxFly = false; Play.ui.paintShape = 'box'`);
     await t.key('E');
     const groups = () => t.g(`[...document.querySelectorAll('#pop .fx-groups .tile')].map((b) => b.textContent + (b.classList.contains('open') ? '*' : ''))`);
     const group = async (g) => { await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="${g}"]').click()`); await t.sleep(300); };
     t.eq(await groups(), ['Scene*', 'Lights', 'Elements'], 'three groups at the side, Scene open');
-    // Scene: the whole map on one screen
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-moods .tile')].map((b) => b.textContent)`), ['Day', 'Dawn', 'Dusk', 'Night', 'Cave'], 'time of day, five in a row');
+    // Scene: the whole map's weather (review 14 Dec 2026, point 13: its light is on top of Lights)
+    t.eq([await t.count('#pop .fx-moods'), await t.count('#pop .ml-block'), !!(await t.findText('#pop .fx-sec', 'Light'))], [0, 0, false], 'Scene: no time of day, no Darkness, no Light heading');
+    t.eq([await t.count('#pop .wx-fade'), !!(await t.findText('#pop .hint, #pop .ctl-label', 'Changes come in'))], [0, false], 'review 14 Dec, second walkthrough: no Changes come in in Scene\'s foot');
     const mixes = await t.g(`[...document.querySelectorAll('#pop .wx-presets .tile')].map((b) => b.textContent)`);
     t.ok(mixes.length >= 8 && mixes[mixes.length - 1] === 'More' && (await t.count('#pop .wx-add')) === 0, 'the game\'s mixes, then More (8 Dec 2026); no single-layer tiles', mixes);
-    await t.g(`document.querySelector('#pop .fx-moods .tile[data-v="night"]').click()`);
     await t.clickText('#pop .wx-presets .tile', 'Rain');
-    await t.until(() => M(t).light.mood === 'night' && M(t).weather.layers.length === 2, 4000, 'night and rain: two clicks on one screen');
-    t.eq([await t.count('#pop .fx-wind'), await t.count('#pop .fx-wind input[type="range"]'), await t.count('#pop .fx-fold[data-v="fxMoreWind"]'), !!(await t.findText('#pop .fx-fold[data-v="fxMoreWind"] button', 'Storm'))], [1, 1, 1, true], 'one Wind slider; Storm and the rest under Advanced wind (Beta 3.66)');
-    t.ok(await t.g(`[...document.querySelectorAll('#pop .fx-fold')].every((d) => !d.open)`) && (await t.count('#pop .fx-om')) === 1, 'the folds folded; On this map slid out beside the rail (fixes C 3)');
-    t.eq(await t.count('#pop .fx-fold[data-v="fxMoreWx"]'), 0, 'no Fine-tune the weather any more');
+    await group('lights');
+    // (point 13) Lights: Map light on top (the setup order), the lights you place under it
+    t.eq(await t.g(`(() => { const b = document.querySelector('#pop .fx-panel > .ml-block'); return [!!b && b === b.parentNode.firstElementChild, b && b.querySelector('.fx-sec').textContent.trim(), [...b.querySelectorAll('.fx-moods .tile')].map((x) => x.textContent), [...b.querySelectorAll(':scope > .ctl-slider .ctl-label, :scope > .ctl > .ctl-label, :scope > .ml-fade .ctl-label, .fold-label')].map((x) => x.textContent), !!b.nextElementSibling && b.nextElementSibling.classList.contains('light-card')]; })()`),
+      [true, 'Map light', ['Day', 'Dawn', 'Dusk', 'Night', 'Cave'], ['Darkness', 'Colour of the dark'], true], 'Lights: Map light on top (time of day, Darkness, Colour of the dark), the lights under it');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .ml-block .color-row .swatch')].map((b) => b.dataset.v || (b.classList.contains('pick') ? 'pick' : '?'))`), ['#03040a', '#0a1634', '#1b0a2a', '#07160d', '#3a1d48', '#5c2c08', '#3a0a0c', '#04222c', '#1e1f24', 'pick'], 'the colour of the dark: its nine swatches and Any colour, as a light\'s colour');
+    // (review 14 Dec, second walkthrough) one line, filled from edge to edge: the first swatch at the row's left, Any colour at its right
+    t.eq(await t.g(`(() => { const r = document.querySelector('#pop .ml-block .color-row'); const b = r.getBoundingClientRect(); const s = [...r.children].map((x) => x.getBoundingClientRect()); return [new Set(s.map((x) => Math.round(x.top))).size, Math.abs(s[0].left - b.left) <= 1, Math.abs(s[s.length - 1].right - b.right) <= 1, s.every((x) => x.width >= 18 && Math.abs(x.width - x.height) <= 1)]; })()`),
+      [1, true, true, true], 'Colour of the dark: one line, from edge to edge, square swatches of 18 px or more');
+    // (review 14 Dec, second walkthrough, Glinn: "one line of colors, and at the very end is the color picker") Colour of
+    // its light the same way: one line, Any colour last at the right edge, the same swatch size as Colour of the dark
+    t.eq(await t.g(`(() => { const rows = [...document.querySelectorAll('#pop .fx-panel .color-row')].filter((r) => r.offsetParent); return rows.map((r) => { const b = r.getBoundingClientRect(); const s = [...r.children].map((x) => x.getBoundingClientRect()); return [r.closest('.ctl').querySelector('.ctl-label').textContent, new Set(s.map((x) => Math.round(x.top))).size, r.lastElementChild.classList.contains('pick'), Math.abs(s[s.length - 1].right - b.right) <= 1, Math.round(s[0].width)]; }); })()`),
+      [['Colour of the dark', 1, true, true, 24], ['Colour of its light', 1, true, true, 24]], 'Lights: both colour rows one line, Any colour last at the edge, about 24 px swatches');
+    await t.g(`document.querySelector('#pop .fx-moods .tile[data-v="night"]').click()`);
+    await t.until(() => M(t).light.mood === 'night' && M(t).weather.layers.length === 2, 4000, 'night (Lights) and rain (Scene)');
+    t.ok([...(await t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent)`))].some((x) => /^Night/.test(x)), 'YE28: a toast names the mood', await t.text('#toasts'));
+    { // (YE31) after Dawn a colour of the dark is lit; by day the switches that only work in the dark are greyed, still there
+      const mood = async (v) => { await t.g(`document.querySelector('#pop .fx-moods .tile[data-v="${v}"]').click()`); await t.until(() => M(t).light.mood === v, 3000, v); await t.sleep(300); };
+      await mood('dawn');
+      t.ok(await t.g(`!!document.querySelector('#pop .ml-block .swatch.on[data-v="#3a1d48"]')`), 'YE31: after Dawn its colour of the dark is lit');
+      // (review 14 Dec, second walkthrough) no More in Map light: Moths round the lights went, Remember and Forget lit
+      // areas are in Fog → Sight only
+      t.eq([await t.count('#pop .ml-block .fold-row'), !!(await t.findText('#pop .ctl-toggle', 'Remember lit areas')), !!(await t.findText('#pop .ctl-toggle', 'Moths round the lights'))], [0, false, false], 'Map light: no More, no Remember lit areas, no Moths');
+      // (point 13) any colour of the dark, end to end: the picker, the map, the TV's darkness
+      await t.g(`(() => { const i = document.querySelector('#pop .ml-block .swatch.pick input'); i.value = '#3366aa'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.until(() => M(t).light.tint === '#3366aa', 3000, 'a colour of one\'s own on the map');
+      await t.until(() => t.g(`(() => { const p = document.querySelector('#pop .ml-block .swatch.pick'); return p.classList.contains('on') && !document.querySelector('#pop .ml-block button.swatch.on'); })()`), 2000, 'the picker lit, no swatch');
+      await t.cmd('light.update', { mapId: own, darkness: 1 });
+      const px = await t.until(async () => { const p = await t.t(`window.__table.probeMap('light', ${24 * k}, ${14 * k})`); return p && p[3] > 240 && p; }, 15000, 'pitch dark on the TV');
+      t.ok(Math.abs(px[0] - 0x33) < 14 && Math.abs(px[1] - 0x66) < 14 && Math.abs(px[2] - 0xaa) < 14, 'the TV\'s dark in that colour', px);
+      // (review 14 Dec, second walkthrough) no Changes come in: a time of day comes in over FXDATA.CHANGE_S (2 s), always;
+      // its toast names it, no time. (The self-test runs with changes at once, MapState.CHANGE.s = 0; here the real time)
+      t.eq(await t.count('#pop .wx-fade'), 0, 'Map light: no Changes come in');
+      const MS = require('../../mapstate'); const FD = require('../../renderer/fx-data'); const was = MS.CHANGE.s; MS.CHANGE.s = FD.CHANGE_S;
+      try {
+        await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`);
+        await t.g(`document.querySelector('#pop .fx-moods .tile[data-v="night"]').click()`); await t.until(() => M(t).light.mood === 'night' && M(t).light.darkness < 1, 3000, 'night again');
+        t.eq((M(t).light.from || {}).s, 2, 'Night comes in over 2 s');
+        const ts = await t.g(`[...document.querySelectorAll('#toasts .toast')].map((x) => x.textContent)`);
+        t.ok(ts.some((x) => /^Night/.test(x) && !/over \d/.test(x)), 'its toast says Night, no time', ts);
+      } finally { MS.CHANGE.s = was; }
+      await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove())`); // (the moods' notes with Undo are not the ones the checks below click)
+    }
+    await group('scene');
+    { // (YF2) a click on the lit Rain leaves the tuned rain as it is
+      const L0 = M(t).weather.layers[0]; await t.cmd('weather.update', { mapId: own, id: L0.id, amount: 0.9 }); await t.sleep(200);
+      const ids = M(t).weather.layers.map((l) => l.id).join();
+      await t.clickText('#pop .wx-presets .tile.on', 'Rain'); await t.sleep(400);
+      t.eq([M(t).weather.layers.filter((l) => !l.dying).map((l) => l.id).join(), M(t).weather.layers[0].amount], [ids, 0.9], 'YF2: Rain again keeps its layers and Amount');
+    }
+    t.eq([await t.count('#pop .fx-wind'), await t.count('#pop .fx-wind input[type="range"]'), await t.count('#pop .fold-row[data-v="fxMoreWind"]'), !(await t.findText('#pop .pop-body button', 'Storm'))], [1, 1, 1, true], 'one Wind slider; Storm and the rest on the Advanced wind card (Beta 3.66; review 14 Dec, point 8)');
+    t.ok((await t.count('#pop .fold-fly')) === 0 && (await t.count('#pop .fx-om')) === 1, 'no fold\'s card open; On this map slid out beside the rail (fixes C 3)');
+    t.eq(await t.count('#pop .fold-row[data-v="fxMoreWx"]'), 0, 'no Fine-tune the weather any more');
     // (8 Dec 2026) On this map: a tile for each layer; Add puts one in, and its card opens beside the panel
     await t.until(async () => (await t.count('#pop .fx-onmap .om-t[data-k^="wx:"]')) === 2, 3000, 'On this map: the two layers of the rain');
     await t.clickSel('#pop .fx-onmap .om-add');
@@ -698,6 +802,11 @@ module.exports = (area) => {
     t.eq([await t.g('[Play.ui.fxMode, Play.ui.region].join()'), await t.count('#pop .os-tabs2 .tile'), (await groups())[0]], ['paint,roof', 5, 'Scene*'], 'Indoors paints roofs, in Scene (Beta 3.66: Select and the four ways to paint)');
     await t.drag(await t.scr(16 * k, 9 * k), await t.scr(19 * k, 11 * k), 6);
     await t.until(() => M(t).fx.some((f) => f.kind === 'region' && f.preset === 'roof'), 3000, 'a roof');
+    t.ok(await t.g(`(() => { const v = Play.view(); return !!v.areasOf && v.areasOf({ preset: 'roof' }) && !v.areasOf({ preset: 'mist' }); })()`), 'YF26: with Indoors in hand the roofs show');
+    await t.g(`Play.closePop()`); await t.key('E'); await t.sleep(300);
+    t.eq([await t.g('Play.ui.fxMode'), await t.g('!!Play.view().areasOf')], ['weather', false], 'YF26: Effects closed: Indoors is off');
+    await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="scene"]').click()`); await t.sleep(300);
+    await t.g(`document.querySelector('#pop .fx-indoors').click()`); await t.sleep(300);
     await t.g(`document.querySelector('#pop .fx-indoors').click()`); await t.sleep(300);
     t.eq([await t.g('Play.ui.fxMode'), await t.count('#pop .os-tabs2 .tile')], ['weather', 0], 'Indoors off again');
     // Lights: the Light panel
@@ -705,12 +814,19 @@ module.exports = (area) => {
     t.eq([await groups(), await t.count('#pop .lt-groups'), await t.count('#pop .lt-kinds .tile') > 0], [['Scene', 'Lights*', 'Elements'], 1, true], 'Lights: the Light panel');
     // Elements: every effect a tile with a picture, sorted by family; a chip narrows them
     await group('elements');
-    t.eq(await t.count('#pop .fx-gal .fx-t'), 43, 'every element on one screen'); // (8 Dec 2026: and Traffic) (6 Dec 2026: and Crowd, Neon sign) (Beta 3.66: and Bats, painted) // (Beta 3.64: 41 less Light shaft and Window light, now Lights → Daylight) // (Beta 3.63: 42 less Sun through leaves, held back for the one engine) // (second-water-works: 29 and Rapids, Whirlpool, Bubbling pool, Geyser; second-birds: Circling birds; second-bats-insects: Bats, Insects; second-ground-life: Fish, Critters; second-sun-sand-gears: Turning parts, Sun through leaves, Drifting sand, Dust devil)
+    t.eq([await t.count('#pop .fx-gal .fx-t'), await t.count('#pop .fx-gal .fx-t.off[aria-disabled="true"][data-tip="Needs the graphics card"]')], [56, 12], 'every element on one screen; no card: the twelve of the engine greyed with the reason (YF20: were left out; 15 Dec 2026: Live wires are placed now)'); // (15 Dec 2026: and the six new glows) (8 Dec 2026: and Traffic) (6 Dec 2026: and Crowd, Neon sign) (Beta 3.66: and Bats, painted) // (Beta 3.64: 41 less Light shaft and Window light, now Lights → Daylight) // (Beta 3.63: 42 less Sun through leaves, held back for the one engine) // (second-water-works: 29 and Rapids, Whirlpool, Bubbling pool, Geyser; second-birds: Circling birds; second-bats-insects: Bats, Insects; second-ground-life: Fish, Critters; second-sun-sand-gears: Turning parts, Sun through leaves, Drifting sand, Dust devil)
     await t.until(() => t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t img')].filter((i) => /^data:image/.test(i.src)).length >= 20`), 15000, 'their pictures, drawn by the effects themselves');
     const gal = await t.g(`(() => { const g = document.querySelector('#pop .fx-gal'); const t0 = g.querySelector('.fx-t'); return { rows: Math.round(g.clientHeight / (t0.offsetHeight + 5)), scrolls: g.scrollHeight > g.clientHeight + 10, cols: getComputedStyle(g).gridTemplateColumns.split(' ').length }; })()`);
     t.eq(gal, { rows: 4, scrolls: true, cols: 5 }, 'five in a row, four rows show, the rest scrolls');
+    // YF25: a D&D game: Traffic and Neon sign wait under More
+    const later = () => t.g(`[[...document.querySelectorAll('#pop .fx-gal .fx-t')].filter((b) => b.hidden).map((b) => b.dataset.v), !!document.querySelector('#pop .fx-gal .fx-more')]`);
+    await t.g('Play.ui.fxElMore = false; Play.openPop("fx")'); await t.sleep(200);
+    t.eq(await later(), [['r:traffic', 'r:neon'], true], 'YF25: D&D: Traffic and Neon sign wait under More');
+    await t.g(`document.querySelector('#pop .fx-gal .fx-more').click()`); await t.sleep(200);
+    t.eq((await later())[0], [], 'More: they show');
+    await t.g('Play.ui.fxElMore = false; Play.openPop("fx")'); await t.sleep(200);
     await t.g(`[...document.querySelectorAll('#pop .fx-chips .cs-chip')].find((b) => b.textContent === 'Elements').click()`); await t.sleep(250);
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Water', 'River current', 'Surf', 'Swamp', 'Ice', 'Falling water', 'Rapids', 'Whirlpool', 'Bubbling pool', 'Geyser', 'Lava', 'Burning ground', 'Vent', 'Smoke', 'Steam', 'Acid', 'Oil', 'Blood'], 'the chip Elements: water, fire, then acid, oil, blood (8 Dec 2026; no card: no Wet floor, no Ember glow)');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-gal .fx-t')].map((b) => b.textContent)`), ['Water', 'Wet floor', 'River current', 'Surf', 'Swamp', 'Ice', 'Falling water', 'Rapids', 'Whirlpool', 'Bubbling pool', 'Geyser', 'Lava', 'Ember glow', 'Firelight', 'Burning ground', 'Vent', 'Smoke', 'Steam', 'Acid', 'Oil', 'Blood', 'Live wires'], 'the chip Elements: water, fire, then acid, oil, blood (15 Dec 2026: Firelight after Ember glow, Live wires after Blood) (8 Dec 2026; no card: Wet floor and Ember glow greyed, YF20)');
     // the effect knows how it goes down: Smoke with a click (no shape tools), Mist with a box
     await element(t, 'e:smoke');
     t.eq([await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')).join()`), await t.text('#pop .fx-ban .cap b'), await t.findText('#pop .ctl-label', 'Size') !== null], ['Select,Place*', 'Smoke', true], 'Smoke: a click (Beta 3.66: Select and Place at the side), its size');
@@ -740,12 +856,17 @@ module.exports = (area) => {
     const mists = () => M(t).fx.filter((f) => f.kind === 'region' && f.preset === 'mist');
     await t.drag(await t.scr(16 * k, 4 * k), await t.scr(18 * k, 6 * k), 6);
     await t.until(() => mists().length === 1, 3000, 'mist');
-    await t.drag(await t.scr(20 * k, 4 * k), await t.scr(22 * k, 6 * k), 6);
+    await t.drag(await t.scr(18.8 * k, 4 * k), await t.scr(21 * k, 6 * k), 6);
     await t.until(() => mists().length === 1 && mists()[0].strokes.filter((st) => st.poly).length === 2, 3000, 'the second box joins it');
     await t.g(`document.querySelector('#pop .fx-panel .swatch[data-v="#5f9dff"]').click()`); await t.sleep(150);
     await t.drag(await t.scr(24 * k, 4 * k), await t.scr(26 * k, 6 * k), 6);
     await t.until(() => mists().length === 2, 3000, 'blue mist is an area of its own');
     t.eq(mists().map((f) => f.color), [null, '#5f9dff'], 'each in its colour');
+    // (YF4) the same look painted four squares away: an area of its own, picked and removed alone
+    await t.drag(await t.scr(24 * k, 10 * k), await t.scr(26 * k, 12 * k), 6);
+    await t.until(() => mists().length === 3, 3000, 'YF4: blue mist painted apart is a second blue area');
+    t.handle('fx.remove', { mapId: own, id: mists()[2].id }); await t.settle();
+    t.eq(mists().map((f) => f.color), [null, '#5f9dff'], 'YF4: removing it leaves the other blue mist');
     // the settings card, behind its button
     t.eq(await t.count('#pop .fx-fly'), 0, 'no card until asked');
     await t.g(`document.querySelector('#pop .os-fxset').click()`); await t.sleep(300);
@@ -759,7 +880,7 @@ module.exports = (area) => {
     const m = await clean(t); const k = m.grid.size;
     const rules0 = await t.g(`Play.state().settings.rules || null`);
     const setRules = async (id) => { await t.g(`window.ts.settings({ rules: ${JSON.stringify(id)} })`); await t.sleep(400); };
-    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.openPop('fx'); })()`); await t.sleep(400); };
+    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxOnMap = true; Play.ui.wxMore = false; Play.ui.folds = {}; Play.openPop('fx'); })()`); await t.sleep(400); };
     const tiles = () => t.g(`[...document.querySelectorAll('#pop .fx-onmap .om-t:not(.om-add)')].map((e) => [e.dataset.k, e.querySelector('.om-nm').textContent, e.querySelector('.om-ty').textContent, e.classList.contains('off')])`);
     const tileOf = (key) => `#pop .fx-onmap .om-t[data-k="${key}"]`;
     const mixes = () => t.g(`[...document.querySelectorAll('#pop .wx-presets .tile')].map((b) => b.textContent)`);
@@ -775,13 +896,14 @@ module.exports = (area) => {
       t.handle('fx.shape', { mapId: own, id: 'om-roof', preset: 'roof', sid: 's1', shape: 'rect', x: 20 * k, y: 2 * k, w: 3 * k, h: 3 * k });
       await t.cmd('fx.add', { mapId: own, kind: 'emitter', preset: 'smoke', x: 12 * k, y: 10 * k, r: k });
       for (const x of [3, 6, 9]) await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: x * k, y: 11 * k, bright: 20, dim: 40 });
+      await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'party', x: 15 * k, y: 11 * k }); // (YF1: the party's marker is not one of the Lights)
       t.handle('light.update', { mapId: own, darkness: 0.74, mood: 'night' });
       await t.settle();
       t.gm().webContents.focus();
       await open();
       const L = M(t).weather.layers;
       t.eq(await tiles(), [
-        [`wx:${L[0].id}`, 'Fog banks', 'weather', false], [`wx:${L[1].id}`, 'Neon fog', 'weather', false],
+        [`wx:${L[0].id}`, 'Fog banks', 'weather', false], [`wx:${L[1].id}`, 'Neon haze', 'weather', false],
         ['fx:region:neon', 'Neon sign', 'element', false], ['fx:region:traffic', 'Traffic', 'element', false], ['fx:region:wet', 'Wet floor', 'element', false], ['fx:emitter:smoke', 'Smoke', 'element', false],
         ['lights', 'Lights', '3 lights', false]], 'On this map: each weather layer, each kind of effect (two signs one tile), the lights; no roof');
       t.eq([await t.text(`${tileOf('fx:region:neon')} .om-count`), await t.count('#pop .fx-onmap .om-count')], ['×2', 1], 'two signs: one tile, ×2 on its picture');
@@ -799,10 +921,11 @@ module.exports = (area) => {
       await t.clickSel('#pop .wx-presets .wx-more');
       // a click on a weather tile: its sliders beside the panel; again: closed
       await t.clickSel(`${tileOf(`wx:${L[1].id}`)} .om-main`);
-      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon fog'; })()`), 3000, 'Neon fog\'s card beside the panel');
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon haze'; })()`), 3000, 'Neon fog\'s card beside the panel');
       t.eq(await t.g(`[...document.querySelectorAll('#pop .wx-fly input[type=range]')].map((e) => e.getAttribute('aria-label'))`), ['Amount', 'Haze', 'Streaks', 'Lens flare', 'Opacity', 'Size'], 'its six sliders');
       await t.g(`(() => { const i = [...document.querySelectorAll('#pop .wx-fly input[type=range]')].find((e) => e.getAttribute('aria-label') === 'Haze'); i.value = 0.2; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await t.until(() => Math.abs((M(t).weather.layers.find((l) => l.type === 'neon') || {}).haze - 0.2) < 0.01, 3000, 'Haze set from the card');
+      await t.sleep(500); // (16 Dec 2026: two clicks within 450 ms are a double click, which keeps the card open)
       await t.clickSel(`${tileOf(`wx:${L[1].id}`)} .om-main`);
       await t.until(async () => (await t.count('#pop .wx-fly')) === 0, 3000, 'a second click closes the card');
       // the eye hides a layer, and all of a kind at once
@@ -815,14 +938,8 @@ module.exports = (area) => {
       await t.until(() => M(t).fx.filter((f) => f.preset === 'neon').every((f) => !f.hidden), 3000, 'and shows them again');
       await t.clickSel(`${tileOf(`wx:${L[0].id}`)} .om-eye`);
       await t.until(() => !M(t).weather.layers.find((l) => l.id === L[0].id).hidden, 3000, 'Fog banks shown again');
-      // Changes come in: a small dropdown in the foot
-      t.eq([await t.count('#pop .os-status .wx-fade'), await t.text('#pop .os-status .wx-fade'), await t.count('#pop .seg[aria-label="Changes come in"]')], [1, 'At once', 0], 'Changes come in: in the foot, At once');
-      await t.clickSel('#pop .os-status .wx-fade');
-      t.eq(await t.menu(), ['At once', 'Over 10 s', 'Over a minute'], 'its three choices');
-      await t.menuPick('Over 10 s');
-      await t.until(() => M(t).weather.fade === 10, 3000, 'Over 10 s from the foot');
-      await t.until(async () => (await t.text('#pop .os-status .wx-fade')) === 'Over 10 s', 3000, 'and it says so');
-      t.handle('weather.fade', { mapId: own, fade: 0 }); await t.settle();
+      // (review 14 Dec, second walkthrough) Changes come in went from the foot
+      t.eq([await t.count('#pop .os-status .wx-fade'), await t.count('#pop .seg[aria-label="Changes come in"]')], [0, 0], 'no Changes come in in the foot');
       // a click on an effect's tile picks the first of them: its card in Elements (also with Indoors in hand)
       await t.clickSel('#pop .fx-indoors'); await t.sleep(300);
       t.eq(await t.g('[Play.ui.fxMode, Play.ui.region].join()'), 'paint,roof', 'Indoors in hand');
@@ -830,6 +947,7 @@ module.exports = (area) => {
       await t.until(async () => (await t.g('Play.ui.selFx')) === 'om-sign1', 3000, 'the first sign picked');
       await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .fx-groups .tile.open'); return !!b && b.dataset.g === 'elements'; })()`), 3000, 'Elements open with its card');
       t.eq(await t.text('#pop .fx-ban .cap b'), 'Neon sign', 'the sign\'s card');
+      t.eq([await t.count('#pop .fx-om'), await t.count('#pop .om-foot')], [1, 1], 'YF9: On this map stays out beside Elements; its count in the foot');
       await t.g(`Play.selectFx(null); document.querySelector('#pop .fx-groups .tile[data-g="scene"]').click()`); await t.sleep(300);
       // the Lights tile opens Lights
       await t.clickSel(`${tileOf('lights')} .om-main`);
@@ -857,7 +975,7 @@ module.exports = (area) => {
     const rules0 = await t.g(`Play.state().settings.rules || null`);
     const stored0 = await t.g(`localStorage.getItem('fxOnMap')`);
     const setRules = async (id) => { await t.g(`window.ts.settings({ rules: ${JSON.stringify(id)} })`); await t.sleep(400); };
-    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.fxMoreLight = false; Play.ui.fxMoreWind = false; Play.openPop('fx'); })()`); await t.sleep(500); };
+    const open = async () => { await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.wxOpen = null; Play.ui.wxMore = false; Play.ui.folds = {}; Play.openPop('fx'); })()`); await t.sleep(500); };
     const names = () => t.g(`[...document.querySelectorAll('#pop .fx-om .om-t:not(.om-add)')].map((e) => e.querySelector('.om-nm').textContent)`);
     const box = (sel) => t.g(`(() => { const e = document.querySelector(${JSON.stringify(sel)}); if (!e) return null; const r = e.getBoundingClientRect(); return { l: Math.round(r.left), r: Math.round(r.right), t: Math.round(r.top), b: Math.round(r.bottom) }; })()`);
     const outNow = async () => [await t.count('#pop .fx-om:not(.out)'), await t.count('#pop .fx-omtab')];
@@ -878,16 +996,19 @@ module.exports = (area) => {
       // the Scene panel keeps Light and Weather; On this map is beside the rail
       t.eq([await t.count('#pop .pop-body .fx-onmap'), await t.count('#pop .pop-body .om-t'), await t.g(`document.querySelector('#pop .pop-body').textContent.includes('On this map')`)], [0, 0, false], 'the Scene panel has no On this map any more');
       t.eq(await outNow(), [1, 0], 'On this map slid out, no tab');
-      t.eq(await names(), ['Rain', 'Splashes', 'Neon fog', 'Neon sign', 'Wet floor', 'Lights'], 'its tiles: the three layers, the signs, the wet floor, the lights');
+      t.eq(await names(), ['Rain', 'Splashes', 'Neon haze', 'Neon sign', 'Wet floor', 'Lights'], 'its tiles: the three layers, the signs, the wet floor, the lights');
       t.eq([await t.text('#pop .fx-om .os-fly-head b'), await t.text('#pop .fx-om .os-fly-head .om-n'), await t.text('#pop .fx-om .om-t[data-k="fx:region:neon"] .om-count'), await t.text('#pop .fx-om .om-t[data-k="lights"] .om-ty'), await t.g(`document.querySelector('#pop .fx-om .fx-onmap').lastElementChild.classList.contains('om-add')`)], ['On this map', '6', '×3', '8 lights', true], 'its head with the count; Neon sign ×3, Lights 8 lights, Add last');
       t.eq(await t.g(`getComputedStyle(document.querySelector('#pop .fx-om .fx-onmap')).gridTemplateColumns.split(' ').length`), 2, 'two in a row');
       const pop = await box('#pop'); const rail = await box('#pop .fx-groups'); const so = await box('#pop .fx-om');
-      t.ok(so.l >= rail.r && so.l - rail.r <= 16 && Math.abs(so.t - pop.t) <= 2, 'beside the rail, level with the panel', { pop, rail, so });
+      // (review 14 Dec, second walkthrough, the one rule placeBeside: level with the panel's top; one taller than the panel
+      // ends flush with its bottom and reaches above it)
+      const tall = so.b - so.t > pop.b - pop.t;
+      t.ok(so.l >= rail.r && so.l - rail.r <= 16 && (tall ? Math.abs(so.b - pop.b) <= 2 && so.t < pop.t : Math.abs(so.t - pop.t) <= 2), 'beside the rail, level with the panel (a taller one flush with its bottom)', { pop, rail, so, tall });
       // a tile: its card beside the slide-out, the tile marked
       const neon = M(t).weather.layers.find((l) => l.type === 'neon');
       await t.clickSel(`#pop .fx-om .om-t[data-k="wx:${neon.id}"] .om-main`);
-      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon fog'; })()`), 3000, 'Neon fog\'s card');
-      t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-om .om-t.sel .om-nm')].map((e) => e.textContent)`), ['Neon fog'], 'its tile marked');
+      await t.until(() => t.g(`(() => { const b = document.querySelector('#pop .wx-fly .os-fly-head b'); return !!b && b.textContent === 'Neon haze'; })()`), 3000, 'Neon fog\'s card');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .fx-om .om-t.sel .om-nm')].map((e) => e.textContent)`), ['Neon haze'], 'its tile marked');
       await t.sleep(400);
       const card = await box('#pop .wx-fly'); const so2 = await box('#pop .fx-om');
       t.ok(card.l >= so2.r && card.l - so2.r <= 20 && card.r <= (await t.g('innerWidth')) && card.b <= (await t.g('innerHeight')) + 1, 'the card to the right of the slide-out, on the screen', { so2, card, w: await t.g('innerWidth') });
@@ -1098,10 +1219,10 @@ module.exports = (area) => {
   }, { ms: 90000 });
 
   // Second Builder (second-bats-insects)
-  area.deep('Bats and insects: Bats (Flutter; a Stream pours out the way it faces), Insects (five kinds, a colour for butterflies only), Moths round the lights only in the dark, the moment Bat swarm', async (t) => {
+  area.deep('Bats and insects: Bats (Flutter; a Stream pours out the way it faces), Insects (five kinds, a colour for butterflies only), the moment Bat swarm', async (t) => {
     const m = await clean(t); const k = m.grid.size;
     t.gm().webContents.focus();
-    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.looks = {}; Play.ui.fxFly = false; Play.ui.fxMoreLight = false`);
+    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.looks = {}; Play.ui.fxFly = false; Play.ui.folds = {}`);
     t.ok(await t.g(`!!ICON_PATHS.bat && !!ICON_PATHS.butterfly`), 'the bat and butterfly icons are in the app');
     // Insects: its kinds; the colour row only for butterflies
     await element(t, 'e:insects');
@@ -1142,25 +1263,11 @@ module.exports = (area) => {
       return { stream: a.R > 60 && before.R === 0, same: a.url === b.url, way: left.L > 60 && left.R === 0 && a.L === 0, flutter: fl.url !== before.url, bees: bees.url.length > 3000, tint: own.url !== blue.url, kinds };
     })()`);
     t.eq(draw, { stream: true, same: true, way: true, flutter: true, bees: true, tint: true, kinds: [true, true, true] }, 'a Stream pours out the way it faces (and not 100 s before), the same each time; flutter, bees, butterflies in a colour, the other kinds draw');
-    // Moths round the lights: a switch in Scene → Time of day → More; only in the dark, round each lit light
-    await t.cmd('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: 10 * k, y: 8 * k, r: 4 * k });
-    await t.cmd('light.update', { mapId: own, darkness: 0.74 });
-    await t.key('E'); await t.sleep(300);
-    await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="scene"]').click()`); await t.sleep(300);
-    await t.g(`document.querySelector('#pop .fx-fold[data-v="fxMoreLight"] summary').click()`); await t.sleep(300);
-    await t.g(`[...document.querySelectorAll('#pop .ctl-toggle')].find((l) => l.textContent.includes('Moths round the lights')).querySelector('input').click()`);
-    await t.until(() => M(t).light.moths === true, 3000, 'the switch sets it');
-    await t.g(`Play.closePop()`);
-    const moths = () => t.g(`(() => { const v = Play.view(); v.drawFrame(); return v.stats.moths; })()`);
-    const n = await t.until(async () => { const x = await moths(); return x >= 2 && x; }, 4000, 'moths round the torch');
-    t.ok(n >= 2 && n <= 4, '2 to 4 moths round the one light', n);
+    // (review 14 Dec, second walkthrough: Moths round the lights went; the placed Moths keep their circling)
+    t.ok(await t.g(`typeof Creatures.moths === 'undefined'`), 'no moths round the lights any more');
     // (Glinn: they moved far too fast) at today's time (about 1e8 s) a moth goes only a little way from frame to frame
     const step = await t.g(`(() => { const t0 = Date.now() / 1000 - 1.7e9; let max = 0; for (let i = 0; i < 4; i++) { let p = Creatures._orbitMoth(i, 11.3 + i * 9.1, t0, 0.4, 1); for (let f = 1; f <= 240; f++) { const q = Creatures._orbitMoth(i, 11.3 + i * 9.1, t0 + f / 60, 0.4, 1); max = Math.max(max, Math.hypot(q.x - p.x, q.y - p.y)); p = q; } } return max; })()`);
     t.ok(step < 0.06, 'a moth goes at most a few hundredths of a square from frame to frame', step);
-    await t.cmd('light.update', { mapId: own, darkness: 0 });
-    await t.until(async () => (await moths()) === 0, 3000, 'none by day');
-    await t.cmd('light.update', { mapId: own, darkness: 0.74, moths: false });
-    await t.until(async () => (await moths()) === 0, 3000, 'none with the switch off');
     // the moment
     const mo = await t.g(`(async () => {
       await Creatures.ready();
@@ -1249,13 +1356,54 @@ module.exports = (area) => {
     const st = await t.until(() => t.g(`(() => { const v = Play.view(); v.drawFrame(); return v.stats.turning >= 2 ? v.stats.turning : null; })()`), 6000, 'both parts on the Sway layer');
     t.eq(st, 2, 'the Round and the Box turn the map picture');
     t.eq(M(t).fx.filter((f) => f.preset === 'turn').map((f) => !!f.anc), [true, false], 'only the windmill has an anchor');
+    // (review 14 Dec, point 15) a Box rolls one copy of its picture from one end to the other and in again at the start:
+    // a thin white line in a black picture, a Box 10 squares long (a square: 10 px), Steady at Speed 1, Blend a hard cut
+    const roll = await t.g(`(() => {
+      const W = 200, H = 40; const pic = document.createElement('canvas'); pic.width = W; pic.height = H; const pg = pic.getContext('2d');
+      pg.fillStyle = '#000'; pg.fillRect(0, 0, W, H); pg.fillStyle = '#fff'; pg.fillRect(60, 0, 2, H);
+      const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
+      const bg = { el: pic, x: 0, y: 0, w: W, h: H, turn: 0, key: 'ts-roll' };
+      const fx = { id: 'ts-roll', kind: 'region', preset: 'turn', variant: 'steady', speed: 1, intensity: 1, blend: 0, strokes: [{ sid: 'm', poly: true, pts: [50, 10, 150, 10, 150, 30, 50, 30], line: [60, 20, 140, 20] }] };
+      const at = (tt) => { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); Creatures.turnPart(g, fx, tt, bg, 10); const d = g.getImageData(0, 20, W, 1).data; const cols = []; for (let x = 0; x < W; x++) if (d[x * 4] > 110 && d[x * 4 + 3] > 110) cols.push(x); return cols; };
+      return { a: at(1.3), b: at(4.3), c: at(10.3), rolled: [Creatures.rollOf(fx, 1.3, 0), Creatures.rollOf(fx, 10.3, 0)] };
+    })()`);
+    const one = (cols, x) => cols.length >= 1 && cols.length <= 3 && cols[cols.length - 1] - cols[0] <= 2 && Math.abs(cols[0] - x) <= 1;
+    t.ok(one(roll.a, 73) && one(roll.b, 103), 'a Box: one copy of the line (no ghost), carried a square a second the way it was dragged', roll);
+    t.ok(one(roll.c, 63) && roll.rolled[1] > roll.rolled[0], 'past the end it comes in again at the start (a wrap), while what it rolled keeps growing', roll);
+    t.handle('fx.update', { mapId: own, id: 'belt', blend: 0.2 }); await t.settle();
+    t.eq(M(t).fx.find((f) => f.id === 'belt').blend, 0.2, 'a Box keeps its Blend');
+    // (review 14 Dec, second walkthrough) Soft edges: 0 % a sharp end (full at its very end), 100 % a fade of two squares,
+    // not set: half a square, as every Box before it. A white picture, a Box 10 squares long (a square: 10 px)
+    const edge = await t.g(`(() => {
+      const W = 200, H = 40; const pic = document.createElement('canvas'); pic.width = W; pic.height = H; const pg = pic.getContext('2d'); pg.fillStyle = '#fff'; pg.fillRect(0, 0, W, H);
+      const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
+      const at = (edge) => { const fx = { id: 'ts-edge' + edge, kind: 'region', preset: 'turn', variant: 'steady', speed: 1, intensity: 1, blend: 0, strokes: [{ sid: 'm', poly: true, pts: [50, 10, 150, 10, 150, 30, 50, 30], line: [60, 20, 140, 20] }] };
+        if (edge != null) fx.edge = edge; g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, W, H); Creatures.turnPart(g, fx, 1.3, { el: pic, x: 0, y: 0, w: W, h: H, turn: 0, key: 'ts-edge' + edge }, 10);
+        const d = g.getImageData(0, 20, W, 1).data; return [50, 60, 75].map((x) => d[x * 4 + 3]); };
+      return { sharp: at(0), soft: at(1), old: at(null) };
+    })()`);
+    t.ok(edge.sharp[0] > 230 && edge.soft[0] < 40 && edge.soft[1] > 60 && edge.soft[1] < 200 && edge.soft[2] > 230 && edge.old[0] < 60 && edge.old[1] > 230, 'Soft edges: 0 % sharp, 100 % two squares, not set half a square', edge);
+    t.handle('fx.update', { mapId: own, id: 'belt', edge: 0 }); await t.settle();
+    t.eq(M(t).fx.find((f) => f.id === 'belt').edge, 0, 'a Box keeps its Soft edges');
+    { // (review 14 Dec, second walkthrough) on a Turning part the slider is Opacity, up to 100 %; a stored 150 % shows 100 %
+      t.handle('fx.update', { mapId: own, id: 'belt', intensity: 1.5 }); await t.settle();
+      await t.g(`Play.setTool('fx'); Play.openPop('fx'); Play.selectFx('belt')`); await t.sleep(400);
+      await t.clickSel('#pop .os-fxset'); await t.until(() => t.count('#pop .fx-fly .ctl-slider'), 3000, 'its settings card'); // (the sliders are on the settings card, opened from its button)
+      const s1 = await t.g(`(() => { const l = [...document.querySelectorAll('#pop .ctl-slider')].find((x) => /^(Opacity|Strength)$/.test(x.querySelector('.ctl-label').textContent)); return l && [l.querySelector('.ctl-label').textContent, l.querySelector('input').max, l.querySelector('output').textContent]; })()`);
+      t.eq(s1, ['Opacity', '1', '100%'], 'Turning parts: Opacity, up to 100 %, a stored 150 % shows 100 %');
+      const labels = await t.g(`[...document.querySelectorAll('#pop .ctl-slider')].filter((l) => l.offsetParent).map((l) => l.querySelector('.ctl-label').textContent)`);
+      t.ok(!labels.includes('Amount') && labels.includes('Blend') && labels.indexOf('Soft edges') === labels.indexOf('Blend') + 1, 'a Box: no Amount (never read), Soft edges right after Blend', labels);
+      await t.g(`Play.closePop(); Play.setTool('select')`);
+      t.handle('fx.update', { mapId: own, id: 'belt', intensity: 1 }); await t.settle();
+    }
     // the rest draws, the same at the same moment; tumbleweeds only with wind
     const draw = await t.g(`(async () => {
       const c = document.createElement('canvas'); c.width = 400; c.height = 300; const g = c.getContext('2d', { willReadFrequently: true });
       const ink = (fn) => { g.setTransform(1, 0, 0, 1, 0, 0); g.clearRect(0, 0, 400, 300); g.setTransform(20, 0, 0, 20, 0, 0); fn(); const d = g.getImageData(0, 0, 400, 300).data; let n = 0; for (let i = 3; i < d.length; i += 4) if (d[i] > 12) n++; return { n, url: c.toDataURL() }; };
       const R = (preset, variant) => ({ id: 'ts-' + preset + variant, kind: 'region', preset, variant, intensity: 1, density: 1, speed: 1, strokes: [{ sid: 'a', r: 2, pts: [6, 7, 14, 7] }] });
       Creatures.wind({ dir: 0, strength: 1.8, from: 'own' }); Creatures.scene({ cell: 1, dark: 0 });
-      const regions = ['dapple:sunlight', 'dapple:moonlight', 'dapple:rays', 'drift:sand', 'drift:snow', 'drift:ash'].map((x) => { const [p, v] = x.split(':'); const a = ink(() => FX.region(g, R(p, v), 30, 1)); const b = ink(() => FX.region(g, R(p, v), 30, 1)); return a.n > 300 && a.url === b.url; });
+      const both = (f) => { FX.region(g, f, 30, 1); if (f.preset === 'dapple') Daylight.light(g, f, 30, 1); }; // (review 14 Dec 2026: Sun through leaves' light is Daylight's, its shade FX's)
+      const regions = ['dapple:sunlight', 'dapple:moonlight', 'dapple:rays', 'drift:sand', 'drift:snow', 'drift:ash'].map((x) => { const [p, v] = x.split(':'); const a = ink(() => both(R(p, v))); const b = ink(() => both(R(p, v))); return a.n > 300 && a.url === b.url; });
       const dv = { id: 'ts-devil', kind: 'emitter', preset: 'devil', variant: 'dust', r: 0.8, intensity: 1, density: 1, speed: 1 };
       const devil = ink(() => FX.emitter(g, dv, 10, 7, Creatures.devilAt(dv, 5))).n > 200;
       const w = { layers: [{ id: 'ts-tw', type: 'tumble', amount: 2, size: 1, speed: 1, born: 0 }] };
@@ -1407,20 +1555,145 @@ module.exports = (area) => {
     t.eq(await t.g(`[...document.querySelectorAll('#pop .lt-groups .seg-btn')].map((b) => b.textContent)`), ['Holder', 'Flame', 'Just light', 'Daylight'], 'four kinds of light');
     t.eq([await edge(), await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.dataset.v + (b.classList.contains('on') ? '*' : ''))`)], [0, ['fxt-select', 'fxt-place*']], 'no outlines in Lights; its tools are Select and Place');
     await t.g(`[...document.querySelectorAll('#pop .lt-groups .seg-btn')].find((b) => b.textContent === 'Daylight').click()`);
-    await t.until(() => t.g(`document.querySelectorAll('#pop .lt-day .tile').length === 2`), 3000, 'the two daylights');
-    t.eq(await t.g(`[[...document.querySelectorAll('#pop .lt-day .tile')].map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')), document.querySelector('[data-v="fxg-lights"]').classList.contains('open'), [...document.querySelectorAll('#pop .win-picks')].length]`), [['Window light*', 'Light shaft'], true, 2], 'Daylight: Window light in hand, in Lights, with its window and bars');
+    await t.until(() => t.g(`document.querySelectorAll('#pop .lt-day .tile').length === 8`), 3000, 'the daylights'); // (review 14 Dec 2026: eight kinds)
+    t.eq(await t.g(`[[...document.querySelectorAll('#pop .lt-day .tile')].slice(0, 2).map((b) => b.textContent + (b.classList.contains('on') ? '*' : '')), document.querySelector('[data-v="fxg-lights"]').classList.contains('open'), [...document.querySelectorAll('#pop .lt-day-fly .win-picks')].length]`), [['Window light*', 'Light shaft'], true, 2], 'Daylight: Window light in hand, in Lights, with its window and bars on its card (review 14 Dec 2026)');
     const pd = await t.scr(20 * k, 12 * k); await t.click(pd.x, pd.y);
     const win = await t.until(() => M(t).fx.find((f) => f.preset === 'window'), 4000, 'a window light on the map');
     t.ok(win.shape === 'arched' && win.grid === 'cross', 'a click places it', win);
     await t.g(`Play.selectFx(${JSON.stringify(win.id)})`);
     t.ok(await t.until(() => t.g(`document.querySelector('[data-v="fxg-lights"]').classList.contains('open') && !!document.querySelector('#pop .fx-back') && !document.querySelector('#pop .lt-day')`), 3000, 'the picked window light'), 'picked: its card, in Lights');
     await t.g(`Play.selectFx(null)`);
-    t.ok(await t.until(() => t.g(`document.querySelector('[data-v="fxg-lights"]').classList.contains('open') && document.querySelectorAll('#pop .lt-day .tile').length === 2`), 3000, 'Daylight again'), 'let go: Daylight again');
+    t.ok(await t.until(() => t.g(`document.querySelector('[data-v="fxg-lights"]').classList.contains('open') && document.querySelectorAll('#pop .lt-day .tile').length === 8`), 3000, 'Daylight again'), 'let go: Daylight again');
     await t.g(`[...document.querySelectorAll('#pop .lt-groups .seg-btn')].find((b) => b.textContent === 'Holder').click()`);
     t.ok(await t.until(() => t.g(`!!document.querySelector('#pop .light-card') && Play.ui.fxMode === 'light'`), 3000, 'the holders'), 'Holder brings the Light panel back');
     await t.g(`Play.closePop(); Play.setTool('select')`);
     t.eq(await edge(), 0, 'outlines gone with the tool');
   }, { ms: 120000 });
+
+  // (review 14 Dec 2026, Glinn: "at least four more types of daylight"; and their settings on a card beside the panel)
+  area.deep('review 14 Dec 2026: Daylight has eight kinds (Sun through leaves, Dappled light, God rays, Lens flare, Stained glass, Sun patch new); the row of four stays; settings on a card; each places or paints, draws on GM and TV, brightens the map rather than whitening it; old Sun through leaves areas still draw', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    t.gm().webContents.focus();
+    await t.g(`Play.closePop(); Play.setTool('fx'); Play.ui.looks = {}; Play.ui.dayFly = true; Play.ui.ltDay = false; Play.ui.fxMode = 'light'; Play.ui.lightTab = 'sources'; Object.assign(Play.ui.lt, { group: 'holder' }); Play.openPop('fx')`);
+    await t.until(() => t.g(`!!document.querySelector('#pop .lt-groups')`), 3000, 'the Light panel');
+    const rowNow = () => t.g(`(() => { const r = document.querySelector('#pop .lt-groups').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top), Math.round(r.width)]; })()`);
+    // (read where the panel has come to rest: it slides in when it opens)
+    const rowAt = async () => { let a = await rowNow(); for (let i = 0; i < 20; i++) { await t.sleep(120); const b = await rowNow(); if (b.join() === a.join()) return b; a = b; } return a; };
+    const was = await rowAt();
+    await t.g(`[...document.querySelectorAll('#pop .lt-groups .seg-btn')].find((b) => b.textContent === 'Daylight').click()`);
+    await t.until(() => t.g(`document.querySelectorAll('#pop .lt-day .tile').length === 8`), 3000, 'the daylights');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .lt-day .tile')].map((b) => b.textContent)`), ['Window light', 'Light shaft', 'Sun through leaves', 'Dappled light', 'God rays', 'Lens flare', 'Stained glass', 'Sun patch'], 'eight kinds under Daylight, the names as asked (Sun through leaves, 14 Dec 2026, before Dappled light)');
+    t.ok(await t.g(`(() => { const r = [...document.querySelectorAll('#pop .lt-day .tile')].map((b) => Math.round(b.getBoundingClientRect().top)); return r.slice(0, 4).every((v) => v === r[0]) && r.slice(4).every((v) => v === r[4]) && r[4] > r[0]; })()`), 'two rows of four');
+    const CARD = { window: ['Size', 'Facing', 'Length (a low sun throws it further)', 'Strength', 'Dust', 'Speed', 'Dust size'], shaft: ['Size', 'Facing', 'Strength', 'Dust', 'Speed', 'Dust size'], leafsun: ['Strength', 'Blur', 'Leaf size', 'Wind', 'Hue', 'Brush size'], dapple: ['Strength', 'Spot size', 'Blur', 'Wind', 'Hue', 'Brush size'], godrays: ['Direction', 'Spread', 'Strength', 'Dust', 'Hue', 'Brush size'], flare: ['Size', 'Streaks'], glass: ['Direction', 'Length', 'Hue'], sunpatch: ['Size', 'Warmth', 'Hue'] }; // (Hue: review 14 Dec 2026)
+    const SEGS = { leafsun: 'Sunlight', dapple: 'Sunlight', flare: 'Sun', glass: 'Cathedral' };
+    const rows = [];
+    for (const id of Object.keys(CARD)) {
+      await t.g(`document.querySelector('#pop .lt-day .tile[data-v="${id}"]').click()`);
+      await t.until(() => t.g(`!!document.querySelector('#pop .lt-day .tile.on[data-v="${id}"]') && !!document.querySelector('#pop .lt-day-fly')`), 3000, `${id} in hand, its card`);
+      await t.sleep(150);
+      rows.push(await rowAt());
+      const card = await t.g(`(() => { const c = document.querySelector('#pop .lt-day-fly'); return { head: c.querySelector('.os-fly-head b').textContent, sl: [...c.querySelectorAll('.ctl-slider')].filter((e) => !e.hidden && !e.closest('[hidden]')).map((e) => e.querySelector('.ctl-label').textContent), seg: [...c.querySelectorAll('.seg-btn.on')].map((b) => b.textContent) }; })()`);
+      t.eq(card.sl, CARD[id], `${id}: its settings on its card`, card);
+      if (SEGS[id]) t.ok(card.seg.includes(SEGS[id]), `${id}: its kinds on its card, the first chosen`, card);
+      if (id === 'leafsun') t.eq(await t.g(`[...document.querySelectorAll('#pop .lt-day-fly .ctl-slider')].map((e) => e.querySelector('output').textContent).slice(1, 4)`), ['20%', '0.7×', '1×'], 'Sun through leaves: Blur 20 %, Leaf size 0.7× (Glinn, 14 Dec 2026: "our middle of the road should be 0.7"), Wind 1×');
+      if (CARD[id].includes('Hue')) t.eq(await t.g(`(() => { const r = document.querySelector('#pop .lt-day-fly .ctl-hue'); return r && [r.querySelector('output').textContent, getComputedStyle(r.querySelector('input')).backgroundImage.includes('gradient')]; })()`), [id === 'glass' ? 'As is' : 'Own', true], `${id}: Hue starts at its own colour, the track the hue circle`);
+      const loose = await t.g(`[...document.querySelectorAll('#pop .ctl-slider, #pop .seg')].filter((e) => e.offsetParent && !e.closest('.os-fly') && !e.closest('.ml-block') && !e.closest('.lt-groups') && !e.classList.contains('lt-groups')).length`);
+      t.eq(loose, 0, `${id}: nothing of it in the panel below the tiles`);
+    }
+    t.ok(rows.every((r) => r.join() === was.join()), 'the row of Holder, Flame, Just light and Daylight does not move', { was, rows });
+    await t.g(`document.querySelector('#pop .lt-day-fly .os-fly-head .icon-btn').click()`);
+    t.ok(await t.until(() => t.g(`!document.querySelector('#pop .lt-day-fly')`), 2000, 'the card closed'), 'the card closes');
+    t.eq(await rowAt(), was, 'closing the card moves nothing');
+    // a click places Lens flare, Stained glass and Sun patch with their settings
+    const placed = {};
+    for (const [id, x] of [['flare', 8], ['glass', 16], ['sunpatch', 24]]) {
+      await t.g(`document.querySelector('#pop .lt-day .tile[data-v="${id}"]').click()`); await t.sleep(200);
+      const p = await t.scr(x * k, 10 * k); await t.click(p.x, p.y);
+      placed[id] = await t.until(() => M(t).fx.find((f) => f.preset === id), 4000, `a ${id} on the map`);
+    }
+    t.ok(placed.flare.kind === 'emitter' && placed.flare.variant === 'sun' && placed.flare.streaks === 4, 'Lens flare: placed, Sun, four streaks', placed.flare);
+    t.ok(placed.glass.variant === 'cathedral' && placed.glass.angle === 30 && placed.glass.stretch === 1.5, 'Stained glass: Cathedral, turned 30°, its length', placed.glass);
+    t.ok(placed.sunpatch.warmth === 0.5 && !placed.sunpatch.attachTo, 'Sun patch: half warm', placed.sunpatch);
+    // Sun through leaves and God rays are painted: a Box dragged on the map
+    await t.g(`document.querySelector('#pop .lt-day .tile[data-v="godrays"]').click()`); await t.sleep(250);
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.dataset.v)`), ['fxt-select', 'fxt-box', 'fxt-round', 'fxt-brush', 'fxt-erase'], 'God rays: Box, Round, Brush and Erase beside the panel');
+    const a0 = await t.scr(4 * k, 14 * k); const a1 = await t.scr(14 * k, 20 * k); await t.drag(a0, a1);
+    const rays = await t.until(() => M(t).fx.find((f) => f.preset === 'godrays'), 4000, 'God rays on the map');
+    t.ok(rays.kind === 'region' && rays.angle === 35 && rays.spread === 12 && rays.strokes.length > 0, 'God rays: painted, from 35°, spread 12°', rays);
+    t.handle('fx.shape', { mapId: own, id: 'd-leaves', preset: 'dapple', sid: 'a', shape: 'rect', x: 18 * k, y: 14 * k, w: 8 * k, h: 6 * k, variant: 'sunlight', spot: 1 });
+    t.handle('fx.shape', { mapId: own, id: 'd-sun', preset: 'leafsun', sid: 'a', shape: 'rect', x: 34 * k, y: 3 * k, w: 8 * k, h: 6 * k, variant: 'sunlight', leaf: 1, blur: 0.2, speed: 1 });
+    // (14 Dec 2026, Glinn: "I also cannot change the amount of blur when I select and change") Blur on a picked area, through its
+    // card's slider: the value arrives as set (it was stored as "soft", the commands' own flag for a move in the hand, and always became 100 %)
+    await t.g(`Play.selectFx('d-sun')`); await t.sleep(400);
+    await t.g(`(() => { const s = [...document.querySelectorAll('#pop .ctl-slider')].find((e) => /Blur/.test(e.textContent)); const i = s.querySelector('input[type=range]'); i.value = 0.65; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await t.until(() => M(t).fx.find((f) => f.id === 'd-sun').blur === 0.65, 3000, 'Blur 65 % on the picked Sun through leaves area, as set on its card');
+    t.handle('fx.update', { mapId: own, id: 'd-sun', blur: 0.2 }); await t.g(`Play.selectFx(null)`); await t.sleep(200);
+    t.handle('fx.shape', { mapId: own, id: 'd-old', preset: 'dapple', sid: 'a', shape: 'rect', x: 28 * k, y: 14 * k, w: 5 * k, h: 5 * k, variant: 'rays' }); // (an old Rays area)
+    await t.settle();
+    // picked with Select: its card, in Lights; the panel keeps its banner and All lights
+    await t.g(`Play.selectFx('d-leaves')`);
+    t.ok(await t.until(() => t.g(`document.querySelector('[data-v="fxg-lights"]').classList.contains('open') && !!document.querySelector('#pop .fx-back') && !!document.querySelector('#pop .lt-day-fly') && !document.querySelector('#pop .lt-day')`), 3000, 'the picked leaves'), 'a painted daylight picked: in Lights, its card beside the panel');
+    await t.g(`Play.selectFx(null)`); await t.sleep(250);
+    // both screens draw them on the sun layer (out of the picture with none on the map)
+    t.ok(await t.until(async () => { const d = await t.tvDebug(); return d.fx && d.fx.sun === 7; }, 5000, 'the TV draws the seven'), 'the TV draws them on its sun layer');
+    t.ok(await t.until(() => t.g(`Play.view().stats.sun === 7`), 3000, 'the GM screen draws the seven'), 'the GM screen draws them too');
+    t.ok(await t.t(`window.__table.coverage('sun')`) > 0.01, 'the TV\'s sun layer has light on it');
+    // (review 14 Dec 2026, Glinn: "a color slider for all of them … Maybe a hue slider") a blue Hue turns the Sun
+    // patch's light on the TV blue; Own (0) keeps no field and draws exactly as before
+    const sp = placed.sunpatch; const near = async () => t.t(`(() => { let r = 0; let b = 0; for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) { const p = window.__table.probeMap('sun', ${sp.x} + i * ${(sp.r || 1.5) * k * 0.3}, ${sp.y} + j * ${(sp.r || 1.5) * k * 0.3}); if (p) { r += p[0]; b += p[2]; } } return b / Math.max(1, r); })()`);
+    const was0 = await near();
+    t.handle('fx.update', { mapId: own, id: sp.id, hue: 230 });
+    t.ok(await t.until(async () => (await near()) > was0 + 0.3, 5000, 'the patch blue on the TV'), 'Hue: a blue one lights the floor blue on the TV', { was0, now: await near() });
+    t.handle('fx.update', { mapId: own, id: sp.id, hue: 0 });
+    await t.settle();
+    t.ok(!('hue' in M(t).fx.find((f) => f.id === sp.id)), 'Hue back to Own: no field kept');
+    t.ok(await t.until(async () => Math.abs((await near()) - was0) < 0.05, 5000, 'the patch its own colour again'), 'Hue back to Own: the TV its own colour again');
+    t.ok(await t.g(`(() => { const one = (o) => { const c = document.createElement('canvas'); c.width = 200; c.height = 160; const g = c.getContext('2d'); g.setTransform(20, 0, 0, 20, 0, 0); Daylight.light(g, { id: 'hu-a', kind: 'emitter', preset: 'sunpatch', intensity: 1, r: 1.5, warmth: 0.5, ...o }, 9.5e7, 1, { x: 5, y: 4 }); return c.toDataURL(); }; const a = one({}); return a === one({ hue: 0 }) && a !== one({ hue: 230 }); })()`), 'Hue Own draws exactly the pixels of today; a hue draws others');
+    // (14 Dec 2026, Glinn: "Blur looks the same with all of them") Blur shows: a crisp area has few half-lit pixels, a soft one many; no Blur stored is the half
+    const blur = await t.g(`(() => { const one = (soft) => { const c = document.createElement('canvas'); c.width = 400; c.height = 300; const g = c.getContext('2d', { willReadFrequently: true }); g.setTransform(20, 0, 0, 20, 0, 0); Daylight.light(g, { id: 'bl-a', kind: 'region', preset: 'dapple', variant: 'sunlight', intensity: 1, density: 1, speed: 1, spot: 2, ...(soft == null ? {} : { blur: soft }), strokes: [{ sid: 'a', r: 4, pts: [6, 7, 14, 7] }] }, 30, 1); const d = g.getImageData(0, 0, 400, 300).data; let lit = 0; let mid = 0; for (let i = 0; i < d.length; i += 4) { const v = (Math.max(d[i], d[i + 1], d[i + 2]) * d[i + 3]) / 255; if (v > 12) lit++; if (v > 12 && v < 110) mid++; } return { url: c.toDataURL(), lit, share: mid / Math.max(1, lit) }; }; const a = one(0); const b = one(null); const h = one(0.5); const e = one(1); return { same: b.url === h.url, crisp: Math.round(a.share * 100), half: Math.round(h.share * 100), soft: Math.round(e.share * 100), lit: [a.lit, h.lit, e.lit] }; })()`);
+    t.ok(blur.same && blur.lit[0] > 300 && blur.crisp + 8 < blur.half && blur.lit[2] > blur.lit[1] * 1.05, 'Blur: at 0 % fewer half-lit pixels than at the half (crisp edges); at 100 % the spots reach further; none stored is the half', blur);
+    t.eq(await t.t(`getComputedStyle(document.querySelector('.tv-layer.shown .sv-sun') || document.querySelector('.sv-sun')).mixBlendMode`), 'color-dodge', 'it is laid on the map in color-dodge: the map multiplied up');
+    t.ok(await t.t(`(() => { const w = document.querySelector('.tv-layer.shown .sv-world') || document.querySelector('.sv-world'); const k = [...w.children]; const s = k.findIndex((e) => e.classList && e.classList.contains('sv-sun')); const a = k.findIndex((e) => e.classList && e.classList.contains('sv-atmo')); return s >= 0 && s < a; })()`), 'the sun layer lies under the effects layer, over the map picture');
+    // brighter, not whiter: on a mid-grey and a dark floor, as the screens lay it (the light alone, no sparks)
+    const look = await t.g(`(() => {
+      const W = 240; const H = 160; const P = 20; const out = {};
+      const kinds = [['emitter', 'flare', { variant: 'sun', r: 1 }], ['emitter', 'glass', { variant: 'cathedral', angle: 30, stretch: 1.5, r: 1.5 }], ['emitter', 'sunpatch', { warmth: 0.5, r: 1.5 }], ['region', 'dapple', { variant: 'sunlight' }], ['region', 'dapple', { variant: 'moonlight' }], ['region', 'godrays', { angle: 35, spread: 12 }], ['region', 'leafsun', { variant: 'sunlight', speed: 0 }]];
+      for (const [base, nm] of [[[110, 110, 110], 'grey'], [[36, 31, 27], 'dark']]) for (const [kind, id, o] of kinds) {
+        const c = document.createElement('canvas'); c.width = W; c.height = H; const g = c.getContext('2d', { willReadFrequently: true });
+        g.fillStyle = 'rgb(' + base + ')'; g.fillRect(0, 0, W, H);
+        const s = document.createElement('canvas'); s.width = W; s.height = H; const sg = s.getContext('2d'); sg.setTransform(P, 0, 0, P, 0, 0);
+        const f = { id: 'lk-' + id + (o.variant || ''), kind, preset: id, intensity: 1, density: 1, speed: 1, ...o, ...(kind === 'region' ? { strokes: [{ sid: 'a', r: 3, pts: [3, 4, 9, 4], t0: 0 }] } : {}) };
+        Daylight.light(sg, f, 9.5e7, 1, { x: 6, y: 4 });
+        g.globalCompositeOperation = 'color-dodge'; g.drawImage(s, 0, 0);
+        const d = g.getImageData(0, 0, W, H).data; let lit = 0; let top = 0; let warm = 0; let sum = 0;
+        for (let i = 0; i < d.length; i += 4) { const v = d[i] + d[i + 1] + d[i + 2]; if (v > base[0] + base[1] + base[2] + 24) { lit++; sum += v / 3; if (d[i] >= d[i + 2]) warm++; } top = Math.max(top, v / 3); }
+        out[id + (o.variant === 'moonlight' ? 'Moon' : '') + '|' + nm] = { lit, mean: lit ? Math.round(sum / lit) : 0, top: Math.round(top), warm: lit ? Math.round((warm / lit) * 100) / 100 : 0 };
+      }
+      return out;
+    })()`);
+    for (const id of ['flare', 'glass', 'sunpatch', 'dapple', 'dappleMoon', 'godrays', 'leafsun']) {
+      const gr = look[`${id}|grey`]; const dk = look[`${id}|dark`];
+      t.ok(gr.lit > 200 && gr.mean > 120, `${id}: the grey floor under it gets lighter`, gr);
+      t.ok(dk.top < 150 && dk.mean < 95, `${id}: a dark floor stays dark-ish, no milky white`, dk);
+      if (id === 'flare' || id === 'sunpatch' || id === 'dapple' || id === 'godrays' || id === 'leafsun') t.ok(gr.warm > 0.95 && dk.warm > 0.95, `${id}: sunlight warms the floor (more red than blue)`, [gr, dk]);
+      if (id === 'dappleMoon') t.ok(gr.warm < 0.1, 'Moonlight: cool', gr);
+    }
+    // (14 Dec 2026) Sun through leaves: the shadow of branches; still at Wind 0, moving in a wind, the same picture for
+    // the same moment (GM and TV agree), Blur changes it; a canopy of any size stays within its draws
+    const leaf = await t.g(`(() => {
+      const one = (o, at) => { const c = document.createElement('canvas'); c.width = 480; c.height = 320; const g = c.getContext('2d'); g.setTransform(24, 0, 0, 24, 0, 0); Daylight.light(g, { id: 'lf-a', kind: 'region', preset: 'leafsun', variant: 'sunlight', intensity: 1, density: 1, speed: 1, blur: 0.2, leaf: 1, ...o, strokes: [{ sid: 'a', shape: 'rect', poly: true, r: 0, pts: [1, 1, 19, 1, 19, 12, 1, 12] }] }, 9.5e7 + at, 1); return c.toDataURL(); };
+      for (let i = 0; i < 8; i++) for (const soft of [0, 0.2, 1]) one({ blur: soft, speed: 2 }, i * 0.1); // (the branch pictures, made a few a frame)
+      const T = 41.3;
+      return { still: one({ speed: 0 }, T) === one({ speed: 0 }, T + 5.2), moves: one({ speed: 2 }, T) !== one({ speed: 2 }, T + 0.7), same: one({ speed: 1.6 }, T) === one({ speed: 1.6 }, T), blur: one({ blur: 0 }, T) !== one({ blur: 1 }, T), draws: Daylight.leafStats().draws };
+    })()`);
+    t.ok(leaf.still && leaf.moves && leaf.same && leaf.blur && leaf.draws > 50, 'Sun through leaves: still at Wind 0; moving at Wind 2; the same moment draws the same; Blur changes it', leaf);
+    const huge = await t.g(`(() => { const c = document.createElement('canvas'); c.width = 1600; c.height = 1000; const g = c.getContext('2d'); g.setTransform(8, 0, 0, 8, 0, 0); Daylight.light(g, { id: 'lf-b', kind: 'region', preset: 'leafsun', variant: 'sunlight', intensity: 1, speed: 1, leaf: 0.6, strokes: [{ sid: 'a', shape: 'rect', poly: true, r: 0, pts: [0, 0, 200, 0, 200, 125, 0, 125] }] }, 9.5e7, 1); return Daylight.leafStats(); })()`);
+    t.ok(huge.draws <= 2860 && huge.size > 0.6, 'a huge area at the smallest leaves: fewer, bigger branches, the draws capped', huge);
+    // the tiles have their pictures
+    await t.g(`Play.ui.fxSel = false; Play.ui.ltDay = true; Play.openPop('fx')`);
+    t.ok(await t.until(() => t.g(`[...document.querySelectorAll('#pop .lt-day .tile img.fx-pic')].filter((i) => !i.classList.contains('blank')).length === 8`), 8000, 'the tile pictures'), 'every Daylight tile shows its picture');
+    await t.g(`Play.closePop(); Play.setTool('select')`);
+  }, { ms: 150000 });
 
   area.deep('on the TV the effects lie under the fog, the weather above it', async (t) => {
     await clean(t);
@@ -1438,15 +1711,21 @@ module.exports = (area) => {
     // Scene: the one slider
     await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.openPop('fx'); document.querySelector('[data-v="fxg-scene"]').click(); })()`);
     await t.until(() => t.count('#pop .fx-wind input'), 3000, 'the Wind slider');
-    t.eq(await t.g(`[document.querySelector('#pop .fx-wind .ctl-label').textContent, [...document.querySelectorAll('#pop .fx-fold > summary')].map((x) => x.textContent.trim()).filter((x) => /wind/i.test(x)), document.querySelector('#pop .fx-fold[data-v="fxMoreWind"]').open]`), ['Wind', ['Advanced wind'], false], 'Wind, and Advanced wind folded');
+    t.eq(await t.g(`[document.querySelector('#pop .fx-wind .ctl-label').textContent, [...document.querySelectorAll('#pop .fold-row')].map((x) => x.textContent.trim()).filter((x) => /wind/i.test(x)), document.querySelector('#pop .fold-row[data-v="fxMoreWind"]').classList.contains('open')]`), ['Wind', ['Advanced wind'], false], 'Wind, and the row Advanced wind, its card shut');
     await t.g(`(() => { const i = document.querySelector('#pop .fx-wind input'); i.value = 2; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     const w = await t.until(() => { const x = M(t).wind; return x && x.auto === false && Math.abs(x.strength - 2) < 0.01 ? x : null; }, 3000, 'the wind is the map\'s own');
     t.ok(w.lean > 0 && w.branches > 0 && w.rustle > 0 && !w.storm, 'the slider sets the strength, and lean, branches and leaves with it', w);
-    t.eq(await t.g(`document.querySelector('#pop .fx-wind output').textContent`), 'A gale', 'said in a word');
-    await t.g(`document.querySelector('#pop .fx-fold[data-v="fxMoreWind"] summary').click()`);
-    t.eq(await t.g(`(() => { const f = document.querySelector('#pop .fx-fold[data-v="fxMoreWind"]'); return [[...f.querySelectorAll('.ctl-slider .ctl-label')].map((x) => x.textContent), !!f.querySelector('.compass, .wind-compass, [class*="compass"]'), [...f.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Storm')]; })()`), [['Lean', 'Branches', 'Leaves'], true, true], 'Advanced wind: follow the weather, Storm, the direction, Lean, Branches, Leaves');
+    t.eq(await t.g(`document.querySelector('#pop .fx-wind output').textContent`), 'A gale · own', 'said in a word, marked as the map\'s own (YF23)');
+    await t.g(`document.querySelector('#pop .fx-wind .wind-back').click()`);
+    await t.until(() => M(t).wind && M(t).wind.auto === true, 3000, 'YF23: the ↺ gives the wind back to the weather');
+    await t.until(async () => (await t.g(`[!/own/.test(document.querySelector('#pop .fx-wind output').textContent), document.querySelector('#pop .fx-wind .wind-back').hidden]`)).every(Boolean), 3000, 'no "own", no ↺');
+    await t.g(`(() => { const i = document.querySelector('#pop .fx-wind input'); i.value = 2; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    await t.until(() => M(t).wind && M(t).wind.auto === false, 3000, 'the map\'s own again');
+    await t.g(`document.querySelector('#pop .fold-row[data-v="fxMoreWind"]').click()`); await t.sleep(300);
+    t.eq(await t.g(`(() => { const f = document.querySelector('#pop .fold-fly'); return [[...f.querySelectorAll('.ctl-slider .ctl-label')].map((x) => x.textContent), !!f.querySelector('.compass, .wind-compass, [class*="compass"]'), [...f.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Storm')]; })()`), [['Lean', 'Branches', 'Leaves'], true, true], 'Advanced wind: follow the weather, Storm, the direction, Lean, Branches, Leaves');
     t.handle('wind.set', { mapId: own, auto: true, storm: false }); await t.settle();
     // Bats, painted: a tile of its own, on the fly layer
+    await t.g('Play.ui.fxOnMap = false'); // (YF9: On this map, left out by an earlier check, would stand over the drag)
     await element(t, 'r:batflight'); await shape(t, 'box');
     t.eq(await t.g(`[document.querySelector('#pop .fx-gal .fx-t[data-v="r:batflight"]').textContent, document.querySelector('#pop .fx-gal .fx-t[data-v="e:bats"]').textContent]`), ['Bats', 'Bat stream'], 'Bats is painted; the old one is Bat stream');
     await t.drag(await t.scr(12 * k, 3 * k), await t.scr(20 * k, 8 * k));
@@ -1759,5 +2038,49 @@ module.exports = (area) => {
     a = await at(12, 2); await t.click(a.x, a.y);
     t.eq(await picked(), [null, []], 'a click on empty map lets go of all');
     await t.g(`Play.ui.fxSel = false; Play.closePop(); Play.setTool('select')`);
+  });
+
+  // (review 14 Dec 2026, point 14: "flames and effects like that … always go outwards from the table") what rises is seen
+  // from the eye over the TV's middle: an effect left of the middle sends it left, one right of it right, one in the
+  // middle nowhere much. Measured on what each draws (the mean of its dots against where it stands), on both screens
+  // (a placed fire; a painted area; a spell drawn without a graphics card; a hot spring's steam, in calm air)
+  const RISE_FAM = `{
+    fire: (g, x, y, t, id) => FX.emitter(g, { id, kind: 'emitter', preset: 'campfire', r: 1 }, x, y, t),
+    lava: (g, x, y, t, id) => FX.region(g, { id, kind: 'region', preset: 'lava', strokes: [{ sid: 'a', r: 1, pts: [x - 0.5, y, x + 0.5, y], t0: 0 }] }, t, 1),
+    spell: (g, x, y, t, id) => { const sp = { id, skin: 'fire', shape: 'sphere', size: 2 * Geom.unit().cell, x, y, t0: 0, mode: 'stay' }; FX.spell(g, sp, Geom.template({ type: 'square', size: 1, angle: 0, ox: 0, oy: 0 }, sp), null, 5e5 + t * 1000, { flat: true, cell: 1, px: 0.02 }); },
+    spring: (g, x, y, t, id) => { Creatures.wind(null); FX.region(g, { id, kind: 'region', preset: 'bubbling', variant: 'spring', strokes: [{ sid: 'a', r: 1, pts: [x - 0.5, y, x + 0.5, y], t0: 0 }] }, t, 1); },
+  }`;
+  const riseDrift = (V) => `(() => {
+    const V = ${V}; const E = V.riseEye(); const was = FX.riseEye(); FX.setRise(E.cx, E.cy, E.eye);
+    const c = document.createElement('canvas'); c.width = c.height = 16; const g = c.getContext('2d');
+    let sx = 0; let sy = 0; let n = 0;
+    g.drawImage = function (img, x, y, w, h) { if (arguments.length === 5 && img.width === 64 && img.height === 64) { sx += x + w / 2; sy += y + h / 2; n++; } };
+    const F = ${RISE_FAM}; const D = E.eye * 0.3; const out = { eye: E };
+    try {
+      for (const [k, draw] of Object.entries(F)) {
+        // (the mean of its dots seen from the eye, less the mean of the same dots seen from an eye so high nothing moves:
+        // where they stand on the ground)
+        const mean = (x, y) => { sx = 0; sy = 0; n = 0; for (let i = 0; i < 40; i++) draw(g, x, y, 1000 + i * 0.731, 'p14-' + k); return [sx / n, sy / n]; };
+        const at = (x, y) => { FX.setRise(E.cx, E.cy, E.eye); const a = mean(x, y); FX.setRise(E.cx, E.cy, 1e9); const b = mean(x, y); FX.setRise(E.cx, E.cy, E.eye); return [a[0] - b[0], a[1] - b[1]]; };
+        out[k] = { L: at(E.cx - D, E.cy), R: at(E.cx + D, E.cy), M: at(E.cx, E.cy), U: at(E.cx, E.cy - D) };
+      }
+      // a tile of the Effects panel draws without the table's eye: the fire's dots straight up the picture, as before
+      FX.setRise(0, 0, 0); sx = 0; sy = 0; n = 0; for (let i = 0; i < 40; i++) F.fire(g, 0, 0, 1000 + i * 0.731, 'p14-tile'); out.tile = [sx / n, sy / n];
+    } finally { FX.riseSet(was); }
+    return out;
+  })()`;
+  area.deep('point 14: what rises goes outward from the TV\'s middle (left of it to the left, right of it to the right, in the middle about nowhere); the GM screen and the TV agree', async (t) => {
+    await clean(t);
+    const tv = await t.t(riseDrift('Table.liveView()')); const gm = await t.g(riseDrift('Play.view()'));
+    t.note(JSON.stringify(tv));
+    t.ok(Math.abs(tv.eye.cx - gm.eye.cx) < 1e-6 && Math.abs(tv.eye.cy - gm.eye.cy) < 1e-6 && Math.abs(tv.eye.eye - gm.eye.eye) < 1e-6, 'the same eye on both screens (the TV\'s middle, in map inches)', [tv.eye, gm.eye]);
+    t.ok(tv.tile[1] < -0.3 && Math.abs(tv.tile[0]) < 0.1, 'without the table\'s eye (a tile): straight up the picture, as before', tv.tile);
+    for (const k of Object.keys(tv).filter((x) => x !== 'eye' && x !== 'tile')) {
+      const { L, R, M, U } = tv[k];
+      t.ok(L[0] < -1e-3 && R[0] > 1e-3 && Math.abs(L[1]) < 0.3 * -L[0] && Math.abs(R[1]) < 0.3 * R[0], `${k}: left of the middle it goes left, right of it right`, [L, M, R]);
+      t.ok(U[1] < -1e-3 && Math.abs(U[0]) < 0.3 * -U[1], `${k}: toward the top edge it goes toward that edge`, [U, M]);
+      t.ok(Math.hypot(M[0], M[1]) < 0.2 * Math.min(-L[0], R[0]), `${k}: in the middle it goes nowhere much`, [M, L, R]);
+      t.ok(gm[k].L[0] < -1e-3 && gm[k].R[0] > 1e-3, `${k}: the GM screen shows the same directions`, [gm[k].L, gm[k].M, gm[k].R]);
+    }
   });
 };

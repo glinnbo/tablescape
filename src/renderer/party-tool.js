@@ -21,6 +21,8 @@ const PartyTool = (() => {
 
   function create(ctx) {
     const { ui, cmd, undoable, send, pending } = ctx;
+    // (YE32) a party gets a name of its own: a double click on its row
+    async function rename(f) { const n = await UI.askText('Name of the party', f.name || 'Party', { ok: 'Rename' }); if (n && n.trim() && n.trim() !== f.name) cmd('fx.update', { id: f.id, name: n.trim() }); }
     const S = () => ctx.state();
     const map = () => (S() ? S().map : null);
     const view = () => ctx.view();
@@ -63,6 +65,7 @@ const PartyTool = (() => {
       if (on) toast('Click on the map where the party stands (Esc: cancel)', { ms: 3500 });
     }
     function cancel() {
+      if (aim) { aim = null; hideGhost(); return true; } // (YE22)
       if (!ui.party.placing) return false;
       arm(false);
       return true;
@@ -71,11 +74,13 @@ const PartyTool = (() => {
     // how far the new party will see: without walls the circle it reveals, with walls the reach of its torch
     const ringFt = () => (walled() ? (FXDATA.carryOf(R().light.first) || { dim: 40 }).dim : OPEN_FT);
     function hover(e, pt) {
-      if (!armed() || !pt) { hideGhost(); return; }
+      if (!armed() || !pt) { if (!aim) hideGhost(); return; }
+      ghostAt(at(null, pt.x, pt.y));
+    }
+    function ghostAt(q) {
       const v = view();
       if (!ghost) ghost = h('div', { class: 'party-ghost' }, h('span', { class: 'party-ghost-dot' }, iconEl('users-group')));
       if (ghost.parentNode !== v.marks) v.marks.appendChild(ghost);
-      const q = at(null, pt.x, pt.y);
       const R = (ringFt() / 5) * map().grid.size;
       const a = v.mapToPx(q.x, q.y); const b = v.mapToPx(q.x + R, q.y);
       const r = Math.hypot(b.x - a.x, b.y - a.y);
@@ -83,8 +88,16 @@ const PartyTool = (() => {
       ghost.style.setProperty('--inv', String(1 / v.cam.s)); // the marker in the middle keeps its size on screen
       document.body.classList.add('placing-party');
     }
-    function leave() { hideGhost(); }
+    function leave() { if (!aim) hideGhost(); }
+    // (YE22) on the map the players see, a click away from the marker only shows where the party would go: a second
+    // click there moves it (a drag, the arrow keys and a map in preparation move it at once, as before)
+    let aim = null; // { id, x, y }
 
+    // (YD30) a party gets a name of the GM's own ("Scouts"): a double-click on its row, or Rename … in its More
+    async function renameParty(f) {
+      const v = await UI.askText('Rename the party', f.name || 'Party', { ok: 'Rename' });
+      if (v && v.trim() && v.trim() !== f.name) cmd('fx.update', { id: f.id, name: v.trim().slice(0, 40) });
+    }
     async function addParty(where) {
       const list = parties();
       const p = where || ctx.viewCenter();
@@ -104,6 +117,7 @@ const PartyTool = (() => {
       const hEl = e.target.closest && e.target.closest('.sv-handle');
       const f = hEl && parties().find((x) => x.id === hEl.dataset.id);
       if (f) {
+        if (aim) { aim = null; hideGhost(); }
         if (ui.party.sel !== f.id) select(f.id);
         const p = view().fxPos(f);
         return { kind: 'partymove', id: f.id, dx: p.x - pt.x, dy: p.y - pt.y, sx: e.clientX, sy: e.clientY, moved: false, key: `party-${f.id}-${Date.now()}` };
@@ -119,6 +133,13 @@ const PartyTool = (() => {
       if (!cur) return null;
       // a click on the map: the party goes there
       const q = at(cur, pt.x, pt.y);
+      if (ctx.isLive && ctx.isLive() && !(aim && aim.id === cur.id && Math.hypot(aim.x - q.x, aim.y - q.y) < map().grid.size * 0.75)) {
+        if (!aim) toast('Click there again to move the party (Esc: cancel)', { ms: 3000 });
+        aim = { id: cur.id, x: q.x, y: q.y };
+        ghostAt(q);
+        return null;
+      }
+      if (aim) { aim = null; hideGhost(); }
       keyAt = null;
       cmd('fx.update', { id: cur.id, x: q.x, y: q.y, attachTo: null, final: true });
       return null;
@@ -145,10 +166,10 @@ const PartyTool = (() => {
     // arrow keys: one square that way (along the grid, also when it is turned). Quick presses go on from the
     // square the last one was sent to, so none is lost while the map's state is still on its way back.
     let keyAt = null; // { id, x, y, t }
-    function key(e) {
+    function key(e, id) { // (YD28: id: a party picked on the map, else the panel's)
       const dir = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
       if (!dir || !map()) return false;
-      const f = current();
+      const f = (id && parties().find((x) => x.id === id)) || current();
       if (!f) return false;
       const g = map().grid;
       const p = keyAt && keyAt.id === f.id && Date.now() - keyAt.t < 1000 ? keyAt : view().fxPos(f);
@@ -179,9 +200,9 @@ const PartyTool = (() => {
         rows.dataset.sig = sig;
         rows.innerHTML = '';
         for (const f of all) {
-          rows.append(h('div', { class: `party-row ${f.id === ui.party.sel ? 'on' : ''}`, dataset: { id: f.id }, onclick: () => select(f.id) },
+          rows.append(h('div', { class: `party-row ${f.id === ui.party.sel ? 'on' : ''}`, dataset: { id: f.id }, 'data-tip': 'Double click: rename', onclick: () => select(f.id), ondblclick: () => rename(f) },
             h('span', { class: 'party-dot', style: `background:${f.color || COLORS[0]}` }),
-            h('span', { class: 'grow ellipsis' }, f.name || 'Party'),
+            h('span', { class: 'grow ellipsis', ondblclick: (e) => { e.stopPropagation(); renameParty(f); } }, f.name || 'Party'), // (YD30: a double-click renames)
             h('button', { class: 'icon-btn', 'aria-label': f.hidden ? `Show ${f.name}` : `Hide ${f.name}`, 'data-tip': f.hidden ? 'Back on the map: it sees again' : 'Off the map for now: it stops seeing', onclick: (e) => { e.stopPropagation(); cmd('fx.update', { id: f.id, hidden: !f.hidden }); } }, iconEl(f.hidden ? 'eye-off' : 'eye')),
             h('button', { class: 'icon-btn', 'aria-label': `Remove ${f.name}`, 'data-tip': 'Remove this party (what it revealed stays revealed)', onclick: (e) => { e.stopPropagation(); undoable('fx.remove', { id: f.id }, `${f.name || 'Party'} removed`); } }, iconEl('trash'))));
         }
@@ -206,15 +227,25 @@ const PartyTool = (() => {
         const sel = () => parties().find((f) => f.id === ui.party.sel) || current();
         const set = (patch) => { const f = sel(); if (f) cmd('fx.update', { id: f.id, ...patch, coalesce: `party-set-${f.id}` }); };
         out.push(sep());
+        // YE5: while player tokens see for themselves the marker's settings change nothing: they stay, greyed, and a
+        // button leads to the character cards, where each token's sight is set
+        const cards = h('button', { class: 'link-btn', onclick: () => Characters.openEditor({ state: S }) }, 'Character cards');
+        bind(() => { cards.hidden = !(map() && Vision.markersIdle(map())); });
+        out.push(cards);
+        const sets = h('div', { class: 'stack party-sets' });
+        bind(() => { sets.classList.toggle('resting', !!(map() && Vision.markersIdle(map()))); });
+        const top = out.length;
         // (5 Dec 2026, Glinn's mockup) the six lights in one row, a choice like Darkvision: the panel a third shorter
         out.push(seg({ label: 'Light they carry', cls: 'lt-seg', options: carries().map((c) => ({ value: c.id, label: c.label, icon: c.icon, tip: c.tip })), get: () => carryOf(sel()), set: (v) => set({ carry: v }) }));
-        out.push(seg({ label: dvSwitch() ? 'In the dark' : 'Darkvision', options: dvSwitch() ? [{ value: 0, label: 'None' }, { value: FXDATA.DARK_FAR, label: 'Sees in the dark' }] : [{ value: 0, label: 'None' }, { value: 60, label: '60 ft' }, { value: 120, label: '120 ft' }],
+        out.push(seg({ label: dvSwitch() ? 'In the dark' : 'Darkvision', options: dvSwitch() ? [{ value: 0, label: 'None' }, { value: FXDATA.DARK_FAR, label: 'Sees in the dark' }] : [0, 30, 60, 90, 120, ...(((sel() || {}).darkvision || 0) % 30 ? [(sel() || {}).darkvision] : [])].sort((a, b) => a - b).map((v) => ({ value: v, label: v ? word(v) : 'None' })), // (YE32: 30 and 90 ft too, and a value of its own shows lit)
           get: () => (sel() || {}).darkvision || 0, set: (v) => set({ darkvision: v }) }));
         // 4.2: what the character cards say (the best darkvision of those here today)
         const fromCards = Characters.darkvision(S());
         if (fromCards && fromCards !== ((sel() || {}).darkvision || 0)) out.push(h('button', { class: 'link-btn', 'data-tip': 'The best darkvision of the characters here today (their cards)', onclick: () => set({ darkvision: fromCards }) }, `From the character cards: ${dvSwitch() ? 'sees in the dark' : `${fromCards} ft`}`));
-        out.push(slider({ label: 'They see', min: 0, max: 120, step: 5, get: () => (sel() || {}).range || 0, set: (v, k) => { const f = sel(); if (f) send(k, 'fx.update', { id: f.id, range: v }); },
-          fmt: (v) => (v ? word(v) : walled() ? 'As far as the walls allow' : `${word(OPEN_FT)} (no walls)`) }));
+        // (YE20: "as far as the walls allow" is the step past 120 ft, so left always means seeing less; stored as 0, as before)
+        out.push(slider({ label: 'They see', min: 5, max: 125, step: 5, get: () => (sel() || {}).range || (walled() ? 125 : OPEN_FT), set: (v, k) => { const f = sel(); if (f) send(k, 'fx.update', { id: f.id, range: v > 120 ? (walled() ? 0 : 120) : v }); },
+          fmt: (v) => (v <= 120 || !walled() ? word(Math.min(v, 120)) : 'As far as the walls allow') })); // (without walls "unset" is 30 ft: shown there)
+        sets.append(...out.splice(top)); out.push(sets); // (the grid lock still works: it stays as it was)
         out.push(toggle({ label: 'Locked to the grid', get: () => (sel() || {}).snap !== false, set: (v) => { const f = sel(); if (!f) return; set({ snap: v }); if (v) { const q = at({ snap: true }, f.x, f.y); cmd('fx.update', { id: f.id, x: q.x, y: q.y }); } } }));
       }
       // fog: the party reveals as it goes
@@ -231,17 +262,20 @@ const PartyTool = (() => {
         }
       });
       out.push(sep(), fogBox);
+      // YE7: how dark explored ground out of sight looks, here too (the same setting as under Walls and Fog → Sight)
+      out.push(slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }));
       return h('div', { class: 'stack party-pop' }, ...out);
     }
 
     function toolChanged(t) {
+      if (t !== 'party') aim = null;
       if (t !== 'party' && ui.party.placing) { ui.party.placing = false; hideGhost(); }
       if (t !== 'party') hideGhost();
       if (t === 'party') { const f = current(); if (f) { ui.party.sel = f.id; view().selectFx(f.id); } }
       else if (ui.party.sel && ui.selFx !== ui.party.sel) view().selectFx(ui.selFx || null);
     }
 
-    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, parties, owns: (k) => k === 'partymove', CARRY, carries, arm, cancel, hover, leave, armed, carryOf };
+    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, renameParty, parties, owns: (k) => k === 'partymove', CARRY, carries, arm, cancel, hover, leave, armed, carryOf };
   }
 
   return { create, CARRY };

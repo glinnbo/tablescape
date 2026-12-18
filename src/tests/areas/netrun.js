@@ -46,9 +46,9 @@ module.exports = (area) => {
 
   area.deep('a Security marker (camera, turret, sensor): hidden from the players, turns; in the NET only once a Control Node the runner knows of runs it', async (t) => {
     await red(t, true);
-    let sec = null;
+    let sec = null; let jack = null;
     try {
-      const { id, k } = await jackIn(t, [{ k: 'empty' }, { k: 'empty' }, { k: 'empty' }]);
+      const { id, k } = await jackIn(t, [{ k: 'empty' }, { k: 'empty' }, { k: 'empty' }]); jack = id;
       sec = (await t.cmd('mark.add', { mapId: own, kind: 'sec', sec: 'camera', x: 12 * k, y: 5 * k })).selected;
       let m = t.L().marks.find((x) => x.id === sec);
       t.eq([m.kind, m.sec, m.hidden, m.a], ['sec', 'camera', true, 90], 'a camera, hidden from the players, looking down');
@@ -69,6 +69,8 @@ module.exports = (area) => {
       await sleep(600); await t.shot(t.tv(), 'net-security');
     } finally {
       if (sec) await t.cmd('mark.remove', { mapId: own, id: sec }).catch(() => {});
+      // (its jack-in point goes too: left in Netspace it kept the NET on the TV, and the next check's point found nothing left to make ready, YJ8)
+      if (jack) await t.cmd('mark.remove', { mapId: own, id: jack }).catch(() => {});
       await red(t, false);
     }
   });
@@ -123,6 +125,29 @@ module.exports = (area) => {
     }
   });
 
+  // (audit YJ33) another game: the jack-in points rest, a hotbar spell of another game changes nothing, each game keeps its dice
+  area.quick('Switching the game: jack-in points rest outside Cyberpunk RED and come back; each game keeps its own dice in hand', async (t) => {
+    await red(t, true);
+    const jacks = () => t.g(`document.querySelectorAll('.sv-mark.kind-jack').length`);
+    const dice = async () => { await t.g(`Play.TB.openPanel('dice')`); await sleep(250); const p = await t.g(`JSON.stringify(Play.ui.dice.pool)`); await t.g(`Play.Floats.hide('dice')`); return p; };
+    try {
+      await t.cmd('mark.add', { mapId: own, kind: 'jack', x: 3, y: 3 });
+      await t.until(async () => (await jacks()) >= 1, 3000, 'a jack-in point under RED');
+      await dice(); await t.g(`Play.ui.dice.pool = { 10: 3 }`);
+      await red(t, false);
+      await t.until(async () => (await jacks()) === 0, 3000, 'no jack icons under another game');
+      await dice(); await t.g(`Play.ui.dice.pool = { 6: 2 }`);
+      await red(t, true);
+      await t.until(async () => (await jacks()) >= 1, 3000, 'back under RED: they return');
+      t.eq(await dice(), '{"10":3}', 'RED: its own 3d10 again');
+      await red(t, false);
+      t.eq(await dice(), '{"6":2}', 'back in the other game: 2d6 still in hand');
+    } finally {
+      for (const m of t.L().marks.filter((x) => x.kind === 'jack')) await t.cmd('mark.remove', { mapId: own, id: m.id });
+      await red(t, false);
+    }
+  });
+
   area.quick('Netrun here… is under Place on the Here wheel only under Cyberpunk RED, and opens the Netrun panel', async (t) => {
     // (9 Dec 2026: the map's wheel holds only what plays on the map; Netrun here… went under Place, beside Security)
     const place = async () => {
@@ -145,7 +170,7 @@ module.exports = (area) => {
       await red(t, true);
       const got = await place();
       t.has(got, 'Netrun here…', 'under Cyberpunk RED, under Place');
-      t.has(got, 'Security', 'Security beside it');
+      t.has(got, 'Tactical', 'Tactical beside it'); // (audit YJ27: the rail's name)
       const n0 = t.L().marks.filter((m) => m.kind === 'jack').length;
       if (await t.g(`!!document.querySelector('#menu.on')`)) await t.menuPick('Netrun here…'); else await t.clickText('.radial-item.arc', 'Netrun here…');
       await t.until(() => t.L().marks.filter((m) => m.kind === 'jack').length === n0 + 1, 3000, 'a jack-in point');
@@ -162,6 +187,8 @@ module.exports = (area) => {
       const tok = t.L().layers.find((l) => l.role === 'token');
       await t.cmd('mark.update', { mapId: own, id: j.id, runner: tok.id });
       await t.until(() => t.g(`document.querySelectorAll('.net-runner:not(.add)').length === 1 && document.querySelector('.net-fl').textContent === '1'`), 3000, 'the runner in the panel');
+      // (audit YJ8) what the NET needs on the TV is made now, while nothing of it shows, not on the first Netspace frame
+      t.ok(await t.until(async () => { const n = await net(t); return n && n.warm >= 1; }, 4000, 'the NET made ready on the TV'), 'the NET is made ready before Netspace', await net(t));
       await t.clickSel('.net-lift .icon-btn[aria-label="Floor down"]');
       await t.until(() => J().floor === 2, 3000, 'the lift');
       t.eq(await t.g(`document.querySelector('.net-fl').textContent`), '2', 'the lift shows the floor');
@@ -240,6 +267,13 @@ module.exports = (area) => {
       await t.until(async () => { const x = await net(t); return x && x.active; }, 5000, 'Netspace again');
       await t.cmd('mark.update', { mapId: own, id, diff: 'advanced' });
       t.ok(J().floors.filter((f) => ['password', 'file', 'control'].includes(f.k)).every((f) => f.dv === 12) && J().floors.filter((f) => f.k === 'ice' || f.k === 'empty').every((f) => !('dv' in f)), 'Advanced: DV 12 on every password, file and control node, none on the others', J().floors);
+      { // (audit YJ9) a DV set by hand on one floor stays when the difficulty changes; the floors at the old DV follow
+        const f2 = J().floors.map((f) => ({ ...f })); const hand = f2.findIndex((f) => ['password', 'file', 'control'].includes(f.k)); f2[hand].dv = 10;
+        await t.cmd('mark.update', { mapId: own, id, floors: f2 });
+        await t.cmd('mark.update', { mapId: own, id, diff: 'basic' });
+        t.ok(J().floors[hand].dv === 10 && J().floors.every((f, i) => i === hand || !['password', 'file', 'control'].includes(f.k) || f.dv === 6), 'Basic: the floor set to DV 10 by hand stays, the others follow to 6', J().floors);
+        await t.cmd('mark.update', { mapId: own, id, diff: 'advanced' });
+      }
       const fl = J().floors.map((f) => ({ ...f })); fl[0].done = true; fl[1].hand = 'C:/x/Payroll list.png'; fl[1].handName = 'Payroll list'; fl[3].rez = 7;
       await t.cmd('mark.update', { mapId: own, id, floors: fl });
       t.eq([J().floors[0].done, J().floors[1].handName, J().floors[3].rez], [true, 'Payroll list', 7], 'a password cracked, a file with a handout, a Black ICE\'s REZ: kept on the point');
@@ -248,7 +282,9 @@ module.exports = (area) => {
       await t.cmd('mark.update', { mapId: own, id, out: tok.id });
       t.eq([J().runner, J().floor, J().runners.length], [b.id, 1, 1], 'one jacks out: the other is followed');
       await t.cmd('mark.update', { mapId: own, id, out: b.id });
-      t.eq([J().runner, J().runners.length, J().floor, !!J().floors[0].done], [null, 0, 1, false], 'the last one out ends the run; the next starts fresh');
+      t.eq([J().runner, J().runners.length, J().floor, !!J().floors[0].done], [null, 0, 1, true], 'the last one out ends the run; what was cracked stays (audit YJ21)');
+      await t.cmd('mark.update', { mapId: own, id, reset: true });
+      t.eq(!!J().floors[0].done, false, 'Reset the run: the next starts fresh');
       await t.cmd('layer.remove', { mapId: own, id: b.id }).catch(() => {});
     } finally { await red(t, false); }
   });
@@ -280,6 +316,7 @@ module.exports = (area) => {
       const pips = await t.t(`[...document.querySelector('.sv-net-ind.near').querySelectorAll('.sv-net-pip')].map((p) => p.className.replace('sv-net-pip ', ''))`);
       t.eq(pips.length, 7, 'seven floors in the indicator');
       t.ok(/cur/.test(pips[6]) && /past/.test(pips[0]), 'the current floor and the ones above it', pips);
+      t.ok(await t.t(`(() => { const i = document.querySelector('.sv-net-ind.near'); const p = i.querySelector('.sv-net-pip'); return /opacity/.test(getComputedStyle(i).transitionProperty) && parseFloat(getComputedStyle(p).transitionDuration) > 0; })()`), 'the strip fades and the lit pip moves softly (audit YJ30)');
     } finally { await red(t, false); }
   });
 

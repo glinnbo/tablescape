@@ -96,6 +96,40 @@ module.exports = (area) => {
     t.eq(mira(t).x, mx, 'a place that is no number is not taken, whoever sends it');
   });
 
+  // (17 Dec 2026, travel maps) once the ground has moved, the phone's steps go by the table: the wall is not there any more
+  area.quick('Travel: on a travelling map a player\'s step goes through where a wall was, and Reset brings the token back', async (t) => {
+    if (!(await ph.run(A.token, 'pick', { name: 'Mira' })).ok) await ph.run(A.token, 'pick', { name: 'Mira' });
+    const p0 = at(t);
+    const geo = await t.g('Play.view().travelGeo()');
+    t.handle('travel.set', { mapId, sq: 6, dir: 'e', go: true, geo });
+    await t.sleep(400);
+    t.handle('travel.set', { mapId, go: false, geo });
+    await t.sleep(300);
+    const r = await ph.run(A.token, 'move', { dir: 'n' });
+    t.ok(r.ok, 'the step north is allowed while travelling (no walls)', r);
+    if (r.ok) await t.until(() => at(t)[1] === p0[1] - 1, 3000, 'the step north');
+    t.handle('travel.reset', { mapId });
+    await t.sleep(300);
+    t.eq(at(t), p0, 'Reset puts the token back where it stood before the first Go');
+    const back = await (async () => { await t.sleep(300); return ph.run(A.token, 'move', { dir: 'n' }); })();
+    t.ok(!back.ok, 'after Reset the wall stops it again', back);
+  });
+
+  // (audit PHONE-1) while the ground still goes, a step starts from where the token shows, not from where it was set down
+  area.quick('Travel: a phone step while the ground goes starts where the token shows (it does not jump forward)', async (t) => {
+    if (!(await ph.run(A.token, 'pick', { name: 'Mira' })).ok) await ph.run(A.token, 'pick', { name: 'Mira' });
+    const p0 = at(t);
+    const geo = await t.g('Play.view().travelGeo()');
+    t.handle('travel.set', { mapId, sq: 30, dir: 'e', go: true, geo });
+    try {
+      await t.sleep(2500); // (the ground has come a few squares: Mira on the ground fell behind, to the west)
+      const r = await ph.run(A.token, 'move', { dir: 'n' });
+      t.ok(r.ok, 'the step is allowed', r);
+      await t.until(() => at(t)[1] === p0[1] - 1, 3000, 'the step north');
+      t.ok(at(t)[0] < p0[0] - 2, 'she is set down where she showed, well behind where she stood, not back at her old place', [at(t), p0]);
+    } finally { t.handle('travel.reset', { mapId }); await t.sleep(300); }
+  });
+
   // (Glinn, 11 Dec 2026) the phone's Fight and Turn buttons for the player's own token
   area.quick('a player\'s phone flips its own token to the fight picture and back, and turns it a quarter; nothing for a card without one', async (t) => {
     const me = () => (sa.last && sa.last.ctl && sa.last.ctl.me) || {};
@@ -124,7 +158,12 @@ module.exports = (area) => {
       // a quarter turn per tap, four of them all the way round
       const rot = () => Number((t.store.map(mapId).layers.find((l) => l.id === tMira) || {}).rotation) || 0;
       const r0 = rot(); const seen = [];
-      for (let i = 0; i < 4; i++) { const r = await ph.run(A.token, 'turn'); t.ok(r.ok, `turn ${i + 1}`, r); seen.push(rot()); }
+      const turning = () => t.t(`[...document.querySelectorAll('.sv-token[data-id="${tMira}"] *')].some((e) => e.getAnimations().some((a) => a.id === 'sv-turn'))`);
+      for (let i = 0; i < 4; i++) {
+        const r = await ph.run(A.token, 'turn'); t.ok(r.ok, `turn ${i + 1}`, r); seen.push(rot());
+        if (i === 0) t.ok(await t.until(turning, 1500, 'YM29: the turn glides on the TV').catch(() => false), 'YM29: the phone\'s Turn glides on the TV');
+        await t.sleep(300);
+      }
       t.eq(seen.map((r) => (((r - r0) % 360) + 360) % 360), [90, 180, 270, 0], 'a quarter turn each time, round to where it began');
       t.ok(seen.every((r) => r >= -180 && r <= 180), 'within the GM\'s Turn slider', seen);
       // Thorin's card has no fight picture: no button on his phone
@@ -132,6 +171,13 @@ module.exports = (area) => {
       t.ok(pb.ok, 'Thorin picked', pb);
       await t.until(() => sb.last && sb.last.ctl && sb.last.ctl.me && sb.last.ctl.me.name === 'Thorin', 4000, 'the phone to be Thorin');
       t.eq(sb.last.ctl.me.look, null, 'no Fight button for Thorin');
+      { // (audit YM30) Thorin given to Mira's phone in Player phones: it says which phone held him, for the Undo toast
+        const dA = devOf(t, A); const dB = devOf(t, B);
+        const mv = await t.g(`window.ts.players('assign', { id: ${JSON.stringify(dA.id)}, name: 'Thorin' })`);
+        t.ok(mv && mv.ok && mv.from && mv.from.id === dB.id, 'YM30: taken from another phone: which one', mv);
+        await t.g(`window.ts.players('assign', { id: ${JSON.stringify(dB.id)}, name: 'Thorin' })`);
+        await t.g(`window.ts.players('assign', { id: ${JSON.stringify(dA.id)}, name: 'Mira' })`);
+      }
       await ph.run(B.token, 'unpick');
     } finally {
       t.handle('layer.update', { mapId, id: tMira, look: null, rotation: 0, noHistory: true });
@@ -269,8 +315,14 @@ module.exports = (area) => {
       t.handle('handout.bag', { path: HO });
       await t.until(() => js(`!document.querySelector('.pl-ho').hidden`), 5000, 'the Party bag button on the phone');
       t.eq(await js(`document.querySelector('.pl-ho').getAttribute('aria-label')`), 'Party bag', 'it is called Party bag');
+      t.eq(await js(`document.querySelector('.pl-ho').classList.contains('new')`), true, 'a dot on the bag button for the new thing (audit YM17)');
+      t.ok(await js(`parseFloat(getComputedStyle(document.querySelector('.pl-more')).opacity) > 0`), 'YM28: the ⋯ button is faintly there without a touch');
       await js(`document.querySelector('.pl-ho').click()`);
+      // (audit YM28) one thing in the bag opens the list too, closed with an X as the ⋯ menu is
+      await t.until(() => js(`!!document.querySelector('.ho-list .ho-sheet .sheet-head .ib')`), 4000, 'YM28: one thing: the bag list, with an X');
+      await js(`document.querySelector('.ho-list .ho-tile').click()`);
       await t.until(() => js(`!!document.querySelector('.ho-view img, .ho-view video')`), 4000, 'the handout big on the phone');
+      t.eq(await js(`document.querySelector('.pl-ho').classList.contains('new')`), false, 'opened: the dot goes');
       await t.until(() => js(`(() => { const i = document.querySelector('.ho-view img'); return !i || (i.complete && i.naturalWidth > 0); })()`), 5000, 'its picture to load');
       // Beta 3.7: handled like a photo in a gallery
       const box = () => js(`(() => { const r = document.querySelector('.ho-view img').getBoundingClientRect(); return { x: r.left, y: r.top, w: r.width, h: r.height, z: document.querySelector('.ho-view').debug().z, W: innerWidth, H: innerHeight }; })()`);
@@ -305,11 +357,23 @@ module.exports = (area) => {
       await ph.run(C.token, 'pick', { name: 'Mira' });
       t.handle('handout.bag', { path: HO2, to: 'Mira' });
       await t.until(() => js(`document.querySelector('.pl-ho b').textContent === '2'`), 5000, 'two things in the bag on her phone');
-      await js(`document.querySelectorAll('.ho-view').forEach((v) => (v._close ? v._close() : v.remove()))`);
+      await js(`document.querySelectorAll('.ho-view, .ho-list').forEach((v) => (v._close ? v._close() : v.remove()))`);
+      await t.until(() => js(`!document.querySelector('.ho-view, .ho-list')`), 2000, 'the handout and the bag closed (YM28: one thing opens the bag too)');
       await js(`document.querySelector('.pl-ho').click()`);
       const sheet = await t.until(() => js(`(() => { const s = document.querySelector('.ho-list .ho-sheet'); return s && { title: s.querySelector('h2').textContent, tiles: s.querySelectorAll('.ho-tile').length, mine: [...s.querySelectorAll('.ho-mine')].map((e) => e.textContent), text: s.textContent }; })()`), 4000, 'the bag as a list');
       t.eq([sheet.title, sheet.tiles, sheet.mine], ['Party bag', 2, ['Yours']], 'Party bag: both things, hers marked Yours');
+      t.eq(await js(`[...document.querySelectorAll('.ho-list .ho-tile')].filter((x) => x.querySelector('.ho-new')).map((x) => !!x.querySelector('.ho-mine'))`), [true], 'only the one not looked at yet says New (audit YM17)');
       t.ok(!sheet.text.includes(path.parse(HO).name) && !sheet.text.includes('Hers alone'), 'no file name on the phone', sheet.text);
+      // YK30: opened from the bag, ✕ goes back to the bag
+      await js(`document.querySelector('.ho-list .ho-tile').click()`);
+      await t.until(() => js(`!!document.querySelector('.ho-view')`), 3000, 'a handout opened from the bag');
+      await js(`document.querySelector('.ho-view .ho-x').click()`);
+      await t.until(() => js(`!document.querySelector('.ho-view') && !!document.querySelector('.ho-list .ho-sheet')`), 3000, 'YK30: closed, the bag is there again');
+      // (audit YK11) a name the GM gives it for the players shows on the tile; still no file name
+      t.handle('handout.bagName', { path: HO2, name: 'The map of the coast' });
+      const named = await t.until(() => js(`(() => { const s = document.querySelector('.ho-list .ho-sheet'); const n = s && s.querySelector('.ho-pname'); return n && n.textContent; })()`), 4000, 'the name on the tile');
+      t.eq(named, 'The map of the coast', 'the phone shows the GM\'s name for it');
+      t.ok(!(await js(`document.querySelector('.ho-list .ho-sheet').textContent`)).includes(path.parse(HO2).name), 'no file name beside it');
       t.handle('handout.unbag', { path: HO2 });
       await t.until(() => js(`document.querySelectorAll('.ho-list .ho-tile').length === 1`), 4000, 'taken out of the bag it leaves the list on the phone');
       t.eq(errs, [], 'errors in the phone app');
@@ -388,7 +452,10 @@ module.exports = (area) => {
   });
 
   // L5 (open point): the players' turn order on their phones: hidden fighters left out, unshown ones as ?? without a face
+  // YI11: under "Enemy names: hidden until revealed", as the TV; revealing one shows its name on both
   area.quick('the players\' turn order: hidden enemies left out, unshown ones as ?? without a face, nothing while it is hidden', async (t) => {
+    const foesWas = t.settings.initFoes;
+    t.settings.initFoes = 'enemy';
     t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Goblin', init: 14 }, { name: 'Assassin', init: 10, hidden: true }] });
     try {
       t.handle('init.update', { show: true });
@@ -399,9 +466,17 @@ module.exports = (area) => {
       const gob = f.cards.find((c) => !c.pc);
       t.ok(gob && gob.name === '??' && !gob.known && !gob.face, 'an enemy not shown yet: ?? without a face', gob);
       t.ok(!JSON.stringify(sa.last).includes('Goblin'), 'its name is nowhere on the phone');
+      const gid = t.state.init.entries.find((e) => e.name === 'Goblin').id;
+      t.handle('init.set', { id: gid, shown: true });
+      await t.until(() => sa.last.fight && sa.last.fight.cards.some((c) => c.name === 'Goblin'), 4000, 'the revealed Goblin by name on the phone');
+      await t.until(() => t.t(`(() => { const e = document.querySelector('.tv-init'); return !!e && /Goblin/.test(e.textContent); })()`), 4000, 'the revealed Goblin by name on the TV');
+      t.settings.initFoes = 'names';
+      t.handle('init.set', { id: gid, shown: false }); // (the change sends the fight again)
+      const named = await t.until(() => sa.last.fight && sa.last.fight.cards.find((c) => c.name === 'Goblin' && !c.face), 4000, 'Enemy names shown: the Goblin by name on the phone too, its picture gone again');
+      t.ok(!named.face, 'by name, but its picture only once revealed', named);
       t.handle('init.update', { show: false });
       await t.until(() => !sa.last.fight, 4000, 'no turn order on the phone while it is hidden from the table');
-    } finally { t.handle('init.end', {}); }
+    } finally { t.handle('init.end', {}); if (foesWas === undefined) delete t.settings.initFoes; else t.settings.initFoes = foesWas; }
   });
 
   // O1/O4/O5 (open points): the real phone page as a player holds it sideways: pick a character, the seat set-up survives
@@ -453,7 +528,49 @@ module.exports = (area) => {
       await js(`(() => { const b = document.querySelector('.st-arrow'); b.click(); b.click(); })()`);
       await t.sleep(800);
       t.eq(order.indexOf(t.state.init.turn), (at0 + 1) % order.length, 'one turn on, not two');
-    } finally { t.handle('init.end', {}); w.destroy(); }
+      // (YV14) End behind a second tap; idle again, Prepare the fight
+      await js(`document.querySelector('.st-end').click()`);
+      await t.sleep(400);
+      t.ok(!!(t.state.init && t.state.init.running), 'one tap on End does not end the fight');
+      await js(`document.querySelector('.st-end').click()`);
+      await t.until(() => !(t.state.init && t.state.init.running), 3000, 'the second tap ends the fight');
+    } finally { if (t.state.init && t.state.init.running) t.handle('init.end', {}); w.destroy(); }
+  });
+
+  // audit YN26, YN29, YN30, YN31: fog areas of every map in the deck list; the join code lights its key; on the real GM
+  // page: "1/2" on the pager that stops at the end, a slim strip without a fight, an empty deck says so
+  area.deep('YN26, YN29-31: other maps\' fog areas listed; Join code lit; pager 1/2 stops; slim idle strip; an empty deck says so', async (t) => {
+    const other = [...t.store.cur.maps.values()].find((m) => m.id !== t.state.editMapId);
+    if (other) {
+      t.handle('area.add', { mapId: other.id, name: 'Crypt (YN26)', rings: [[1, 1, 3, 1, 3, 3, 1, 3]] });
+      const cat = await t.g(`window.ts.remote('catalog')`);
+      const fog = ((cat && cat.groups) || []).find((g) => g.id === 'fog');
+      t.ok(fog && fog.items.some((x) => x.label === 'Crypt (YN26)' && x.sub === other.name), 'an area of a map not open is in Fog, with its map', fog && fog.items.map((x) => `${x.label} (${x.sub || ''})`));
+    }
+    const decks0 = JSON.parse(JSON.stringify(t.settings.remote.decks));
+    const set = (which, deck) => t.g(`window.ts.remote('deck.set', { which: '${which}', deck: ${JSON.stringify(deck)} })`);
+    const key = (ref, label) => ({ kind: 'do', ref, label, icon: null });
+    const two = { preset: 'custom', top: 'turn', info: false, source: 'custom', cols: 3, rows: 2, pages: [[key('join', 'Join code'), null, null, null, null, null], [key('blackout', 'Blackout'), null, null, null, null, null]] };
+    const { BrowserWindow } = require('electron');
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-yn31' } });
+    const js = (code) => w.webContents.executeJavaScript(code);
+    const sd = ph.stream(D.token);
+    if (t.state.init) t.handle('init.end', {});
+    try {
+      await set('phone', two); await set('tablet', two);
+      await t.g(`window.ts.players('join', { on: true })`);
+      await t.until(() => sd.last && (sd.last.live || []).includes('do:"join"'), 4000, 'the Join code key lit while the card is on the TV');
+      await t.g(`window.ts.players('join', { on: false })`);
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${D.token}`);
+      await t.until(() => js(`(document.querySelector('.pg-num') || {}).textContent === '1/2'`), 8000, 'the pager says 1/2');
+      await js(`document.querySelector('.pg-btn[aria-label="Page down"]').click()`);
+      await t.until(() => js(`document.querySelector('.pg-num').textContent === '2/2'`), 3000, 'page 2 of 2');
+      t.ok(await js(`document.querySelector('.pg-btn[aria-label="Page down"]').disabled`), 'on the last page the down arrow rests (no wrap to page 1)');
+      const hgt = await js(`(() => { const s = document.querySelector('.strip'); return s && !s.hidden ? Math.round(s.getBoundingClientRect().height) : -1; })()`);
+      t.ok(hgt > 0 && hgt <= 56, 'no fight: the strip is one slim line', hgt);
+      await set('phone', { ...two, pages: [[null, null, null, null, null, null]] }); await set('tablet', { ...two, pages: [[null, null, null, null, null, null]] });
+      await t.until(() => js(`(() => { const e = document.querySelector('.deck-empty'); return !!e && !e.hidden && e.textContent; })()`), 4000, 'an empty deck says so');
+    } finally { sd.close(); w.destroy(); await set('phone', decks0.phone); await set('tablet', decks0.tablet); if (t.state.join) await t.g(`window.ts.players('join', { on: false })`); }
   });
 
   area.deep('the DM\'s phone gets the remote\'s list and can black the TV out', async (t) => {
@@ -476,6 +593,124 @@ module.exports = (area) => {
     sd.close();
   });
 
+  // YN1, YN3, YN5: a refused key says why; Start the fight asks on the phone; End the fight can be undone there
+  area.deep('YN1, YN3, YN5: a refused deck key says why; Start asks about unrolled enemies; End the fight comes back with Undo', async (t) => {
+    const sp = await ph.run(D.token, 'run', { item: { kind: 'do', ref: 'sp-next', label: 'Spotify next song', icon: 'player-track-next' } });
+    t.ok(sp.ok === false && sp.error && sp.error !== 'That didn\'t work', 'Spotify next without Spotify: the reason comes to the phone', sp);
+    if (t.state.init) t.handle('init.end', {});
+    try {
+      const a = await ph.run(D.token, 'init', { do: 'start' });
+      if (a.ask || (a.pcs && a.pcs.length)) { // (YI3: players without a number are asked about as well)
+        t.ok(!t.state.init || !t.state.init.running, 'nothing started while the phone asks', a);
+        const k = await ph.run(D.token, 'run', { item: { kind: 'do', ref: 'fight-start', label: 'Start the fight', icon: 'swords' } });
+        t.ok(k.ok === false && k.ask === a.ask && JSON.stringify(k.pcs || []) === JSON.stringify(a.pcs || []), 'the deck key asks the same', k);
+        const go = await ph.run(D.token, 'init', { do: 'start', roll: true });
+        t.ok(go.ok && t.state.init && t.state.init.running && t.state.init.entries.filter((e) => !e.pc).every((e) => e.init != null), 'Roll and start: rolled and running', go);
+      } else t.ok(a.ok && t.state.init && t.state.init.running, 'started (no enemy without a number here)', a);
+      await ph.run(D.token, 'init', { do: 'next' });
+      const turn = t.state.init.turn;
+      const e = await ph.run(D.token, 'run', { item: { kind: 'do', ref: 'fight-end', label: 'End the fight', icon: 'player-stop' } });
+      t.ok(e.ok && e.undo && !t.state.init, 'End the fight from the phone, with an undo', e);
+      const u = await ph.run(D.token, e.undo.op, e.undo.arg);
+      t.ok(u.ok && t.state.init && t.state.init.running && t.state.init.turn === turn, 'Undo on the phone: the fight back on the same turn', [u, t.state.init && t.state.init.turn, turn]);
+    } finally { if (t.state.init) t.handle('init.end', {}); }
+  });
+
+  // YN8: a size or a preset keeps each button in its place, and Custom comes back as it was
+  area.deep('YN8: a new size keeps places; a preset tried and Custom again loses nothing', async (t) => {
+    const deck0 = JSON.parse(JSON.stringify(t.settings.remote.decks.phone));
+    const set = (deck) => t.g(`window.ts.remote('deck.set', { which: 'phone', deck: ${JSON.stringify(deck)} })`);
+    try {
+      const mk = (p, k) => ({ kind: 'moment', ref: 'nat20', label: `P${p}K${k}`, icon: null });
+      const pages = [0, 1].map((p) => Array.from({ length: 24 }, (_, k) => mk(p, k)));
+      await set({ preset: 'custom', top: 'turn', info: false, source: 'custom', cols: 8, rows: 3, pages });
+      const lbl = () => t.settings.remote.decks.phone.pages.map((pg) => pg.map((x) => (x ? x.label : null)));
+      const before = JSON.stringify(lbl());
+      await t.g(`window.ts.remote('deck.preset', { which: 'phone', id: 'turn12' })`);
+      const P = t.settings.remote.decks.phone;
+      t.eq([P.cols, P.rows], [6, 2], 'the preset\'s size');
+      t.eq(P.pages[0][7] && P.pages[0][7].label, 'P0K9', 'line 2, column 2 stays line 2, column 2');
+      t.ok(P.pages.every((pg) => pg.some(Boolean)), 'no empty page in between', P.pages.length);
+      t.eq(P.pages.flat().filter(Boolean).length, 48, 'every button still there');
+      await t.g(`window.ts.remote('deck.preset', { which: 'phone', id: 'custom' })`);
+      t.eq(JSON.stringify(lbl()), before, 'Custom again: the same pages, the same places');
+      t.eq([t.settings.remote.decks.phone.cols, t.settings.remote.decks.phone.rows], [8, 3], 'and its size');
+    } finally { await set(deck0); }
+  });
+
+  // audit YN13, YN14: the deck editor's list has the fight's keys (YN15's regrouping was undone: Glinn's rule); a click in the list on a full page never
+  // overwrites a button (it goes to a new page); a key the phone greys "PC" is greyed in the editor too
+  area.quick('YN13-14: the deck list has the fight keys; adding to a full page loses nothing; a PC-only key is greyed', async (t) => {
+    const deck0 = JSON.parse(JSON.stringify(t.settings.remote.decks.phone));
+    const set = (deck) => t.g(`window.ts.remote('deck.set', { which: 'phone', deck: ${JSON.stringify(deck)} })`);
+    try {
+      const full = Array.from({ length: 12 }, (_, k) => ({ kind: 'moment', ref: 'nat20', label: `K${k}`, icon: null }));
+      full[11] = { kind: 'do', ref: 'fit', label: 'Fit', icon: null }; // (only at the PC)
+      await set({ preset: 'custom', top: 'turn', info: false, source: 'custom', cols: 6, rows: 2, pages: [full] });
+      await t.g(`DeckEditor.open({ state: () => Play.state(), refresh: () => {}, which: 'phone' }); 1`);
+      const all = await t.until(() => t.g(`(() => { const d = document.querySelectorAll('.dk-cat .dk-grp .dk-item'); return d.length ? [...d].map((x) => x.textContent.trim()) : null; })()`), 6000, 'the deck list');
+      t.ok(all.includes('Next turn') && all.includes('End the fight'), 'the list has Next turn and End the fight (its groups as before the night: Glinn\'s rule)', all.slice(0, 40));
+      await t.until(() => t.g(`!!document.querySelector('.dk-key.pc')`), 4000, 'the PC-only key greyed in the editor');
+      await t.g(`[...document.querySelectorAll('.dk-cat .dk-item')].find((x) => x.textContent.trim() === 'Blackout').click()`);
+      const labels = await t.until(() => { const l = t.settings.remote.decks.phone.pages.flat().filter(Boolean).map((x) => x.label); return l.includes('Blackout') && l; }, 4000, 'Blackout in the deck');
+      t.eq(full.map((x) => x.label).filter((x) => !labels.includes(x)), [], 'buttons lost');
+      t.ok(t.settings.remote.decks.phone.pages[0].every((x, i) => x && x.label === full[i].label), 'the full page as it was');
+    } finally { await t.calm(); await set(deck0); }
+  });
+
+  // YV22: a deck from the hotbar leaves out the keys that need the mouse on the map; the rest close up
+  area.quick('YV22: a hotbar deck leaves out tokens and map tools, the rest side by side', async (t) => {
+    const deck0 = JSON.parse(JSON.stringify(t.settings.remote.decks.phone));
+    const hot0 = JSON.parse(JSON.stringify(t.store.cur.meta.hotbar || []));
+    const sd = ph.stream(D.token);
+    try {
+      await t.g(`window.ts.remote('deck.set', { which: 'phone', deck: { preset: 'turnHotbar', top: 'turn', info: false, source: 'hotbar', cols: 5, rows: 2 } })`);
+      await t.cmd('hotbar.set', { slots: [{ kind: 'tool', ref: 'fog', label: 'Fog', icon: 'cloud' }, { kind: 'do', ref: 'blackout', label: 'Blackout', icon: null }, { kind: 'tool', ref: 'measure', label: 'Measure', icon: null }, { kind: 'do', ref: 'grid', label: 'Grid on/off', icon: null }, { kind: 'do', ref: 'join', label: 'Join code', icon: null }] });
+      const pg = await t.until(() => { const d = sd.last && sd.last.deck; const p = d && d.pages && d.pages[0]; return p && p.some((x) => x && x.label === 'Grid on/off') && p; }, 15000, 'the hotbar deck on the GM phone');
+      t.eq(pg.slice(0, 3).map((x) => x && x.label), ['Blackout', 'Grid on/off', 'Join code'], 'three keys side by side, no map tool', pg.map((x) => x && x.label));
+      t.ok(!pg.some((x) => x && x.pc), 'no greyed PC key');
+    } finally { sd.close(); await t.cmd('hotbar.set', { slots: hot0 }); await t.g(`window.ts.remote('deck.set', { which: 'phone', deck: ${JSON.stringify(deck0)} })`); }
+  });
+
+  // audit YN34: two Lightnings with two names; Find with no match says so; Empty it greyed on an empty page; the colour row stands
+  area.quick('YN34: Lightning strike apart from Lightning; Nothing found; Empty it greyed on an empty page; the colour row always there', async (t) => {
+    const deck0 = JSON.parse(JSON.stringify(t.settings.remote.decks.phone));
+    const set = (deck) => t.g(`window.ts.remote('deck.set', { which: 'phone', deck: ${JSON.stringify(deck)} })`);
+    try {
+      await set({ preset: 'custom', top: 'turn', info: false, source: 'custom', cols: 4, rows: 2, pages: [Array(8).fill(null)] });
+      await t.g(`DeckEditor.open({ state: () => Play.state(), refresh: () => {}, which: 'phone' }); 1`);
+      await t.until(() => t.g(`!!document.querySelector('.dk-cat .dk-item')`), 6000, 'the list');
+      const find = (q) => t.g(`(() => { const i = document.querySelector('.dk-cat input'); i.value = ${JSON.stringify(q)}; i.dispatchEvent(new Event('input')); return [...document.querySelectorAll('.dk-cat .dk-item')].map((x) => x.textContent.trim()); })()`);
+      const light = await find('lightning');
+      t.ok(light.includes('Lightning strike') && light.includes('Lightning'), 'two Lightnings, two names', light);
+      await find('zzqqxx');
+      t.eq(await t.g(`document.querySelector('.dk-cat-list').textContent.trim()`), 'Nothing found', 'Find with no match');
+      await find('');
+      const st = await t.g(`(() => { const e = [...document.querySelectorAll('.dk-pagebtns button')].find((b) => /Empty it/.test(b.textContent)); const c = document.querySelector('.dk-colors'); return { empty: !!e && e.disabled, colors: !!c && c.classList.contains('off') }; })()`);
+      t.eq(st, { empty: true, colors: true }, 'an empty page: Empty it greyed, the colour row there and greyed');
+    } finally { await t.calm(); await set(deck0); }
+  });
+
+  // audit YN17, YN22: a GM device picks its deck itself (a player's phone can't); the panel knows when the devices' address is gone
+  area.quick('YN17, YN22: the GM phone switches to the tablet deck itself; an old address of the devices is noticed', async (t) => {
+    const sd = ph.stream(D.token);
+    try {
+      await t.until(() => sd.last && sd.last.which, 4000, 'the DM phone\'s state');
+      const was = sd.last.which;
+      t.ok((await ph.run(D.token, 'deck', { deck: 'tablet' })).ok, 'the GM phone asks for the tablet deck');
+      await t.until(() => sd.last.which === 'tablet', 4000, 'the tablet deck on the GM phone');
+      const no = await ph.run(A.token, 'deck', { deck: 'tablet' });
+      t.ok(no.status === 403 || no.ok === false, 'a player\'s phone can\'t', no);
+      await ph.run(D.token, 'deck', { deck: was === 'tablet' ? 'tablet' : null });
+    } finally { sd.close(); }
+    const host0 = t.settings.remote.dmHost;
+    try {
+      t.settings.remote.dmHost = '10.254.254.254:1';
+      await t.g(`window.ts.players('set', {})`);
+      await t.until(() => t.g(`!!(Play.state().remote && Play.state().remote.moved)`), 4000, 'the panel\'s state: the address changed');
+    } finally { if (host0 === undefined) delete t.settings.remote.dmHost; else t.settings.remote.dmHost = host0; }
+  });
+
   // ---------- UI audit, group UI 5: Phones (Open Points VE) ----------
   const devOf = (t, x) => (t.settings.remote.devices || []).find((d) => d.token === x.token);
   const fresh = (t) => t.g(`window.ts.players('set', {})`); // (the GM's state anew)
@@ -487,7 +722,7 @@ module.exports = (area) => {
     const rows = async () => { await fresh(t); return t.g(`Play.state().players.phones.map((d) => [d.name, d.char, d.connected])`); };
     // (30 Nov 2026: it waits for the list. Read in the same instant as the pick, the list was sometimes the one from before:
     // this failed once in a full run, and the line about Mira further down failed whenever the area was run quick)
-    await t.until(async () => (await rows()).some((x) => x[0] === 'Mira\'s Phone A'), 4000, 'Mira\'s Phone A in the GM\'s list');
+    await t.until(async () => (await rows()).some((x) => x[0] === 'Mira · Phone A'), 4000, 'Mira · Phone A in the GM\'s list (YM30)');
     const no = await ph.run(B.token, 'pick', { name: 'Mira' });
     t.ok(!no.ok && /another phone/.test(no.error || ''), 'while Phone A is connected Phone B is turned away', no);
     try {
@@ -555,6 +790,7 @@ module.exports = (area) => {
   area.quick('VE11: an old code is answered without a panel that does not exist', async (t) => {
     const bad = await ph.pair('000001', 'st-y', 'Stranger');
     t.ok(/join code/.test(bad.error || '') && /Gamemaster remote/.test(bad.error || '') && !/→ Remote\b/.test(bad.error || ''), 'what an old code is told', bad.error);
+    t.ok(bad.old === true && /10 minutes/.test(require('fs').readFileSync(require('path').join(__dirname, '..', '..', 'remote.js'), 'utf8')), 'an old code is marked as old, so the phone says its own sentence (YN32.3); "wait 10 minutes"', bad);
   });
 
   // (Glinn, 12 Dec 2026) a fight: the stick steers a ghost, Undo takes a step back, Move walks the path; no limits, a count
@@ -588,8 +824,12 @@ module.exports = (area) => {
       // the TV: the ghost, the dotted line, the count against the speed
       const seen = await t.until(() => tv(`const g = document.querySelector('.sv-ghost'); const tag = document.querySelector('.sv-trail-total'); return g && tag ? { line: !!document.querySelector('.sv-ghost-path polyline'), tag: tag.textContent } : null;`), 3000, 'the ghost on the TV');
       t.eq(seen, { line: true, tag: '25 / 30 ft' }, 'the ghost, its line and the count on the TV');
+      await tv(`window.__ghost = document.querySelector('.sv-ghost'); window.__ghostAt = window.__ghost.dataset.x + ',' + window.__ghost.dataset.y; return 0;`);
       t.ok((await step('nw')).ok, 'back north-west onto the path\'s square before');
       await t.until(() => F().total === 15, 3000, 'that step comes off: 15 ft');
+      // (audit YM13) the ghost glides to its square: the same element, moving with a short animation
+      const glide = await t.until(() => tv(`const g = document.querySelector('.sv-ghost'); return g && g.dataset.x + ',' + g.dataset.y !== window.__ghostAt ? { same: g === window.__ghost, glide: g.getAnimations().some((a) => a.id === 'sv-ghost-glide') } : null;`), 3000, 'the ghost one square back on the TV');
+      t.eq(glide.same, true, 'the ghost on the TV is the same element after a step (it glides, no jump)');
       t.ok((await ph.run(A.token, 'undo', {})).ok, 'Undo');
       await t.until(() => F().total === 10, 3000, 'one more step off: 10 ft');
       t.eq(at(t), p0, 'and the token has not moved yet');
@@ -612,8 +852,10 @@ module.exports = (area) => {
       // the next turn: the count starts again, a ghost not walked is dropped
       t.ok((await step('w')).ok, 'a new ghost');
       await t.until(() => F().ghost, 3000, 'the ghost');
+      await t.g(`document.querySelectorAll('.toast').forEach((x) => x.remove()); 1`);
       t.handle('init.next', {});
       await t.until(() => F().mine === false, 3000, 'the Ogre\'s turn');
+      await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((e) => /Mira's path was not walked/.test(e.textContent))`), 4000, 'the word on the GM screen (audit YM14)');
       t.handle('init.next', {});
       await t.until(() => F().mine && F().total === 0 && !F().ghost, 3000, 'Mira again: 0 ft, the ghost dropped');
       t.eq(at(t), [p0[0] + 5, p0[1] + 2], 'the token stayed where it was walked to');
@@ -647,6 +889,27 @@ module.exports = (area) => {
       t.handle('init.end', {});
       await t.g(`window.ts.settings({ "tokens": { "pass": false } })`);
       t.handle('layer.remove', { mapId, id: ogre });
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
+    }
+  });
+
+  // (audit PHONE-2) a path laid, then a monster steps onto it: Move checks the path as it is now
+  area.quick('a fight: a monster that steps onto a laid path stops Move ("No way there")', async (t) => {
+    await only(t, A, 'Mira');
+    const p0 = at(t); const home = { x: mira(t).x, y: mira(t).y };
+    const step = async (dir) => { await t.sleep(220); return ph.run(A.token, 'move', { dir }); };
+    let ogre = null;
+    t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      await t.until(() => sa.last.ctl.me.fight && sa.last.ctl.me.fight.mine, 4000, 'Mira\'s turn');
+      t.ok((await step('e')).ok && (await step('e')).ok, 'a ghost two squares east');
+      ogre = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: home.x + s, y: home.y, size: 1 }).selected;
+      const go = await ph.run(A.token, 'go', {});
+      t.ok(!go.ok && /No way there/.test(go.error || ''), 'Move is refused: the ogre stands on the path', go);
+      t.eq(at(t), p0, 'the token has not moved');
+    } finally {
+      t.handle('init.end', {});
+      if (ogre) t.handle('layer.remove', { mapId, id: ogre });
       t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
     }
   });
@@ -699,7 +962,7 @@ module.exports = (area) => {
       const no = await ph.run(A.token, 'go', {});
       t.ok(!no.ok, 'Move is refused', no);
       t.ok(await t.until(() => t.t(`!!document.querySelector('.sv-cur.no')`), 3000, 'the red ring'), 'the TV\'s ring turns red');
-      t.ok(!JSON.stringify(sa.last).includes('Ogre'), 'the monster\'s name is nowhere on the phone');
+      t.ok(!JSON.stringify({ ...sa.last, fight: null }).includes('Ogre'), 'the monster\'s name is nowhere on the phone (but the turn order, as on the TV: YI11)');
       // the monster hidden by the GM: not there for the way (a way round it would give it away)
       t.handle('layer.update', { mapId, id: ogre, hidden: true });
       await slideTo(t, 0, 0);
@@ -821,6 +1084,29 @@ module.exports = (area) => {
     }
   });
 
+  // (review 14 Dec 2026, Buffs and Debuffs) every condition of every game has its own icon and colour on the phone (none
+  // falls back to the plain circle), each icon one the phone carries; the phone still gets only the names
+  area.quick('every condition of every game has its own icon and colour on the phone, each icon one the phone carries', async (t) => {
+    const src = (f) => fs.readFileSync(path.join(__dirname, '..', '..', f), 'utf8');
+    const m = /const COND_LOOK = (\{[\s\S]*?\});\r?\n/.exec(src('remote/app.js'));
+    t.ok(!!m, 'the phone\'s table of condition looks');
+    const LOOK = new Function(`return ${m[1]};`)();
+    const PATHS = new Function(`${src('renderer/icons.js')}; return ICON_PATHS;`)();
+    const FX = require(path.join(__dirname, '..', '..', 'renderer', 'fx-data.js'));
+    const all = ['dnd2014', 'dnd2024', 'pf2', 'cpred'].flatMap((r) => FX.condsFor(r));
+    t.eq([...new Set(all.filter((c) => !LOOK[c]))], [], 'no condition without its icon');
+    t.eq(Object.entries(LOOK).filter(([, [icn, col]]) => !PATHS[icn] || !/^#[0-9a-f]{6}$/i.test(col)).map(([k]) => k), [], 'every icon in icons.js, every colour a colour');
+    t.eq(['Burning', 'Cursed', 'Hexed', 'Marked', 'Blessed', 'Dodging', 'Enlarged', 'Flying', 'Hasted', 'Heroic', 'Inspired', 'Protected', 'Shielded'].map((c) => LOOK[c][0]),
+      ['flame', 'pentagram', 'hexagon', 'target', 'pray', 'arrows-left-right', 'arrows-maximize', 'feather', 'bolt', 'medal', 'music', 'shield-heart', 'shield-check'], 'the new ones as the mock-up');
+    t.eq([LOOK.Sleeping[0], LOOK.Unconscious[0]], ['moon', 'user-off'], 'Sleeping takes the moon; Unconscious (knocked out) its own icon (review 14 Dec 2026)');
+    await only(t, A, 'Mira');
+    t.handle('layer.update', { mapId, id: tMira, cond: ['Blessed', 'Burning'] });
+    try {
+      await t.until(() => JSON.stringify(meA().conds) === '["Blessed","Burning"]', 3000, 'a buff and a debuff on the phone, by name');
+      t.ok(!Object.keys(meA()).some((k) => /buff/i.test(k)), 'nothing more than the names reaches the phone', Object.keys(meA()));
+    } finally { t.handle('layer.update', { mapId, id: tMira, cond: [] }); }
+  });
+
   area.quick('Own conditions: on and off from the phone, on the token as the GM sets them, chips in the phone\'s state; refused when the GM switched it off', async (t) => {
     await only(t, A, 'Mira');
     try {
@@ -828,10 +1114,11 @@ module.exports = (area) => {
       t.ok((await ph.run(A.token, 'cond', { name: 'Prone' })).ok, 'Prone on');
       t.eq(mira(t).cond, ['Prone'], 'on the token');
       await t.until(() => (meA().conds || []).includes('Prone'), 3000, 'the chip on the phone');
-      t.ok((await ph.run(A.token, 'cond', { name: 'Poisoned' })).ok, 'Poisoned on');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Rage' })).ok, 'Rage on');
       await t.until(() => (meA().conds || []).length === 2, 3000, 'two chips');
       t.ok((await ph.run(A.token, 'cond', { name: 'Prone' })).ok, 'Prone off');
-      t.eq(mira(t).cond, ['Poisoned'], 'off the token');
+      t.eq(mira(t).cond, ['Rage'], 'off the token');
+      t.handle('layer.update', { mapId, id: tMira, cond: ['Poisoned'], noHistory: true }); // (the GM's)
       const bad = await ph.run(A.token, 'cond', { name: 'Flying high' });
       t.ok(!bad.ok, 'a condition the rules do not have is refused', bad);
       await t.g(`window.ts.players('set', { selfCond: false })`);
@@ -842,6 +1129,55 @@ module.exports = (area) => {
       t.eq(mira(t).cond, ['Poisoned'], 'the token as it was');
     } finally {
       await t.g(`window.ts.players('set', { selfCond: true })`);
+      t.handle('layer.update', { mapId, id: tMira, cond: [], noHistory: true });
+    }
+  });
+  // (Glinn, 14 Dec 2026: "One size bigger") Enlarged set from the phone makes the token one size bigger, as from the GM
+  area.quick('Enlarged from the phone: the token one size bigger while it is on, its own size and square again when it is off', async (t) => {
+    await only(t, A, 'Mira');
+    const m0 = { ...mira(t) }; const s0 = m0.size || 1;
+    try {
+      await t.until(() => Array.isArray(meA().condList) && meA().condList.includes('Enlarged'), 3000, 'Enlarged among the phone\'s conditions');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Enlarged' })).ok, 'Enlarged on');
+      t.eq(mira(t).size, { 0.5: 1, 1: 2, 2: 3, 3: 4, 4: 4 }[s0] || s0, 'one size bigger');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Enlarged' })).ok, 'Enlarged off');
+      t.eq([mira(t).size, mira(t).x, mira(t).y], [s0, m0.x, m0.y], 'its own size and square again');
+    } finally {
+      t.handle('layer.update', { mapId, id: tMira, cond: [], size: s0, x: m0.x, y: m0.y, noHistory: true });
+    }
+  });
+
+  // (14 Dec 2026, Glinn: "only the things the player does himself"; the debuffs the GM sets) per game the phone offers
+  // exactly its self list as switches; the PC refuses any other name, on and off, whatever the phone sends
+  area.quick('Own conditions: per game only what the player does himself; the GM\'s refused from the phone, on and off', async (t) => {
+    const FX = require(path.join(__dirname, '..', '..', 'renderer', 'fx-data.js'));
+    const SELF = {
+      dnd2014: ['Concentrating', 'Dodging', 'Enlarged', 'Flying', 'Heroic', 'Hidden', 'Invisible', 'Prone', 'Rage', 'Shielded'],
+      pf2: ['Hidden', 'Prone', 'Rage'], cpred: ['Prone'],
+    };
+    SELF.dnd2024 = SELF.dnd2014;
+    const rules0 = await t.g(`Play.state().settings.rules || null`);
+    await only(t, A, 'Mira');
+    try {
+      for (const id of ['dnd2014', 'dnd2024', 'pf2', 'cpred']) {
+        t.eq(FX.condSelf(id), SELF[id], `${id}: the self list, in the game's order`);
+        await t.g(`window.ts.settings({ rules: ${JSON.stringify(id)} })`);
+        let n = 0;
+        await t.until(() => { t.handle('layer.update', { mapId, id: tMira, cond: n++ % 2 ? [] : ['Prone'], noHistory: true }); return JSON.stringify(meA().condList) === JSON.stringify(SELF[id]); }, 4000, `${id}: exactly these switches on the phone`);
+      }
+      await t.g(`window.ts.settings({ rules: 'dnd2014' })`);
+      t.handle('layer.update', { mapId, id: tMira, cond: ['Poisoned', 'Rage'], noHistory: true });
+      await t.until(() => JSON.stringify(meA().conds) === '["Poisoned","Rage"]', 3000, 'the GM\'s Poisoned, her Rage');
+      for (const [name, on] of [['Poisoned', false], ['Poisoned', true], ['Paralyzed', true], ['Blessed', true]]) {
+        const r = await ph.run(A.token, 'cond', { name, on });
+        t.ok(!r.ok, `${name} ${on ? 'on' : 'off'} from the phone: refused`, r);
+      }
+      t.ok(!(await ph.run(A.token, 'cond', { name: 'Poisoned' })).ok, 'a toggle without on: refused');
+      t.eq(mira(t).cond, ['Poisoned', 'Rage'], 'the token as it was');
+      t.ok((await ph.run(A.token, 'cond', { name: 'Rage', on: false })).ok, 'her own Rage off still works');
+      t.eq(mira(t).cond, ['Poisoned'], 'the GM\'s Poisoned stays');
+    } finally {
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`);
       t.handle('layer.update', { mapId, id: tMira, cond: [], noHistory: true });
     }
   });
@@ -867,7 +1203,9 @@ module.exports = (area) => {
       t.eq(bad, [], `nothing cut off or over the square: ${what}`);
     };
     const home = homeSq(t);
+    const foesWas = t.settings.initFoes;
     try {
+      if (t.settings.players) delete t.settings.players.seats; // (YV7: a seat kept with Mira by an earlier check would skip the set-up)
       await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${Z.token}`);
       await t.until(() => js(`[...document.querySelectorAll('.pick-card')].some((b) => b.textContent.includes('Mira'))`), 8000, 'Who are you? with Mira');
       await js(`[...document.querySelectorAll('.pick-card')].find((b) => b.textContent.includes('Mira')).click()`);
@@ -876,8 +1214,12 @@ module.exports = (area) => {
       await t.until(() => js(`!!document.querySelector('.ctl.drive .dr-sq')`), 5000, 'the controller');
       // outside a fight: Aim and Ping, no End turn, no Cursor
       t.eq((await corners()).map((c) => c.k).sort(), ['aim', 'ping'], 'outside a fight: Aim and Ping');
+      t.settings.initFoes = 'enemy'; // (YI11: Enemy names hidden until revealed; with them shown the strip names the Ogre, as the TV does)
       t.handle('init.start', { mapId, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
       await t.until(async () => (await corners()).length === 4, 4000, 'four corners on her turn');
+      // (audit YM1) the turn order under her name: her face first, the unknown Ogre as ??
+      const ord = await t.until(async () => { const o = await js(`[...document.querySelectorAll('.ctl-names .ctl-order .ord')].map((e) => [e.classList.contains('cur'), e.textContent.trim()])`); return o.length >= 2 && o; }, 4000, 'the turn order strip under the name');
+      t.eq([ord[0][0], ord[1][1]], [true, '??'], 'now first, the Ogre not met as ??');
       const c4 = await corners(); const by = Object.fromEntries(c4.map((c) => [c.k, c]));
       t.eq([by.end.at, by.aim.at, by.cur.at, by.ping.at], ['tl', 'tr', 'bl', 'br'], 'End turn top left, Aim top right, Cursor bottom left, Ping bottom right');
       t.ok(c4.every((c) => c.w >= 52), 'every corner at least 52 px', c4);
@@ -921,6 +1263,14 @@ module.exports = (area) => {
       await js(`[...document.querySelectorAll('.dr-panel .ctog')].find((b) => b.dataset.c === 'Prone').click(); 0`);
       await t.until(() => (mira(t).cond || []).includes('Prone'), 3000, 'Prone set from the panel');
       await t.until(() => js(`[...document.querySelectorAll('.ctl-names .chip')].some((c) => c.textContent === 'Prone')`), 3000, 'the chip under her name');
+      // (14 Dec 2026) what the GM put on her: plain chips above the switches, with their value; no switch, no button
+      t.handle('layer.update', { mapId, id: tMira, cond: ['Prone', 'Poisoned', 'Exhausted 2'], noHistory: true });
+      const gm = await t.until(() => js(`(() => { const r = document.querySelector('.dr-panel .cgm'); return r && [...r.children].map((c) => [c.tagName, c.textContent, c.tabIndex, !!c.closest('button')]); })()`), 3000, 'the GM\'s chips in the panel');
+      t.eq(gm, [['SPAN', 'Poisoned', -1, false], ['SPAN', 'Exhausted 2', -1, false]], 'the GM\'s two, plain, with the value; not buttons, not focusable');
+      t.eq(await js(`[...document.querySelectorAll('.dr-panel .ctog')].map((b) => b.dataset.c).filter((c) => ['Poisoned', 'Exhausted'].includes(c))`), [], 'no switch for them');
+      t.ok(await js(`(() => { const a = document.querySelector('.dr-panel .cgm'); const b = document.querySelector('.dr-panel .ctoggles'); return !!(a.compareDocumentPosition(b) & Node.DOCUMENT_POSITION_FOLLOWING); })()`), 'the chips above the switches');
+      t.handle('layer.update', { mapId, id: tMira, cond: ['Prone'], noHistory: true });
+      await t.until(() => js(`!document.querySelector('.dr-panel .cgm')`), 3000, 'nothing of the GM\'s: no row');
       await js(`history.back(); 0`);
       await t.until(() => js(`!document.querySelector('.dr-panel')`), 2000, 'Back closes the panel');
       t.ok(await js(`!!document.querySelector('.ctl.drive')`), 'the controller is still there');
@@ -946,6 +1296,7 @@ module.exports = (area) => {
     } finally {
       await js(`localStorage.removeItem('ts.remote.lefty'); 0`).catch(() => {});
       t.handle('init.end', {});
+      if (foesWas === undefined) delete t.settings.initFoes; else t.settings.initFoes = foesWas;
       t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, cond: [], final: true, noHistory: true });
       sz.close(); w.destroy(); await ph.run(Z.token, 'unpick', {});
     }
@@ -963,6 +1314,7 @@ module.exports = (area) => {
     const stick = (type, fx, fy) => js(`(() => { const el = document.querySelector('.ctl .stick'); const b = el.getBoundingClientRect(); const R = b.width / 2; el.dispatchEvent(new PointerEvent(${JSON.stringify(type)}, { pointerId: 7, clientX: b.left + R + ${fx} * R * 0.7, clientY: b.top + R + ${fy} * R * 0.7, bubbles: true, cancelable: true, pointerType: 'touch', isPrimary: true })); return 0; })()`);
     const aims = () => t.g(`document.querySelectorAll('#viewport .sv-aim').length`);
     try {
+      if (t.settings.players) delete t.settings.players.seats; // (YV7: a fresh seat set-up)
       await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${Q.token}`);
       await t.until(() => js(`[...document.querySelectorAll('.pick-card')].some((b) => b.textContent.includes('Mira'))`), 8000, 'Who are you? with Mira');
       // VE12: the cards stay the same cards while states come in
@@ -970,9 +1322,17 @@ module.exports = (area) => {
       await t.g(`window.ts.players('set', { pings: false })`); await t.g(`window.ts.players('set', { pings: true })`);
       await t.sleep(1300);
       t.eq(await js(`window.__card === document.querySelector('.pick-card')`), true, 'Who are you? is not built anew with every state');
-      await js(`[...document.querySelectorAll('.pick-card')].find((b) => b.textContent.includes('Mira')).click()`);
+      t.eq(await js(`(() => { const b = [...document.querySelectorAll('.pick-card')].find((x) => x.textContent.includes('Mira')); b.click(); return b.classList.contains('chosen'); })()`), true, 'YM27: the tapped card rings at once');
       await t.until(() => js(`!!document.querySelector('.ctl.calib')`), 5000, 'the seat set-up');
-      t.eq(await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().textContent`), 'Skip (it is away from me)', 'no seat yet: Skip');
+      t.eq(await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().textContent`), 'Skip', 'no seat yet: Skip');
+      // (audit YM15) the picked face with "Not you?"; Back goes back to Who are you? and the TV's edge goes dark
+      t.eq(await js(`(() => { const w = document.querySelector('.calib-who'); return w ? [w.querySelector('b').textContent, w.querySelector('.notyou').textContent] : null; })()`), ['Mira', 'Not you?'], 'the seat screen shows who was picked');
+      await t.until(() => t.state.calib, 3000, 'the TV\'s edge glowing');
+      await js(`history.back(); 0`);
+      await t.until(() => js(`!!document.querySelector('.ctl.pick') && !document.querySelector('.ctl.calib')`), 5000, 'Back: Who are you? again');
+      await t.until(() => !t.state.calib, 3000, 'the TV\'s edge dark after Back');
+      await js(`[...document.querySelectorAll('.pick-card')].find((b) => b.textContent.includes('Mira')).click()`);
+      await t.until(() => js(`!!document.querySelector('.ctl.calib')`), 5000, 'the seat set-up again');
       // the seat: the TV's top edge is to the right of this player
       await stick('pointerdown', 1, 0); await stick('pointerup', 1, 0);
       await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 5000, 'the controller');
@@ -986,6 +1346,7 @@ module.exports = (area) => {
       await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`);
       await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 4000, 'the controller again');
       t.eq(await js(`localStorage.getItem('ts.remote.seat')`), '90', 'the seat after Cancel');
+      t.eq((t.settings.players.seats || {}).Mira, 90, 'the PC keeps the seat with Mira, for a new phone (YV7)');
       await t.until(() => !t.state.calib, 3000, 'the TV\'s edge dark again');
       // VE5: the touch is taken away (a call, a swipe from the edge): no step
       const p0 = at(t);
@@ -1021,6 +1382,11 @@ module.exports = (area) => {
       await js(`history.back(); 0`);
       await t.until(async () => !(await sheet()), 3000, 'Back closes the next one too');
       t.ok(await js(`!!document.querySelector('.ctl.drive')`), 'the controller is still there');
+      // (YV18) one more Back on the controller: a word, and the page stays
+      await js(`history.back(); 0`);
+      await t.until(() => js(`(() => { const x = document.querySelector('.toast'); return !!x && !x.hidden && x.textContent.includes('Back again to leave'); })()`), 3000, 'Back again to leave');
+      t.ok(await js(`location.hash.startsWith('#t=') && !!document.querySelector('.ctl.drive')`), 'Back on the controller: still there');
+      await t.sleep(2200); // (the guard step is back)
       // VE1: no campaign open on the PC: the phone waits and is still Mira afterwards
       t.handle('campaign.home');
       await t.until(() => js(`!!document.querySelector('.ctl.wait') && document.querySelector('.ctl.wait').textContent`), 6000, 'the phone waits');
@@ -1031,13 +1397,13 @@ module.exports = (area) => {
       const port = ph.port;
       await t.g(`window.ts.remote('set', { on: false })`);
       await t.until(() => js(`document.body.dataset.conn === 'lost'`), 8000, 'the phone notices the lost line');
-      const lost = await js(`({ chip: getComputedStyle(document.querySelector('.conn-chip')).display, text: document.querySelector('.conn-chip').textContent, stick: getComputedStyle(document.querySelector('.stick')).pointerEvents })`);
+      const lost = await js(`({ chip: getComputedStyle(document.querySelector('.conn-chip')).visibility === 'visible' ? 'on' : 'none', text: document.querySelector('.conn-chip').textContent, stick: getComputedStyle(document.querySelector('.stick')).pointerEvents })`);
       t.eq([lost.chip !== 'none', lost.text, lost.stick], [true, 'Reconnecting …', 'none'], 'Reconnecting … shows, the stick takes no touch');
       await t.g(`window.ts.remote('set', { on: true })`);
       await t.until(() => t.g(`Play.state().remote && Play.state().remote.port`), 8000, 'the phones\' server again');
       t.eq(await t.g(`Play.state().remote.port`), port, 'on the same port');
       await t.until(() => js(`document.body.dataset.conn === 'on'`), 15000, 'connected again by itself');
-      t.eq(await js(`getComputedStyle(document.querySelector('.conn-chip')).display`), 'none', 'the chip is gone');
+      await t.until(() => js(`getComputedStyle(document.querySelector('.conn-chip')).visibility === 'hidden'`), 2000, 'the chip is gone (it fades out, YV8.7)');
       t.eq(errs.filter((x) => !/Failed to load resource|ERR_CONNECTION|ERR_EMPTY|net::/.test(x)), [], 'errors in the phone app');
     } finally {
       w.destroy();
@@ -1050,6 +1416,96 @@ module.exports = (area) => {
   });
 
   // 7 Dec 2026 (Glinn: "player phone blue dark hologram style"): the phones learn the game by its id alone
+  area.deep('YM16, YM18, YM19, YM20, YM25, YM26: the real phone page: Same seat after 6 h; Moving Wolf; a handout leaves with a motion and closes with a swipe down; A+ on a text; Undo of Forget brings the phone back', async (t) => {
+    const { BrowserWindow } = require('electron');
+    await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {});
+    const Y = await ph.pair(t.settings.remote.playerKey, 'st-p', 'Phone P'); // (Phone P again: no more than 8 new devices from one address in 10 minutes)
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-ym' } });
+    const errs = [];
+    w.webContents.on('console-message', (e, lvl, msg) => { const level = typeof e.level === 'string' ? e.level : lvl; if (level === 'error' || level === 3) errs.push(e.message || msg); });
+    const js = (code) => w.webContents.executeJavaScript(code);
+    const md = path.join(t.dir, 'Phones note (test).md');
+    let txt = null; let wolf = null;
+    const toDrive = async () => {
+      await t.until(() => js(`!!document.querySelector('.ctl.calib, .ctl.drive')`), 6000, 'the seat set-up or the controller');
+      if (await js(`!!document.querySelector('.ctl.calib')`)) await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`);
+      await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 5000, 'the controller');
+    };
+    try {
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${Y.token}`);
+      await t.until(() => js(`[...document.querySelectorAll('.pick-card')].some((b) => b.textContent.includes('Mira'))`), 8000, 'Who are you? with Mira');
+      await js(`[...document.querySelectorAll('.pick-card')].find((b) => b.textContent.includes('Mira')).click()`);
+      await toDrive();
+      // YM26: the seat was set 7 h ago: the seat screen once, "Same seat" keeps it
+      const seat = await js(`localStorage.getItem('ts.remote.seat')`);
+      await js(`localStorage.setItem('ts.remote.seatAt', String(Date.now() - 7 * 3600e3)); location.reload(); 0`);
+      await t.until(() => js(`!!document.querySelector('.ctl.calib .same-seat')`), 8000, 'Same seat on a new evening');
+      await js(`document.querySelector('.ctl.calib .same-seat').click()`);
+      await t.until(() => js(`!!document.querySelector('.ctl.drive')`), 5000, 'the controller after Same seat');
+      t.eq(await js(`[localStorage.getItem('ts.remote.seat'), Date.now() - Number(localStorage.getItem('ts.remote.seatAt')) < 60000]`), [seat, true], 'Same seat keeps the seat and stamps it anew');
+      // YM16: a token handed to the phone is named under the character
+      wolf = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: cx - 4 * s, y: cy + 4 * s, size: 1 }).selected;
+      await t.g(`window.ts.players('hand', { id: ${JSON.stringify(devOf(t, Y).id)}, tokenId: ${JSON.stringify(wolf)} })`);
+      const mv = await t.until(() => js(`(() => { const e = document.querySelector('.ctl-handed'); return e && e.textContent; })()`), 4000, 'Moving … under the name');
+      t.ok(/^Moving \S/.test(mv), 'the phone says which token it moves', mv);
+      t.eq(devOf(t, Y).handed && devOf(t, Y).handed.id, wolf, 'YM30: the handed token is kept on the phone\'s record (it stays handed after a restart)');
+      await t.g(`window.ts.players('hand', { id: ${JSON.stringify(devOf(t, Y).id)}, tokenId: null })`);
+      await t.until(() => js(`!document.querySelector('.ctl-handed')`), 4000, 'its own token again: the line goes');
+      // YM18, YM25: a picture handout leaves with a short motion; at zoom 1 a pull down closes it
+      t.handle('handout.bag', { path: HO });
+      const openPic = async () => {
+        await js(`document.querySelector('.dr-tab[data-k="bag"]').click(); 0`);
+        await t.until(() => js(`!!document.querySelector('.dr-panel .ho-tile')`), 3000, 'the bag panel');
+        await js(`document.querySelector('.dr-panel .ho-tile').click(); 0`);
+        await t.until(() => js(`(() => { const i = document.querySelector('.ho-view:not(.closing) img'); return !!i && i.complete && i.naturalWidth > 0; })()`), 5000, 'the handout big');
+      };
+      await openPic();
+      await js(`document.querySelector('.ho-view .ho-x').click(); 0`);
+      t.eq(await js(`(() => { const v = document.querySelector('.ho-view'); return v ? v.classList.contains('closing') : 'gone at once'; })()`), true, 'closed, it stays a moment and fades (YM18)');
+      await t.until(() => js(`!document.querySelector('.ho-view')`), 1500, 'and then it is gone');
+      await openPic();
+      const pull = (type, y) => js(`(() => { const st = document.querySelector('.ho-view:not(.closing) .ho-stage'); const r = st.getBoundingClientRect(); st.dispatchEvent(new PointerEvent(${JSON.stringify(type)}, { pointerId: 3, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 + ${y}, bubbles: true, pointerType: 'touch', isPrimary: true })); return 0; })()`);
+      await pull('pointerdown', 0); await pull('pointermove', 30); await pull('pointermove', 60); await pull('pointerup', 60);
+      await t.sleep(300);
+      t.ok(await js(`!!document.querySelector('.ho-view:not(.closing)')`), 'a short pull springs back: the handout stays');
+      await pull('pointerdown', 0); for (const y of [40, 80, 120, 150]) await pull('pointermove', y); await pull('pointerup', 150);
+      await t.until(() => js(`!document.querySelector('.ho-view')`), 2000, 'a pull of 150 px down closes it (YM25)');
+      t.handle('handout.unbag', { path: HO });
+      // YM19: A+ on a text handout makes the letters bigger, kept on the phone
+      fs.writeFileSync(md, '# A letter\n\nDear Mira, the road north is closed.');
+      const r = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [md], cat: 'handouts' })})`);
+      txt = ((r && r.items) || []).find((x) => x.kind === 'text');
+      t.ok(txt, 'the text in the library', r);
+      t.handle('handout.bag', { path: txt.path });
+      await js(`document.querySelector('.dr-tab[data-k="bag"]').click(); 0`);
+      await t.until(() => js(`!!document.querySelector('.dr-panel .ho-tile-text')`), 3000, 'the bag panel with the text');
+      await js(`document.querySelector('.dr-panel .ho-tile-text').click(); 0`);
+      await t.until(() => js(`!!document.querySelector('.ho-textview:not(.closing) .ho-doc')`), 4000, 'the text on the phone');
+      const fs0 = await js(`parseFloat(getComputedStyle(document.querySelector('.ho-textview .ho-doc')).fontSize)`);
+      await js(`[...document.querySelectorAll('.ho-textview .ho-size')].pop().click(); 0`);
+      const fs1 = await js(`parseFloat(getComputedStyle(document.querySelector('.ho-textview .ho-doc')).fontSize)`);
+      t.ok(fs1 > fs0, 'A+ makes the letters bigger', [fs0, fs1]);
+      t.eq(await js(`localStorage.getItem('ts.remote.textsize')`), String(fs1), 'and the phone keeps the size');
+      await js(`document.querySelector('.ho-textview .ho-x').click(); 0`);
+      t.handle('handout.unbag', { path: txt.path });
+      // YM20: the GM forgets the phone and takes it back with Undo: the phone comes back on Mira by itself
+      const f = await t.g(`window.ts.remote('forget', { id: ${JSON.stringify(devOf(t, Y).id)} })`);
+      t.ok(f && f.ok && f.back, 'forgotten', f);
+      await t.until(() => js(`/disconnected/i.test(document.body.textContent)`), 8000, 'the phone says it was disconnected');
+      t.ok(await js(`!!localStorage.getItem('ts.remote.token')`), 'it keeps its pass for a while');
+      await t.g(`window.ts.remote('unforget', { id: ${JSON.stringify(f.back)} })`);
+      await t.until(() => js(`!!document.querySelector('.ctl.drive') && document.querySelector('.ctl-names b').textContent.startsWith('Mira')`), 12000, 'back on Mira without a new scan');
+      t.eq(errs.filter((x) => !/Failed to load resource|ERR_CONNECTION|ERR_EMPTY|net::|401/.test(x)), [], 'errors in the phone app');
+    } finally {
+      w.destroy();
+      if (wolf) t.handle('layer.remove', { mapId, id: wolf });
+      t.handle('handout.unbag', { path: HO });
+      if (txt) t.handle('handout.unbag', { path: txt.path });
+      try { fs.unlinkSync(md); } catch { /* */ }
+      await ph.run(Y.token, 'unpick', {}).catch(() => {});
+    }
+  });
+
   area.quick('the phones get the game\'s id and nothing more: cpred under Cyberpunk RED, still no handout\'s name or path', async (t) => {
     const rules0 = t.settings.rules;
     const sd = ph.stream(D.token);
@@ -1087,6 +1543,193 @@ module.exports = (area) => {
       const back = await t.until(async () => { const x = await look(); return x.rules !== 'cpred' && x; }, 5000, 'another game');
       t.eq([back.bg, back.torch], ['rgb(13, 14, 17)', '#e3963e'], 'another game: the warm colours again');
     } finally { await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0 || 'dnd2014')} })`); w.destroy(); }
+  });
+
+  // (audit night, 13 Dec 2026) YM1, YM2, YM3: every phone sees the fight; one that may not move draws nothing on the TV
+  area.quick('YM1, YM2, YM3: the fight on every phone (also paused and with moving off); no aim on the TV when it is not her turn', async (t) => {
+    await only(t, A, 'Mira');
+    const aims = (w) => t[w](`document.querySelectorAll('.sv-aim-cell').length`);
+    t.handle('init.start', { mapId, list: [{ name: 'Thorin', init: 20, pc: true }, { name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      t.handle('init.update', { show: true });
+      await t.until(() => FA().who === 'Thorin', 4000, 'Thorin\'s turn on Mira\'s phone');
+      t.ok(meA().can === false && FA().next === true, 'she may not move, and she is next', meA());
+      t.ok(((sa.last.fight || {}).cards || []).length >= 3, 'now, next and after reach the phone', sa.last.fight);
+      await t.sleep(250);
+      await ph.run(A.token, 'aim', { dir: 's', n: Date.now() });
+      await t.sleep(400);
+      t.eq([await aims('g'), await aims('t')], [0, 0], 'aims on the GM map and the TV on Thorin\'s turn');
+      t.handle('init.next', {});
+      await t.until(() => FA().mine, 3000, 'her turn');
+      await t.g(`window.ts.players('set', { pace: 'paused' })`);
+      await t.until(() => meA().can === false && meA().why === 'paused', 3000, 'paused');
+      t.ok(FA().mine && FA().speed === 30, 'paused: the phone still has her turn', FA());
+      await t.g(`window.ts.players('set', { on: false })`);
+      await t.until(() => sa.last.ctl.on === false, 3000, 'moving by phone off');
+      t.ok(FA().mine, 'moving off: the phone still has her turn', FA());
+    } finally {
+      await t.g(`window.ts.players('set', { on: true, pace: 'free' })`);
+      t.handle('init.end', {});
+    }
+  });
+
+  // (audit night) YV13: a dark table pauses the phones; lifted, moving works again
+  area.quick('YV13: Blackout pauses the phones, saying the table is dark', async (t) => {
+    await only(t, A, 'Mira');
+    await t.until(() => meA().can === true, 3000, 'she may move');
+    t.handle('table.blackout', { on: true });
+    try {
+      await t.until(() => meA().can === false && meA().why === 'paused', 3000, 'paused by the blackout');
+      t.eq(meA().error, 'The table is dark', 'the phone\'s words');
+      const r = await ph.run(A.token, 'move', { dir: 's' });
+      t.ok(!r.ok, 'a push does nothing', r);
+    } finally { t.handle('table.blackout', { on: false }); }
+    await t.until(() => meA().can === true, 3000, 'moving again after the blackout');
+  });
+
+  // (audit night) YV15: the GM's phone knows what is on the table
+  area.quick('YV15: the GM phone\'s table line says Blackout, then the map\'s name', async (t) => {
+    const sd = ph.stream(D.token);
+    try {
+      await t.until(() => sd.last && sd.last.table, 4000, 'the table line in the DM phone\'s state');
+      t.handle('table.blackout', { on: true });
+      await t.until(() => sd.last.table.text === 'Blackout', 3000, 'Blackout on the GM phone');
+      t.handle('table.blackout', { on: false });
+      const name = t.store.map(t.state.liveMapId) && t.store.map(t.state.liveMapId).name;
+      await t.until(() => sd.last.table.text === name, 3000, 'the map\'s name again');
+      t.ok(!('table' in sa.last), 'a player\'s phone does not get it');
+    } finally { if (t.state.blackout) t.handle('table.blackout', { on: false }); sd.close(); }
+  });
+
+  // (audit night) YV16: a word for the GM reaches the GM's phone, never a player's
+  area.quick('YV16: the GM screen\'s toast reaches the GM phone', async (t) => {
+    const sd = ph.stream(D.token);
+    try {
+      await t.until(() => sd.last, 4000, 'the DM phone\'s state');
+      t.handle('table.blackout', { on: true });
+      t.handle('break.start', { minutes: 5 }); // (lifts the blackout: "Blackout lifted")
+      await t.until(() => (sd.last.toasts || []).some((x) => x.text === 'Blackout lifted'), 3000, 'the toast on the GM phone');
+      t.ok(!JSON.stringify(sa.last).includes('Blackout lifted'), 'not on a player\'s phone');
+    } finally { t.handle('break.end', {}); if (t.state.blackout) t.handle('table.blackout', { on: false }); sd.close(); }
+  });
+
+  area.quick('YM5: on a zoomed TV the aim square is as big as the token', async (t) => {
+    await only(t, A, 'Mira');
+    const v0 = { ...t.store.map(mapId).view };
+    t.handle('view.update', { mapId, x: v0.x, y: v0.y, zoom: (v0.zoom || 1) * 2 }); t.handle('table.send', { id: mapId });
+    try {
+      await t.sleep(600);
+      await ph.run(A.token, 'aim', { dir: 's', n: Date.now() });
+      const w = await t.until(() => t.t(`(() => { const a = document.querySelector('.sv-aim-cell'); const k = document.querySelector('.sv-token[data-id="${tMira}"]'); return a && k ? [a.getBoundingClientRect().width, k.getBoundingClientRect().width] : null; })()`), 3000, 'the aim on the TV');
+      t.ok(Math.abs(w[0] - w[1]) <= w[1] * 0.15, 'the aim square and the token as wide', w);
+      await ph.run(A.token, 'aim', { dir: null, n: Date.now() + 5 });
+    } finally { t.handle('view.update', { mapId, ...v0 }); t.handle('table.send', { id: mapId }); }
+  });
+
+  area.quick('YM6: a hidden token\'s aim shows on the GM screen only; the phone knows it is hidden', async (t) => {
+    await only(t, A, 'Mira');
+    t.handle('layer.update', { mapId, id: tMira, hidden: true, noHistory: true });
+    try {
+      await t.until(() => meA().token && meA().token.hidden, 3000, 'hidden on the phone');
+      await t.sleep(300);
+      await ph.run(A.token, 'aim', { dir: 's', n: Date.now() });
+      await t.until(async () => (await t.g(`document.querySelectorAll('#viewport .sv-aim-cell').length`)) === 1, 3000, 'the aim on the GM map');
+      t.eq(await t.t(`document.querySelectorAll('.sv-aim-cell').length`), 0, 'aims on the TV');
+      await ph.run(A.token, 'aim', { dir: null, n: Date.now() + 5 });
+    } finally {
+      t.handle('layer.update', { mapId, id: tMira, hidden: false, noHistory: true });
+    }
+  });
+
+  area.quick('YM7: the join card lists the party, lights who picked, and leaves 3 s after the last one', async (t) => {
+    await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {});
+    await t.g(`window.ts.players('join', { on: true })`);
+    try {
+      const J = await t.until(() => t.state.join && t.state.join.party, 6000, 'the join card with the party');
+      t.eq(J.map((p) => p.held), J.map(() => false), 'nobody lit yet', J);
+      t.ok(J.length === 2, 'the two of the party', J.map((p) => p.name));
+      await ph.run(A.token, 'pick', { name: J[0].name });
+      await t.until(() => t.state.join && t.state.join.party[0].held, 3000, `${J[0].name} lit`);
+      await t.until(async () => (await t.t(`document.querySelectorAll('.tv-join .jn-pc.held').length`)) >= 1, 3000, 'a lit face on the TV');
+      t.ok(t.state.join, 'the card stays while one is missing');
+      await ph.run(B.token, 'pick', { name: J[1].name });
+      await t.until(() => !t.state.join, 4500, 'the card gone 3 s after the last one');
+    } finally { if (t.state.join) await t.g(`window.ts.players('join', { on: false })`); }
+  });
+
+  area.quick('YM10: a token handed to the phone with its own entry moves on its own turn; on her turn she moves Mira', async (t) => {
+    await only(t, A, 'Mira');
+    const wolf = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: cx - 4 * s, y: cy + 4 * s, size: 1 }).selected;
+    const dA = devOf(t, A);
+    await t.g(`window.ts.players('hand', { id: ${JSON.stringify(dA.id)}, tokenId: ${JSON.stringify(wolf)} })`);
+    t.handle('init.start', { mapId, list: [{ name: 'Wolf', init: 20, tokens: [wolf] }, { name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
+    try {
+      await t.until(() => meA().token && meA().token.id === wolf && meA().can === true && FA().mine, 4000, 'the wolf\'s turn: the phone may move it');
+      t.eq(meA().token.handed != null, true, 'the phone knows it holds another token');
+      t.ok((await ph.run(A.token, 'move', { dir: 'e' })).ok, 'a ghost step for the wolf');
+      await t.until(() => FA().total === 5, 3000, 'the wolf\'s own count');
+      t.handle('init.next', {});
+      await t.until(() => meA().token && meA().token.id === tMira && FA().mine && FA().total === 0, 3000, 'Mira\'s turn: the phone moves Mira, her own count');
+      t.handle('init.next', {});
+      await t.until(() => meA().can === false && meA().why === 'turn', 3000, 'the Ogre\'s turn: nothing moves');
+    } finally {
+      t.handle('init.end', {});
+      await t.g(`window.ts.players('hand', { id: ${JSON.stringify(dA.id)}, tokenId: null })`);
+      t.handle('layer.remove', { mapId, id: wolf });
+    }
+  });
+
+  // audit 12 Dec 2026 (YP2): a world map on the table: the pad says so and moves nothing
+  area.quick('YP2: while a world map is on the table the phone says so and moves nothing; taken off, it moves again', async (t) => {
+    const me = () => (sa.last && sa.last.ctl && sa.last.ctl.me) || {};
+    if (me().name !== 'Mira') { const pk = await ph.run(A.token, 'pick', { name: 'Mira' }); t.ok(pk.ok, 'Mira picked', pk); }
+    await t.until(() => me().name === 'Mira' && me().token, 4000, 'the phone to be Mira with her token');
+    const pic = t.lib('maps').find((x) => x.kind === 'image');
+    const w = t.handle('atlas.add', { path: pic.path, name: 'The world (phones test)', open: false }).id;
+    const x0 = (t.store.map(mapId).layers.find((l) => l.id === tMira) || {}).x;
+    try {
+      t.handle('atlas.show', { id: w });
+      await t.until(() => me().why === 'world', 4000, 'the phone told the world map is on the table');
+      const r = await ph.run(A.token, 'move', { dir: 'e' });
+      t.ok(!r.ok && r.why === 'world', 'a step is turned away', r);
+      t.eq((t.store.map(mapId).layers.find((l) => l.id === tMira) || {}).x, x0, 'the token stayed where it was');
+    } finally { t.handle('atlas.hide', {}); t.handle('atlas.remove', { id: w }); }
+    await t.until(() => me().name === 'Mira' && me().why !== 'world', 4000, 'off the table: the phone may move again');
+  });
+
+  area.quick('YM23: the Player phones panel shows every party character: lit with a phone, dim without', async (t) => {
+    await only(t, A, 'Mira'); await fresh(t);
+    await t.g(`Play.TB.openPanel('players')`);
+    try {
+      const f = await t.until(() => t.g(`(() => { const e = document.querySelector('.fp[data-id="players"] .pp-tiles'); return e && [...e.querySelectorAll('.pp-t')].map((b) => [b.querySelector('.om-main').getAttribute('aria-label'), !b.classList.contains('dim'), !!b.querySelector('.pp-dot.on')]).filter((x, i, a) => a.length && a[0][1]); })()`).then((x) => (x && x.length ? x : null)), 4000, 'the party tiles in Player phones, Mira lit');
+      t.eq(f, [['Mira', true, true], ['Thorin', false, false], ['Phone B', true, true]], 'Mira lit with a green dot (on a phone), Thorin dim; Phone B, with no character, a tile of its own');
+      // (audit PHONE-4) a tile opens its card beside the panel: what the phone can be given; its X closes it
+      await t.g(`document.querySelector('.fp[data-id="players"] .pp-t .om-main').click()`);
+      const c = await t.until(() => t.g(`(() => { const s = document.querySelector('.pp-side'); if (!s || s.hidden) return null; const p = document.querySelector('.fp[data-id="players"]').getBoundingClientRect(); const r = s.getBoundingClientRect(); return { who: s.querySelector('.os-fly-head b').textContent, btns: [...s.querySelectorAll('.pp-side-btns .btn')].map((b) => b.textContent), beside: r.right <= p.left + 1 || r.left >= p.right - 1 }; })()`), 4000, 'Mira\'s card');
+      t.ok(c.who === 'Mira' && c.btns.some((x) => /Hand a token|Moves /.test(x)) && c.btns.includes('Forget the phone') && c.beside, 'Mira\'s card beside the panel, with her phone\'s actions', c);
+      await t.g(`document.querySelector('.pp-side .os-fly-head .icon-btn').click()`);
+      await t.until(() => t.g(`(() => { const s = document.querySelector('.pp-side'); return !s || s.hidden; })()`), 3000, 'the card to close');
+    } finally { await t.g(`Play.Floats.hide('players')`); }
+  });
+
+  // YU7: the Players drawer shows each player's token and a lit dot for a connected phone; the phones' switch at its foot
+  area.quick('YU7: the Players drawer shows the tokens, a lit dot for the connected phone and Phones: on', async (t) => {
+    await only(t, A, 'Mira');
+    t.handle('campaign.page');
+    try {
+      await t.until(() => t.g(`document.body.dataset.screen === 'campaign'`), 4000, 'the home screen');
+      await t.clickSel('.hm-item[data-id="players"]');
+      await t.until(() => t.count('.hm-dr .hm-pl-row'), 3000, 'the rows');
+      const v = await t.until(() => t.g(`(() => { const r = (n) => document.querySelector('.hm-dr .hm-pl-row[data-name="' + n + '"] .hm-pl-tok'); const m = r('Mira'), th = r('Thorin');
+        return m && th && m.classList.contains('ph-on') ? { mImg: !!m.querySelector('img'), tImg: !!th.querySelector('img'), tOn: th.classList.contains('ph-on'), foot: (document.querySelector('.hm-dr .hm-pl-foot') || {}).textContent || '' } : null; })()`), 4000, 'Mira\'s phone dot lit');
+      t.ok(v.mImg && v.tImg, 'both tokens shown', v);
+      t.ok(!v.tOn, 'Thorin has no connected phone', v);
+      t.ok(/Phones: on/.test(v.foot), 'the foot says the phones are on', v);
+      await t.key('Escape');
+    } finally {
+      t.handle('campaign.play'); t.handle('edit.open', { id: mapId });
+      await t.until(() => t.g(`document.body.dataset.screen !== 'campaign'`), 5000, 'back to the map');
+    }
   });
 
   // (the last one: it goes back to Home)

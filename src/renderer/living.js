@@ -39,6 +39,8 @@ const Living = (() => {
   // and times 456.21 are whole numbers, so every value is the one it was meant to be: only the rounding is gone. The repeat is
   // 1000 steps of each layer of the noise: some fifty squares for the finest, hundreds for the others.
   const CLOCK_MAX = 43200; // seconds
+  // (15 Dec 2026) the six new lights of the map's own and their code in the living map (c's green is 36 × it, its blue 255)
+  const NEW_FX = { gsmoke: 0, wisps: 1, firelight: 2, flicker: 3, zap: 4, void: 5 };
   // (6 Dec 2026) Wet floor: its Amount (0 to 1, 0.5 the default) as how far the water line is raised (see wetMask in oldschool.js)
   const wetLift = (S) => { const v = Number(S && S.wet && S.wet.amount); const a = Number.isFinite(v) ? Math.min(1, Math.max(0, v)) : 0.5; return a < 0.5 ? -0.2 + a * 0.52 : 0.06 + (a - 0.5) * 0.28; }; // (the middle a little above the mask's own line: at -0.2 … 0 … 0.2 the default was hard to see on a dark floor, 7 Dec 2026)
   // (8 Dec 2026, Glinn: "Allow drops and ripples even when rain is not on. Allow 'Amounts' of drops so we could use it in
@@ -82,12 +84,34 @@ uniform vec4 uWetMore;   // (7 Dec 2026, a wet street at night) Dark ground, Dam
 uniform vec2 uWetWob;    // (8 Dec 2026) Wobble (0 … 1): the mirror ripples, the floor seen through the water does not; its own clock (clock.wob, at its Speed)
 uniform vec4 uLava;      // glow, embers, heat, pick-up range
 uniform float uLavaT;
+uniform vec3 uRiseC;     // (review 14 Dec 2026, point 14) the eye over the TV's middle, in squares (the picture unturned) and its height; 0 high: none
 uniform vec3 uGPow, uGTime, uGRange; // shimmer, pulse, ripple: intensity, its own time, pick-up range
 // (Beta 3.65) whirlpools that swirl the water: where (map units), how wide, how far the bed is twisted at the eye
 // (radians, signed). The bed is read twisted about the middle, as creatures.js twists the map picture itself
 // (Beta 3.66: one steady twist; two turning copies faded into each other pulsed)
 uniform vec4 uWh[4]; uniform int uWhN;
 uniform mat3 uLook; uniform vec3 uLookOff; // the map's colours (Build → Map), as a colour matrix: on what covers the floor whole, on the light its linear part only
+// (15 Dec 2026, Glinn: "more effects of the kind Ember glow") six more that react to the map's own lights: Glow smoke,
+// Wisps, Firelight, Neon flicker, Live wires, Void tendrils (their code in c: blue 255, green 36 × which, see paint()).
+// What glows in the picture is found once on the processor (makeKeys): uK1 r: in Glow smoke's colour, g: in Wisps',
+// b: fires (warm and bright), a: which neon light a place belongs to (or lies nearest); uK2 rgb: the lights' colour
+// times how much they are lights (neon, and what Ripple's floor light comes from), a: where Shimmer's glints are born.
+// uVc, uZc: one void root and one spark anchor in each cell of the picture (r, g where in it; b: there is one)
+uniform sampler2D uK1, uK2, uVc, uZc;
+uniform float uKd;           // uK1's and uK2's dots a square
+uniform vec4 uNPow, uNTime, uNRange; // Glow smoke, Wisps, Firelight, Neon flicker: strength (0: none on the map), own time, pick-up range
+uniform vec4 uNHue;          // Glow smoke's and Wisps' colour as a hue (-1: nothing glows), Wisps' Amount, Firelight's Radius (1: as it was; Night is gone, 15 Dec 2026)
+// (15 Dec 2026, Glinn: "it is not actually light") uLitOnly 1: only the light of Firelight, Wisps, Neon flicker and Live
+// wires, for the canvas over the real darkness (scene-view dropGlow, 'lgl'); uWiR: Wisps' Radius, the pool each throws (squares)
+uniform int uLitOnly; uniform float uWiR;
+uniform vec3 uSmC, uWiC;     // Glow smoke's and Wisps' colour
+uniform float uSmWind;       // (15 Dec 2026) Glow smoke: 1 with the wind (as it was), 0 without: it rises toward the eye
+uniform vec2 uSmOff, uSmDir; uniform float uSmLen; // (uSmLen: the tail, squares, by the wind's strength) // how far the smoke has drifted (noise units, wrapped at 1000: the noise repeats there), where it drifts to
+uniform vec2 uGX;            // Shimmer's Glints, Ripple's Floor light (0: as before)
+uniform vec4 uZap;           // Live wires: how often, Sparks, on (0: none on the map), its cell (squares)
+uniform vec3 uZapC; uniform float uZapT;
+uniform vec4 uVoid;          // Void tendrils: Reach, Eyes, on, its cell (squares)
+uniform vec3 uVoidC; uniform float uVoidT, uVoidA; // (its colour, own time, Amount)
 in vec2 vUV; in vec2 vQ; out vec4 o;
 ${NOISE}
 float lum(vec3 c) { return dot(c, vec3(0.3, 0.59, 0.11)); }
@@ -121,7 +145,11 @@ vec3 embers(vec2 q, float t, float range) {
       vec2 p0 = (id + 0.15 + 0.7 * rr) * cs;                                      // where it leaves the lava
       vec2 way = uWind * (0.35 + 0.5 * rr.y) + (rr - 0.5) * 0.55;                   // downwind, and a little anywhere
       vec2 p = p0 + way * ph * (0.5 + 0.9 * r2) + vec2(sin(ph * 9.0 + r2 * 6.28), cos(ph * 7.0 + r1 * 6.28)) * 0.035;
-      float size = 0.05 * (0.6 + 0.8 * r1) * (1.0 - 0.5 * ph); float dq = length(q - p);
+      // (point 14) and up toward the eye over the TV's middle: seen pushed outward and a little bigger (tall: up to 1.5
+      // squares); in calm air (uWind 0) outward only
+      float zk = uRiseC.z > 0.0 ? uRiseC.z / (uRiseC.z - ph * (0.6 + 0.9 * r2)) : 1.0;
+      p = uRiseC.xy + (p - uRiseC.xy) * zk;
+      float size = 0.05 * (0.6 + 0.8 * r1) * (1.0 - 0.5 * ph) * zk; float dq = length(q - p);
       float sp = (smoothstep(size, 0.0, dq) + 0.3 * smoothstep(size * 3.2, 0.0, dq)) * smoothstep(0.0, 0.07, ph) * (1.0 - ph) * (1.0 - ph) * step(0.25, r2); // (a bright core and a little glow round it)
       if (sp > 0.002) {
         vec2 ub = (p0 * uG - uRect.xy) / uRect.zw;
@@ -177,15 +205,224 @@ vec3 drips(vec2 q, float t, float life, float rmax, float dens) {
   }
   return acc;
 }
+// ---- (15 Dec 2026) the six new lights. Places in the picture's own squares (from its corner); uvAt: such a place in it
+vec2 uvAt(vec2 qp) { return qp * uG / uRect.zw; }
+float lodK(float r) { return log2(max(1.0, r * uKd)); } // (the level of uK1, uK2 that is about r squares across)
+vec3 hsv3(vec3 c) { float mx = max3(c), mn = min(c.r, min(c.g, c.b)), d = mx - mn; float h = 0.0;
+  if (d > 1e-4) { if (mx == c.r) h = mod((c.g - c.b) / d, 6.0); else if (mx == c.g) h = (c.b - c.r) / d + 2.0; else h = (c.r - c.g) / d + 4.0; h /= 6.0; }
+  return vec3(fract(h), mx > 1e-4 ? d / mx : 0.0, mx); }
+float hdist(float a, float b) { float d = abs(a - b); return min(d, 1.0 - d); }
+// what glows in one colour (as makeKeys); warm and bright (a painted fire); any strong bright colour (a sign)
+float glowOf(vec3 c, float hue, float R) { if (hue < 0.0) return 0.0; vec3 h = hsv3(c); float w = mix(0.05, 0.15, R); float s0 = mix(0.50, 0.22, R), b0 = mix(0.62, 0.30, R);
+  return (1.0 - smoothstep(w * 0.55, w, hdist(h.x, hue))) * smoothstep(s0, s0 + 0.25, h.y) * smoothstep(b0, b0 + 0.28, h.z); }
+float warmOf(vec3 c, float R) { vec3 h = hsv3(c); float b0 = mix(0.80, 0.52, R); return (1.0 - smoothstep(0.075, 0.115, hdist(h.x, 0.075))) * smoothstep(0.40, 0.62, h.y) * smoothstep(b0, b0 + 0.18, h.z); }
+float neonOf(vec3 c, float R) { vec3 h = hsv3(c); float s0 = mix(0.72, 0.52, R), b0 = mix(0.78, 0.62, R); // (15 Dec 2026: Picks up reaches less far down: below that it was light on the floor)
+  return smoothstep(s0, s0 + 0.18, h.y) * smoothstep(b0, b0 + 0.18, h.z); }
+// a noise that repeats exactly every 1000 of its units (the octaves double): the smoke's drift wraps there unseen
+float pfbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a * vn(p); p = p * 2.0 + vec2(17.0, 31.0); a *= 0.5; } return s / 0.9375; }
+// (15 Dec 2026) Neon flicker: how far one light (its number in uK1.a) is on now: now and then a burst of stutter
+float neonOn(float rid, float t) {
+  float tt = t * (0.7 + 0.6 * rid);
+  float burst = step(0.74, hash(vec2(rid * 97.0 + 3.0, floor(tt * 0.5))));
+  float stut = hash(vec2(rid * 53.0 + 1.0, floor(tt * 14.0))) > 0.38 ? 1.0 : 0.15;
+  return mix(1.0, stut, burst) * (0.94 + 0.06 * sin(t * 61.0 + rid * 6.28));
+}
+float kw(float r, float c) { return 1.0 - smoothstep(0.05, 0.07, abs(r - c)); }
+// Shimmer's glints: little stars that flash on what shines, each for a moment (the mock-up's, in squares). Where
+// one could be born is read only when its light would reach this dot
+vec3 glints(vec2 q, float t) {
+  vec3 acc = vec3(0.0);
+  for (int L = 0; L < 2; L++) {
+    float cs = L == 0 ? 0.5 : 0.32; float fl = float(L);
+    vec2 id0 = floor(q / cs);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec2 id = id0 + vec2(float(i), float(j));
+      float r1 = hash(id + fl * 11.0), r2 = hash(id * 1.9 + 4.3 + fl), r3 = hash(id * 2.7 + 1.7);
+      float life = 0.7 + 1.6 * r3; float clock = t / life + r1; float ph = fract(clock); float gen = floor(clock);
+      if (hash(id + gen * 0.53) < 0.45) continue; // (not every moment)
+      vec2 rr = vec2(hash(id + gen * 0.37 + fl), hash(id * 1.3 + gen * 0.71));
+      vec2 p = (id + 0.2 + 0.6 * rr) * cs;
+      float tw = pow(sin(ph * 3.14159), 3.0);
+      vec2 d = abs(q - p); float s = 0.035 + 0.03 * r2; float ray = 0.15 + 0.17 * r1;
+      float v = (exp(-dot(d, d) / (s * s)) * 1.4 + (exp(-d.x / ray) * exp(-d.y / (s * 0.45)) + exp(-d.y / ray) * exp(-d.x / (s * 0.45))) * 0.9) * tw;
+      if (v < 0.004) continue;
+      acc += vec3(v * smoothstep(0.3, 0.6, textureLod(uK2, uvAt(p), lodK(0.1)).a));
+    }
+  }
+  return acc;
+}
+// Wisps: small soft lights born on what glows (in their colour), floating a little way and fading
+vec3 wispsAt(vec2 q, float t, float amt, out vec3 pool) {
+  vec3 acc = vec3(0.0); pool = vec3(0.0); float pr = uLitOnly == 1 ? uWiR : 0.0;
+  for (int L = 0; L < 2; L++) {
+    float cs = L == 0 ? 1.6 : 1.1; float fl = float(L);
+    vec2 id0 = floor(q / cs);
+    for (int j = -1; j <= 1; j++) for (int i = -1; i <= 1; i++) {
+      vec2 id = id0 + vec2(float(i), float(j));
+      if (hash(id * 0.71 + 5.3 + fl) > 0.25 + 0.75 * amt) continue; // (Amount: in how many cells)
+      float r1 = hash(id + fl * 17.0), r2 = hash(id * 1.7 + 3.1 + fl), r3 = hash(id * 2.3 + 9.7);
+      float life = 4.0 + 5.0 * r3; float clock = t / life + r1; float ph = fract(clock); float gen = floor(clock);
+      vec2 rr = vec2(hash(id + gen * 0.37 + fl), hash(id * 1.3 + gen * 0.71));
+      vec2 p0 = (id + 0.15 + 0.7 * rr) * cs;
+      vec2 p = p0 + (rr - 0.5) * 0.9 * ph + vec2(sin(ph * 9.4 + r2 * 6.28), cos(ph * 6.9 + r1 * 6.28)) * 0.18;
+      float s = 0.06 + 0.05 * r2; vec2 d = q - p; float d2 = dot(d, d); float far = 60.0 * s * s;
+      if (d2 > max(far, 9.0 * pr * pr)) continue;
+      float fade = smoothstep(0.0, 0.14, ph) * smoothstep(1.0, 0.55, ph);
+      vec2 u0 = uvAt(p0); float born = max(textureLod(uK1, u0, lodK(0.25)).g, textureLod(uK1, u0, lodK(0.8)).g);
+      float fl = 0.72 + 0.28 * sin(t * 3.1 + r1 * 40.0);
+      if (pr > 0.001) pool += uWiC * exp(-d2 / (2.0 * pr * pr)) * fade * smoothstep(0.12, 0.45, born) * fl; // (the little light it throws on the floor)
+      if (d2 > far) continue;
+      float g = exp(-d2 / (2.0 * s * s)) + 0.30 * exp(-d2 / (2.0 * s * s * 12.0)) * (1.0 - d2 / far);
+      acc += mix(uWiC, vec3(1.0), 0.45 * exp(-d2 / (s * s))) * g * fade * smoothstep(0.12, 0.45, born) * fl;
+    }
+  }
+  return acc;
+}
+// Live wires: in each cell (uZap.w squares) an anchor (uZc: on what is bright there, else anywhere painted). Quiet for
+// a while, then up to three discharges close together: a jagged arc from the anchor to a place a little away for a
+// few frames, a small flash on the floor round it, sparks that fly off and die. fl: the floor's brightness here
+vec3 zapAt(vec2 q, float t, float fl) {
+  vec3 acc = vec3(0.0); float C = uZap.w; ivec2 n = textureSize(uZc, 0);
+  vec2 id0 = floor(q / C);
+  for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
+    vec2 id = id0 + vec2(float(i), float(j)); ivec2 ii = ivec2(id);
+    if (ii.x < 0 || ii.y < 0 || ii.x >= n.x || ii.y >= n.y) continue;
+    vec4 cz = texelFetch(uZc, ii, 0); if (cz.b < 0.5) continue;
+    vec2 A = (id + cz.rg) * C;
+    if (length(q - A) > 4.4) continue;
+    float r0 = hash(id * 1.37 + 2.1);
+    float W = 2.5 + 3.5 * r0; float wc = t / W + r0; float wn = floor(wc); float ws = fract(wc) * W; // (a window of its own length; seconds into it)
+    if (hash(id + wn * 0.71 + 4.4) > 0.08 + 0.62 * uZap.x * (0.6 + 0.4 * cz.a)) continue; // (How often: how many windows have a burst; bright anchors a little more)
+    float nk = 1.0 + floor(hash(id * 3.1 + wn * 0.29) * 2.99);                               // (one to three discharges)
+    float st = hash(id * 2.3 + wn * 0.37) * max(0.1, W - nk * 0.3 - 0.4);
+    float k = floor((ws - st) / 0.3); if (k < 0.0 || k >= nk) continue;
+    float e = ws - st - k * 0.3 - 0.05 * hash(id + wn + k * 5.0);                            // (seconds into this one)
+    if (e < 0.0 || e > 0.29) continue;
+    float sd = wn * 1.3 + k * 3.7;
+    float a = hash(id + sd) * 6.2832; float len = 1.3 + 1.9 * hash(id * 1.9 + sd); // (15 Dec 2026, second round: twice as long)
+    vec2 B = A + vec2(cos(a), sin(a)) * len; vec2 B2 = A + vec2(cos(a + 2.1), sin(a + 2.1)) * len;
+    // where it strikes: the brighter of two places, and inside what was painted
+    if (lum(textureLod(uPic, uvAt(B2), log2(max(1.0, 0.25 * uP))).rgb) > lum(textureLod(uPic, uvAt(B), log2(max(1.0, 0.25 * uP))).rgb) + 0.08) B = B2;
+    if (texture(uB, uvAt(B)).r < 0.3) B = mix(A, B, 0.4);
+    float I = e < 0.13 ? sqrt(1.0 - e / 0.13) * (0.55 + 0.45 * step(0.3, hash(id + floor(t * 40.0) * 0.17))) : 0.0; // (it flickers while it lasts)
+    if (I > 0.0) {
+      // the arc: seven points between, shaken sideways (anew some thirty times a second), the middle the most
+      vec2 ax = B - A; float L = length(ax); vec2 nv = vec2(-ax.y, ax.x) / max(L, 1e-3); float fr = floor(t * 30.0);
+      float dmin = 1e3; vec2 prev = A;
+      for (int m = 1; m <= 7; m++) {
+        float u = float(m) / 7.0;
+        vec2 pt = m == 7 ? B : A + ax * u + nv * (hash(id * 1.1 + vec2(float(m) * 3.3, fr * 0.37)) - 0.5) * 0.5 * L * sin(u * 3.1416);
+        vec2 pa = q - prev, ba = pt - prev; float h = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        dmin = min(dmin, length(pa - ba * h)); prev = pt;
+      }
+      acc += (mix(uZapC, vec3(1.0), 0.7 * exp(-dmin * dmin / 0.0009)) * exp(-dmin * dmin / 0.0028) * 2.2 + uZapC * exp(-dmin / 0.18) * 0.55) * I;
+      vec2 M = (A + B) * 0.5; float dm = length(q - M);
+      acc += uZapC * exp(-dm * dm / 1.8) * (fl * 1.6 + 0.05) * I;              // (the flash on the floor round it)
+    }
+    // sparks: thrown off where it struck, slowing, fading
+    if (uZap.y > 0.001 && e < 0.28) {
+      vec2 P0 = hash(id * 4.7 + sd) > 0.5 ? B : A;
+      float ns = 3.0 + 6.0 * min(uZap.y, 1.5);
+      for (int s = 0; s < 12; s++) {
+        if (float(s) >= ns) break;
+        float h1 = hash(id + vec2(sd, float(s) * 1.7)), h2 = hash(id * 1.3 + vec2(float(s) * 2.9, sd));
+        vec2 v = vec2(cos(h1 * 6.2832), sin(h1 * 6.2832)) * (1.4 + 2.4 * h2);
+        float e1 = e * (1.0 - 1.2 * e); float e0 = max(0.0, e - 0.025) * (1.0 - 1.2 * max(0.0, e - 0.025));
+        vec2 s1 = P0 + v * e1; vec2 s0 = P0 + v * e0;
+        vec2 pa = q - s0, ba = s1 - s0; float hh = clamp(dot(pa, ba) / max(dot(ba, ba), 1e-6), 0.0, 1.0);
+        float ds = length(pa - ba * hh);
+        acc += mix(vec3(1.0, 0.85, 0.5), uZapC, 0.35) * exp(-ds * ds / 0.0007) * pow(1.0 - e / 0.28, 2.0) * min(uZap.y, 1.5) * 1.6;
+      }
+    }
+  }
+  return acc;
+}
+// Void tendrils: (15 Dec 2026, third round, Glinn: "a lot more smaller tendrils that are more hazy, harder to see ...
+// an ambient effect") small tufts all along what glows: in each cell (uVoid.w squares) at most one root (uVc: r, g
+// where in it; b how strongly it glows there, 0: none), Amount (uVoidA) and that strength saying whether it holds one.
+// Each tuft two to four thin arms of dark smoke that grow out, writhe and pull back, each at its own slow pace; see-
+// through, soft-edged, fading to nothing at the tip, a faint vein of the glow's colour inside. Rarely a small dim eye
+// opens at a root. out: rgb the colour (premultiplied), a how much it covers
+vec4 voidAt(vec2 q, float t) {
+  vec3 P = vec3(0.0); float A = 0.0;
+  float C = uVoid.w; ivec2 n = textureSize(uVc, 0);
+  vec2 id0 = floor(q / C);
+  float Lmax = 0.55 + 1.35 * uVoid.x;                                   // (the longest arm, squares: 1.36 at the default Reach, 1.9 at the most)
+  float reachC = Lmax * 1.2 + 0.25;                                     // (how far a tuft can show from its root)
+  int k = int(ceil(reachC / C)); float dens = 0.15 + 0.85 * uVoidA;      // (Amount: how many of the cells that may hold one do)
+  for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) {
+    if (abs(i) > k || abs(j) > k) continue;
+    vec2 id = id0 + vec2(float(i), float(j)); ivec2 ii = ivec2(id);
+    if (ii.x < 0 || ii.y < 0 || ii.x >= n.x || ii.y >= n.y) continue;
+    vec4 cv = texelFetch(uVc, ii, 0); float wg = cv.b; if (wg < 0.02) continue;
+    if (hash(id * 0.731 + 1.93) > dens * (0.45 + 0.55 * wg)) continue;
+    vec2 R = (id + cv.rg) * C; vec2 dR = q - R; float dr = length(dR);
+    if (dr > reachC) continue;
+    float sz = 0.55 + 0.45 * wg;                                        // (where it glows only faintly: smaller, fainter)
+    // a faint smudge of smoke at the root, breathing
+    A += 0.07 * sz * exp(-dr * dr / 0.05) * (0.75 + 0.25 * sin(t * 0.6 + hash(id) * 6.28)) * (1.0 - A);
+    float nt = 2.0 + floor(hash(id * 4.3 + 0.7) * (0.5 + 2.49 * wg));
+    for (int m = 0; m < 4; m++) {
+      float fm = float(m); if (fm >= nt) break;
+      float s = hash(id * 1.7 + fm * 5.3);
+      float per = 7.0 + 6.0 * hash(id * 2.9 + fm); float c = t / per + s; float cn = floor(c); float f = fract(c);
+      float grow = smoothstep(0.0, 0.38, f) * (1.0 - smoothstep(0.68, 0.98, f)); // (out, writhing, back; a moment gone)
+      float L = Lmax * (0.35 + 0.65 * hash(id + cn * 0.53 + fm * 2.1)) * sz * grow;
+      if (L < 0.06) continue;
+      float a = fm * 6.2832 / nt + (hash(id + cn * 0.37 + fm) - 0.5) * 3.0 / nt + 0.35 * sin(t * 0.17 + s * 6.0);
+      vec2 dv = vec2(cos(a), sin(a)); vec2 pv = vec2(-dv.y, dv.x);
+      float u = dot(dR, dv) / L; float v = dot(dR, pv);
+      if (u < -0.3 || u > 1.15 || abs(v) > 0.5 * L + 0.3) continue;
+      float uc = clamp(u, 0.0, 1.0);
+      // its middle line: a slow wave that runs out along it, growing toward the tip, and a slow bend
+      float w1 = uc * 5.0 - t * 0.55 + s * 6.28; float bend = (hash(id * 3.3 + cn + fm) - 0.5) * 0.9 + 0.3 * sin(t * 0.23 + s * 4.0);
+      float off = L * (0.16 * sin(w1) * uc + bend * uc * uc);
+      float dOff = 0.16 * (5.0 * cos(w1) * uc + sin(w1)) + 2.0 * bend * uc;
+      float dd = (v - off) / sqrt(1.0 + dOff * dOff);
+      float hw = (0.045 + 0.055 * L / Lmax) * (1.0 - 0.75 * uc) + 0.01;      // (thin, to a fine tip)
+      float x = dd / hw; float x2 = x * x;
+      float fade = pow(1.0 - uc, 0.75) * smoothstep(-0.3, 0.0, u) * (1.0 - smoothstep(1.0, 1.1, u)); // (to nothing at the tip)
+      // smoky: its body comes and goes along it, a haze round it
+      float smoke = 0.55 + 0.45 * vn(vec2(uc * L * 4.0 - t * 0.5, s * 40.0 + fm));
+      float body = (exp(-x2 * 1.6) * 0.8 * smoke + exp(-x2 * 0.15) * 0.16) * fade * sz;
+      if (body < 0.003) continue;
+      vec3 col = vec3(0.02, 0.012, 0.03);
+      P = P * (1.0 - body) + col * body; A = A + body * (1.0 - A);
+      float vein = exp(-x2 * 9.0) * pow(0.5 + 0.5 * sin(uc * 7.0 - t * 1.4 + s * 6.0), 4.0) * fade * (0.4 + 0.6 * uc);
+      P += uVoidC * vein * 0.42 * sz;                                       // (a faint vein of the glow inside, a pulse running out)
+    }
+    // an eye: rarely, at a root that glows well; small and dim
+    if (uVoid.y > 0.001 && wg > 0.3) {
+      float E = 14.0; float ec = t / E + hash(id * 5.1 + 1.7); float en = floor(ec); float es = fract(ec) * E;
+      if (hash(id + en * 0.91 + 3.3) < 0.1 * uVoid.y + 0.25 * uVoid.y * uVoid.y && es < 4.0) {
+        float open = smoothstep(0.0, 0.8, es) * (1.0 - smoothstep(3.2, 4.0, es)) * (1.0 - 0.95 * smoothstep(0.08, 0.0, abs(es - 2.0)));
+        vec2 e = dR / 0.14;
+        float ex = e.x; float hh = 0.42 * open * (1.0 - ex * ex);
+        if (abs(ex) < 1.0 && abs(e.y) < hh + 0.05) {
+          float look = 0.45 * sin(es * 1.3 + hash(id + en) * 6.0);
+          float di = length(e - vec2(look * 0.4, 0.0));
+          vec3 ecol = vec3(0.30, 0.28, 0.18) * (0.6 + 0.4 * (1.0 - abs(e.y) / max(hh, 1e-3)));   // (a dim, sickly white)
+          ecol = mix(ecol, uVoidC * 0.55 + 0.04, smoothstep(0.34, 0.26, di));                // (its iris, in the glow's colour)
+          ecol = mix(ecol, vec3(0.0), smoothstep(0.1, 0.05, abs(e.x - look * 0.4)) * step(di, 0.3)); // (a slit)
+          float ea = smoothstep(0.0, 0.08, hh - abs(e.y)) * 0.7;
+          P = P * (1.0 - ea) + ecol * ea; A = A + ea * (1.0 - A);
+        }
+      }
+    }
+  }
+  return vec4(P, A);
+}
 void main() {
   vec4 m = texture(uA, vUV);
   float near = textureLod(uA, vUV, log2(max(1.0, 0.9 * uPm))).g; // (lava near here)
   float gs = texture(uB, vUV).r;
   float wv = texture(uC, vUV).r; // (Wet floor: how far under its water line, 0.5 at the line; 0 dry)
   if (m.r + m.g + near + gs + wv < 0.004) discard;
+  if (uLitOnly == 1 && gs <= 0.003 && m.g + near <= 0.003) discard; // (15 Dec 2026: the light pass, only where the lights may be; 16 Dec: Ember glow's too)
   vec4 pic = texture(uPic, vUV);
   vec3 col = pic.rgb; vec2 q = vQ; vec2 px = vUV * uPicSize;
   float cover = 0.0; float dark = 0.0; vec3 add = vec3(0.0);
+  vec3 lit = vec3(0.0); // (15 Dec 2026: of add, what is light: for uLitOnly)
   if (m.r > 0.003) { // water: the bed drawn again, moving
     float t = uWater.y;
     float depth = smoothstep(0.5, 1.0, textureLod(uA, vUV, log2(max(1.0, 0.6 * uPm))).r); // (far from the bank)
@@ -307,17 +544,129 @@ void main() {
     g1 += vec3(1.0, 0.58, 0.16) * e * bright * bright * (0.30 + 0.55 * k);        // white-hot where the floor is bright
     vec3 wide = textureLod(uPic, vUV, log2(max(1.0, 0.3 * uP))).rgb; float we = hot(wide, uLava.w);
     g1 += vec3(1.0, 0.40, 0.08) * we * (0.14 + 0.22 * pulse);                     // its light spills from the hot parts
-    add += g1 * m.g * uLava.x;
+    add += g1 * m.g * uLava.x; lit += g1 * m.g * uLava.x; // (15 Dec 2026: in the dark it stays lit, uLitOnly)
     // heat: a shimmer of light running over it. The floor is not bent (that would draw it again, softer)
-    float hz = fbm(vec2(q.x * 5.0 + sin(q.y * 3.1 + lt * 1.3) * 0.45, q.y * 2.3 - lt * 0.9)) - 0.5;
+    float hz;
+    if (uRiseC.z > 0.0) { // (point 14: the heat runs outward from the TV's middle, as it rises toward the eye over it; two
+      // samples round the middle, each without its seam where it is used: the bands are not cut anywhere)
+      vec2 dr = q - uRiseC.xy; float rq = length(dr) + 1e-4; float rad = rq * 2.3 - lt * 0.9; float wv = sin(rq * 3.1 + lt * 1.3) * 0.45;
+      float hA = fbm(vec2(rq * atan(dr.y, dr.x) * 5.0 + wv, rad)); float hB = fbm(vec2(rq * atan(-dr.y, -dr.x) * 5.0 + wv + 17.0, rad));
+      hz = mix(hB, hA, smoothstep(-0.3, 0.3, dr.x / rq)) - 0.5;
+    } else hz = fbm(vec2(q.x * 5.0 + sin(q.y * 3.1 + lt * 1.3) * 0.45, q.y * 2.3 - lt * 0.9)) - 0.5;
     float hk = uLava.z * m.g * (0.25 + 0.75 * max(e, we));
     add += pic.rgb * max(hz, 0.0) * 0.6 * hk; dark += max(-hz, 0.0) * 0.4 * hk;
   }
-  add += vec3(1.0, 0.36, 0.06) * near * (0.10 + 0.12 * pulse) * (1.0 - 0.7 * m.g) * uLava.x;
-  if (near > 0.01 && uLava.y > 0.0) add += embers(q, lt, uLava.w) * uLava.y * smoothstep(0.01, 0.12, near);
+  { vec3 sp = vec3(1.0, 0.36, 0.06) * near * (0.10 + 0.12 * pulse) * (1.0 - 0.7 * m.g) * uLava.x; add += sp; } // (not in the dark's light: over a wide Ember area it was an orange wash over all)
+  if (near > 0.01 && uLava.y > 0.0) { vec3 em = embers(q, lt, uLava.w) * uLava.y * smoothstep(0.01, 0.12, near); add += em; lit += em; }
   // shimmer, pulse, ripple: light only; which of them from the living map
-  if (gs > 0.003) {
-    vec3 cm = texture(uC, vUV).rgb;
+  float veil = 0.0; // (15 Dec 2026: what lies over the map as a layer of its own: smoke, a tendril, an eye)
+  vec3 cm = texture(uC, vUV).rgb;
+  vec2 qp = vUV * uRect.zw / uG; // (the picture's own squares, from its corner)
+  if (gs > 0.003 && cm.b > cm.g + 0.006) { // (15 Dec 2026) the six new ones: which by green over blue (an edge's softness keeps it)
+    float rk = cm.g / max(cm.b, 0.004);
+    vec4 wN = vec4(kw(rk, 0.0), kw(rk, 0.1412), kw(rk, 0.2824), kw(rk, 0.4235)) * gs;
+    vec2 wE = vec2(kw(rk, 0.5647), kw(rk, 0.7059)) * gs;
+    if (wN.x > 0.003 && uNPow.x > 0.0) { // Glow smoke: pale smoke in the glow's colour rises off what glows and drifts with the wind; the glow breathes
+      float S = uNPow.x * wN.x; float t = uNTime.x;
+      float nr = textureLod(uK1, vUV, lodK(0.45)).r;
+      float body, al;
+      if (uSmWind > 0.5) {
+        // (15 Dec 2026, Glinn's drawing: a plume) the wind carries it: tight to the glow upwind, a tail downwind as long as
+        // the wind is strong (uSmLen squares), which breaks into ragged tongues at its end. What a dot gets: the glow
+        // under it, a little blurred, and the glow upwind of it along the tail, more blurred and weaker the further
+        // (Glinn: "at the maximum ... no smoke at the top left") the stronger the wind, the more the near smoke is pushed
+        // off the glow's lee side: its blur no longer reaches upwind, past the glow's own edge
+        float sw = smoothstep(0.6, 4.6, uSmLen);
+        float near = textureLod(uK1, uvAt(qp - uSmDir * 0.4 * sw), lodK(0.35)).r * 1.3 + textureLod(uK1, uvAt(qp - uSmDir * 0.9 * sw), lodK(0.8)).r * 0.5;
+        float iso = textureLod(uK1, vUV, lodK(1.8)).r * 2.0 * (1.0 - smoothstep(0.6, 2.4, uSmLen)); // (a calm wind: the even band as before)
+        float tr = 0.0, td = 0.0;
+        for (int k = 0; k < 6; k++) {
+          float f = (float(k) + 0.6) / 6.0; float d = uSmLen * f; float r = 0.35 + 0.28 * d;
+          float v = textureLod(uK1, uvAt(qp - uSmDir * d), lodK(r)).r * (0.6 + 1.7 * r) * (1.0 - 0.3 * f); // (a blurred thin glow is weak: as much smoke further down the tail)
+          tr += v; td += v * f;
+        }
+        float tf = td / max(tr, 0.001); // (how far up the tail this dot's smoke came from: its end is ragged)
+        float src = clamp((near + iso + tr * 0.75) * 1.2, 0.0, 1.0);
+        vec2 p = qp * 0.55 - uSmOff;
+        float warp = pfbm(p + vec2(t * 0.04, 5.0));
+        body = pfbm(p + 2.8 * warp) * 0.8 + pfbm(p * 2.0 + 3.0 * warp + vec2(11.0, t * 0.06)) * 0.38;
+        al = clamp(smoothstep(0.30 + 0.12 * tf, 0.66 + 0.04 * tf, body) * smoothstep(0.02, 0.30, src) * S * 0.92, 0.0, 0.92);
+      } else {
+        // (15 Dec 2026, Glinn: "without wind ... outwards to the screen, just like the other smoke effects") no wind: it
+        // rises toward the eye, as fx.js smoke() does with the table's eye: seen from above each wave leaves the glow,
+        // swells outward on every side, thins and fades; two waves, half a life apart, each with smoke of its own
+        float sx = textureLod(uK1, uvAt(qp + vec2(0.7, 0.0)), lodK(1.6)).r - textureLod(uK1, uvAt(qp - vec2(0.7, 0.0)), lodK(1.6)).r;
+        float sy = textureLod(uK1, uvAt(qp + vec2(0.0, 0.7)), lodK(1.6)).r - textureLod(uK1, uvAt(qp - vec2(0.0, 0.7)), lodK(1.6)).r;
+        vec2 outv = -vec2(sx, sy) / (length(vec2(sx, sy)) + 0.04); // (away from the glow)
+        body = 0.0; al = 0.0;
+        // (15 Dec 2026, Glinn: "it fades in and out ... almost like a pulsing") three waves a third of a life apart, and
+        // each place a step of its own in them (a slow noise of where it is): smoke leaves the glow all the time, no beat
+        float pofs = pfbm(qp * 0.35 + vec2(41.0, 17.0)) * 7.0; // (spread wide: no beat left in the sum)
+        for (int L = 0; L < 3; L++) {
+          float c = t * 0.11 + float(L) / 3.0 + pofs; float ph = fract(c); float gen = floor(c);
+          float sw = textureLod(uK1, vUV, lodK(0.5 + 2.6 * ph)).r * (1.6 + 3.2 * ph) + textureLod(uK1, vUV, lodK(0.5)).r * (1.0 - ph);
+          sw = clamp(sw * 1.4, 0.0, 1.0);
+          vec2 p = qp * 0.55 + vec2(hash(vec2(gen, float(L) + 3.0)), hash(vec2(float(L) + 7.0, gen))) * 400.0 - outv * ph * 1.1;
+          float warp = pfbm(p + vec2(t * 0.04, 5.0));
+          float b = pfbm(p + 2.8 * warp) * 0.8 + pfbm(p * 2.0 + 3.0 * warp + vec2(11.0, t * 0.06)) * 0.38;
+          float fade = smoothstep(0.0, 0.22, ph) * (1.0 - smoothstep(0.5, 1.0, ph)) * (1.0 - 0.3 * ph);
+          float a = smoothstep(0.30, 0.66, b) * smoothstep(0.02, 0.30, sw) * fade * 0.8; // (three waves now: about as dense as two were)
+          body = max(body, b * fade); al = al + a * (1.0 - al);
+        }
+        al = clamp(al * S * 0.92, 0.0, 0.92);
+      }
+      vec3 sc = mix(vec3(0.44, 0.50, 0.45), uSmC, 0.45) * (0.34 + 0.5 * smoothstep(0.45, 0.85, body) + 0.9 * min(nr * 1.5, 1.0));
+      add += sc * al; veil = veil + al * (1.0 - veil);
+      float br = 0.5 + 0.5 * sin(t * 0.9);
+      add += pic.rgb * glowOf(pic.rgb, uNHue.x, uNRange.x) * (0.15 + 0.55 * br) * S + uSmC * nr * (0.05 + 0.12 * br) * S;
+    }
+    if (wN.y > 0.003 && uNPow.y > 0.0) { // Wisps
+      float S = uNPow.y * wN.y; float t = uNTime.y;
+      vec3 wpool; vec3 wl = wispsAt(qp, t, uNHue.z, wpool) * 1.25 * S;
+      add += wl; lit += wl + pic.rgb * wpool * 0.9 * S + wpool * 0.02 * S;
+      add += pic.rgb * glowOf(pic.rgb, uNHue.y, uNRange.y) * (0.12 + 0.10 * sin(t * 1.1 + qp.x * 0.3)) * S;
+      add += uWiC * textureLod(uK1, vUV, lodK(0.4)).g * 0.07 * S;
+    }
+    if (wN.z > 0.003 && uNPow.z > 0.0) { // Firelight: a flickering warm pool round what burns in the picture (15 Dec 2026: Night is gone; the real darkness has it lit, uLitOnly)
+      float S = uNPow.z * wN.z; float t = uNTime.z; float Rf = uNHue.w; // (Radius: 1 as it was)
+      float w0 = warmOf(pic.rgb, uNRange.z);
+      float pool = textureLod(uK1, vUV, lodK(0.5 * Rf)).b * 1.6 + textureLod(uK1, vUV, lodK(1.5 * Rf)).b * 4.5 + textureLod(uK1, vUV, lodK(3.5 * Rf)).b * 9.0 + textureLod(uK1, vUV, lodK(7.0 * Rf)).b * 12.0;
+      pool = 1.6 * (1.0 - exp(-pool * 1.5));
+      vec3 tint = vec3(1.0, 0.60, 0.27) * 1.5;
+      float fl = 0.70 + 0.42 * vn(vec2(t * 7.0, 3.0) + qp * 0.12) * vn(vec2(t * 3.1, 9.0) + qp * 0.06) + 0.10 * sin(t * 23.0 + qp.x * 0.3);
+      vec3 fa = (pic.rgb * tint * pool * fl * 1.15 + tint * pool * fl * 0.03 + pic.rgb * w0 * max(fl - 0.7, 0.0) * 1.2) * S;
+      add += fa; lit += pic.rgb * w0 * fl * S; // (in the dark: the fire itself; 15 Dec 2026: its pool is the soft light now, softLight, no hard edge)
+    }
+    if (wN.w > 0.003 && uNPow.w > 0.0) { // Neon flicker: each light stutters now and then on its own, with its halo; sparks while it is out
+      float S = uNPow.w * wN.w; float t = uNTime.w;
+      float n0 = neonOf(pic.rgb, uNRange.w);
+      n0 *= 0.03 + 0.97 * smoothstep(0.06, 0.2, lum(pic.rgb) - lum(textureLod(uPic, vUV, log2(max(1.0, 0.35 * uP))).rgb)); // (15 Dec 2026: a sign stands out; soft light on the floor only a little) // (15 Dec 2026: a sign stands out; soft light on the floor only a little)
+      // (15 Dec 2026) which light a dot belongs to, read from the four nearest dots of uK1 as they are (never a blend of
+      // two numbers: that was a third light) and how far on each of them is now, blended between them: no blocks, no specks
+      ivec2 kn = textureSize(uK1, 0); vec2 kp = vUV * vec2(kn) - 0.5; ivec2 k0 = ivec2(floor(kp)); vec2 kf = fract(kp);
+      float o00 = neonOn(texelFetch(uK1, clamp(k0, ivec2(0), kn - 1), 0).a, t), o10 = neonOn(texelFetch(uK1, clamp(k0 + ivec2(1, 0), ivec2(0), kn - 1), 0).a, t);
+      float o01 = neonOn(texelFetch(uK1, clamp(k0 + ivec2(0, 1), ivec2(0), kn - 1), 0).a, t), o11 = neonOn(texelFetch(uK1, clamp(k0 + ivec2(1, 1), ivec2(0), kn - 1), 0).a, t);
+      float on = mix(mix(o00, o10, kf.x), mix(o01, o11, kf.x), kf.y);
+      vec3 halo = textureLod(uK2, vUV, lodK(1.0)).rgb * 0.9 + textureLod(uK2, vUV, lodK(2.2)).rgb * 1.3; // (15 Dec 2026: no small blur: it filled a sign's inside to a blob)
+      dark = max(dark, n0 * (1.0 - on) * 0.72 * min(wN.w, 1.0));
+      halo = halo / (1.0 + max3(halo));
+      halo *= 1.0 - 0.7 * min(1.0, max3(textureLod(uK2, vUV, lodK(0.3)).rgb) * 3.0); // (15 Dec 2026, his alley map: the halo round a sign, not over it: a sign of many tubes was filled to a blob)                                     // (never to white, however much glows)
+      vec3 na = pic.rgb * n0 * on * 0.4 * (1.0 - max3(pic.rgb)) * S + halo * (1.0 - pic.rgb) * on * 0.75 * (1.0 - 0.8 * n0) * (0.6 + 0.4 * S); // (15 Dec 2026: the halo as light on the picture, 'screen': what is bright already takes little) // (Strength: the halo grows, never to white) // (15 Dec 2026: the sign itself a little brighter, its halo round it: not over it, which washed it out)
+      add += na; lit += na + pic.rgb * n0 * on * 0.6 * S;
+      if (on < 0.5) {
+        vec2 c = floor(qp * 5.0); float fr = floor(t * 24.0);
+        vec2 sp = (c + 0.2 + 0.6 * vec2(hash(c + fr * 0.13), hash(c * 1.7 + fr * 0.29))) / 5.0;
+        float ok = step(0.93, hash(c * 0.7 + fr * 0.071 + 1.3));
+        add += vec3(1.0, 0.95, 0.8) * ok * smoothstep(0.035, 0.0, length(qp - sp)) * 2.0 * S * step(0.04, lum(halo));
+      }
+    }
+    if (wE.x > 0.003 && uZap.z > 0.0) { vec3 za = zapAt(qp, uZapT, lum(pic.rgb)) * wE.x; add += za; lit += za; }
+    if (wE.y > 0.003 && uVoid.z > 0.0) { // Void tendrils: thin dark smoke over the floor (no pool round them: 15 Dec 2026, third round)
+      vec4 vt = voidAt(qp, uVoidT);
+      float va = vt.a * min(wE.y, 1.0);
+      add = add * (1.0 - va) + vt.rgb * min(wE.y, 1.0); veil = veil + va * (1.0 - veil);
+    }
+  } else if (gs > 0.003) {
     float wP = smoothstep(0.45, 0.55, cm.g); float wR = smoothstep(0.8, 0.9, cm.g);
     vec3 w3 = vec3(1.0 - wP, wP - wR, wR);
     float own = mix(0.5 + 0.5 * sin(uGTime.x * 0.9 + fbm(q * 0.6) * 10.0), fbm(q * 1.3 + vec2(uGTime.x * 0.12, -uGTime.x * 0.09)), 0.35);
@@ -332,9 +681,29 @@ void main() {
     float s1 = lum(textureLod(uPic, vUV + vec2(st.x, 0.0), lv).rgb); float s2 = lum(textureLod(uPic, vUV - vec2(st.x, 0.0), lv).rgb);
     float s3 = lum(textureLod(uPic, vUV + vec2(0.0, st.y), lv).rgb); float s4 = lum(textureLod(uPic, vUV - vec2(0.0, st.y), lv).rgb);
     float around = min(max(min(s1, s2), min(s3, s4)), min(max(s1, s2), max(s3, s4)));
-    add += (pic.rgb * shine(pic.rgb, around, rg) * (0.15 + 0.95 * r) + wide * shine(wide, around, rg) * (0.07 + 0.42 * r)) * gs * pw;
+    vec3 ga = (pic.rgb * shine(pic.rgb, around, rg) * (0.15 + 0.95 * r) + wide * shine(wide, around, rg) * (0.07 + 0.42 * r)) * gs * pw;
+    add += ga; lit += ga * 1.6; // (15 Dec 2026, Glinn: Shimmer on a dark map showed on his screen, not on the TV: Shimmer, Pulse, Ripple light the dark too)
+    // (15 Dec 2026) Shimmer's Glints: a sheen that travels over what shines, a fine sparkle on it, star glints. 0: as before
+    if (uGX.x > 0.001 && w3.x > 0.003) {
+      float Gl = uGX.x * w3.x * gs * uGPow.x; float ts = uGTime.x;
+      float s0 = shine(pic.rgb, around, uGRange.x);
+      float sheen = pow(0.5 + 0.5 * sin((qp.x * 0.8 + qp.y) * 1.1 - ts * 0.9 + 2.0 * fbm(qp * 0.35)), 10.0);
+      vec3 tn = mix(pic.rgb / max(max3(pic.rgb), 0.05), vec3(1.0), 0.5);
+      float micro = pow(vn(qp * 16.0 + vec2(ts * 1.3)) * vn(qp * 12.0 - vec2(ts * 1.1) + 9.0), 2.0);
+      vec3 gg = (pic.rgb * s0 * 0.95 * sheen + tn * s0 * micro * 2.2) * Gl + glints(qp, ts) * mix(tn, vec3(1.0), 0.5) * Gl;
+      add += gg; lit += gg;
+    }
+    // (15 Dec 2026) Ripple's Floor light: the light of what glows spills onto the floor round it, running out with the rings
+    if (uGX.y > 0.001 && w3.z > 0.003) {
+      vec3 Lw = textureLod(uK2, vUV, lodK(0.6)).rgb + textureLod(uK2, vUV, lodK(1.5)).rgb * 1.5 + textureLod(uK2, vUV, lodK(3.2)).rgb * 2.2;
+      vec3 fl = Lw * (lum(pic.rgb) * 2.6 + 0.05) * (0.2 + 0.8 * ring) * 1.6 * uGX.y * w3.z * gs * uGPow.z;
+      add += fl; lit += fl;
+    }
   }
+  if (uLitOnly == 1) { lit *= max(smoothstep(0.3, 0.85, textureLod(uB, vUV, log2(max(1.0, 1.2 * uPm))).r), step(0.003, m.g + near)); vec3 lc = max(uLook * lit, 0.0); // (soft toward the painted area's rim: no hard edge in the dark)
+    float la = clamp(max3(lc), 0.0, 1.0); o = vec4(min(lc, vec3(la)) * pic.a, la * pic.a); return; }
   float a = max(cover, dark * (1.0 - cover));
+  a = a + veil * (1.0 - a);
   // (5 Dec 2026) the look is taken here, not as a CSS filter on the canvas: a filter un-premultiplies the canvas first,
   // which clamps colour to alpha, and the light (colour with next to no alpha) went to nothing under any look
   vec3 rgb = max(uLook * (col * cover + add) + uLookOff * cover, 0.0);
@@ -1811,6 +2180,200 @@ void main() {
       return out; };
     let o = a; for (let k = 0; k < 2; k++) { if (rx >= 1) o = box(o, rx, true); if (ry >= 1) o = box(o, ry, false); } return o;
   }
+  // (15 Dec 2026, Glinn: "more effects of the kind Ember glow") what the six new lights, Shimmer's Glints and Ripple's
+  // Floor light react to, found on the processor once for a picture and a setting (not at every frame). keyPixels: the
+  // picture small (d dots a square, at most 640 dots across) as hue, saturation, brightness
+  const ssJ = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+  const hdJ = (a, b) => { const d = Math.abs(a - b); return Math.min(d, 1 - d); };
+  function hsvOf(r, g, b) { const mx = Math.max(r, g, b); const mn = Math.min(r, g, b); const d = mx - mn; let h = 0; if (d > 1e-4) { if (mx === r) h = ((g - b) / d) % 6; else if (mx === g) h = (b - r) / d + 2; else h = (r - g) / d + 4; h /= 6; if (h < 0) h += 1; } return [h, mx > 1e-4 ? d / mx : 0, mx]; }
+  function hsvRgb(h, s, v) { const f = (n) => { const k = (n + h * 6) % 6; return v - v * s * Math.max(0, Math.min(k, 4 - k, 1)); }; return [f(5), f(3), f(1)]; }
+  function keyPixels(pic, pw, ph, P) {
+    const sqx = pw / Math.max(1, P); const sqy = ph / Math.max(1, P);
+    const d = Math.max(3, Math.min(12, 640 / Math.max(1, sqx, sqy)));
+    const w = Math.max(4, Math.round(sqx * d)); const h = Math.max(4, Math.round(sqy * d)); const n = w * h;
+    const c = document.createElement('canvas'); c.width = w; c.height = h; const g = c.getContext('2d', { willReadFrequently: true });
+    g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(pic, 0, 0, w, h);
+    const px = g.getImageData(0, 0, w, h).data; c.width = c.height = 0;
+    const H = new Float32Array(n); const S = new Float32Array(n); const V = new Float32Array(n); const L = new Float32Array(n);
+    for (let i = 0; i < n; i++) { const r = px[i * 4] / 255; const gg = px[i * 4 + 1] / 255; const b = px[i * 4 + 2] / 255; const [hh, ss, vv] = hsvOf(r, gg, b); H[i] = hh; S[i] = ss; V[i] = vv; L[i] = 0.3 * r + 0.59 * gg + 0.11 * b; }
+    return { w, h, d: w / sqx, px, H, S, V, L, auto: undefined };
+  }
+  // the map's strongest glowing colour, found by itself (the mock-up's autoKey): a histogram of the hues of what is
+  // strongly coloured and bright, the strong and bright counting most. -1: nothing glows
+  function autoHue(K) {
+    if (K.auto !== undefined) return K.auto;
+    const bins = new Float64Array(48); const n = K.H.length;
+    for (let i = 0; i < n; i++) { const s = K.S[i]; const v = K.V[i]; if (s > 0.45 && v > 0.55) bins[Math.floor(K.H[i] * 48) % 48] += s * s * v * v * v; }
+    let best = 0; let bi = 0; for (let k = 0; k < 48; k++) { const sum = bins[(k + 47) % 48] * 0.6 + bins[k] + bins[(k + 1) % 48] * 0.6; if (sum > best) { best = sum; bi = k; } }
+    K.auto = best > n * 0.0004 ? (bi + 0.5) / 48 : -1;
+    return K.auto;
+  }
+  // (15 Dec 2026, third round) for Void tendrils, where autoHue finds nothing: a faint glow (a dim rune circle) found the
+  // same way with lower bars; -1 still when nothing is coloured at all
+  function autoHueFaint(K) {
+    if (K.autoF !== undefined) return K.autoF;
+    const bins = new Float64Array(48); const n = K.H.length;
+    for (let i = 0; i < n; i++) { const s = K.S[i]; const v = K.V[i]; if (s > 0.3 && v > 0.32) bins[Math.floor(K.H[i] * 48) % 48] += s * s * v * v * v; }
+    let best = 0; let bi = 0; for (let k = 0; k < 48; k++) { const sum = bins[(k + 47) % 48] * 0.6 + bins[k] + bins[(k + 1) % 48] * 0.6; if (sum > best) { best = sum; bi = k; } }
+    K.autoF = best > n * 0.0004 ? (bi + 0.5) / 48 : -1;
+    return K.autoF;
+  }
+  // as glowOf, warmOf, neonOf and shine in the shader
+  const glowJ = (K, i, hue, R) => { if (hue < 0) return 0; const w = 0.05 + 0.10 * R; const s0 = 0.50 - 0.28 * R; const b0 = 0.62 - 0.32 * R; return (1 - ssJ(w * 0.55, w, hdJ(K.H[i], hue))) * ssJ(s0, s0 + 0.25, K.S[i]) * ssJ(b0, b0 + 0.28, K.V[i]); };
+  const warmJ = (K, i, R) => { const b0 = 0.80 - 0.28 * R; return (1 - ssJ(0.075, 0.115, hdJ(K.H[i], 0.075))) * ssJ(0.40, 0.62, K.S[i]) * ssJ(b0, b0 + 0.18, K.V[i]); };
+  const neonJ = (K, i, R) => { const s0 = 0.72 - 0.2 * R; const b0 = 0.78 - 0.16 * R; return ssJ(s0, s0 + 0.18, K.S[i]) * ssJ(b0, b0 + 0.18, K.V[i]); };
+  const shineJ = (K, i, around, R) => {
+    const mx = K.V[i]; const s0 = 0.56 - 0.48 * R; const b0 = 0.58 - 0.48 * R;
+    const colour = ssJ(s0, s0 + 0.36, K.S[i]) * ssJ(b0, b0 + 0.38, mx); const white = ssJ(0.90 - 0.28 * R, 0.97, mx);
+    const pop = ssJ(0.20 - 0.14 * R, 0.36 - 0.16 * R, K.L[i] - around) * ssJ(0.55 - 0.25 * R, 0.80 - 0.20 * R, mx);
+    return Math.max(colour, 0.85 * Math.max(white, pop));
+  };
+  // o: { smoke, wisps: { hue, range } | null, fire, flick, glint, floor: range | null, void: { hue, range } | null,
+  // zap: range | null, code: the living map's new kinds (1 + which) at cw × ch }. → { k1, k2 (RGBA, K's size), vc, zc
+  // ({ w, h, data }: a cell each) }
+  const VOID_CELL = 0.8; const ZAP_CELL = 2.5; // squares
+  function makeKeys(K, o) {
+    const { w, h } = K; const n = w * h; const k1 = new Uint8Array(n * 4); let k2 = null; let warm = 0;
+    const b8 = (v) => Math.max(0, Math.min(255, Math.round(v * 255)));
+    for (let i = 0; i < n; i++) {
+      if (o.smoke) k1[i * 4] = b8(glowJ(K, i, o.smoke.hue, o.smoke.range));
+      if (o.wisps) k1[i * 4 + 1] = b8(glowJ(K, i, o.wisps.hue, o.wisps.range));
+      if (o.fire != null) { const v = warmJ(K, i, o.fire); k1[i * 4 + 2] = b8(v); if (v > warm) warm = v; }
+    }
+    let neon = null;
+    if (o.flick != null) { // each light (dots of a sign that touch) its own number, and every dot that of the nearest light
+      neon = new Float32Array(n); for (let i = 0; i < n; i++) neon[i] = neonJ(K, i, o.flick);
+      // (15 Dec 2026, Glinn, Picks up high: the light on the floor blew out) a sign stands out from what is round it; light
+      // lying soft and wide on a surface (a pool, a reflection) counts only a little, as the shader's neon
+      { const rA = Math.max(1, Math.round(0.35 * K.d)); const ar = blurF(K.L, w, h, rA, rA); for (let i = 0; i < n; i++) neon[i] *= 0.03 + 0.97 * ssJ(0.06, 0.2, K.L[i] - ar[i]); } // (15 Dec 2026, his alley map: stricter, a pool on the floor is smooth, a tube is not)
+      // (15 Dec 2026, Glinn: "the neon flickers are broken") a sign's strokes that lie close together are one light: what
+      // glows, widened a little, is labelled (one sign was many lights, each stuttering its own way, in blocks)
+      const rB = Math.max(1, Math.round(0.4 * K.d)); const m0 = new Uint8Array(n); for (let i = 0; i < n; i++) m0[i] = neon[i] >= 0.3 ? 1 : 0;
+      const m1 = new Uint8Array(n); const nb = new Uint8Array(n); // (what glows, grown by rB dots each way: across, then down)
+      for (let y = 0; y < h; y++) { let last = -1e9; for (let x = 0; x < w; x++) { if (m0[y * w + x]) last = x; if (x - last <= rB) m1[y * w + x] = 1; } last = 1e9; for (let x = w - 1; x >= 0; x--) { if (m0[y * w + x]) last = x; if (last - x <= rB) m1[y * w + x] = 1; } }
+      for (let x = 0; x < w; x++) { let last = -1e9; for (let y = 0; y < h; y++) { if (m1[y * w + x]) last = y; if (y - last <= rB) nb[y * w + x] = 1; } last = 1e9; for (let y = h - 1; y >= 0; y--) { if (m1[y * w + x]) last = y; if (last - y <= rB) nb[y * w + x] = 1; } }
+      const lit = (i) => nb[i] === 1;
+      const lab = new Int32Array(n).fill(-1); const stack = new Int32Array(n); const ids = []; const src = new Uint8Array(n);
+      for (let i0 = 0; i0 < n; i0++) {
+        if (lab[i0] >= 0 || !lit(i0)) continue;
+        const id = ids.length; ids.push(1 + Math.floor(rhash(id * 7 + 3, id * 13 + 5) * 254)); let top = 0; stack[top++] = i0; lab[i0] = id;
+        while (top) { const i = stack[--top]; src[i] = 1; const x = i % w; const y = (i - x) / w;
+          for (const j of [x > 0 ? i - 1 : -1, x < w - 1 ? i + 1 : -1, y > 0 ? i - w : -1, y < h - 1 ? i + w : -1]) if (j >= 0 && lab[j] < 0 && lit(j)) { lab[j] = id; stack[top++] = j; } }
+      }
+      if (ids.length) { const { f } = edt2(src, w, h); for (let i = 0; i < n; i++) k1[i * 4 + 3] = ids[lab[f[i]]]; }
+    }
+    if (o.glint != null || o.floor != null || neon) {
+      k2 = new Uint8Array(n * 4);
+      let around = null;
+      if (o.glint != null || o.floor != null) { // how bright the floor is around: two thirds of a square away on four sides, the second darkest (as the shader)
+        const r = Math.max(1, Math.round(0.15 * K.d)); const bl = blurF(K.L, w, h, r, r); const st = Math.max(1, Math.round(0.67 * K.d)); around = new Float32Array(n);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) {
+          const s1 = bl[y * w + Math.min(w - 1, x + st)]; const s2 = bl[y * w + Math.max(0, x - st)]; const s3 = bl[Math.min(h - 1, y + st) * w + x]; const s4 = bl[Math.max(0, y - st) * w + x];
+          around[y * w + x] = Math.min(Math.max(Math.min(s1, s2), Math.min(s3, s4)), Math.min(Math.max(s1, s2), Math.max(s3, s4)));
+        }
+      }
+      for (let i = 0; i < n; i++) {
+        // (a faint shine gives no light: a floor pale all over is a little 'white' everywhere, and summed up it lit itself)
+        let l = neon ? neon[i] : 0; if (o.floor != null) { const v = shineJ(K, i, around[i], o.floor); l = Math.max(l, v * ssJ(0.15, 0.45, v)); }
+        k2[i * 4] = Math.round(K.px[i * 4] * l); k2[i * 4 + 1] = Math.round(K.px[i * 4 + 1] * l); k2[i * 4 + 2] = Math.round(K.px[i * 4 + 2] * l);
+        k2[i * 4 + 3] = o.glint != null ? b8(((v) => v * ssJ(0.15, 0.45, v))(shineJ(K, i, around[i], o.glint))) : 0;
+      }
+    }
+    // a root, an anchor in each cell: the best place of what was painted with it (code)
+    const cells = (C, want, score) => {
+      const cw = Math.max(1, Math.ceil(w / (C * K.d))); const chh = Math.max(1, Math.ceil(h / (C * K.d)));
+      const best = new Float32Array(cw * chh).fill(-1); const at = new Int32Array(cw * chh); const cnt = new Int32Array(cw * chh);
+      for (let y = 0; y < h; y++) {
+        const ly = Math.min(o.ch - 1, Math.floor(((y + 0.5) / h) * o.ch)); const cy = Math.min(chh - 1, Math.floor(y / (C * K.d)));
+        for (let x = 0; x < w; x++) {
+          const lx = Math.min(o.cw - 1, Math.floor(((x + 0.5) / w) * o.cw)); if (o.code[ly * o.cw + lx] !== want) continue;
+          const c = cy * cw + Math.min(cw - 1, Math.floor(x / (C * K.d))); const i = y * w + x; const s = score(i) + 0.04 * rhash(x, y);
+          cnt[c]++; if (s > best[c]) { best[c] = s; at[c] = i; }
+        }
+      }
+      const data = new Uint8Array(cw * chh * 4);
+      for (let c = 0; c < cw * chh; c++) {
+        if (cnt[c] < 2) continue; const i = at[c]; const x = i % w; const y = (i - x) / w; const cx = c % cw; const cy = (c - cx) / cw;
+        data[c * 4] = b8(Math.min(0.999, ((x + 0.5) / K.d - cx * C) / C)); data[c * 4 + 1] = b8(Math.min(0.999, ((y + 0.5) / K.d - cy * C) / C)); data[c * 4 + 2] = 255; data[c * 4 + 3] = b8(Math.min(1, best[c]));
+      }
+      return { w: cw, h: chh, data };
+    };
+    // (15 Dec 2026, third round) the roots of Void tendrils: a place in each small cell, how strongly it glows there
+    // (b: 0 none). What glows brightly first; with Picks up toward its end dimmer places of the colour too and at last a
+    // little everywhere it was painted. Only where nothing painted with it glows: the darkest places
+    let vc = null;
+    if (o.void) {
+      const R = o.void.range; const rb = Math.max(1, Math.round(0.3 * K.d));
+      const ga = new Float32Array(n); const gd = new Float32Array(n);
+      for (let i = 0; i < n; i++) { ga[i] = glowJ(K, i, o.void.hue, R); gd[i] = glowJ(K, i, o.void.hue, 0.6 + 1.2 * R); }
+      const gb = blurF(ga, w, h, rb, rb); const gdb = blurF(gd, w, h, rb, rb);
+      const dimK = 0.45 + 0.4 * ssJ(0.45, 1, R); const base = 0.25 * ssJ(0.7, 1, R);
+      const g = cells(VOID_CELL, NEW_FX.void + 1, (i) => Math.max(Math.min(1, gb[i] * 3.5), dimK * Math.min(1, gdb[i] * 1.6), base));
+      // (how strongly a cell glows, against the cell that glows the most: a thin glowing line is found as well as a big one)
+      let top = 0; for (let c = 0; c < g.w * g.h; c++) if (g.data[c * 4 + 2]) top = Math.max(top, g.data[c * 4 + 3] / 255);
+      const glowing = top > 0.12;
+      const r = glowing ? g : cells(VOID_CELL, NEW_FX.void + 1, (i) => ssJ(0.5, 0.95, 1 - K.V[i]) + 0.04 * ssJ(0.7, 1, R));
+      const k0 = glowing ? 1 / top : 1;
+      for (let c = 0; c < r.w * r.h; c++) if (r.data[c * 4 + 2]) r.data[c * 4 + 2] = b8(ssJ(0.12, 0.6, (r.data[c * 4 + 3] / 255) * k0));
+      vc = r;
+    }
+    const zc = o.zap != null ? cells(ZAP_CELL, NEW_FX.zap + 1, (i) => { const b0 = 0.85 - 0.4 * o.zap; return ssJ(b0, b0 + 0.25, K.V[i]) * (0.6 + 0.4 * K.S[i]); }) : null; // (what is bright)
+    return { k1, k2, vc, zc, warm };
+  }
+  // (15 Dec 2026, Glinn: "The glow has weird sqare boarders and edges. it's not smooth. Brighter softer light need so to be
+  // possible … The softer the edges the better", his pictures made with placed lights) the soft light the glows throw in
+  // the dark: where an effect is painted and the picture glows for it, a pool as a placed light's, as bright as Light and
+  // as far as Reach, fading out with no edge and not held to the painted area. Made small (at most 320 dots across) once
+  // for a picture and its settings: its amount (img: the darkness is lifted by it) and its colour (tint), a steady layer
+  // and one for fire, which flickers. list: [{ kind | lava, light, D (squares), resp(i), fire }]
+  function makeSoft(K, km, list) {
+    const { w, h } = K; const q = Math.max(1, Math.ceil(w / 320)); const lw = Math.ceil(w / q); const lh = Math.ceil(h / q); const n = lw * lh; const d = K.d / q;
+    const kx = km.w / w; const ky = km.h / h; const out = [];
+    for (const fire of [false, true]) {
+      let T = null; // (what is left of the dark, and the colour summed by amount)
+      for (const e of list) {
+        if (!!e.fire !== fire) continue;
+        // the strongest of each cell, and where it is
+        const src = new Float32Array(n); const at = new Int32Array(n).fill(-1); let any = false;
+        for (let y = 0; y < h; y++) {
+          const my = Math.min(km.h - 1, Math.floor((y + 0.5) * ky)) * km.w; const ly = Math.floor(y / q) * lw;
+          for (let x = 0; x < w; x++) {
+            const c = km.a[my + Math.min(km.w - 1, Math.floor((x + 0.5) * kx))];
+            if (!(e.lava ? c & 16 : (c & 15) === e.kind)) continue;
+            const i = y * w + x; const v = e.resp(i); const j = ly + Math.floor(x / q);
+            if (v > src[j]) { src[j] = v; at[j] = i; any = true; }
+          }
+        }
+        if (!any) continue;
+        const r0 = Math.max(1, Math.round(0.12 * d)); const sm = blurF(src, lw, lh, r0, r0); // (a lone speck counts little)
+        const mark = new Uint8Array(n); let cnt = 0; for (let j = 0; j < n; j++) if (src[j] > 0.2) { mark[j] = 1; cnt++; }
+        if (!cnt) continue;
+        const { d: d2, f } = edt2(mark, lw, lh); const D = Math.max(2, e.D * d); const D2 = D * D;
+        const A = new Float32Array(n); const R = new Float32Array(n); const G = new Float32Array(n); const B = new Float32Array(n);
+        for (let j = 0; j < n; j++) {
+          const t2 = d2[j] / D2; if (t2 >= 1) continue; const u = 1 - ssJ(0.3, 1, Math.sqrt(t2)); const s0 = f[j]; // (full near what glows, as a placed light's bright part, then fading out softly)
+          const a = e.light * u * (0.55 + 0.45 * ssJ(0.03, 0.3, sm[s0]) * ssJ(0.2, 0.7, src[s0]));
+          const i = at[s0]; let r = K.px[i * 4]; let g = K.px[i * 4 + 1]; let b = K.px[i * 4 + 2]; const mx = Math.max(r, g, b, 1); r /= mx; g /= mx; b /= mx;
+          A[j] = a; R[j] = r * a; G[j] = g * a; B[j] = b * a;
+        }
+        const rs = Math.max(1, Math.round(0.12 * D)); const As = blurF(A, lw, lh, rs, rs); const Rs = blurF(R, lw, lh, rs, rs); const Gs = blurF(G, lw, lh, rs, rs); const Bs = blurF(B, lw, lh, rs, rs);
+        if (!T) { T = { left: new Float32Array(n).fill(1), r: new Float32Array(n), g: new Float32Array(n), b: new Float32Array(n), sum: new Float32Array(n) }; }
+        for (let j = 0; j < n; j++) { const a = Math.min(1, As[j]); if (a <= 0.001) continue; T.left[j] *= 1 - a; T.r[j] += Rs[j]; T.g[j] += Gs[j]; T.b[j] += Bs[j]; T.sum[j] += As[j]; }
+      }
+      if (!T) continue;
+      const mk = () => { const c = document.createElement('canvas'); c.width = lw; c.height = lh; return c; };
+      const img = mk(); const tint = mk(); const gi = img.getContext('2d'); const gt = tint.getContext('2d');
+      const di = gi.createImageData(lw, lh); const dt = gt.createImageData(lw, lh); let top = 0;
+      for (let j = 0; j < n; j++) {
+        const a = 1 - T.left[j]; if (a <= 0.002) continue; const v = Math.round(a * 255); if (a > top) top = a; const k = 255 / Math.max(1e-4, T.sum[j]);
+        di.data[j * 4] = di.data[j * 4 + 1] = di.data[j * 4 + 2] = 255; di.data[j * 4 + 3] = v;
+        dt.data[j * 4] = Math.min(255, Math.round(T.r[j] * k)); dt.data[j * 4 + 1] = Math.min(255, Math.round(T.g[j] * k)); dt.data[j * 4 + 2] = Math.min(255, Math.round(T.b[j] * k)); dt.data[j * 4 + 3] = v;
+      }
+      gi.putImageData(di, 0, 0); gt.putImageData(dt, 0, 0);
+      out.push({ img, tint, fire, top: Math.round(top * 100) / 100 });
+    }
+    return out;
+  }
   function makeLights(pic, pw, ph, P, seed) {
     const sqx = pw / Math.max(1, P); const sqy = ph / Math.max(1, P);
     const d = Math.max(2, Math.min(8, 768 / Math.max(1, sqx, sqy))); // (dots a square)
@@ -2097,6 +2660,9 @@ void main() {
           style = one.g.createRadialGradient(mx, my, 0, mx, my, 16 * o.g); style.addColorStop(0, 'rgb(0,255,0)'); style.addColorStop(1, 'rgb(0,255,255)');
         }
         draw(f, style, false, soft * 0.5); put(0, H, 'source-over');
+      } else if (NEW_FX[fx] != null) { // (15 Dec 2026) the six new ones: b's red as the glows', c's blue full and its green 36 × which (green over blue tells which, also at a soft edge)
+        draw(f, '#ff0000', true); put(W, 0, 'lighter');
+        draw(f, `rgb(0,${36 * NEW_FX[fx]},255)`, false, soft * 0.5); put(0, H, 'source-over');
       }
     }
     if (wets.length) puddles(wets, o, W, H, k, draw, one, M);
@@ -2295,7 +2861,7 @@ void main() {
     constructor(el, onChange, onGone) {
       // (10 Dec 2026) dirty: something of the layer's own changed since its last frame (a picture loaded, a strip drawn)
       this.el = el; this.onChange = () => { this.dirty = true; onChange(); }; this.onGone = onGone || null; this.dead = false; this.lost = false; this.goneT = 0; this.drawn = false; this.src = null; this.want = ''; this.time = 0; this.gustT = 0; this.n = 0; this.kinds = { water: false, lava: false, grass: false, glow: false, drop: false };
-      this.clock = { water: 0, wet: 0, lava: 0, shimmer: 0, pulse: 0, ripple: 0, wob: 0, drop: 0, fog: 0, wind: 0, traffic: 0 }; this.data = null; this.growKey = ''; this.growAt = 0; // (Beta 3.46: each effect at its own speed; the grass grown by its card's rule)
+      this.clock = { water: 0, wet: 0, lava: 0, shimmer: 0, pulse: 0, ripple: 0, wob: 0, drop: 0, fog: 0, wind: 0, traffic: 0, gsmoke: 0, wisps: 0, firelight: 0, flicker: 0, zap: 0, void: 0 }; this.smOff = [0, 0]; this.data = null; this.growKey = ''; this.growAt = 0; // (Beta 3.46: each effect at its own speed; the grass grown by its card's rule)
       this.gl = el.getContext('webgl2', ATTRS);
       if (!this.gl) throw new Error('no WebGL 2 for the living tiles');
       // (5 Dec 2026) lost: the view is told at once (Water and grass fall back to their old drawing); given back: as
@@ -2310,9 +2876,14 @@ void main() {
       this.ground = null; this.walls = null; this.fronts = null; // (a new start: the Ground's texture and the walls' pictures are loaded again)
       this.litT = null; this.litOf = -1; // (11 Dec 2026: and an alive map's lights)
       this.sharp = null; this.shNone = null; this.shU = null; // (10 Dec 2026: and a drawing's sharp tiles under the rises)
-      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
-      const prog = (vs, fs) => { const p = gl.createProgram(); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, sh(gl.FRAGMENT_SHADER, fs)); gl.linkProgram(p); if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); const u = {}; return { p, u: (n) => (n in u ? u[n] : (u[n] = gl.getUniformLocation(p, n))) }; };
+      // (audit YB1) the three programs are built in the graphics process's own time, as Drop's are: asked for at once,
+      // the first living map of the evening held the GM screen still for about one and a half seconds. Until they are
+      // ready (mainProgs) the layer draws nothing and the map shows at once
+      const ext = gl.getExtension('KHR_parallel_shader_compile');
+      const sh = (type, src) => { const s = gl.createShader(type); gl.shaderSource(s, src); gl.compileShader(s); if (!ext && !gl.getShaderParameter(s, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s)); return s; };
+      const prog = (vs, fs) => { const p = gl.createProgram(); const f = sh(gl.FRAGMENT_SHADER, fs); gl.attachShader(p, sh(gl.VERTEX_SHADER, vs)); gl.attachShader(p, f); gl.linkProgram(p); if (!ext && !gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p)); const u = {}; return { p, f, u: (n) => (n in u ? u[n] : (u[n] = gl.getUniformLocation(p, n))) }; };
       this.pp = prog(PVS, PFS); this.bp = prog(BVS, BFS); this.dp = prog(PVS, DFS); // (9 Dec 2026: Drop)
+      this.mbuild = ext ? { ext, poll: 0 } : null; this.progFail = null;
       // (9 Dec 2026) Drop's full look: drawn once (bkp), then each frame (dcp). Built only once a Drop shows, and in the
       // graphics process's own time (dropProgs): built at once it held the screen still for seconds. Until then, or
       // should it not build, the simple look shows
@@ -2327,12 +2898,14 @@ void main() {
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
       gl.bindVertexArray(null);
       this.tex = [null, null, null, null, null]; this.picOf = null; this.blades = null; this.ok = true; this.growKey = '';
+      this.kt = [null, null, null, null]; this.keyKey = ''; this.keyAt = 0; this.blank = null; // (15 Dec 2026: the new lights' pictures, made again on a new context)
       stats.ms.start = Math.round(performance.now() - tS0);
     }
     // what to show: { key, pic, mask (urls), x, y, w, h (where the picture lies, map units), g (a square, map units), P (the picture's dots a square) }
     // (Beta 3.58) or { key, make, x, y, w, h, g, P }: make() gives a promise of { pic, mask, P } (paint(): painted grass)
     source(s) {
       this.wantSrc = s;
+      if (this.progFail) { this.state = this.progFail; return; } // (YB1: its programs did not build: it stays failed)
       if (!s) { this.want = ''; this.src = null; this.state = 'off'; this.free(); return; }
       if (s.key === this.want) { if (this.src && !s.make) Object.assign(this.src, { x: s.x, y: s.y, w: s.w, h: s.h, g: s.g, P: s.P }); return; }
       this.want = s.key; this.state = 'loading';
@@ -2357,6 +2930,7 @@ void main() {
       if (!gl || !this.ok) return;
       for (const t of this.tex || []) if (t) gl.deleteTexture(t);
       if (this.glowTex) { gl.deleteTexture(this.glowTex); this.glowTex = null; } this.glowCv = null;
+      for (const t of this.kt || []) if (t) gl.deleteTexture(t); this.kt = [null, null, null, null]; this.keyKey = ''; this.keyPx = null; this.codeMap = null; // (15 Dec 2026)
       if (this.litT) { gl.deleteTexture(this.litT.t); this.litT = null; this.litOf = -1; }
       this.dropFree();
       this.tex = [null, null, null, null, null]; this.picOf = null; this.data = null; this.growKey = ''; this.maskKey = null; this.kept = null; this.wetPot = null; this.wetMem = null; this.wetMem2 = null; this.dropPot = null; this.gAlpha = null;
@@ -2409,6 +2983,27 @@ void main() {
         // (6 Dec 2026) the wet floor's water lines, kept for its mirror of the lights (wetMask)
         if (!kinds.wet) for (let i = 0; i < cd.length; i += 4) if (cd[i] > 8) { kinds.wet = true; break; }
         this.wetPot = kinds.wet ? (() => { const a = new Uint8Array(W * H); for (let i = 0; i < a.length; i++) a[i] = cd[i * 4]; return a; })() : null; this.wetMem = null; this.wetMem2 = null;
+        // (15 Dec 2026) which of the glows: the six new ones (c's blue over its green), Shimmer, Pulse, Ripple; for Live
+        // wires and Void tendrils where each lies (codeMap: 1 + which), for their anchors and roots
+        if (kinds.glow) {
+          const NK = ['gsmoke', 'wisps', 'firelight', 'flicker', 'zap', 'void']; let code = null;
+          for (let i = 0, p = 0; i < cd.length; i += 4, p++) {
+            if (bd[i] <= 40) continue; const g = cd[i + 1]; const b = cd[i + 2];
+            if (b > g + 1 && b > 40) { const w = Math.min(5, Math.max(0, Math.round((g / b) / 0.1412))); kinds[NK[w]] = true; if (w >= 4) { if (!code) code = new Uint8Array(W * H); code[p] = w + 1; } }
+            else if (g > 40) { if (g < 127) kinds.shim = true; else if (g < 212) kinds.pulse = true; else kinds.rip = true; }
+          }
+          this.codeMap = code ? { code, w: W, h: H } : null;
+        } else this.codeMap = null;
+        // (15 Dec 2026) which glow is painted where, for their soft light (softLight): 2 Shimmer, 3 Pulse, 4 Ripple, 5 and up
+        // the six new ones; 16 added: Ember glow
+        { const km = new Uint8Array(W * H); let any = false;
+          for (let i = 0, q = 0; i < cd.length; i += 4, q++) {
+            let k = 0;
+            if (bd[i] > 40) { const g = cd[i + 1]; const b = cd[i + 2]; if (b > g + 1 && b > 40) k = 5 + Math.min(5, Math.max(0, Math.round((g / b) / 0.1412))); else if (g > 40) k = g < 127 ? 2 : g < 212 ? 3 : 4; }
+            if (md[i + 1] > 40) k |= 16;
+            if (k) { km[q] = k; any = true; }
+          }
+          this.kindMap = any ? { a: km, w: W, h: H, n: (this.kindN = (this.kindN || 0) + 1) } : null; }
         stats.made++;
       }
       if (!same) this.picN = (this.picN || 0) + 1; // (9 Dec 2026: Drop's walls take colours from it)
@@ -2425,6 +3020,11 @@ void main() {
       this.picOf = pic;
       const Pm = (s.P * W) / pw; // the map's dots a square
       this.kinds = kinds;
+      // (15 Dec 2026) the picture small, for what the new lights, Glints and Floor light react to (made again for another picture)
+      const wantKeys = ['gsmoke', 'wisps', 'firelight', 'flicker', 'zap', 'void', 'shim', 'rip', 'pulse', 'lava'].some((x) => kinds[x]) && pic.tagName !== 'VIDEO';
+      if (wantKeys) { if (!same || !this.keyPx) { const t0 = performance.now(); this.keyPx = keyPixels(pic, pw, ph, s.P); this.keyPx.n = this.picN || 0; this.keyKey = ''; stats.ms.keyPx = Math.round(performance.now() - t0); } }
+      else this.keyPx = null;
+      this.keyKey = ''; // (what they found is looked for again: the painted areas may have changed)
       // (7 Dec 2026) the map's own lights, for a wet floor to mirror: made when the picture is another one (a video's
       // picture changes all the time: none)
       if (kinds.wet && pic.tagName !== 'VIDEO') {
@@ -2534,13 +3134,113 @@ void main() {
     // blades (Effects quality Low); look: the map's colours as scene-view's lookOf gives them (20 numbers, a 4×5 colour
     // matrix) or null (5 Dec 2026: taken in the shaders; a CSS filter on the canvas wiped the light). (8 Dec 2026: the
     // weather's rain is no longer handed over: a wet floor has Drops of its own, set.wet.drip)
-    frame({ dt, wind, matrix, set, few, whirls, look, grainOn, drop, force, sharp }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
+    // (15 Dec 2026) the six new lights, Shimmer's Glints and Ripple's Floor light: what they react to (made again when the
+    // picture, the painted areas or a setting it depends on change; while a slider is dragged at most every 150 ms) and
+    // their uniforms. Effects not on the map: strength 0, nothing found, nothing drawn
+    // (15 Dec 2026) the glows' soft light for the view's darkness (makeSoft), or null (no darkness, none painted, Light 0).
+    // Made again when the picture, what is painted or a setting it depends on changes (a slider dragged: every 150 ms at
+    // the most). → { n (another one: counts up), x, y, w, h (the picture, in map units), layers: [{ img, tint, fire }] }
+    softLight(set, dark) {
+      const K = this.keyPx; const km = this.kindMap; const sc = this.src;
+      if (!((dark || 0) > 0.02) || !K || !km || !sc || stats.softOff) { this.soft = null; this.softKey = ''; return null; }
+      const S = set || {}; const num = (o, k, d, a, b) => { const v = o && Number(o[k]); return Number.isFinite(v) && o[k] != null ? Math.min(b, Math.max(a, v)) : d; };
+      const r2 = (v) => Math.round(v * 50) / 50; const kd = this.kinds || {};
+      const hueOf = (o) => { const c = /^#[0-9a-f]{6}$/i.test(String((o && o.color) || '')) ? [1, 3, 5].map((i) => parseInt(o.color.slice(i, i + 2), 16) / 255) : null; return c ? hsvOf(c[0], c[1], c[2])[0] : autoHue(K); };
+      const list = [];
+      const add = (on, fx, kind, dl, dr, more) => { if (!on) return; const o = S[fx]; const light = r2(num(o, 'light', dl, 0, 1)); if (light <= 0.004) return; list.push({ fx, kind, light, D: r2(0.5 + 11.5 * num(o, 'reach', dr, 0, 1)), range: r2(num(o, 'range', 0.5, 0, 1)), ...more }); };
+      add(kd.lava, 'lava', 0, 0.4, 0.3, { lava: true });
+      add(kd.shim, 'shimmer', 2, 0.35, 0.3); add(kd.pulse, 'pulse', 3, 0.35, 0.3); add(kd.rip, 'ripple', 4, 0.35, 0.3);
+      add(kd.gsmoke, 'gsmoke', 5, 0.25, 0.15, { hue: kd.gsmoke ? r2(hueOf(S.gsmoke)) : 0 }); add(kd.wisps, 'wisps', 6, 0.35, 0.3, { hue: kd.wisps ? r2(hueOf(S.wisps)) : 0 });
+      add(kd.firelight, 'firelight', 7, 0.6, 0.4, { fire: true }); add(kd.flicker, 'flicker', 8, 0.35, 0.3);
+      if (!list.length) { this.soft = null; this.softKey = ''; return null; }
+      const key = JSON.stringify([K.n, km.n, list]);
+      if (key === this.softKey) return this.soft;
+      if (this.softKey && performance.now() - (this.softAt || 0) < 150) return this.soft;
+      this.softKey = key; this.softAt = performance.now();
+      const t0 = performance.now(); const n = K.w * K.h;
+      const around = () => { // (how bright the floor is around, as makeKeys has it for Glints and Floor light)
+        if (K.ar) return K.ar; const { w, h } = K; const r = Math.max(1, Math.round(0.15 * K.d)); const bl = blurF(K.L, w, h, r, r); const st = Math.max(1, Math.round(0.67 * K.d)); const ar = new Float32Array(n);
+        for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const s1 = bl[y * w + Math.min(w - 1, x + st)]; const s2 = bl[y * w + Math.max(0, x - st)]; const s3 = bl[Math.min(h - 1, y + st) * w + x]; const s4 = bl[Math.max(0, y - st) * w + x]; ar[y * w + x] = Math.min(Math.max(Math.min(s1, s2), Math.min(s3, s4)), Math.min(Math.max(s1, s2), Math.max(s3, s4))); }
+        return (K.ar = ar); };
+      const wide = () => { if (K.wd) return K.wd; const r = Math.max(1, Math.round(0.35 * K.d)); return (K.wd = blurF(K.L, K.w, K.h, r, r)); }; // (for a sign: what is round it)
+      for (const e of list) {
+        const R = e.range;
+        if (e.lava) e.resp = (i) => Math.max(0, Math.min(1, (K.px[i * 4] / 255 - 1.25 * (K.px[i * 4 + 2] / 255) - (0.38 - 0.36 * R)) * 2.4));
+        else if (e.kind >= 2 && e.kind <= 4) { const ar = around(); e.resp = (i) => shineJ(K, i, ar[i], R); }
+        else if (e.kind === 5 || e.kind === 6) { const hue = hueOf(S[e.fx]); e.resp = (i) => glowJ(K, i, hue, R); }
+        else if (e.kind === 7) e.resp = (i) => warmJ(K, i, R);
+        else { const wd = wide(); e.resp = (i) => neonJ(K, i, R) * (0.03 + 0.97 * ssJ(0.06, 0.2, K.L[i] - wd[i])); }
+      }
+      const layers = makeSoft(K, km, list);
+      this.softN = (this.softN || 0) + 1;
+      this.soft = layers.length ? { n: this.softN, x: sc.x, y: sc.y, w: sc.w, h: sc.h, layers } : null;
+      stats.soft = { ms: Math.round(performance.now() - t0), made: this.softN, layers: layers.map((l) => [l.fire ? 'fire' : 'steady', l.top, l.img.width, l.img.height]), list: list.map((e) => [e.fx, e.light, e.D]) };
+      return this.soft;
+    }
+    newLights(P, S, num, a) {
+      const gl = this.gl; const kd = this.kinds || {}; const K = this.keyPx;
+      const hex = (v) => (/^#[0-9a-f]{6}$/i.test(String(v || '')) ? [1, 3, 5].map((i) => parseInt(v.slice(i, i + 2), 16) / 255) : null);
+      // a colour: Auto (the map's strongest glowing colour) or the one picked; its hue for what reacts, its colour to draw in
+      const colourOf = (o, none) => { const c = hex(o && o.color); if (c) { const m = Math.max(c[0], c[1], c[2], 0.05); return { hue: hsvOf(c[0], c[1], c[2])[0], rgb: c.map((x) => x / m) }; } const h = K ? autoHue(K) : -1; return { hue: h, rgb: h >= 0 ? hsvRgb(h, 0.78, 1) : none }; };
+      const r2 = (v) => Math.round(v * 50) / 50;
+      const sm = kd.gsmoke ? colourOf(S.gsmoke, [0.6, 0.65, 0.6]) : null; const wi = kd.wisps ? colourOf(S.wisps, [0.85, 0.9, 1]) : null;
+      const zc = kd.zap ? (hex(S.zap && S.zap.color) ? colourOf(S.zap) : { hue: -1, rgb: [0.72, 0.86, 1] }) : null; // (Live wires: Auto is a pale blue-white)
+      let vc = kd.void ? colourOf(S.void, [0.62, 0.3, 1]) : null;
+      if (vc && vc.hue < 0 && K && !hex(S.void && S.void.color)) { const h = autoHueFaint(K); if (h >= 0) vc = { hue: h, rgb: hsvRgb(h, 0.78, 1) }; } // (a faint glow: its tendrils on it)
+      const glint = kd.shim ? num(S.shimmer, 'glint', 0.6, 0, 1) : 0; const floor = kd.rip ? num(S.ripple, 'floor', 0.5, 0, 1) : 0;
+      const o = K ? {
+        smoke: sm ? { hue: sm.hue, range: r2(num(S.gsmoke, 'range', 0.5, 0, 1)) } : null, wisps: wi ? { hue: wi.hue, range: r2(num(S.wisps, 'range', 0.5, 0, 1)) } : null,
+        fire: kd.firelight ? r2(num(S.firelight, 'range', 0.5, 0, 1)) : null, flick: kd.flicker ? r2(num(S.flicker, 'range', 0.5, 0, 1)) : null,
+        glint: glint > 0 ? r2(num(S.shimmer, 'range', 0.5, 0, 1)) : null, floor: floor > 0 ? r2(num(S.ripple, 'range', 0.5, 0, 1)) : null,
+        void: vc && this.codeMap ? { hue: vc.hue, range: r2(num(S.void, 'range', 0.5, 0, 1)) } : null, zap: zc && this.codeMap ? r2(num(S.zap, 'range', 0.5, 0, 1)) : null,
+      } : null;
+      const key = o ? JSON.stringify([K.n, o]) : '';
+      if (key !== this.keyKey && (!this.keyKey || performance.now() - this.keyAt > 150)) {
+        this.keyKey = key; this.keyAt = performance.now();
+        for (const t of this.kt) if (t) gl.deleteTexture(t); this.kt = [null, null, null, null];
+        const any = o && (o.smoke || o.wisps || o.fire != null || o.flick != null || o.glint != null || o.floor != null || o.void || o.zap != null);
+        if (any) {
+          const t0 = performance.now(); const r = makeKeys(K, { ...o, ...(this.codeMap ? { code: this.codeMap.code, cw: this.codeMap.w, ch: this.codeMap.h } : {}) });
+          const mk = (unit, w, h, data, mips) => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false); gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false);
+            gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, w, h, 0, gl.RGBA, gl.UNSIGNED_BYTE, data);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+            gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, mips ? gl.LINEAR : gl.NEAREST);
+            if (mips) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); } else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST);
+            return t; };
+          this.kt = [mk(6, K.w, K.h, r.k1, true), r.k2 ? mk(7, K.w, K.h, r.k2, true) : null, r.vc ? mk(8, r.vc.w, r.vc.h, r.vc.data, false) : null, r.zc ? mk(9, r.zc.w, r.zc.h, r.zc.data, false) : null];
+          this.warmAny = r.warm; stats.keys = { ms: Math.round(performance.now() - t0), made: ((stats.keys && stats.keys.made) || 0) + 1, auto: K ? autoHue(K) : -1, size: [K.w, K.h], roots: r.vc ? Math.round(r.vc.data.filter((x, i) => i % 4 === 2 && x).length) : 0, vw: r.vc ? Math.round(r.vc.data.reduce((a, x, i) => a + (i % 4 === 2 && x ? 0.45 + 0.55 * (x / 255) : 0), 0)) : 0, anchors: r.zc ? r.zc.data.filter((x, i) => i % 4 === 2 && x).length : 0 };
+        }
+      }
+      if (!this.blank) { this.blank = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, this.blank); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); }
+      for (let i = 0; i < 4; i++) { gl.activeTexture(gl.TEXTURE0 + 6 + i); gl.bindTexture(gl.TEXTURE_2D, this.kt[i] || this.blank); }
+      gl.activeTexture(gl.TEXTURE0);
+      gl.uniform1i(P.u('uK1'), 6); gl.uniform1i(P.u('uK2'), 7); gl.uniform1i(P.u('uVc'), 8); gl.uniform1i(P.u('uZc'), 9);
+      const on = !!this.kt[0]; const pw = (fx, k) => (on && kd[fx] ? num(S[fx], 'power', 1, 0, 2) : 0) * (k == null ? 1 : k);
+      gl.uniform1f(P.u('uKd'), K ? K.d : 1);
+      gl.uniform4f(P.u('uNPow'), sm && sm.hue >= 0 ? pw('gsmoke') : 0, wi && wi.hue >= 0 ? pw('wisps') : 0, pw('firelight'), pw('flicker'));
+      gl.uniform4f(P.u('uNTime'), this.clock.gsmoke, this.clock.wisps, this.clock.firelight, this.clock.flicker);
+      gl.uniform4f(P.u('uNRange'), num(S.gsmoke, 'range', 0.5, 0, 1), num(S.wisps, 'range', 0.5, 0, 1), num(S.firelight, 'range', 0.5, 0, 1), num(S.flicker, 'range', 0.5, 0, 1));
+      gl.uniform4f(P.u('uNHue'), sm ? sm.hue : -1, wi ? wi.hue : -1, num(S.wisps, 'amount', 0.5, 0, 1), 0.32 + 1.7 * num(S.firelight, 'reach', 0.4, 0, 1)); // (15 Dec 2026: the pool's size follows Reach; at its default the size it had)
+      gl.uniform1f(P.u('uWiR'), 0); // (15 Dec 2026, Glinn: "weird sqare boarders": the wisps' pools were cut at their cells; their light is softLight's now)
+      gl.uniform3fv(P.u('uSmC'), sm ? sm.rgb : [0, 0, 0]); gl.uniform3fv(P.u('uWiC'), wi ? wi.rgb : [0, 0, 0]);
+      gl.uniform1f(P.u('uSmWind'), num(S.gsmoke, 'wind', 1, 0, 1) >= 0.5 ? 1 : 0); gl.uniform2f(P.u('uSmOff'), this.smOff[0], this.smOff[1]); gl.uniform2f(P.u('uSmDir'), Math.cos(a), Math.sin(a)); gl.uniform1f(P.u('uSmLen'), 0.3 + 1.6 * Math.min(3, Math.max(0, (this.windNow && this.windNow.strength) || 0)));
+      gl.uniform2f(P.u('uGX'), on && this.kt[1] ? glint : 0, on && this.kt[1] ? floor : 0);
+      gl.uniform4f(P.u('uZap'), num(S.zap, 'often', 0.5, 0, 1), num(S.zap, 'sparks', 1, 0, 2), zc && this.kt[3] ? 1 : 0, ZAP_CELL); gl.uniform3fv(P.u('uZapC'), zc ? zc.rgb : [0, 0, 0]); gl.uniform1f(P.u('uZapT'), this.clock.zap);
+      gl.uniform4f(P.u('uVoid'), num(S.void, 'reach', 0.6, 0, 1), num(S.void, 'eyes', 0.25, 0, 1), vc && this.kt[2] ? 1 : 0, VOID_CELL); gl.uniform3fv(P.u('uVoidC'), vc ? vc.rgb : [0, 0, 0]); gl.uniform1f(P.u('uVoidT'), this.clock.void); gl.uniform1f(P.u('uVoidA'), num(S.void, 'amount', 0.6, 0, 1));
+      // (with one of the new ones on the map, Shimmer, Pulse and Ripple light only where they are painted: the soft rim
+      // of the new ones' areas reads as Shimmer's)
+      if (['gsmoke', 'wisps', 'firelight', 'flicker', 'zap', 'void'].some((x) => kd[x])) gl.uniform3f(P.u('uGPow'), kd.shim ? num(S.shimmer, 'power', 1, 0, 2) : 0, kd.pulse ? num(S.pulse, 'power', 1, 0, 2) : 0, kd.rip ? num(S.ripple, 'power', 1, 0, 2) : 0);
+    }
+    frame({ dt, wind, matrix, copies, set, few, whirls, look, grainOn, drop, force, sharp, dark }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
+      this.windNow = wind; // (the smoke's plume reads its strength, newLights)
+      if (stats.freeze) dt = 0; // (15 Dec 2026, the self-test: every clock stands, so two frames can be compared. 16 Dec: its own name; stats.still counts the frames not drawn, and the first of those stopped every clock)
       const gl = this.gl; const s = this.src;
       if (!this.ok || gl.isContextLost()) return false;
+      if (!this.mainProgs()) return false; // (YB1: still being built)
       // (10 Dec 2026, Glinn: "run effortlessly on low end systems") nothing in the last frame moved (a Rise; a Drop
       // without fog, a scene below or falling water) and nothing else is asked for than it showed: the picture on the
       // screen stays, nothing is drawn. force: the self-test reads the layer's dots right after its frame
-      const sig = this.drawn && !force && !stats.timing ? JSON.stringify([matrix, set, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0]) : '';
+      const sig = this.drawn && !force && !stats.timing ? JSON.stringify([matrix, copies || 0, set, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0]) : '';
       if (sig && this.still && !this.dirty && sig === this.sig) { stats.still = (stats.still || 0) + 1; return true; }
       this.sig = sig; this.dirty = false; this.still = false;
       const tf = stats.timing ? performance.now() : 0; // (7 Dec 2026, the self-test: how long a frame takes, the graphics card's part too)
@@ -2556,6 +3256,11 @@ void main() {
       // Speed (1×: as the floor's at Ripple speed 1×, the pace it had); the mirror's wave in wet-glint.js and Neon.wet
       // takes it from here, so they move together. Ripples, bands and drops stay on clock.wet
       this.clock.wob = wrap(this.clock.wob + dt * num(S.wet, 'mwsp', 1, 0.2, 3));
+      // (15 Dec 2026) the six new lights, each at its own Speed (Live wires at its own pace); the smoke's drift: where the
+      // wind took it, added up (a wind that turns or blows harder moves it on from where it is), wrapped where its noise repeats
+      for (const fx of ['gsmoke', 'wisps', 'firelight', 'flicker', 'void']) this.clock[fx] = wrap(this.clock[fx] + dt * num(S[fx], 'speed', 1, 0.2, 3));
+      this.clock.zap = wrap(this.clock.zap + dt);
+      if (this.kinds && this.kinds.gsmoke && num(S.gsmoke, 'wind', 1, 0, 1) >= 0.5) { const aw = ((wind.dir || 0) * Math.PI) / 180; const v = dt * num(S.gsmoke, 'speed', 1, 0.2, 3) * Math.max(0.35, Math.min(1.6, (wind.strength || 0) * 0.6)) * 0.6 * 0.55; this.smOff[0] = (this.smOff[0] + Math.cos(aw) * v) % 1000; this.smOff[1] = (this.smOff[1] + Math.sin(aw) * v) % 1000; }
       this.clock.drop = wrap(this.clock.drop + dt);
       this.clock.fog = wrap(this.clock.fog + dt * num(S.drop, 'fogV', 1, 0, 2)); // (9 Dec 2026: Drop's fog at its own Drift)
       // the grass's rule changed: it grows again (not at every step of a slider)
@@ -2577,16 +3282,18 @@ void main() {
       }
       const M = matrix.length === 3 ? [matrix[0], 0, 0, matrix[0], matrix[1], matrix[2]] : matrix;
       const k = Math.hypot(M[0], M[1]); const m3 = new Float32Array([M[0], M[1], 0, M[2], M[3], 0, M[4], M[5], 1]); // (column-major mat3)
+      // (17 Dec 2026, travel maps) the map picture lies more than once, side by side: the water, glows and grass on each
+      // copy (o: map inches from the first)
+      const offs = Array.isArray(copies) && copies.length > 1 ? copies : null;
+      const mAt = (o) => new Float32Array([M[0], M[1], 0, M[2], M[3], 0, M[4] + M[0] * o[0] + M[2] * o[1], M[5] + M[1] * o[0] + M[3] * o[1], 1]);
+      const each = (u, draw) => { if (!offs) { draw(); return; } for (const o of offs) { gl.uniformMatrix3fv(u, false, mAt(o)); draw(); } gl.uniformMatrix3fv(u, false, m3); };
       const a = ((wind.dir || 0) * Math.PI) / 180;
       const Lk = look && look.length >= 15 ? look : null; // (column-major mat3 of the colour rows; the offsets apart)
       const lookM = Lk ? new Float32Array([Lk[0], Lk[5], Lk[10], Lk[1], Lk[6], Lk[11], Lk[2], Lk[7], Lk[12]]) : new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
       const lookOff = Lk ? [Lk[4], Lk[9], Lk[14]] : [0, 0, 0];
       // (9 Dec 2026) the Ground's scene round the map (with Drop: far below, in its pass)
       this.dropDt = dt;
-      const gS = drop && drop.ground && drop.ground.kind === 'scene' && !(this.kinds.drop && !drop.rise) ? drop.ground : null; // (10 Dec 2026: with Rise the Ground stays round the map)
-      this.groundOn = !!(gS && this.gAlpha && this.groundPass(s, gS, drop, m3, lookM, lookOff, num));
-      if (!this.groundOn) this.groundInfo = null;
-      if (this.kinds.water || this.kinds.lava || this.kinds.glow || this.kinds.wet) {
+      const setMain = (litOnly) => { // (the water, lava, glows program's settings; litOnly: the light pass, 15 Dec 2026)
         const P = this.pp; gl.useProgram(P.p); gl.bindVertexArray(this.quad);
         gl.uniform4f(P.u('uRect'), s.x, s.y, s.w, s.h); gl.uniformMatrix3fv(P.u('uMat'), false, m3); gl.uniform2f(P.u('uView'), this.el.width, this.el.height);
         gl.uniform1f(P.u('uG'), s.g); gl.uniform1i(P.u('uPic'), 0); gl.uniform1i(P.u('uA'), 1); gl.uniform1i(P.u('uB'), 2); gl.uniform1i(P.u('uC'), 3); gl.uniform1i(P.u('uD'), 4); gl.uniform2f(P.u('uPicSize'), s.pw, s.ph);
@@ -2603,11 +3310,29 @@ void main() {
         wh.forEach((q, i) => { w4.set([q.x, q.y, q.r, q.twist], i * 4); });
         gl.uniform4fv(P.u('uWh'), w4); gl.uniform1i(P.u('uWhN'), wh.length);
         gl.uniform4f(P.u('uLava'), num(Lv, 'glow', 1, 0, 2), num(Lv, 'embers', 1, 0, 2), num(Lv, 'heat', 0.5, 0, 1), num(Lv, 'range', 0.5, 0, 1)); gl.uniform1f(P.u('uLavaT'), this.clock.lava);
+        if (drop && drop.eye > 0 && s.g > 0) gl.uniform3f(P.u('uRiseC'), drop.x / s.g, drop.y / s.g, drop.eye / s.g); else gl.uniform3f(P.u('uRiseC'), 0, 0, 0); // (point 14: the table's eye, in squares)
         gl.uniform3f(P.u('uGPow'), num(S.shimmer, 'power', 1, 0, 2), num(S.pulse, 'power', 1, 0, 2), num(S.ripple, 'power', 1, 0, 2));
         gl.uniform3f(P.u('uGTime'), this.clock.shimmer, this.clock.pulse, this.clock.ripple);
         gl.uniform3f(P.u('uGRange'), num(S.shimmer, 'range', 0.5, 0, 1), num(S.pulse, 'range', 0.5, 0, 1), num(S.ripple, 'range', 0.5, 0, 1));
+        this.newLights(P, S, num, a); // (15 Dec 2026)
+        gl.uniform1i(P.u('uLitOnly'), litOnly);
         gl.uniformMatrix3fv(P.u('uLook'), false, lookM); gl.uniform3fv(P.u('uLookOff'), lookOff);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      };
+      // (15 Dec 2026, Glinn: Firelight and Wisps "not actually light") where the map is dark, the light of Firelight, Wisps,
+      // Neon flicker and Live wires drawn alone, at half the size, and handed to the view for its canvas over the darkness
+      // (as Drop's lit windows: scene-view dropGlow); then this frame as ever. Not dark, or none of them: nothing more
+      const kd0 = this.kinds || {};
+      if ((dark || 0) > 0.08 && this.onLitGlow && ((kd0.glow && (kd0.firelight || kd0.wisps || kd0.flicker || kd0.zap) && this.kt && this.kt[0]) || (!stats.litOld && (kd0.lava || (kd0.glow && (kd0.shim || kd0.pulse || kd0.rip)))))) { // (15 Dec 2026: and Shimmer, Pulse, Ripple, Ember glow; stats.litOld: the self-test, as yesterday)
+        const w2 = Math.max(1, Math.round(this.el.width / 2)); const h2 = Math.max(1, Math.round(this.el.height / 2));
+        gl.viewport(0, 0, w2, h2); setMain(1); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)); gl.viewport(0, 0, this.el.width, this.el.height);
+        try { this.onLitGlow(this.el, { w: w2, h: h2 }); this.litOut = true; } catch (err) { console.error(err); }
+        gl.clear(gl.COLOR_BUFFER_BIT);
+      } else if (this.litOut) { this.litOut = false; if (this.onLitGlow) try { this.onLitGlow(null); } catch (err) { console.error(err); } }
+      const gS = drop && drop.ground && drop.ground.kind === 'scene' && !(this.kinds.drop && !drop.rise) ? drop.ground : null; // (10 Dec 2026: with Rise the Ground stays round the map)
+      this.groundOn = !!(gS && this.gAlpha && this.groundPass(s, gS, drop, m3, lookM, lookOff, num));
+      if (!this.groundOn) this.groundInfo = null;
+      if (this.kinds.water || this.kinds.lava || this.kinds.glow || this.kinds.wet) {
+        setMain(0); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4));
       }
       this.shU = this.sharpOf(this.kinds.drop && drop && (drop.rise || drop.both) ? sharp : null); // (10 Dec 2026: a drawing's sharp tiles, for a rise's top)
       if (this.kinds.drop && drop) this.dropPass(s, S.drop || {}, drop, m3, few, lookM, lookOff, num); // (9 Dec 2026)
@@ -2621,7 +3346,7 @@ void main() {
         gl.uniform1f(B.u('uLen'), 0.3 * s.g * num(G, 'length', 1, 0.2, 5)); gl.uniform1f(B.u('uWide'), 0.013 * s.g * num(G, 'thick', 1, 0.5, 6)); // (Beta 3.58: Thickness)
         gl.uniform1f(B.u('uCalm'), num(G, 'calm', 0.35, 0, 1)); gl.uniform1f(B.u('uVary'), num(G, 'vary', 0.3, 0, 2)); gl.uniform1f(B.u('uMaxA'), 0.8); gl.uniform1f(B.u('uDot'), 1 / k);
         gl.uniformMatrix3fv(B.u('uLook'), false, lookM); gl.uniform3fv(B.u('uLookOff'), lookOff);
-        if (shown) gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2, shown);
+        if (shown) each(B.u('uMat'), () => gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2, shown));
       }
       gl.bindVertexArray(null); gl.disable(gl.BLEND);
       this.shown = shown;
@@ -2872,7 +3597,7 @@ void main() {
       // (10 Dec 2026, Glinn: "if I have a night map, the floor is too bright") Time: the scene's light (auto), or day,
       // dusk or night whatever it is. Night: neon or a town's warm lamps (none set: neon in a Cyberpunk RED game)
       const tm = gS.time; const L0 = dropLight(drop.sun, drop.dark, drop.mood);
-      const Lt = tm === 'day' ? dropLight(drop.sun, 0, 'day') : tm === 'dusk' ? dropLight(drop.sun, 0.3, 'dusk') : tm === 'night' ? dropLight(drop.sun, 1, 'night') : L0;
+      const Lt = tm === 'day' ? dropLight(drop.sun, 0, 'day') : tm === 'dawn' ? dropLight(drop.sun, 0.3, 'dawn') : tm === 'dusk' ? dropLight(drop.sun, 0.3, 'dusk') : tm === 'night' ? dropLight(drop.sun, 1, 'night') : L0;
       const nightOn = Lt.night > 0.5; const busy = num(gS, 'busy', 0.7, 0, 1); const neon = nightOn && (gS.nite ? gS.nite === 'neon' : !!drop.cyber);
       const dt = Math.min(0.1, Math.max(0, this.dropDt || 0));
       this.clock.wind = this.clock.wind + dt * (0.3 + 2 * busy); if (this.clock.wind >= CLOCK_MAX) this.clock.wind -= CLOCK_MAX;
@@ -2916,6 +3641,18 @@ void main() {
         };
       } else { this.glowDraw = null; this.glowWant = false; this.glowGone(); }
       this.groundInfo = { scene: gS.scene, busy, night: Lt.night, time: tm || 'auto', neon, bright: num(gS, 'bright', 1, 0.2, 1.5), streets: St ? St.info : null, field: [F.w, F.h, F.ms, F.mg], glow: !!this.glowOut };
+      return true;
+    }
+    // (YB1) the layer's own three programs ready? Asks for a frame again while they are being built; one that did not
+    // build: the layer is failed, and the map is drawn as without the engine
+    mainProgs() {
+      const Bd = this.mbuild;
+      if (!Bd) return true;
+      const gl = this.gl; const all = [this.pp, this.bp, this.dp];
+      if (!all.every((x) => gl.getProgramParameter(x.p, Bd.ext.COMPLETION_STATUS_KHR))) { if (!Bd.poll) Bd.poll = setTimeout(() => { Bd.poll = 0; this.ask(); }, 50); return false; }
+      this.mbuild = null;
+      const bad = all.find((x) => !gl.getProgramParameter(x.p, gl.LINK_STATUS));
+      if (bad) { const why = String(gl.getShaderInfoLog(bad.f) || gl.getProgramInfoLog(bad.p) || 'did not build').slice(0, 400); console.error(why); this.ok = false; this.state = this.progFail = `failed: ${why}`; this.onChange(); return false; }
       return true;
     }
     // the Ground's program, built in the graphics process's own time as Drop's are (dropProgs). true: ready

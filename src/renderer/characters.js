@@ -18,21 +18,23 @@ const Characters = (() => {
   const face = (c, cls) => (c.face ? h('img', { class: cls, src: c.face, alt: '', draggable: false }) : h('div', { class: `${cls} ch-initial`, style: c.color ? `--cc:${c.color}` : '' }, initialOf(c.name)));
 
   // ---------------------------------------------------------------- a picture from the library
+  // YD8: the same browser as Tokens → All tokens: folders (one per category first), search, Starred and Recent, a count
+  const CAT_NAME = { party: 'Party', portraits: 'Portraits', tokens: 'Tokens' };
   async function pickImage(title, cats) {
-    const all = ((await ts.library()) || []).filter((x) => cats.includes(x.cat) && x.kind === 'image');
+    const all = ((await ts.library()) || []).filter((x) => cats.includes(x.cat) && x.kind === 'image')
+      .sort((a, b) => (a.cat === b.cat ? a.name.localeCompare(b.name) : cats.indexOf(a.cat) - cats.indexOf(b.cat)));
     return new Promise((resolve) => {
       let done = false;
-      const q = h('input', { type: 'search', placeholder: 'Find a picture', 'aria-label': 'Find a picture', spellcheck: 'false' });
-      const grid = h('div', { class: 'rm-pick' });
-      const fill = () => {
-        const t = q.value.trim().toLowerCase();
-        const list = all.filter((x) => !t || x.name.toLowerCase().includes(t) || x.rel.toLowerCase().includes(t))
-          .sort((a, b) => (a.cat === b.cat ? a.name.localeCompare(b.name) : cats.indexOf(a.cat) - cats.indexOf(b.cat))).slice(0, 200);
-        grid.replaceChildren(...(list.length ? list.map((x) => h('button', { class: 'rm-pick-it', 'data-tip': x.rel, onclick: () => { done = true; d.close(); resolve(x.path); } },
-          h('img', { src: x.thumb || x.url, alt: '', loading: 'lazy' }), h('span', { class: 'ellipsis' }, x.name)))
-          : [h('p', { class: 'hint' }, all.length ? 'Nothing with that name' : `Nothing in the library yet (${cats.map((c) => c[0].toUpperCase() + c.slice(1)).join(', ')})`)]));
-      };
-      q.addEventListener('input', fill);
+      const take = (x) => { done = true; d.close(); resolve(x.path); };
+      const list = PickList.build({
+        bind: (fn) => fn(), round: cats[0] === 'party' && cats.includes('tokens') && !cats.includes('portraits'),
+        items: () => all,
+        pathOf: (it) => (cats.length > 1 ? [CAT_NAME[it.cat] || it.cat, ...PickList.pathOf(it)] : PickList.pathOf(it)),
+        shortName: PickList.shortName, rootLabel: 'All', memKey: `charpic-${cats.join('-')}`,
+        shelves: [{ id: 'fav', label: 'Starred', icon: 'star', has: (it) => !!it.fav }, { id: 'recent', label: 'Recent', icon: 'clock', has: (it) => it.recent >= 0 }],
+        pick: take,
+        empty: `Nothing in the library yet (${cats.map((c) => CAT_NAME[c] || c).join(', ')})`,
+      });
       // 4.2.1: a picture from anywhere on this PC: it is copied into the library (Portraits or Tokens) and taken
       const fromPc = h('button', { class: 'btn', onclick: async () => {
         const r = await ts.library('import', { cat: cats[0] });
@@ -40,10 +42,10 @@ const Characters = (() => {
         done = true; d.close(); resolve(r.items[0].path);
         toast(`${r.items[0].name} is in your library now${r.copied ? ' (copied)' : ''}`, { ms: 2400 });
       } }, iconEl('folder'), 'From this PC …');
-      const d = dialog(title, h('div', { class: 'stack ch-pick' }, h('div', { class: 'ctl-row' }, q, fromPc), grid), { wide: true, onClose: () => { if (!done) resolve(null); } });
+      const top = list.querySelector('.pl-top'); if (top) top.append(fromPc); // (beside the search, where it was)
+      const d = dialog(title, h('div', { class: 'stack ch-pick' }, list), { wide: true, onClose: () => { if (!done) resolve(null); } });
       d.el.classList.add('ch-pick-dlg');
-      fill();
-      q.focus();
+      const q = list.querySelector('input[type="search"]'); if (q) q.focus();
     });
   }
 
@@ -72,7 +74,7 @@ const Characters = (() => {
     d.el.classList.add('ch-dlg');
     const cur = () => chars().find((c) => c.name === name) || { name };
     const K = () => cur().card || {}; // (5 Dec 2026: the card's fields under the campaign's ruleset, from main.js cardRules: SP for AC, a MOVE stat, no passives … under Cyberpunk RED)
-    const field = (label, input, hint) => h('label', { class: 'ch-f' }, h('span', {}, label), input, hint ? h('small', {}, hint) : null);
+    const field = (label, input, hint, tip) => h('label', { class: 'ch-f' }, h('span', tip ? { 'data-tip': tip } : {}, label), input, hint ? h('small', {}, hint) : null); // (YD33: under a field only its unit; the rest is the label's tip)
     const num = (key, value, min, max, ph = '') => {
       const i = h('input', { type: 'number', min, max, value: value ?? '', placeholder: ph, 'aria-label': key });
       i.addEventListener('change', () => set(name, { [key]: i.value === '' ? null : Number(i.value) }));
@@ -81,7 +83,7 @@ const Characters = (() => {
     // (5 Dec 2026: under Cyberpunk RED the card speaks metres; the engine keeps feet, a square 5 ft there and 2 m here, so
     // m = ft / 5 × 2 and a metre typed is 2.5 ft; the darkvision there is one switch, "Sees in the dark", FXDATA.DARK_FAR)
     const metres = () => K().unit === 'm';
-    const unitWord = () => (metres() ? 'metres' : 'feet');
+    const unitShort = () => (metres() ? 'm' : 'ft'); // (YD33)
     const mOf = (v) => (v == null || v === '' || !Number.isFinite(Number(v)) ? v : Math.round(Number(v) / 2.5));
     const dist = (key, value, min, max, ph = '') => {
       if (!metres()) return num(key, value, min, max, ph);
@@ -99,17 +101,38 @@ const Characters = (() => {
       i.addEventListener('change', () => set(name, { [key]: i.value }));
       return i;
     };
+    const carrySel = (c) => { // (YD20)
+      const L = FXDATA.rulesOf(S().settings && S().settings.rules).light.carry;
+      const cur0 = c.carry || 'none';
+      const opts = [...L.map((x) => [x.id, x.id === 'none' ? 'No light' : x.label]), ['custom', 'Own light']];
+      if (!opts.some(([v]) => v === cur0)) opts.push([cur0, (FXDATA.carryOf(cur0) || {}).label || cur0]); // (one of another ruleset keeps its name)
+      const s = UI.pick({ 'aria-label': 'Carries', class: 'ch-carry' }, ...opts.map(([v, l]) => h('option', { value: v }, l))); // (YS10: the app's own list)
+      s.value = cur0;
+      s.addEventListener('change', async () => { await set(name, { carry: s.value }); setTimeout(draw, 150); });
+      return s;
+    };
     async function choosePic(key, label, cats) {
       const p = await pickImage(`${label} for ${name}`, cats);
       if (p) { await set(name, { [key]: p }); setTimeout(draw, 150); }
     }
+    // (YT21.2) a picture taken off the card: a toast with Undo puts it back
+    async function removePic(key, label) {
+      const v = cur()[key];
+      await set(name, { [key]: null }); setTimeout(draw, 150);
+      if (v && v.path) toast(`${label} removed`, { undo: async () => { await set(name, { [key]: v.path }); setTimeout(draw, 150); } });
+    }
+    // YU5: a slot filled from another one's picture says so
+    const sameAs = (c, key) => { const src = c.same && c.same[key]; return src ? `Same as ${src === 'portrait' ? 'Portrait' : src === 'sprite' ? 'Cut-out' : 'Map token'}` : ''; };
     function picSlot(key, label, cats, hint) {
       const c = cur(); const v = c[key];
       return h('div', { class: 'ch-pic' },
         h('div', { class: `ch-pic-img ${key}` }, v ? h('img', { src: v.url, alt: '' }) : iconEl(key === 'token' ? 'circle-dashed' : 'user')),
-        h('div', { class: 'ch-pic-txt' }, h('b', {}, label), h('small', {}, v ? v.path.split(/[\\/]/).pop() : hint),
+        h('div', { class: 'ch-pic-txt' }, h('b', { 'data-tip': hint }, label), v ? h('small', {}, sameAs(c, key) || v.path.split(/[\\/]/).pop()) : null, // (YD33: what it is for, a tip)
           h('div', { class: 'ctl-row' }, h('button', { class: 'btn small', onclick: () => choosePic(key, label, cats) }, iconEl('photo'), 'Choose …'),
-            v ? h('button', { class: 'btn small ghost', onclick: async () => { await set(name, { [key]: null }); setTimeout(draw, 150); } }, iconEl('x')) : null)));
+            v ? h('button', { class: 'btn small ghost', 'aria-label': `Take the ${label} away`, 'data-tip': `Take the ${label} away`, onclick: async () => { // (YS23.4: it says what it clears, and Undo brings it back)
+              const was = v.path; await set(name, { [key]: null }); setTimeout(draw, 150);
+              UI.toast(`${label} taken away`, { undo: async () => { await set(name, { [key]: was }); setTimeout(draw, 150); return { what: label }; } });
+            } }, iconEl('x')) : null)));
     }
     // (11 Dec 2026, Glinn: "a second token option in the character card", menu A) the Map token's two looks side by side:
     // Normal, and Fight, which the screens show while the fight runs (main.js tokLooks). A click on one chooses it
@@ -120,24 +143,26 @@ const Characters = (() => {
         return h('figure', { class: `ch-look ${key}` },
           h('button', { class: `ch-look-pic ${v ? '' : 'empty'}`, 'data-tip': tip, 'aria-label': `${label}: choose a picture`, onclick: () => choosePic(key, key === 'fight' ? 'Fight token' : 'Map token', ['party', 'tokens']) },
             v ? h('img', { src: v.url, alt: '' }) : iconEl(key === 'fight' ? 'plus' : 'circle-dashed')),
-          v ? h('button', { class: 'ch-look-x', 'data-tip': 'Remove', 'aria-label': `Remove the ${label.toLowerCase()} picture`, onclick: async () => { await set(name, { [key]: null }); setTimeout(draw, 150); } }, iconEl('x')) : null,
+          // (Glinn, 14 Dec 2026: "add the option to set the tokens inside the character card … where we have the normal token and the fighting token") each picture's own middle and ring, the same pop-up as in the Library
+          v && typeof TokenRing === 'object' ? h('button', { class: 'ch-look-ring', 'data-tip': 'Middle and ring', 'aria-label': `${label}: middle and ring`, onclick: () => TokenRing.open({ path: v.path, url: v.url, kind: /\.(webm|mp4|m4v|mov|ogv)$/i.test(v.path) ? 'video' : 'image', name: label }) }, iconEl('circle-dashed')) : null,
+          v ? h('button', { class: 'ch-look-x', 'data-tip': 'Remove', 'aria-label': `Remove the ${label.toLowerCase()} picture`, onclick: () => removePic(key, key === 'fight' ? 'Fight token' : 'Map token') }, iconEl('x')) : null,
           h('figcaption', {}, label));
       };
       return h('div', { class: 'ch-pic ch-pic-tok' },
-        h('div', { class: 'ch-looks' }, look('token', 'Normal', c.token ? c.token.path.split(/[\\/]/).pop() : 'Choose the map token'), look('fight', 'Fight', c.fight ? `${c.fight.path.split(/[\\/]/).pop()}: from Start fight to its end` : 'A picture for the fight: from Start fight to its end')),
-        h('div', { class: 'ch-pic-txt' }, h('b', {}, 'Map token'), h('small', {}, 'On the map it joins this character\'s turn')));
+        h('div', { class: 'ch-looks' }, look('token', 'Normal', c.token ? sameAs(c, 'token') || c.token.path.split(/[\\/]/).pop() : 'Choose the map token'), look('fight', 'Fight', c.fight ? `${c.fight.path.split(/[\\/]/).pop()}: from Start fight to its end` : 'A picture for the fight: from Start fight to its end')),
+        h('div', { class: 'ch-pic-txt' }, h('b', { 'data-tip': 'On the map it joins this character\'s turn' }, 'Map token'))); // (YD33)
     }
     function draw() {
       const c = cur();
-      const pick = h('select', { 'aria-label': 'Character' }, ...chars().map((x) => h('option', { value: x.name, selected: x.name === name }, x.name)));
+      const pick = UI.pick({ 'aria-label': 'Character' }, ...chars().map((x) => h('option', { value: x.name, selected: x.name === name }, x.name)));
       pick.addEventListener('change', () => { name = pick.value; draw(); });
-      const col = h('input', { type: 'color', value: c.color || '#e3963e', 'aria-label': 'Colour' });
+      const col = UI.colour({ value: c.color || '#e3963e', 'aria-label': 'Colour' });
       col.addEventListener('change', () => set(name, { color: col.value }));
       const notes = h('textarea', { rows: 4, placeholder: 'Class and level, hooks, secrets … (only you see them)', maxLength: 4000, spellcheck: 'true', 'aria-label': 'Notes' }, c.notes || '');
       notes.addEventListener('change', () => set(name, { notes: notes.value }));
       body.replaceChildren(...[gatherNote(S, draw),
         h('div', { class: 'ch-top' }, face(c, 'ch-big'), h('div', { class: 'ch-top-txt' }, h('div', { class: 'ctl-row' }, pick), // (H4: "only for you" is behind the panel's "?" and in the notes' placeholder)
-          h('div', { class: 'ch-row' }, field('Played by', text('player', c.player, 'Marco', 40)), field('Colour', h('div', { class: 'ctl-row' }, col, c.color ? h('button', { class: 'btn small ghost', onclick: async () => { await set(name, { color: null }); setTimeout(draw, 150); } }, 'None') : null), 'Phones, cards')))),
+          h('div', { class: 'ch-row' }, field('Played by', text('player', c.player, 'Marco', 40)), field('Colour', h('div', { class: 'ctl-row' }, col, c.color ? h('button', { class: 'btn small ghost', onclick: async () => { await set(name, { color: null }); setTimeout(draw, 150); } }, 'None') : null), null, 'Phones, cards')))),
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Pictures'), h('div', { class: 'ch-pics' },
           picSlot('portrait', 'Portrait', ['party', 'portraits', 'tokens'], 'Turn order, phones, button deck'), // 4.7: the Party folder first
           picSlot('sprite', 'Cut-out', ['party', 'portraits'], 'Stands in a Conversation on the table'),
@@ -147,15 +172,17 @@ const Characters = (() => {
           // (5 Dec 2026: the ruleset's: 5e the three passives; PF2 Perception alone, the modifier; Cyberpunk RED none)
           (() => { const R = FXDATA.rulesOf(S().settings && S().settings.rules).card; const ps = PASSIVES.filter(([k]) => R.passives.includes(k)); return ps.length ? h('div', { class: 'ch-sec' }, h('h3', {}, ps.length > 1 ? 'Passives' : R.pp), h('div', { class: 'ch-row' }, ...ps.map(([k, l]) => field(ps.length > 1 ? l : 'DC (10 + the modifier)', num(k, c[k], 0, 40))))) : null; })()),
         h('div', { class: 'ch-cols' },
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Senses'), h('div', { class: 'ch-row' }, K().dark === false ? null : K().dark === 'switch' ? field('Sees in the dark', sw('dark', c.dark > 0, FXDATA.DARK_FAR)) : field('Darkvision', dist('dark', c.dark, 0, 300, '0'), `${unitWord()}: the Party marker takes it`),
-            field('How far they see', dist('sight', c.sight || null, 0, 600, 'to the walls'), unitWord()), field('Other senses', text('senses', c.senses, metres() ? 'Thermal sight, radar' : 'Blindsight 10 ft', 200)))), // (Beta 3.68: from the player panel, which is gone)
+          h('div', { class: 'ch-sec' }, h('h3', {}, 'Senses'), h('div', { class: 'ch-row' }, K().dark === false ? null : K().dark === 'switch' ? field('Sees in the dark', sw('dark', c.dark > 0, FXDATA.DARK_FAR)) : field('Darkvision', dist('dark', c.dark, 0, 300, '0'), unitShort(), 'The Party marker takes it'),
+            field('How far they see', dist('sight', c.sight || null, 0, 600, 'to the walls'), unitShort()), field('Other senses', text('senses', c.senses, metres() ? 'Thermal sight, radar' : 'Blindsight 10 ft', 200)))), // (Beta 3.68: from the player panel, which is gone)
           h('div', { class: 'ch-sec' }, h('h3', {}, 'Languages'), text('languages', c.languages, K().langs || 'Common, Elvish, Thieves\' cant', 200))),
         // Beta 3.68: their own light (the token sheet's light chip → Own light), from the player panel, which is gone
-        h('div', { class: 'ch-sec' }, h('h3', {}, 'Own light'), h('div', { class: 'ch-row' }, field('Bright', dist('bright', c.bright ?? 20, 0, 120, '20'), unitWord()), field('Dim to', dist('dim', c.dim ?? 40, 0, 240, '40'), unitWord()))),
+        // (YD20) what they carry, as the sheet's light chip sets it; Bright and Dim only count for Own light, so only it shows them
+        h('div', { class: 'ch-sec' }, h('h3', {}, 'Light'), h('div', { class: 'ch-row' }, field('Carries', carrySel(c)),
+          c.carry === 'custom' ? field('Bright', dist('bright', c.bright ?? 20, 0, 120, '20'), unitShort()) : null, c.carry === 'custom' ? field('Dim to', dist('dim', c.dim ?? 40, 0, 240, '40'), unitShort()) : null)),
         // Prototype 8: for the players' phones: how far they walk in a turn (12 Dec 2026: the yardstick of their count; no extra moves)
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Movement'), h('div', { class: 'ch-row ch-move' },
-          K().stat ? field(K().stat, num('move', c.move, 1, 20, '4'), `squares of ${K().cell} ${K().unit} a turn, on the phone`) // (5 Dec 2026: the MOVE stat under Cyberpunk RED; Run is the same again)
-            : field('Speed', num('speed', c.speed, 5, 120, '30'), 'feet a turn, on the phone'))), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
+          K().stat ? field(K().stat, num('move', c.move, 1, 20, '4'), 'squares', `Squares of ${K().cell} ${K().unit} a turn, on the phone`) // (5 Dec 2026: the MOVE stat under Cyberpunk RED; Run is the same again)
+            : field('Speed', num('speed', c.speed, 5, 120, '30'), 'ft', 'Feet a turn, on the phone'))), // (F4: empty: 30 ft, grey; P3: the old campaign speed no longer counts)
         h('div', { class: 'ch-sec' }, h('h3', {}, 'Notes'), notes)].filter(Boolean));
     }
     draw();
@@ -183,7 +210,7 @@ const Characters = (() => {
       const tick = (kind, i) => h('button', { class: `ch-ds ${kind} ${c.ds[kind] > i ? 'on' : ''}`, 'aria-label': `${kind === 's' ? 'Success' : 'Failure'} ${i + 1}`,
         onclick: () => set(c.name, { ds: { ...c.ds, [kind]: c.ds[kind] > i ? i : i + 1 } }, true) });
       const ds = showDs ? h('span', { class: 'ch-dss', 'data-tip': 'Death saves: successes, failures (click to tick)' }, iconEl('heart'), tick('s', 0), tick('s', 1), tick('s', 2), h('i', { class: 'sep' }), iconEl('skull'), tick('f', 0), tick('f', 1), tick('f', 2),
-        h('button', { class: 'link-btn', onclick: () => set(c.name, { ds: { s: 0, f: 0 } }, true) }, 'Clear')) : null;
+        h('button', { class: 'link-btn', onclick: () => { const was = { ...c.ds }; set(c.name, { ds: { s: 0, f: 0 } }, true); toast('Death saves cleared', { undo: () => { set(c.name, { ds: was }, true); } }); } }, 'Clear')) : null; // (YT21.2: with Undo)
       return h('div', { class: `ch-track ${compact ? 'compact' : ''}` }, star, hero, exh, ds);
     }
     function cardEl(c) {
@@ -214,6 +241,8 @@ const Characters = (() => {
       const list = h('div', { class: 'ch-list' });
       const away = h('div', { class: 'ch-away' });
       const redraw = () => { list.dataset.sig = ''; ctx.refresh(); };
+      // (YV12) a late player is marked here from the map screen, with Undo (the cards themselves: Character cards …)
+      const hereNow = async (name) => { const r = await ts.cmd('party.away', { name, away: false }); if (r && r.ok) toast(`${name} is here today`, { undo: () => ts.cmd('party.away', { name, away: true }) }); };
       dc.addEventListener('input', () => { check.dc = Math.max(1, Math.min(40, Number(dc.value) || 0)); check.on = true; redraw(); });
       ctx.ctl.bind(() => {
         // (Speed 9, WI8: both were built anew four times a second: a press that began on the old one and ended on the new did nothing)
@@ -226,9 +255,11 @@ const Characters = (() => {
         if (list.dataset.sig === sig) return;
         list.dataset.sig = sig;
         const here = cs.filter((c) => c.here);
-        list.replaceChildren(...(here.length ? here.map(cardEl) : [h('p', { class: 'hint' }, cs.length ? 'Nobody is here today (home screen → Players).' : 'No players yet: add them on the home screen (Players), then fill in their cards.')]));
+        // (YT11.4: short words and a button that goes there)
+        const toPlayers = () => ts.cmd('campaign.page').then(() => { let n = 0; const go = () => { if (document.body.dataset.screen === 'campaign' || ++n > 20) Home.drawer('players'); else setTimeout(go, 50); }; go(); });
+        list.replaceChildren(...(here.length ? here.map(cardEl) : [h('div', { class: 'ctl-row ch-empty' }, h('p', { class: 'hint grow' }, cs.length ? 'Nobody here today' : 'No players yet'), h('button', { class: 'btn small', onclick: toPlayers }, iconEl('users'), 'Players'))]));
         const gone = cs.filter((c) => !c.here);
-        away.replaceChildren(...(gone.length ? [h('span', { class: 'hint' }, 'Not here today: '), ...gone.map((c) => h('button', { class: 'link-btn', onclick: () => openEditor({ state: S, name: c.name }) }, c.name))] : []));
+        away.replaceChildren(...(gone.length ? [h('span', { class: 'hint' }, 'Not here today: '), ...gone.map((c) => h('button', { class: 'link-btn', 'data-tip': 'Here today after all', onclick: () => hereNow(c.name) }, c.name))] : []));
         if (check.on) {
           const k = PASSIVES.find(([x]) => x === check.kind);
           const yes = here.filter((c) => c[check.kind] != null && c[check.kind] >= check.dc).map((c) => c.name);

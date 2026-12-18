@@ -212,6 +212,7 @@ function categoryOf(rel, kind) {
 const LIST_KEEP_MS = 30000;
 const listStats = { walks: 0, kept: 0 }; // (for the self-test)
 let listMemo = null; let listWatch = null; let listWatchRoot = null;
+let ringMemo = null; // (point 21: the tokens' rings, see ringOf)
 function listDirty() { listMemo = null; thereAt = 0; }
 // Speed 4 (WD5): "is this file there?", kept. Every state the app sends asked the disk about each Ready item, each
 // Hotbar file, each screen picture and each shared handout, twice each (once to find it, once to see whether it is
@@ -259,7 +260,7 @@ function walkLibrary(root = ROOT) {
   const meta = readMeta();
   const fav = new Set(meta.favs);
   const walk = (dir, depth) => {
-    if (depth > 6) return;
+    if (depth > 12) return; // (YR32: creator packs lie deep; it stopped at six folders and said nothing)
     let entries;
     try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
     entries.sort((a, b) => a.name.localeCompare(b.name, undefined, { numeric: true }));
@@ -301,6 +302,7 @@ function walkLibrary(root = ROOT) {
         recent: meta.recent.indexOf(rel),
         thumb: thumb && fs.existsSync(thumb) ? pathToFileURL(thumb).href : null,
         ...(parts[0] === 'Tiles' ? tileGridOf(meta.tiles[rel]) : {}),
+        ...(meta.rings[rel] ? { ring: meta.rings[rel] } : {}), // (review 14 Dec, point 21: a token's own middle and ring)
       });
     }
   };
@@ -314,11 +316,12 @@ const metaFile = () => path.join(ROOT, '.cache', 'library.json');
 function readMeta() {
   try {
     const m = JSON.parse(fs.readFileSync(metaFile(), 'utf8'));
-    return { favs: Array.isArray(m.favs) ? m.favs : [], recent: Array.isArray(m.recent) ? m.recent : [], tiles: m.tiles && typeof m.tiles === 'object' ? m.tiles : {} };
-  } catch { return { favs: [], recent: [], tiles: {} }; }
+    return { favs: Array.isArray(m.favs) ? m.favs : [], recent: Array.isArray(m.recent) ? m.recent : [], tiles: m.tiles && typeof m.tiles === 'object' ? m.tiles : {}, rings: m.rings && typeof m.rings === 'object' ? m.rings : {} };
+  } catch { return { favs: [], recent: [], tiles: {}, rings: {} }; }
 }
 function writeMeta(m) {
   listMemo = null; // (stars, recently used and a tile's grid are in the list)
+  ringMemo = null;
   try { fs.mkdirSync(path.dirname(metaFile()), { recursive: true }); fs.writeFileSync(metaFile(), JSON.stringify(m)); } catch {}
 }
 const relOf = (absPath) => { const r = toRef(absPath); return r.rel || null; };
@@ -349,6 +352,38 @@ function setTileSquares(key, squares, off) {
   if (!(n >= 0.5 && n <= 64)) return false;
   const o = Array.isArray(off) && off.length === 2 && off.every((x) => Number.isFinite(Number(x))) ? off.map((x) => Math.round((((Number(x) % 1) + 1) % 1) * 1000) / 1000) : null;
   m.tiles[rel] = o ? { squares: n, off: o } : n;
+  writeMeta(m);
+  return true;
+}
+// (review 14 Dec 2026, point 21) a token picture's own middle and ring: { cx, cy, r }, fractions of the square the picture
+// sits in (its longer side, the picture centred in it, as a token shows it). Kept in the library's meta by the file's
+// place, so every copy of that token on every map has it; none: the whole picture is the token, as always.
+// (ringMemo: { file, rings }, kept: the screens ask for it on every state)
+function ringClean(v) {
+  if (!v || typeof v !== 'object') return null;
+  const n = (x) => Math.round(Number(x) * 10000) / 10000;
+  const cx = n(v.cx); const cy = n(v.cy); const r = n(v.r);
+  if (![cx, cy, r].every(Number.isFinite) || r < 0.03 || r > 1 || cx < -0.5 || cx > 1.5 || cy < -0.5 || cy > 1.5) return null;
+  return { cx, cy, r };
+}
+function rings() {
+  const f = metaFile();
+  if (!ringMemo || ringMemo.file !== f) ringMemo = { file: f, rings: readMeta().rings };
+  return ringMemo.rings;
+}
+function ringOf(absPath) {
+  if (!absPath) return null;
+  const rel = relOf(String(absPath));
+  const v = rel && rings()[rel];
+  return v ? ringClean(v) : null;
+}
+function setRing(absPath, ring) {
+  const rel = relOf(String(absPath || ''));
+  if (!rel) return false;
+  const m = readMeta();
+  const v = ring == null ? null : ringClean(ring);
+  if (ring != null && !v) return false;
+  if (v) m.rings[rel] = v; else delete m.rings[rel];
   writeMeta(m);
   return true;
 }
@@ -573,7 +608,7 @@ function thumbFile(full, stat) {
 // folder. They are a cache: one that is needed again is made again. Other campaigns' pictures are not known here, hence
 // the age: theirs are made again when that campaign is opened.
 let thumbsWanted = new Set(); // (the names the last walk of the library asked about)
-const THUMB_NAME = /^[0-9a-f]{20}\.webp$/;
+const THUMB_NAME = /^[0-9a-f]{20}\.(webp|fail)$/; // (YR34: a .fail mark goes after a week, so the file is tried again)
 async function sweepThumbs(keepPaths = [], minAgeMs = 7 * 864e5) {
   if (!ROOT) return { removed: 0, kept: 0 };
   const dir = path.join(ROOT, '.cache', 'thumbs');
@@ -598,6 +633,15 @@ function thumbUrl(full) {
   const f = thumbFile(full);
   return f && fs.existsSync(f) ? pathToFileURL(f).href : null;
 }
+// YR34: a file whose small picture cannot be made is marked, so that it is not tried again (and does not hold up the
+// others) every session; the mark is named like its picture, so a changed file is tried anew
+const failMark = (full) => { const f = thumbFile(full); return f ? f.replace(/\.webp$/, '.fail') : null; };
+function failThumb(full) {
+  const f = failMark(full);
+  if (!f) return false;
+  try { fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, ''); return true; } catch { return false; }
+}
+function thumbFailed(full) { const f = failMark(full); return !!f && fs.existsSync(f); }
 function putThumb(full, dataUrl) {
   listMemo = null; // (the list says which files have a small picture)
   const f = thumbFile(full);
@@ -754,6 +798,7 @@ function metaMoved(from, to) {
   const swap = (x) => { if (x !== from) return x; hit = true; return to; };
   m.favs = m.favs.map(swap).filter(Boolean); m.recent = m.recent.map(swap).filter(Boolean);
   if (m.tiles[from] != null) { if (to) m.tiles[to] = m.tiles[from]; delete m.tiles[from]; hit = true; }
+  if (m.rings[from] != null) { if (to) m.rings[to] = m.rings[from]; delete m.rings[from]; hit = true; } // (point 21: its ring goes with it)
   if (hit) writeMeta(m);
 }
 function relocate(full, dest) {
@@ -809,6 +854,6 @@ module.exports = {
   listDirty, listStats, sweepThumbs, there, thereForget, thereStats, resolveKept, vttWalls, vttStats,
   owns, sideOf, renameFile, moveFile, forgetFile,
   FOLDERS, kindOf, categoryOf, resolveLibraryRoot, defaultLibraryRoot, isPortable, chosenLost, ensureLibrary, listLibrary, setFavourite, touchRecent, importFiles, importFilesSoon,
-  toRef, resolveRef, hydrate, media, thumbUrl, putThumb, vttImagePath, forgetRecent, treeOf, isBuiltin, tileOf, setTileSquares, lightOf,
+  toRef, resolveRef, hydrate, media, thumbUrl, putThumb, failThumb, thumbFailed, vttImagePath, forgetRecent, treeOf, isBuiltin, tileOf, setTileSquares, lightOf, ringOf, setRing,
   get root() { return ROOT; },
 };

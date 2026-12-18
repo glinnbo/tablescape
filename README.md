@@ -30,6 +30,8 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 - Animated maps: water, lava, grass, trees, birds, bats. Works on drawn maps and on your own map pictures.
 - Drop and Rise: pits, cliffs and plateaus seen from above, a city or the sea far below.
+- Floors: maps stacked as the floors of one place, the floor below showing through.
+- Travel maps: the ground slides under a still table. Boats with a wake, carts, ships flying high above the clouds, scenery that comes in ahead.
 - Fog of war with line of sight. Walls and doors.
 - Spell areas for D&amp;D and Pathfinder; grenades, autofire and gas for Cyberpunk RED.
 - Weather, time of day, light sources, neon signs, wet streets, crowds and traffic.
@@ -105,7 +107,7 @@ You need Windows 10 or 11, [Node.js](https://nodejs.org) 22 and git.
 ```
 npm ci
 npm start          # run it
-npm test           # the self-test, about 4 minutes
+npm test           # the self-test
 npm run dist:win   # the installer, in release/
 ```
 

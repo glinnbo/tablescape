@@ -198,14 +198,19 @@
     return p;
   }
   function clipTo(g, poly) { if (!poly || poly.length < 6) return; g.beginPath(); g.moveTo(poly[0], poly[1]); for (let i = 2; i < poly.length; i += 2) g.lineTo(poly[i], poly[i + 1]); g.closePath(); g.clip(); }
-  // glow: o = { k, gm, t (seconds), now (ms), segs, wsig }
+  const seedOf = (id) => { let s = 0; for (let i = 0; i < String(id).length; i++) s = (s * 31 + String(id).charCodeAt(i)) % 100003; return s; }; // (a piece's own stagger under an EMP, as fx.js seeds)
+  // glow: o = { k, gm, t (seconds), now (ms), segs, wsig, emps (the EMPs on the map, scene-view empAreas), empNow }
   function drawGlow(g, marks, o) {
-    const k = o.k; const px = o.px || 0.02; let cones = 0; let beams = 0; let shots = 0;
+    const k = o.k; const px = o.px || 0.02; let cones = 0; let beams = 0; let shots = 0; let cut = 0;
+    const G = o.emps && o.emps.length ? (typeof Grenades !== 'undefined' ? Grenades : root.Grenades) : null;
     for (const m of marks) {
       const d = D.of(m.sec); if (!d) continue;
       if (m.hidden && !o.gm) continue;
       if (m.st === 'off' || m.st === 'broken' || m.st === 'disarmed') continue;
-      const c = colOf(m); const fade = m.hidden ? 0.5 : 1;
+      // (audit YJ5) an EMP that reaches a camera, a turret or a laser grid puts its glow out for about two seconds, as it
+      // does the lights; it flickers back with them (only the look: the piece's state stays the GM's)
+      const ek = G ? G.empK(o.emps, m.x, m.y, o.empNow || o.now, seedOf(m.id)) : 1; if (ek < 1) cut++;
+      const c = colOf(m); const fade = (m.hidden ? 0.5 : 1) * Math.min(1.3, ek);
       g.save();
       if (d.cone) {
         const R = d.cone.range * k; const a = rad(m.a ?? 90); const sp = rad(d.cone.spread);
@@ -231,7 +236,7 @@
         const n = d.beam.n; const gap = 0.07 * k;
         g.lineCap = 'round';
         for (let i = 0; i < n; i++) {
-          const off = (i - (n - 1) / 2) * gap; const sh = 0.85 + 0.15 * Math.sin(o.t * 7.3 + i * 1.9); // (a faint shimmer, when the map moves anyway)
+          const off = (i - (n - 1) / 2) * gap; const sh = 0.92; // (audit YJ30: steady; a shimmer that ran only while something else moved froze in between)
           for (const [w, a] of [[0.09, 0.18], [0.035, 0.5], [0.012, 0.95]]) {
             g.strokeStyle = rgba(c, a * sh * fade); g.lineWidth = Math.max(0.4 * px, w * k);
             g.beginPath(); g.moveTo(p.x + nx * off, p.y + ny * off); g.lineTo(q.x + nx * off, q.y + ny * off); g.stroke();
@@ -267,7 +272,7 @@
       }
       g.restore();
     }
-    return { cones, beams, shots };
+    return { cones, beams, shots, cut };
   }
   // something moves by itself: a shot under a second old
   const moving = (marks, now) => marks.some((m) => m.kind === 'sec' && m.fireAt && now - m.fireAt < 1000 && now >= m.fireAt);

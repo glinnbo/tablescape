@@ -10,12 +10,13 @@ const FxThumbs = (() => {
     return floors[file];
   };
   // Second Builder (second-water-works): effects that belong on water are shown on water
-  const FLOOR = { 'region|rapids': 'clear_water-small.webp', 'region|bubbling': 'old_cobblestone-small.webp', 'emitter|whirl': 'deep_water-small.webp', 'emitter|geyser': 'old_cobblestone-small.webp', 'emitter|circling': 'meadow-small.webp', 'emitter|insects': 'meadow-small.webp', 'region|fish': 'clear_water-small.webp', 'region|dapple': 'tall_grass-small.webp', 'region|drift': 'dune_sand-small.webp', 'emitter|devil': 'desert_sand-small.webp', 'region|critters': 'old_cobblestone-small.webp', 'region|crowd': 'old_cobblestone-small.webp', 'region|traffic': 'concrete_slabs-small.webp', 'region|neon': 'concrete_slabs-small.webp', 'emitter|bats': 'sandstone_tiles-small.webp', 'region|batflight': 'sandstone_tiles-small.webp',
-    'region|water': 'clear_water-small.webp', 'region|ember': 'lava_flow-small.webp', 'region|shimmer': 'glowing_cave-small.webp', 'region|pulse': 'lava_runes-small.webp', 'region|ripple': 'glowing_blue-small.webp', 'region|wet': 'grey_ceramic_tiles-small.webp' }; // (Beta 3.65: what moves the map's own picture is shown on a picture that has it) // (second-birds: and animals on grass)
+  const FLOOR = { 'region|rapids': 'clear_water-small.webp', 'region|bubbling': 'old_cobblestone-small.webp', 'emitter|whirl': 'deep_water-small.webp', 'emitter|geyser': 'old_cobblestone-small.webp', 'emitter|wire': 'cable_nest-small.webp', 'emitter|circling': 'meadow-small.webp', 'emitter|insects': 'meadow-small.webp', 'region|fish': 'clear_water-small.webp', 'region|leafsun': 'mossy_flagstones-small.webp', 'region|dapple': 'meadow-small.webp', 'region|godrays': 'old_cobblestone-small.webp', 'emitter|flare': 'old_cobblestone-small.webp', 'emitter|glass': 'grey_ceramic_tiles-small.webp', 'emitter|sunpatch': 'old_cobblestone-small.webp', 'region|drift': 'dune_sand-small.webp', 'emitter|devil': 'desert_sand-small.webp', 'region|critters': 'old_cobblestone-small.webp', 'region|crowd': 'old_cobblestone-small.webp', 'region|traffic': 'concrete_slabs-small.webp', 'region|neon': 'concrete_slabs-small.webp', 'emitter|bats': 'sandstone_tiles-small.webp', 'region|batflight': 'sandstone_tiles-small.webp',
+    'region|water': 'clear_water-small.webp', 'region|ember': 'lava_flow-small.webp', 'region|shimmer': 'glowing_cave-small.webp', 'region|pulse': 'lava_runes-small.webp', 'region|ripple': 'glowing_blue-small.webp', 'region|wet': 'grey_ceramic_tiles-small.webp',
+    'region|gsmoke': 'glowing_cave-small.webp', 'region|wisps': 'glowing_cave-small.webp', 'region|firelight': 'dark_cobblestone-small.webp', 'region|flicker': 'neon_lit_slabs-small.webp', 'region|zap': 'cable_nest-small.webp', 'region|void': 'rune_floor-small.webp' }; // (15 Dec 2026: the new lights, on a floor that has what they react to) // (Beta 3.65: what moves the map's own picture is shown on a picture that has it) // (second-birds: and animals on grass)
   // what makes a faint effect read at this size: [size or strength, strength or amount, amount or colour]
   const E_CELL = { insects: 3.2, bats: 1.8, circling: 1.5 }; // (second-bats-insects) // (Beta 3.66: circling birds too; on a tile they circle close in and slowly, E_BOOST)
   const R_ZOOM = { birdflight: 1.6, batflight: 2.2, critters: 1.8, fish: 1.5, crowd: 1.3, traffic: 0.9 }; // (Beta 3.66: animals that live in a painted area are a few pixels long on a tile: a closer look)
-  const E_BOOST = { circling: [0.36, 1, 1], bats: [0.9, 1, 1], insects: [0.75, 1, 1], smoke: [1.6, 2.2, 1.5], steam: [1.3, 1.6, 1.3], fireflies: [0.7, 2, 3], sparkles: [1, 1.6, 2], glow: [1.2, 1.5, 1], vent: [1.2, 1.4, 1.4] };
+  const E_BOOST = { circling: [0.36, 1, 1], bats: [0.9, 1, 1], insects: [0.75, 1, 1], smoke: [1.6, 2.2, 1.5], steam: [1.3, 1.6, 1.3], fireflies: [0.7, 2, 3], sparkles: [1, 1.6, 2], glow: [1.2, 1.5, 1], vent: [1.2, 1.4, 1.4], wire: [1.9, 1.3, 1.6] };
   const R_BOOST = { batflight: [1, 2.5, null], bubbling: [1.5, 1.4, null], dust: [2, 3, '#e8d9b0'], grass: [2, 1, '#8fbf4a'], lava: [1.5, 2, null], swamp: [1.6, 2, null], mist: [1.2, 1, null] };
   // draw one effect on g (w × h dots, ppi dots a square) at time t; look: { color, variant }
   // (Beta 3.64: look.play: seconds the playing picture has run; an effect that only shows now and then (a geyser, a
@@ -44,6 +45,63 @@ const FxThumbs = (() => {
       floorPics.set(key, c);
     }
     return c;
+  }
+  // (15 Dec 2026) the new lights of the map's own, imitated in a few strokes over their floor: Glow smoke, Wisps,
+  // Firelight, Neon flicker, Live wires, Void tendrils (W × H squares; g already in squares)
+  const NEWL = { gsmoke: 1, wisps: 1, firelight: 1, flicker: 1, zap: 1, void: 1 };
+  function newPic(g, w, h, ppi, id, t, bg) {
+    const W = w / ppi; const H = h / ppi;
+    const dot = (x, y, r, col, a) => { const q = g.createRadialGradient(x, y, 0, x, y, r); q.addColorStop(0, `rgba(${col},${a})`); q.addColorStop(1, `rgba(${col},0)`); g.fillStyle = q; g.beginPath(); g.arc(x, y, r, 0, 6.2832); g.fill(); };
+    g.save();
+    if (id === 'gsmoke' || id === 'wisps') {
+      mapLight(g, w, h, ppi, 'shimmer', t, bg);
+      g.globalCompositeOperation = id === 'gsmoke' ? 'source-over' : 'lighter';
+      if (id === 'gsmoke') for (let i = 0; i < 9; i++) { const ph = (t * 0.12 + hash(i + 3)) % 1; dot(0.8 + hash(i + 7) * (W - 1.6) + ph * 1.2, H * 0.75 - ph * H * 0.6, 0.5 + ph * 0.7, '120,235,205', 0.4 * Math.sin(ph * 3.1416)); }
+      else for (let i = 0; i < 12; i++) { const ph = (t * 0.18 + hash(i + 3)) % 1; const x = 0.6 + hash(i + 11) * (W - 1.2) + Math.sin(ph * 6 + i) * 0.2; const y = 0.5 + hash(i + 19) * (H - 1) - ph * 0.5; const a = Math.sin(ph * 3.1416); dot(x, y, 0.32, '110,240,210', 0.5 * a); dot(x, y, 0.09, '235,255,250', 0.95 * a); }
+    } else if (id === 'firelight') {
+      const fl = 0.8 + 0.2 * Math.sin(t * 9) * Math.sin(t * 3.7 + 1);
+      g.fillStyle = 'rgba(0,4,16,0.45)'; g.fillRect(0, 0, W, H);
+      g.globalCompositeOperation = 'lighter'; dot(W / 2, H / 2, Math.min(W, H) * 0.62 * fl, '255,140,50', 0.55);
+      dot(W / 2, H / 2, 0.42, '255,200,90', 0.95); dot(W / 2 + 0.05, H / 2 - 0.08, 0.2, '255,245,200', 1);
+    } else if (id === 'flicker') {
+      g.fillStyle = 'rgba(0,0,8,0.45)'; g.fillRect(0, 0, W, H);
+      const on = Math.sin(t * 2.3) > -0.6 || Math.sin(t * 40) > 0; g.globalCompositeOperation = 'lighter'; g.lineCap = 'round';
+      for (const [y, col, lit] of [[H * 0.36, '255,60,200', on], [H * 0.66, '60,220,255', true]]) {
+        if (!lit) continue;
+        g.strokeStyle = `rgba(${col},0.35)`; g.lineWidth = 0.5; g.beginPath(); g.moveTo(W * 0.2, y); g.lineTo(W * 0.8, y); g.stroke();
+        g.strokeStyle = `rgba(${col},1)`; g.lineWidth = 0.12; g.stroke(); g.strokeStyle = 'rgba(255,255,255,0.8)'; g.lineWidth = 0.04; g.stroke();
+      }
+    } else if (id === 'zap') {
+      g.fillStyle = 'rgba(0,0,10,0.35)'; g.fillRect(0, 0, W, H);
+      const k = Math.floor(t * 3); const live = (k % 4) !== 3;
+      if (live) {
+        const ax = W * 0.3; const ay = H * 0.55; const bx = W * 0.7; const by = H * 0.4;
+        g.globalCompositeOperation = 'lighter'; dot((ax + bx) / 2, (ay + by) / 2, 1.6, '150,190,255', 0.35);
+        g.beginPath(); g.moveTo(ax, ay); for (let i = 1; i < 8; i++) { const u = i / 8; g.lineTo(ax + (bx - ax) * u + (hash(i + k * 13) - 0.5) * 0.15, ay + (by - ay) * u + (hash(i * 3 + k * 7) - 0.5) * 0.7 * Math.sin(u * 3.1416)); } g.lineTo(bx, by);
+        g.lineJoin = 'round'; g.strokeStyle = 'rgba(140,180,255,0.6)'; g.lineWidth = 0.12; g.stroke(); g.strokeStyle = 'rgba(240,248,255,1)'; g.lineWidth = 0.04; g.stroke();
+        for (let i = 0; i < 8; i++) { const a = hash(i + k * 5) * 6.28; const r = 0.2 + 0.5 * hash(i + 31 + k); g.fillStyle = 'rgba(255,220,150,0.9)'; g.beginPath(); g.arc(bx + Math.cos(a) * r, by + Math.sin(a) * r, 0.035, 0, 6.2832); g.fill(); }
+      }
+    } else if (id === 'void') { // (15 Dec 2026, third round) many small tufts of thin dark smoke along a glowing line
+      mapLight(g, w, h, ppi, 'shimmer', t, bg);
+      g.globalCompositeOperation = 'source-over'; g.lineCap = 'round'; g.filter = `blur(${Math.max(0.6, ppi * 0.035).toFixed(1)}px)`;
+      const n = Math.max(5, Math.round(W * 1.6));
+      for (let i = 0; i < n; i++) {
+        const rx = 0.9 + (W - 1.8) * ((i + 0.5) / n); const ry = H / 2 + Math.sin((i + 0.5) * 0.9 * (10 / n)) * 0.35;
+        for (let k = 0; k < 3; k++) {
+          const ph = (t * 0.1 + hash(i * 7 + k * 3)) % 1; const gr = Math.min(1, ph / 0.38) * (ph > 0.7 ? Math.max(0, 1 - (ph - 0.7) / 0.28) : 1);
+          const L = (0.35 + 0.5 * hash(i + k * 11)) * gr; if (L < 0.05) continue;
+          const a0 = (k / 3) * 6.2832 + hash(i * 3 + k) * 1.5 + 0.3 * Math.sin(t * 0.2 + i);
+          for (let j = 0; j < 8; j++) {
+            const u0 = j / 8; const u1 = (j + 1) / 8; const pt = (u) => { const off = L * 0.18 * Math.sin(u * 5 - t * 0.6 + i) * u; return [rx + Math.cos(a0) * L * u - Math.sin(a0) * off, ry + Math.sin(a0) * L * u + Math.cos(a0) * off]; };
+            const [x0, y0] = pt(u0); const [x1, y1] = pt(u1);
+            g.strokeStyle = `rgba(10,4,18,${(0.5 * (1 - u0) ** 1.3).toFixed(3)})`; g.lineWidth = 0.11 * (1 - 0.75 * u0) + 0.02;
+            g.beginPath(); g.moveTo(x0, y0); g.lineTo(x1, y1); g.stroke();
+          }
+        }
+      }
+      g.filter = 'none';
+    }
+    g.restore();
   }
   function mapLight(g, w, h, ppi, id, t, bg) {
     if (!bg) return;
@@ -179,9 +237,13 @@ const FxThumbs = (() => {
     if (bg) g.drawImage(floorPic(bg, w, h, (ppi / 34) * 0.55), 0, 0);
     g.fillStyle = `rgba(4,6,12,${kind === 'region' && id === 'darkness' ? 0.2 : 0.45})`; g.fillRect(0, 0, w, h);
     g.save(); g.setTransform(ppi, 0, 0, ppi, 0, 0);
+    // (review 14 Dec 2026, point 14) a tile is a picture, not the table: what rises goes straight up the tile as before,
+    // not toward the eye over the TV's middle (which the map's drawing sets)
+    const eye = FX.riseEye(); FX.setRise(0, 0, 0);
     try {
       const W = w / ppi; const H = h / ppi;
-      if (kind === 'emitter') {
+      if (typeof Daylight === 'object' && Daylight.isSun({ kind, preset: id })) Daylight.thumb(g, w, h, ppi, kind, id, t, look); // (review 14 Dec 2026: Daylight's new kinds light the floor itself)
+      else if (kind === 'emitter') {
         const d = FXDATA.EMITTERS.find((x) => x.id === id); if (!d) return;
         const B = E_BOOST[id] || [1.1, 1, 1];
         const big = E_CELL[id] && typeof Creatures === 'object'; // (second-bats-insects: small creatures drawn larger on their tile)
@@ -191,9 +253,10 @@ const FxThumbs = (() => {
         FX.emitter(g, { id: `th-${id}`, kind: 'emitter', preset: id, r: d.r * B[0], intensity: B[1], density: B[2], speed: id === 'circling' ? 0.3 : 1, color: look.color || d.color || null, flicker: true,
           ...(d.turn ? { angle: id === 'shaft' ? 35 : id === 'window' ? 60 : 0 } : {}), ...(d.kinds ? { variant: look.variant || d.kinds[0][0] } : {}),
           ...(id === 'window' ? { shape: 'arched', grid: 'cross', stretch: 1.5, dust: 1 } : {}), ...(id === 'shaft' ? { dust: 1 } : {}) }, stream ? W * 0.12 : W / 2, H / 2 + 0.3,
-          id === 'geyser' && typeof Creatures === 'object' ? when('eruptionAt', id, play == null ? 1.2 : 0.1) + (play == null ? 0 : (play % 7) - 1) : id === 'devil' && typeof Creatures === 'object' ? when('devilAt', id, play == null ? 6 : 0.5) + (play == null ? 0 : play % 11) : stream ? when('streamAt', id, play == null ? 1.3 : 0.2) + (play == null ? 0 : play % 6) : t); // (second-water-works: a geyser is shown erupting; second-bats-insects: a stream pouring out)
+          id === 'geyser' && typeof Creatures === 'object' ? when('eruptionAt', id, play == null ? 1.2 : 0.1) + (play == null ? 0 : (play % 7) - 1) : id === 'devil' && typeof Creatures === 'object' ? when('devilAt', id, play == null ? 6 : 0.5) + (play == null ? 0 : play % 11) : stream ? when('streamAt', id, play == null ? 1.3 : 0.2) + (play == null ? 0 : play % 6) : id === 'wire' ? FX.wireStill({ id: `th-${id}` }) + (play == null ? 0 : play % 8) : t); // (second-water-works: a geyser is shown erupting; second-bats-insects: a stream pouring out)
         } finally { if (big) Creatures.scene(null); }
       } else if (LIGHTS[id]) mapLight(g, w, h, ppi, id, t, bg);
+      else if (kind === 'region' && NEWL[id]) newPic(g, w, h, ppi, id, t, bg);
       else if (kind === 'region' && id === 'wet') wetPic(g, w, h, ppi, t, bg, look.variant);
       else if (kind === 'region' && id === 'drop') dropPic(g, W, H);
       else if (kind === 'region' && id === 'rise') risePic(g, W, H);
@@ -203,7 +266,7 @@ const FxThumbs = (() => {
         const pts = []; const n = Math.max(10, Math.round(W * 2)); for (let i = 0; i <= n; i++) pts.push(m + (W - 2 * m) * (i / n), H / 2 + Math.sin(i * 0.9 * (10 / n)) * 0.35);
         FX.region(g, { id: `th-${id}-${Math.round(w)}`, kind: 'region', preset: id, intensity: B[0], density: B[1], speed: 1, color: look.color || B[2], ...(look.variant ? { variant: look.variant } : {}), strokes: [{ sid: 'a', r: wide ? H * 0.42 : Math.min(1.25, H * 0.3), pts, t0: 0 }] }, t + 2, 1);
       }
-    } catch (err) { console.warn(`effect picture ${kind} ${id}: ${err && err.message}`); } finally { g.restore(); }
+    } catch (err) { console.warn(`effect picture ${kind} ${id}: ${err && err.message}`); } finally { g.restore(); FX.riseSet(eye); }
   }
   // a picture as a data url (null where it cannot be made); o: { w, h (CSS px), color, variant }
   function url(kind, id, o = {}) {
@@ -267,8 +330,8 @@ const FxThumbs = (() => {
     const ox = shape === 'line' ? w * 0.05 : shape === 'cone' ? (w - n * k) / 2 : w / 2; const oy = shape === 'cube' ? h / 2 - (n * k) / 2 : h / 2; // (a cube: from the middle of its near side)
     const sp = { id: `tile-${id}`, skin: id, shape, size: n * C, width: (wid || 1) * C, angle: shape === 'cube' ? 90 : 0, x: ox, y: oy, t0: 1e6, mode: 'burst' };
     const tpl = Geom.template({ type: 'square', size: k, angle: 0, ox: 0, oy: 0 }, sp);
-    FX.scratchSet('thumb');
-    try { FX.spell(g, sp, tpl, null, sp.t0 + (at || (typeof Grenades === 'object' && Grenades.PEAK[id]) || 1) * 1000, { cell: k, px: 0.9, alpha: 1 }); } finally { FX.scratchSet(''); }
+    FX.scratchSet('thumb'); const eye = FX.riseEye(); FX.setRise(0, 0, 0); // (point 14: straight up the tile, as before)
+    try { FX.spell(g, sp, tpl, null, sp.t0 + (at || (typeof Grenades === 'object' && Grenades.PEAK[id]) || 1) * 1000, { cell: k, px: 0.9, alpha: 1 }); } finally { FX.scratchSet(''); FX.riseSet(eye); }
     return c.toDataURL('image/webp', 0.9);
   }
   let areaTiles = null;

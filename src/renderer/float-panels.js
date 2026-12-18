@@ -42,7 +42,9 @@ const FloatPanels = (() => {
       close.onclick = () => hide(def.id);
       el.addEventListener('pointerdown', () => front(p), true);
       // a panel that grows (a wider turn order) stays on the screen
-      if (window.ResizeObserver) { p.ro = new ResizeObserver(() => { if (!p.el.classList.contains('dragging')) { besidePreview(p); keepInside(p); } }); p.ro.observe(el); } // (B2: and off the preview, e.g. Initiative once its turn order is in)
+      // (14 Dec 2026: on the next frame, not inside the observer: keepInside may give the body a max height, and a panel
+      // resized by its own observer made the browser report "ResizeObserver loop completed with undelivered notifications")
+      if (window.ResizeObserver) { p.ro = new ResizeObserver(() => { if (p.roT) return; p.roT = requestAnimationFrame(() => { p.roT = 0; if (p.el.isConnected && !p.el.classList.contains('dragging')) { besidePreview(p); keepInside(p); } }); }); p.ro.observe(el); } // (B2: and off the preview, e.g. Initiative once its turn order is in)
       drag(p, head);
       onChange();
       return p;
@@ -74,6 +76,7 @@ const FloatPanels = (() => {
       p.el.querySelector('.fp-fold').replaceChildren(iconEl(on ? 'chevron-down' : 'chevron-up'));
       remember(p);
       keepInside(p);
+      onChange(); // (audit YP23: a folded Cartographer lets the battlemap play again)
     }
     // bring to the front without moving it in the page (moving it would swallow the click that started it)
     function front(p) { if (Number(p.el.style.zIndex) !== top) p.el.style.zIndex = String(++top); }
@@ -129,6 +132,15 @@ const FloatPanels = (() => {
       const b = bar.getBoundingClientRect();
       return x < b.right - r.left && x + w > b.left - r.left ? Math.max(0, Math.round(b.bottom - r.top + 6)) : 0;
     }
+    // YI34: the hotbar below a panel stays free (every slot clickable): a panel over it ends above its top edge
+    function aboveHotbar(r, x, w) {
+      const bar = document.querySelector('#hotbar:not(.folded):not([hidden]) .hb-bar');
+      if (!bar || !bar.offsetWidth) return Infinity;
+      const b = bar.getBoundingClientRect();
+      const top = b.top - r.top;
+      if (top < r.height / 2 || !(x < b.right - r.left && x + w > b.left - r.left)) return Infinity; // (moved up or to the side: not below the panel)
+      return Math.round(top - 8);
+    }
     function keepInside(p) {
       const r = host().getBoundingClientRect();
       // (bug hunt PA1, 30 Nov 2026) the maps are away (the Campaign page, Home): their area measures nothing, and every
@@ -137,30 +149,50 @@ const FloatPanels = (() => {
       const w = p.el.offsetWidth || 300; const hh = p.el.querySelector('.fp-head').offsetHeight || 40;
       const x = clamp(parseFloat(p.el.style.left) || 0, 0, Math.max(0, r.width - w));
       const top = belowSearch(r, x, w);
-      const y = clamp(parseFloat(p.el.style.top) || 0, top, Math.max(top, r.height - hh));
+      let y = clamp(parseFloat(p.el.style.top) || 0, top, Math.max(top, r.height - hh));
+      // (audit YB3) a panel that grows (Initiative while fighters come in) moves up so its bottom stays above the map bar;
+      // taller than the room from the search line down, its body scrolls
+      const vp = document.getElementById('viewport');
+      const bottom = Math.min((vp && vp.offsetHeight ? vp.getBoundingClientRect().bottom - r.top : r.height) - 8, aboveHotbar(r, x, w)); // (YI34)
+      const frame = p.el.offsetHeight - p.el.clientHeight; // the borders
+      const need = p.folded ? hh + frame : hh + frame + p.body.scrollHeight;
+      if (y + need > bottom) y = Math.max(top, bottom - need);
+      p.body.style.maxHeight = !p.folded && y + need > bottom ? `${Math.max(60, Math.floor(bottom - y - hh - frame))}px` : '';
       p.el.style.left = `${Math.round(x)}px`;
       p.el.style.top = `${Math.round(y)}px`;
     }
     function drag(p, head) {
       head.addEventListener('pointerdown', (e) => {
-        if (e.button !== 0 || e.target.closest('button')) return;
-        e.preventDefault();
-        head.setPointerCapture(e.pointerId);
+        // (YC31) a press on a button in the folded bar (a snapshot chip) that moves more than a few pixels drags the panel and does not click
+        const btn = e.button === 0 && e.target.closest('button');
+        if (e.button !== 0 || (btn && !btn.closest('.fp-extra'))) return;
+        if (!btn) e.preventDefault();
         const sx = e.clientX; const sy = e.clientY;
         const ox = parseFloat(p.el.style.left) || 0; const oy = parseFloat(p.el.style.top) || 0;
-        p.el.classList.add('dragging');
-        const move = (ev) => { p.el.style.left = `${ox + ev.clientX - sx}px`; p.el.style.top = `${oy + ev.clientY - sy}px`; keepInside(p); };
+        let going = false;
+        const go = (id) => { going = true; try { head.setPointerCapture(id); } catch {} p.el.classList.add('dragging'); };
+        if (!btn) go(e.pointerId);
+        const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
+        const move = (ev) => {
+          if (!going) {
+            if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
+            go(ev.pointerId); head.addEventListener('click', eat, true);
+          }
+          p.el.style.left = `${ox + ev.clientX - sx}px`; p.el.style.top = `${oy + ev.clientY - sy}px`; keepInside(p);
+        };
         const up = () => {
-          head.removeEventListener('pointermove', move);
-          head.removeEventListener('pointerup', up);
-          head.removeEventListener('pointercancel', up);
+          window.removeEventListener('pointermove', move);
+          window.removeEventListener('pointerup', up);
+          window.removeEventListener('pointercancel', up);
+          if (!going) return;
+          setTimeout(() => head.removeEventListener('click', eat, true), 0);
           p.el.classList.remove('dragging');
           if (besidePreview(p)) keepInside(p); // (VH1: dropped on the TV preview it moves aside now, not at its next change of size)
           remember(p);
         };
-        head.addEventListener('pointermove', move);
-        head.addEventListener('pointerup', up);
-        head.addEventListener('pointercancel', up);
+        window.addEventListener('pointermove', move);
+        window.addEventListener('pointerup', up);
+        window.addEventListener('pointercancel', up);
       });
       head.addEventListener('dblclick', (e) => { if (!e.target.closest('button')) setFolded(p, !p.folded); });
     }
@@ -175,6 +207,7 @@ const FloatPanels = (() => {
     return {
       show, hide, toggle, refresh, rebuild, avoidPreview,
       isOpen: (id) => open.has(id),
+      isFolded: (id) => !!(open.get(id) && open.get(id).folded),
       ids: () => [...open.keys()],
       closeAll: () => { for (const id of [...open.keys()]) hide(id); },
       // (UI audit VH1, Glinn: Esc closes a panel only while the mouse is over it) the panel at a point of the window

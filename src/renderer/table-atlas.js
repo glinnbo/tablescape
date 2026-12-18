@@ -116,7 +116,7 @@ const TableAtlas = (() => {
     const out = new Map();
     for (const r of marks) {
       if (r.kind !== 'route' || !r.pts || r.pts.length < 4) continue;
-      const sub = Geom && Geom.routeLabel ? Geom.routeLabel(map.grid, r) : '';
+      const sub = Geom && Geom.atlasRouteLabel ? Geom.atlasRouteLabel(map.grid, r) : '';
       const hw = ((Math.max(len(r.title) * 0.53, len(sub) * 0.37, 2) + 1.3) / 2) * em;
       const box = (p) => ({ x0: p.x - hw, x1: p.x + hw, y0: p.y - (r.title && sub ? 2.65 : 1.9) * em * vy, y1: p.y - 0.5 * em * vy });
       const cover = (b) => { let a = 0; for (const o of boxes) { const ox = Math.min(b.x1, o.x1) - Math.max(b.x0, o.x0); const oy = Math.min(b.y1, o.y1) - Math.max(b.y0, o.y0); if (ox > 0 && oy > 0) a += ox * oy; } return a; };
@@ -342,8 +342,29 @@ void main() {
     x: '<svg viewBox="0 0 24 24" class="xmark"><path d="M5 5l14 14M19 5L5 19" stroke="rgba(0,0,0,0.6)" stroke-width="7" stroke-linecap="round"/><path d="M5 5l14 14M19 5L5 19" stroke="var(--c)" stroke-width="4" stroke-linecap="round"/></svg>',
   };
 
+  // (audit YP13) the shaders built once ahead, in a throwaway context, while the GM screen is idle: the first opening
+  // of the Map table then finds them ready (cold, building them stalled the GM screen for about 0.12 s)
+  let warmed = false;
+  function warm() {
+    if (warmed) return; warmed = true;
+    try {
+      const g = document.createElement('canvas').getContext('webgl2', { antialias: false, alpha: false, powerPreference: 'high-performance', premultipliedAlpha: true });
+      if (!g) return;
+      const par = g.getExtension('KHR_parallel_shader_compile');
+      const progs = [[VS, FS], [AVS, AFS]].map(([vs, fs]) => {
+        const p = g.createProgram();
+        for (const [type, src] of [[g.VERTEX_SHADER, vs], [g.FRAGMENT_SHADER, fs]]) { const s = g.createShader(type); g.shaderSource(s, src); g.compileShader(s); g.attachShader(p, s); }
+        g.bindAttribLocation(p, 0, 'aPos'); g.linkProgram(p); return p;
+      });
+      const done = () => { for (const p of progs) g.getProgramParameter(p, g.LINK_STATUS); const x = g.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); };
+      const wait = () => { if (!par || progs.every((p) => g.getProgramParameter(p, par.COMPLETION_STATUS_KHR))) done(); else setTimeout(wait, 50); };
+      wait();
+    } catch {}
+  }
+
   // opts.edit: the GM's Map table (no fade of its own, what stands can be clicked, a camera and a plain look of its own)
   function mount(root, opts = {}) {
+    let seats = 'both'; // (audit YO12) where the players sit: the names turn to the nearer long edge
     const el = (tag, cls) => { const e = document.createElement(tag); if (cls) e.className = cls; return e; };
     let cv = el('canvas', 'atl-cv'); const mistCv = el('canvas', 'atl-clouds'); const dof = el('div', 'atl-dof'); const tint = el('div', 'atl-tint'); const labels = el('div', 'atl-labels');
     const veilEl = el('div', 'atl-veil'); const wxCv = el('canvas', 'atl-wx'); // the mist closing while it travels (without the card); the weather falling over it all
@@ -370,6 +391,25 @@ void main() {
     const nodes = new Map(); // what stands: id -> element
     let live = []; // the animated assets drawn as moving pictures this frame
     let liveVideo = false; let lastVideoT = 0; let waiters = [];
+    // (audit YP10) on the TV the party walks to the next day: a route's walked part glides to its new length in 0.8 s
+    const walkShown = new Map(); let walkTick = 0; let lastWalkPaint = 0;
+    const walkOf = (m) => { const s = !opts.edit && walkShown.get(m.id); return s ? s.v : m.walked || 0; };
+    function stepWalk(t) {
+      if (opts.edit) return;
+      let moving = false;
+      for (const m of cur.map.marks || []) {
+        if (m.kind !== 'route') continue;
+        const to = clamp(m.walked || 0, 0, 1); const s = walkShown.get(m.id);
+        if (!s || s.map !== cur.id) { walkShown.set(m.id, { map: cur.id, v: to, from: to, to, t0: t }); continue; }
+        if (s.to !== to) { s.from = s.v; s.to = to; s.t0 = t; }
+        if (s.v === s.to) continue;
+        const f = Math.min(1, (t - s.t0) / 800);
+        s.v = f >= 1 ? s.to : s.from + (s.to - s.from) * (f < 0.5 ? 2 * f * f : 1 - (-2 * f + 2) ** 2 / 2);
+        moving = true;
+        if (s.v === s.to) lastWalkPaint = 0; // (the last step always painted)
+      }
+      if (moving && t - lastWalkPaint >= 40) { walkTick++; lastWalkPaint = t; }
+    }
 
     // ---------- pictures ----------
     function pic(url, kind) {
@@ -386,7 +426,7 @@ void main() {
         m.el = v;
       } else {
         const i = new Image();
-        i.onload = () => done(i.naturalWidth, i.naturalHeight);
+        i.onload = () => { const ok = () => done(i.naturalWidth, i.naturalHeight); if (i.decode) i.decode().then(ok, ok); else ok(); }; // (audit YP13: decoded off the main thread first; drawn undecoded, a big map stalled the GM screen)
         i.onerror = () => done(0, 0);
         i.src = url;
         m.el = i;
@@ -430,7 +470,7 @@ void main() {
       const look = m.look === 'dots' || m.look === 'solid' ? m.look : 'dash';
       const arrow = m.arrow !== false && len > w * 8; const head = w * 5.2;
       const end = arrow ? Math.max(0, len - head * 0.7) : len; // (the line stops inside the arrow's head)
-      const walked = clamp(m.walked || 0, 0, 1) * len;
+      const walked = clamp(walkOf(m), 0, 1) * len;
       const spot = (d) => { let i = 1; while (i < n - 1 && at[i] < d) i++; const a = at[i - 1]; const f = at[i] > a ? (d - a) / (at[i] - a) : 0; return [poly[i * 2 - 2] + (poly[i * 2] - poly[i * 2 - 2]) * f, poly[i * 2 - 1] + (poly[i * 2 + 1] - poly[i * 2 - 1]) * f, i]; };
       const part = (d0, d1) => { // the line from d0 to d1 along it
         if (d1 - d0 < 1e-6) return false;
@@ -513,13 +553,13 @@ void main() {
       // assets lie on the map (the animated ones with a moving picture of their own are not painted here)
       const moving = new Set(liveAssets(map).map((l) => l.id));
       for (const l of map.layers || []) {
-        if (l.role !== 'asset' || l.hidden || moving.has(l.id)) continue;
+        if (l.role !== 'asset' || (l.hidden && !opts.edit) || moving.has(l.id)) continue; // (YP4: hidden ones stay faint in the GM's window)
         const m = pic(l.url, l.kind);
         if (!m || !m.ok) continue;
         const aw = l.w || 1; const ah = ((aw * m.h) / m.w) * (l.stretch || 1);
         g.save();
         g.translate(l.x, l.y); g.rotate((l.rotation || 0) * D2R); g.scale(l.flip ? -1 : 1, 1);
-        g.globalAlpha = l.opacity ?? 1;
+        g.globalAlpha = (l.opacity ?? 1) * (l.hidden ? 0.4 : 1);
         g.filter = [l.hue ? `hue-rotate(${l.hue}deg)` : '', l.dark > 0 ? `brightness(${1 - l.dark})` : ''].filter(Boolean).join(' ') || 'none';
         if (l.shadow) { g.shadowColor = 'rgba(0, 0, 0, 0.6)'; g.shadowBlur = aw * 0.06 * ppi; g.shadowOffsetX = aw * 0.05 * ppi; g.shadowOffsetY = aw * 0.08 * ppi; }
         try { g.drawImage(m.el, -aw / 2, -ah / 2, aw, ah); } catch {}
@@ -529,7 +569,8 @@ void main() {
       // pen strokes and labels: written on the map
       g.lineCap = 'round'; g.lineJoin = 'round';
       for (const d of map.draw || []) {
-        if (d.hidden) continue;
+        if (d.hidden && !opts.edit) continue;
+        g.globalAlpha = d.hidden ? 0.4 : 1; // (YP4)
         if (d.kind === 'pen' && d.pts && d.pts.length >= 2) {
           const path = () => { g.beginPath(); g.moveTo(d.pts[0], d.pts[1]); for (let i = 2; i + 1 < d.pts.length; i += 2) g.lineTo(d.pts[i], d.pts[i + 1]); if (d.pts.length === 2) g.lineTo(d.pts[0] + 0.001, d.pts[1]); };
           const lw = Math.max(1 / ppi, d.w);
@@ -541,6 +582,7 @@ void main() {
           g.fillStyle = d.color; g.fillText(d.text, d.x, d.y);
         }
       }
+      g.globalAlpha = 1;
       // routes (Beta 3.14: slim lines; before, a string of big dots)
       for (const m of map.marks || []) { if (m.kind === 'route' && (!m.hidden || opts.edit) && m.pts && m.pts.length >= 2) paintRoute(g, m, Math.max(R.w, R.h), ppi); }
       surfRect = R; surfPpi = ppi; surfOk = true; texDirty = true; drawnSig = '';
@@ -549,7 +591,7 @@ void main() {
     }
     const surfaceSig = (map) => { const mov = new Set(liveAssets(map).map((l) => l.id)); return JSON.stringify([map.bg && [map.bg.url, map.bg.x, map.bg.y, map.bg.scale, map.bg.span, map.bg.rotation, (pic(map.bg.url, map.bg.kind) || {}).ok], map.grid,
       (map.layers || []).filter((l) => l.role === 'asset' && !mov.has(l.id)).map((l) => [l.url, l.x, l.y, l.w, l.rotation, l.flip, l.stretch, l.hue, l.dark, l.opacity, l.shadow, l.hidden, (pic(l.url, l.kind) || {}).ok]),
-      [...mov], map.draw, (map.marks || []).filter((m) => m.kind === 'route'), gl ? 1 : 0, plain() ? 1 : 0, opts.edit && (map.marks || []).some((m) => m.kind === 'route') ? viewStep : 0]); };
+      [...mov], map.draw, (map.marks || []).filter((m) => m.kind === 'route'), gl ? 1 : 0, plain() ? 1 : 0, opts.edit && (map.marks || []).some((m) => m.kind === 'route') ? viewStep : 0, walkTick]); };
 
     // ---------- the graphics card ----------
     function initGl() {
@@ -719,7 +761,7 @@ void main() {
       const spots = viewInfo && map.view ? routeSpots(map, camOf(map.view).S, ((cur && cur.look) || {}).tilt || 0) : null;
       for (const m of map.marks || []) {
         if (m.kind === 'note' || (m.hidden && !opts.edit)) continue;
-        if (m.kind === 'route') { if (m.pts && m.pts.length >= 2) out.push({ id: m.id, kind: 'route', ...((spots && spots.get(m.id)) || routeMid(m.pts)), color: m.color, title: m.title || '', sub: m.pts.length >= 4 ? Geom.routeLabel(map.grid, m) : '', hidden: !!m.hidden }); continue; }
+        if (m.kind === 'route') { if (m.pts && m.pts.length >= 2) out.push({ id: m.id, kind: 'route', ...((spots && spots.get(m.id)) || routeMid(m.pts)), color: m.color, title: m.title || '', sub: m.pts.length >= 4 ? Geom.atlasRouteLabel(map.grid, m) : '', hidden: !!m.hidden }); continue; }
         out.push({ id: m.id, kind: m.kind, x: m.x, y: m.y, color: m.color || '#e3963e', title: m.title || m.label || '', sub: m.kind === 'counter' ? String(m.value) : m.sub || '', n: m.n, style: STYLES[m.style] ? m.style : 'medallion', icon: m.icon || 'flag',
           note: cur.note && cur.note.id === m.id ? m.note : '', hidden: !!m.hidden, leads: !!(m.to && opts.edit) }); // (Second Builder (second-cartographer-polish): the door mark is the GM's only)
       }
@@ -749,14 +791,29 @@ void main() {
       else if (it.kind === 'text') inner.append(el('i', 'atl-grab'));
       return e;
     }
-    let items = [];
+    let items = []; let nodesOf = null;
+    const nodeSig = (it) => JSON.stringify([it.kind, it.color, it.title, it.sub, it.n, it.note, it.url, it.style, it.icon, it.hidden, it.leads]);
+    // YP6: only what changed is made anew; what comes fades and rises in, what goes fades out (a note on show stays still
+    // while another place is renamed). Another map: all at once, the trip has its own fade.
     function syncNodes() {
       items = cur ? standing(cur.map) : [];
-      const sig = JSON.stringify(items.map((it) => [it.id, it.kind, it.color, it.title, it.sub, it.n, it.note, it.url, it.style, it.icon, it.hidden, it.leads]));
+      const sig = JSON.stringify(items.map((it) => [it.id, nodeSig(it)]));
       if (sig !== labelSig) {
         labelSig = sig;
-        labels.innerHTML = ''; nodes.clear();
-        for (const it of items) { const e = buildNode(it); e.style.setProperty('--c', it.color || '#e3963e'); e.style.setProperty('--ink', lightOf(it.color || '#e3963e') > 0.62 ? '#1d1a14' : '#fff'); nodes.set(it.id, e); labels.append(e); }
+        const mapId = cur ? cur.map.id : null; const fresh = mapId !== nodesOf; nodesOf = mapId;
+        if (fresh) { labels.innerHTML = ''; nodes.clear(); }
+        const keep = new Set(items.map((it) => it.id));
+        for (const [id, e] of nodes) if (!keep.has(id)) { nodes.delete(id); e.classList.remove('enter'); e.classList.add('leave'); e.dataset.id = ''; setTimeout(() => e.remove(), 450); }
+        for (const it of items) {
+          const ns = nodeSig(it); const old = nodes.get(it.id);
+          if (old && old.dataset.sig === ns) continue;
+          const e = buildNode(it); e.dataset.sig = ns;
+          if (old) e.style.cssText = old.style.cssText; // (changed: in its place, as it stood)
+          e.style.setProperty('--c', it.color || '#e3963e'); e.style.setProperty('--ink', lightOf(it.color || '#e3963e') > 0.62 ? '#1d1a14' : '#fff');
+          if (old) { const on = old.querySelector('.atl-note'); const nn = e.querySelector('.atl-note'); if (on && nn && on.textContent === nn.textContent) nn.style.animation = 'none'; if (on && !nn) { on.classList.add('leave'); e.append(on); setTimeout(() => on.remove(), 250); } old.replaceWith(e); } // (audit YP31: a note put away fades out)
+          else { if (!fresh) e.classList.add('enter'); labels.append(e); }
+          nodes.set(it.id, e);
+        }
       }
       for (const [id, e] of nodes) e.classList.toggle('sel', id === selected);
     }
@@ -790,7 +847,9 @@ void main() {
         e.style.display = '';
         e.style.opacity = op.toFixed(3);
         e.style.zIndex = String(1000 + Math.round(p.qy * 400));
-        e.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) rotate(${L.turn.toFixed(2)}deg) scale(${k.toFixed(4)})`;
+        // (audit YO12) players on both long sides: a name in the top half of the TV turns to the top edge (a little play round the middle, so it does not flip back and forth)
+        if (opts.edit || seats === 'one') e._flip = false; else if (p.y < G.H * 0.47) e._flip = true; else if (p.y > G.H * 0.53) e._flip = false;
+        e.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) rotate(${(L.turn + (e._flip ? 180 : 0)).toFixed(2)}deg) scale(${k.toFixed(4)})`;
         const blur = soft > 0.6 ? `blur(${(soft / k).toFixed(1)}px)` : '';
         if (e.style.filter !== blur) e.style.filter = blur;
         e.style.setProperty('--flat', G.c.toFixed(3)); // (the ring on the ground lies as flat as the map leans)
@@ -873,6 +932,7 @@ void main() {
       const L = plain() ? FLAT : look;
       if (opts.edit) { viewPx = H / 2 / cam.S; viewStep = Math.round(Math.log2(viewPx) * 2); }
       // the surface, when the map changed (a video picture: a few times a second)
+      stepWalk(t);
       const sig = surfaceSig(cur.map);
       if (sig !== surfSig || (liveVideo && t - lastVideoT > 80)) { surfSig = sig; lastVideoT = t; if (!paintSurface()) surfOk = false; }
       live = liveAssets(cur.map);
@@ -913,9 +973,10 @@ void main() {
     // the newest state. The map changes at once: on the TV the table's map-switch animation covers it meanwhile (table.js)
     function set(s) {
       viewInfo = s.view || viewInfo;
+      seats = s.seats === 'one' ? 'one' : 'both'; // (audit YO12)
       const want = s.atlas && s.atlas.map && viewInfo ? s.atlas : null;
       const same = cur && want && cur.id === want.id;
-      if (!want) { cur = null; trip = null; veil = 0; root.classList.remove('on'); labels.innerHTML = ''; nodes.clear(); labelSig = ''; quality = 1; slow = 0; stop(); for (const w8 of waiters.splice(0)) w8(false); return; }
+      if (!want) { cur = null; trip = null; veil = 0; root.classList.remove('on'); labels.innerHTML = ''; nodes.clear(); labelSig = ''; nodesOf = null; quality = 1; slow = 0; stop(); for (const w8 of waiters.splice(0)) w8(false); return; }
       // travelling (Beta 3.13): a map opened from a place, or left with Zoom out, while another one lies there
       if (trip && trip.phase === 'leave') { if (want.id === trip.next.id) { trip.next = { ...want }; return; } trip = null; veil = 0; } // (the newest state is taken under the mist; another map meanwhile: at once)
       else if (trip && want.id !== cur.id) { trip = null; veil = 0; }
@@ -957,6 +1018,7 @@ void main() {
       return {
         on: root.classList.contains('on'), id: cur.id, gl: !!gl, quality, px: [cv.width, cv.height], ready: surfOk, plain: plain(), cam: { ...cam }, camT: { ...camT }, look: { ...look }, air: A, live: live.length, told: live.filter((l) => (pic(l.url, 'video') || {}).told).length, trip: trip ? trip.phase : null, veil, wx: wxOn,
         surface: surfOk ? { w: surf.width, h: surf.height, rect: surfRect } : null,
+        walked: Object.fromEntries([...walkShown].map(([id, s]) => [id, s.v])), // (YP10)
         standing: items.map((it) => { const e = nodes.get(it.id); const p = G.toScreen(it.x, it.y); return { id: it.id, kind: it.kind, title: it.title, sub: it.sub, style: it.style, icon: it.icon, note: it.note || '', shown: !!e && e.style.display !== 'none', opacity: e ? Number(e.style.opacity) : 0, x: p ? p.x : null, y: p ? p.y : null }; }),
       };
     }
@@ -974,6 +1036,6 @@ void main() {
       assetSize: (l) => { const m = pic(l.url, l.kind); return m && m.ok ? { w: l.w || 1, h: (((l.w || 1) * m.h) / m.w) * (l.stretch || 1) } : null; },
     };
   }
-  return { mount, geo, ICONS, STYLES, LIVE_MAX, routeLine, routeMid, routeWidth, routeAlong, routeT, routeSpots };
+  return { mount, warm, geo, ICONS, STYLES, LIVE_MAX, routeLine, routeMid, routeWidth, routeAlong, routeT, routeSpots };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = TableAtlas;

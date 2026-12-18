@@ -99,6 +99,75 @@ module.exports = (area) => {
     t.eq((await t.tvDebug()).fogOps, n0, 'fog steps on the TV');
   });
 
+  // YE1, YE2 (audit night, 13 Dec 2026)
+  area.quick('YE1: on the live map the Fog switch asks first, No keeps the fog, Yes and Ctrl + Z bring it back; YE2: a reveal with the fog off leaves it off and says so', async (t) => {
+    const m = t.L();
+    t.handle('fog.enabled', { mapId: m.id, enabled: true });
+    await t.sleep(300);
+    t.gm().webContents.focus();
+    await t.key('R');
+    const flip = () => t.g(`[...document.querySelectorAll('.fog-pop .ctl-toggle')].find((l) => l.textContent.includes('Fog on this map')).querySelector('input').click()`);
+    await flip();
+    await t.until(() => t.g(`!!document.querySelector('.door-ask')`), 2000, 'the question');
+    t.eq(t.L().fog.enabled, true, 'still on while it asks');
+    await t.key('N'); await t.sleep(200);
+    t.eq(t.L().fog.enabled, true, 'No keeps the fog');
+    await flip();
+    await t.until(() => t.g(`!!document.querySelector('.door-ask')`), 2000, 'the question again');
+    await t.key('Y');
+    await t.until(() => t.L().fog.enabled === false, 2000, 'Yes: the fog off');
+    await t.key('Z', ['control']);
+    await t.until(() => t.L().fog.enabled === true, 2000, 'Ctrl + Z: the fog back');
+    // YE2: the fog off, a reveal on the live map keeps it off
+    t.handle('fog.enabled', { mapId: m.id, enabled: false });
+    await t.sleep(300);
+    const n0 = t.L().fog.ops.length;
+    await t.g(`(() => { const r = document.querySelector('.fog-modes .tile'); if (r) r.click(); })()`); // (Reveal)
+    const vp = await t.viewport();
+    await t.click(vp.x + vp.w * 0.62, vp.y + vp.h * 0.6, 'right');
+    await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the wheel');
+    await t.clickText('.radial-item', 'Reveal here');
+    await t.until(() => t.L().fog.ops.length === n0 + 1, 3000, 'the reveal kept');
+    await t.sleep(300);
+    t.eq(t.L().fog.enabled, false, 'the fog stays off');
+    t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('Fog is off'))`), 'a note says the fog is off');
+    t.handle('fog.op', { mapId: m.id, mode: 'cover', shape: 'circle', x: 0, y: 0, r: 1, keepOff: true });
+    t.eq(t.L().fog.enabled, true, 'Cover still switches it on');
+    await t.key('V');
+  });
+
+  // YE14, YE16 (audit night, 13 Dec 2026)
+  area.quick('YE14: a marked area lights while open and its hotbar slot covers it again; YE16: Reveal all before Cover all, the rail keeps "Fog", ] with another tool leaves the Fog brush', async (t) => {
+    const m = t.L();
+    t.handle('fog.enabled', { mapId: m.id, enabled: true });
+    const a = t.handle('area.add', { mapId: m.id, name: 'Crypt (test)', rings: [[1, 1, 3, 1, 3, 3, 1, 3]] }).selected;
+    try {
+      const slot = { kind: 'fog', ref: { map: m.id, area: a }, label: 'Crypt (test)', icon: 'polygon' };
+      const lit = () => t.g(`Play.hotLive(${JSON.stringify(slot)})`);
+      t.eq(await lit(), false, 'not lit before it is revealed');
+      await t.g(`Play.hotRun(${JSON.stringify(slot)})`);
+      await t.until(() => (t.L().areas.find((x) => x.id === a) || {}).open === true, 3000, 'the slot to reveal it');
+      await t.until(() => lit(), 2000, 'the slot to light');
+      await t.g(`Play.setTool('fog'); Play.ui.folds.fog = 'fogAreas'; Play.openPop('fog')`);
+      await t.until(() => t.g(`[...document.querySelectorAll('.area-row.on')].some((r) => r.textContent.includes('Crypt (test)'))`), 3000, 'its row to light');
+      t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((x) => x.textContent.includes('Crypt (test) revealed'))`), 'a note says it was revealed, with Undo');
+      t.eq(await t.g(`[...document.querySelectorAll('.fog-pop .pop-two .btn')].map((b) => b.textContent.trim())`), ['Reveal all', 'Cover all'], 'Reveal all | Cover all, as the tiles');
+      t.eq(await t.text('#rail [data-id="fog"] .rail-label'), 'Fog', 'the rail button keeps its name');
+      await t.g(`Play.hotRun(${JSON.stringify(slot)})`);
+      await t.until(() => !(t.L().areas.find((x) => x.id === a) || {}).open, 3000, 'a second press to cover it');
+      await t.until(async () => !(await lit()), 2000, 'the slot to go out');
+      t.eq(t.L().fog.ops[t.L().fog.ops.length - 1].mode, 'cover', 'it was covered');
+      await t.g(`Play.setTool('select')`); await t.sleep(150);
+      const b0 = await t.g(`Play.ui.brushIn`);
+      t.gm().webContents.focus();
+      await t.key(']'); await t.sleep(150);
+      t.eq(await t.g(`Play.ui.brushIn`), b0, '] with Select: the Fog brush unchanged');
+    } finally {
+      t.handle('area.remove', { mapId: m.id, id: a });
+      await t.key('V');
+    }
+  });
+
   // ---------- deep: exact results on a map of its own ----------
   let own = null;
   const ownMap = async (t) => {

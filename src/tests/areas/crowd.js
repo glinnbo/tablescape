@@ -27,6 +27,7 @@ module.exports = (area) => {
     await element(t, 'r:crowd');
     const segs = await t.g(`(() => { const s = (n) => { const x = [...document.querySelectorAll('#pop .seg')].find((q) => q.getAttribute('aria-label') === n); return x ? [...x.querySelectorAll('.seg-btn')].map((b) => b.textContent) : null; }; return { look: s('Look'), walk: s('They walk') }; })()`);
     t.eq(segs, { look: ['Walking', 'Ink'], walk: ['One way', 'Both ways', 'Every way'] }, 'Look: Walking or Ink; They walk: one way, both ways, every way');
+    t.ok(await t.g(`[...document.querySelectorAll('#pop input[type=range]')].some((el) => el.offsetParent && el.getAttribute('aria-label') === 'Speed')`), 'YD34: Speed in the panel, as Traffic has it');
     await t.g(`Play.ui.fxFly = true; Play.openPop('fx')`); await t.sleep(250);
     const w = await rows(t);
     t.ok(w.includes('Size of the people') && w.includes('Frames a second') && w.includes('Shadow') && w.includes('Murmur') && !w.includes('Hop') && !w.includes('Fade'), 'Walking: Size of the people, Frames a second, Shadow, Murmur', w);
@@ -190,6 +191,17 @@ module.exports = (area) => {
     t.eq(res.inkU, 0, 'Ink: no umbrellas, even in the rain');
   }, { ms: 60000 });
 
+  // (review 14 Dec 2026, point 12, Glinn: "we don't need to have this setting") a map's own One square is gone: a map
+  // that set one (grid.real in an older file, kept there) draws its people at the game's square, as any map
+  area.quick('A map with an old One square (3 m) draws the crowd at the game\'s 5 ft, with no step by the GM', async (t) => {
+    await clean(t);
+    M(t).grid.real = 3; await t.send(own); await t.settle();
+    const at = await t.g(`(() => { const g = Play.state().map.grid; return [g.real, Geom.metresPerCell(g)]; })()`);
+    const tv = await t.t(`Geom.metresPerCell({ real: 3 })`);
+    t.eq([at[0], at[1], tv], [3, 1.524, 1.524], 'the old value is still in the map, and both screens count 5 ft a square', { at, tv });
+    delete M(t).grid.real; await t.send(own); await t.settle();
+  });
+
   area.deep('On the map: Crowd draws on the critters layer on the TV, makes room where a token stands, and murmurs while it shows', async (t) => {
     const m = await clean(t); const k = m.grid.size;
     t.handle('fx.stroke', { mapId: own, id: 'cr-m', preset: 'crowd', variant: 'walking', sid: 's1', r: 1.5 * k, pts: [3 * k, 6 * k, 15 * k, 6 * k], density: 2 });
@@ -219,6 +231,17 @@ module.exports = (area) => {
     t.ok(two === on, 'one crowd at 0 %, another at 100 %: as loud as that one alone (the silent one adds nothing)', [on, two]);
     t.handle('fx.remove', { mapId: own, id: 'cr-n' }); t.handle('fx.update', { mapId: own, id: 'cr-m', murmur: 1 }); await t.settle();
     await level(on, 'Murmur back to 100 %');
+    // (YL32) Sound → This map lists the crowd, with the map's own mute and volume
+    await t.g(`Play.openPop('sound')`); await t.settle();
+    const row = await t.until(() => t.g(`[...document.querySelectorAll('#pop .snd-card[data-v="map"] .snd-item')].some((x) => /Crowd/.test(x.textContent))`), 4000, 'a Crowd row in This map');
+    t.ok(row, 'Sound → This map shows a Crowd row');
+    await t.g(`Play.closePop()`);
+    t.handle('fx.murmur', { mapId: own, which: 'crowd', volume: 0.5 }); await t.settle();
+    await level(Math.round(on * 0.5 * 100) / 100, 'the Crowd row at 50 %: half as loud');
+    t.handle('fx.murmur', { mapId: own, which: 'crowd', muted: true }); await t.settle();
+    t.ok(await level(0, 'Crowd muted: silent') === 0, 'the Crowd row muted: silent');
+    t.handle('fx.murmur', { mapId: own, which: 'crowd', muted: false, volume: 1 }); await t.settle();
+    await level(on, 'Crowd unmuted at 100 %');
     t.handle('fx.update', { mapId: own, id: 'cr-m', hidden: true }); await t.settle();
     const off = await t.until(async () => { const s = await t.sound(); return s && s.crowd === 0 ? true : null; }, 6000, 'the murmur stops');
     t.ok(off, 'hidden from the table: no murmur');
@@ -228,7 +251,7 @@ module.exports = (area) => {
   // (6 Dec 2026) the crowd learns from the map's weather that it rains (scene-view.js drawCrit: a Rain layer, as it fades)
   area.deep('On the map: a Rain layer in the weather brings out the umbrellas; without it a few', async (t) => {
     const m = await clean(t); const k = m.grid.size;
-    t.handle('weather.fade', { mapId: own, fade: 0 }); t.handle('weather.preset', { mapId: own, name: 'None', layers: [] });
+    t.handle('weather.preset', { mapId: own, name: 'None', layers: [] }); // (the self-test's weather comes at once, MapState.CHANGE.s = 0)
     t.handle('fx.stroke', { mapId: own, id: 'cr-u', preset: 'crowd', variant: 'walking', sid: 's1', r: 3 * k, pts: [2 * k, 8 * k, 30 * k, 8 * k], density: 2 });
     await t.settle();
     const count = async () => {

@@ -21,9 +21,10 @@ module.exports = (area) => {
     t.eq(order[order.indexOf('r:glow') + 1], 'r:neon', 'the Neon sign tile follows Glowing ground');
     t.ok(await t.g(`!!ICON_PATHS['sign-right']`), 'its icon is in the app');
     t.eq(await t.g(`FXDATA.REGIONS.find((r) => r.id === 'neon').kinds.map((k) => k[1])`), ['Steady', 'Flickering'], 'Look: Steady or Flickering');
-    t.eq(await t.g(`FXDATA.WEATHER_TYPES.find((w) => w.id === 'neon').label`), 'Neon fog', 'Neon fog among the weather layers (8 Dec 2026: it was Wet ground)');
+    t.eq(await t.g(`FXDATA.WEATHER_TYPES.find((w) => w.id === 'neon').label`), 'Neon haze', 'Neon haze among the weather layers (8 Dec 2026: it was Wet ground; audit YJ31: not Neon fog, the mix)');
     t.eq(await t.g(`[FXDATA.WEATHER.find((w) => w.id === 'neonfog').layers.map((l) => l.type), FXDATA.WEATHER.some((w) => w.id === 'neonrain')]`), [['fog', 'neon'], false], 'the mix Neon fog: thin fog banks and the lights in them, no rain (it was Neon rain)');
     t.ok(await t.g(`typeof FxThumbs === 'object' ? FxThumbs.url('region', 'neon', {}).then((u) => !!u) : true`), 'its tile has a picture');
+    t.eq(await t.g(`[NeonText.clean('日本'), NeonText.unknown('日本'), NeonText.clean('OPEN ★'), NeonText.unknown('OPEN ★'), NeonText.unknown('Café Straße!')]`), ['', ['日', '本'], 'OPEN ★', ['★'], []], 'letters a sign cannot draw are named for the toast (audit YJ31)');
   });
 
   // (8 Dec 2026, Glinn: "allow me to add more flickers") Flickering: Flicker (how often) and What flickers (Whole sign / Parts)
@@ -225,7 +226,7 @@ module.exports = (area) => {
     const m = await clean(t); const k = m.grid.size;
     t.handle('light.update', { mapId: own, darkness: 0.85 });
     await t.settle();
-    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.looks = {}; Play.ui.look = { ...Play.ui.look, color: null }`);
+    await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.looks = {}; Play.ui.look = { ...Play.ui.look, color: null }; Play.ui.fxOnMap = false`); // (YF9: On this map would stand over the click)
     await element(t, 'r:mist');
     t.eq((await tools(t)).includes('text'), false, 'Mist has no Text tool');
     await element(t, 'r:neon');
@@ -241,6 +242,10 @@ module.exports = (area) => {
     let f = signOf(t); const id = f.id; let q = f.sign.q;
     const W = (q[2] - q[0]) / k;
     t.ok(f.sign.text === 'open 24' && Math.abs((q[0] + q[2]) / 2 - 10 * k) < 0.01 && Math.abs((q[1] + q[7]) / 2 - 6 * k) < 0.01 && Math.abs(q[7] - q[1] - 1.3 * k) < 0.01 && f.strokes.every((st) => Math.abs(st.h - k) < 0.01) && W > 3 && W < 7, 'it lies flat where the click was, its letters one square high', f.sign);
+    // (YF5) Text stays in hand; the note "Neon sign placed" has Undo and Adjust, which picks it
+    t.eq([await t.g(`Play.ui.paintShape`), await t.g(`!!Play.ui.fxSel`)], ['text', false], 'YF5: Text still in hand after the sign lands');
+    await t.until(() => t.findText('.toast .toast-undo', 'Adjust'), 3000, 'YF5: a note with Adjust');
+    await t.clickText('.toast .toast-undo', 'Adjust');
     const picked = await t.until(() => t.g(`Play.ui.selFx === ${JSON.stringify(id)} && Play.ui.fxSel && document.querySelectorAll('.sv-handle.sign-corner').length === 4 && !!document.querySelector('#pop input.sign-text') ? document.querySelector('#pop input.sign-text').value : null`), 3000, 'the sign picked');
     t.eq(picked, 'open 24', 'it is picked (the Select tool): four corners to pull, its text on its card');
     await t.shot(t.gm(), 'sign-placed');
@@ -289,7 +294,7 @@ module.exports = (area) => {
     // a box painted with the Neon sign is a sign of its own, not part of the letters
     await t.g(`document.querySelector('#pop .fx-back').click()`); await t.sleep(300);
     await tool(t, 'box');
-    const p1 = await t.scr(3 * k, 10 * k); const p2 = await t.scr(5 * k, 12 * k);
+    const p1 = await t.scr(13 * k, 10 * k); const p2 = await t.scr(15 * k, 12 * k); // (YE15: the tools now stand in one column beside the panel, over squares 3 to 4)
     await t.drag(p1, p2, 6); await t.sleep(300);
     const neon = M(t).fx.filter((x) => x.preset === 'neon');
     t.eq([neon.length, signOf(t).strokes.length], [2, 6], 'a box painted after it is a sign of its own; the letters stay as they are');

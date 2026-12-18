@@ -297,7 +297,7 @@
   }
 
   // ---------- who sees, what is lit ----------
-  const on = (map) => !!(map && map.vision && map.vision.on && map.walls && map.walls.length);
+  const on = (map) => !!(map && map.vision && map.vision.on && map.walls && map.walls.length && !(map.travel && map.travel.on)); // (16 Dec 2026: a travel map that has moved has no walls or line of sight)
   const isDark = (map) => (map.light && map.light.darkness) >= DARK;
   // hidden by hand, or carried by a hidden token: not on the TV
   function offTable(map, f) {

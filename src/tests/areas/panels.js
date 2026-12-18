@@ -75,21 +75,23 @@ module.exports = (area) => {
       t.ok(p.help, `${id}: a "?" in its title bar`);
       await t.g(`Play.Floats.hide(${JSON.stringify(id)})`);
     }
-    // H4, part 2: Room lights' tuning lines, the card's Extra moves line, the Handout table's empty line; E4: the log
-    // switch in the Session log, not in Handouts
+    // H4, part 2: Room lights' tuning lines, the card's own lines, the Handout table's empty line; E4: the log
+    // switch in the Session log, not in Handouts. (The card's Extra moves line went with Dash and extra moves in
+    // Beta 3.76, so the check no longer asks for "next to Dash".)
     const tipsOf = async (id) => (await t.g(`Play.TB.PANEL_TIPS[${JSON.stringify(id)}]`)).join(' ');
-    t.ok(/Brightest and Darkest/.test(await tipsOf('lights')) && /next to Dash/.test(await tipsOf('chars')), 'Room lights and Character cards: their "?" say it now');
+    t.ok(/Brightest and Darkest/.test(await tipsOf('lights')) && /Only you see this/.test(await tipsOf('chars')), 'Room lights and Character cards: their "?" say it now');
     await t.g(`Play.TB.openPanel('handouts')`);
     await t.until(async () => (await t.panels()).some((x) => x.id === 'handouts'), 4000, 'Handouts');
     t.ok(!(await t.g(`document.querySelector('.fp[data-id="handouts"]').textContent`)).includes('Handout shown'), 'Handouts: no log switch');
     await t.g(`Play.Floats.hide('handouts')`);
     await t.g(`Play.TB.openPanel('notes')`);
     await t.until(async () => (await t.panels()).some((x) => x.id === 'notes'), 4000, 'Session log');
-    t.ok((await t.g(`document.querySelector('.fp[data-id="notes"]').textContent`)).includes('Write "Handout shown" into the log'), 'Session log: the log switch');
+    t.ok((await t.g(`document.querySelector('.fp[data-id="notes"]').textContent`)).includes('Write handouts into the log'), 'Session log: the log switch (YK31.2)');
     await t.g(`Play.Floats.hide('notes')`);
     // what left the Player phones panel is behind its "?" (the Guide's Help shows these)
     const tips = (await t.g(`Play.TB.PANEL_TIPS.players`)).join(' ');
-    t.ok(['one square per push', 'Pace Movement', 'Sight, darkvision and light', 'only the player whose turn it is moves'].every((s) => tips.includes(s)), 'Player phones: its "?" says it now', tips);
+    // (the Movement pace went in Beta 3.76, a count instead of limits: the ghost line stands where 'Pace Movement' stood)
+    t.ok(['one square per push', 'the stick steers a ghost', 'Sight, darkvision and light', 'only the player whose turn it is moves'].every((s) => tips.includes(s)), 'Player phones: its "?" says it now', tips);
   });
 
   // bug hunt PA11 (30 Nov 2026): "{ sep: true }" is nothing the menu knows
@@ -136,6 +138,20 @@ module.exports = (area) => {
     for (const id of ['init', 'timer', 'dice']) t.has(ids, id, 'open panels');
   });
 
+  area.quick('YB9: Initiative can be pinned to the rail; the house button says Home', async (t) => {
+    t.eq(await t.g(`Play.pinnable('init')`), true, 'Initiative is pinnable');
+    t.eq(await t.g(`document.querySelector('.rail-btn[data-id="home"] .rail-label').textContent`), 'Home', 'the house button');
+  });
+
+  area.quick('YB10: the live map\'s tile menu has no Send to table', async (t) => {
+    const live = t.state.liveMapId;
+    await t.until(() => t.rect(`.map-tile[data-id="${live}"]`), 3000, 'the live tile');
+    await t.rightClickSel(`.map-tile[data-id="${live}"]`);
+    const menu = await t.until(() => t.menu(), 3000, 'the tile menu');
+    t.ok(!menu.includes('Send to table') && menu.includes('Rename'), 'no Send to table on the live map', menu);
+    t.gm().webContents.focus(); await t.key('Escape'); await t.sleep(150);
+  });
+
   area.quick('J picks Marks with Only me (a note)', async (t) => { // (Third Builder (third-marks-tool))
     t.gm().webContents.focus();
     await t.key('J');
@@ -170,5 +186,68 @@ module.exports = (area) => {
       gm.webContents.send = real;
       t.handle('notes.set', { text: text0 }); await t.settle();
     }
+  });
+  // YL8: the lamps' room plan is drawn every 0.7 s; a change of colour only recolours the lamps in place (a tooltip stays)
+  area.quick('the lamps\' room plan changes colours in place, and is drawn anew only when a lamp moves', async (t) => {
+    const r = await t.g(`(() => {
+      const P = LightsSetup.create({ state: () => ({}), refresh() {}, ctl: null, openTune() {} }).planWidget({ edit: false });
+      const v = { tv: { rgb: '#111111' }, lamps: [{ id: 'a', name: 'A', kind: 'lan', pos: { x: 0.1, y: 0.1 }, online: true, color: '#ff0000' }] };
+      P.render(v); const n1 = P.el.querySelector('.lp-lamp');
+      v.lamps[0].color = '#00ff00'; v.tv.rgb = '#222222'; P.render(v); const n2 = P.el.querySelector('.lp-lamp');
+      const kept = n1 === n2; const col = n2.style.getPropertyValue('--lc'); const tv = P.el.querySelector('.lp-tv').style.getPropertyValue('--tv');
+      v.lamps[0].pos = { x: 0.2, y: 0.1 }; P.render(v);
+      return { kept, col, tv, moved: P.el.querySelector('.lp-lamp') !== n2 };
+    })()`);
+    t.ok(r.kept && r.col === '#00ff00' && r.tv === '#222222', 'the same lamp, in its new colour', r);
+    t.ok(r.moved, 'a lamp moved: drawn anew', r);
+  });
+  // YL12: each lamp in "Your lamps" has its lightning and sun to click: lit when it is in that group
+  area.quick('a lamp\'s lightning and sun put it into a group with a click', async (t) => {
+    const r = await t.g(`(() => {
+      const G = LightsSetup.create({ state: () => ({}), refresh() {}, ctl: null, openTune() {} }).groupsEl({ lamps: [{ id: 'a', name: 'A', kind: 'lan', online: true, fx: true, amb: false }] });
+      const tg = [...G.querySelectorAll('.rl-pool .rl-tg')];
+      return { n: tg.length, on: tg.map((b) => b.classList.contains('on')), pressed: tg.map((b) => b.getAttribute('aria-pressed')) };
+    })()`);
+    t.eq([r.n, r.on, r.pressed], [2, [true, false], ['true', 'false']], 'two buttons, lit as the lamp\'s groups are', r);
+  });
+
+  // YL37: the self-test finds only its own pretend lamps; YL29 a No flashing switch; YL36 the modes on one line; YL39 greyed sliders
+  area.deep('Room lights in the self-test: no real lamp; No flashing switch; modes on one line; sliders greyed while Off', async (t) => {
+    const rl = t.settings.roomLights; const was = { setupDone: rl.setupDone, mode: rl.mode, noFlash: rl.noFlash };
+    rl.setupDone = true;
+    await t.g(`Play.TB.openPanel('lights')`);
+    const P = '.fp[data-id="lights"]';
+    await t.until(() => t.g(`!!document.querySelector('${P} .rl-modes') && document.querySelector('${P} .rl-modes').offsetHeight > 0`), 5000, 'the Room lights panel');
+    await t.sleep(2500);
+    const lamps = await t.g(`(Play.state().lights.lamps || []).map((x) => x.name)`);
+    t.eq(lamps, [], 'the self-test lists no real lamp', lamps);
+    const r = await t.g(`(() => { const sp = [...document.querySelectorAll('${P} .rl-mode span')]; const lh = parseFloat(getComputedStyle(sp[0]).lineHeight) || 16; return { n: sp.length, tall: sp.filter((x) => x.getBoundingClientRect().height > lh * 1.5).map((x) => x.textContent), nf: [...document.querySelectorAll('${P} .ctl-toggle')].some((x) => /No flashing/.test(x.textContent)) }; })()`);
+    t.eq(r.tall, [], 'each mode label on one line', r);
+    t.ok(r.nf, 'a No flashing switch in the panel', r);
+    await t.g(`(async () => { const b = [...document.querySelectorAll('${P} .ctl-toggle')].find((x) => /No flashing/.test(x.textContent)).querySelector('input'); b.click(); })()`);
+    await t.until(() => t.settings.roomLights.noFlash === !was.noFlash, 3000, 'No flashing switched from the panel');
+    await t.g(`ts.lights('mode', { mode: 'off' })`);
+    const grey = await t.until(() => t.g(`(() => { const g = [...document.querySelectorAll('${P} .ctl.ctl-grey')]; return g.length === 2 ? g.length : null; })()`), 3000, 'both sliders greyed while Off');
+    t.eq(grey, 2, 'Off: Brightness and Effects greyed');
+    await t.g(`ts.lights('mode', { mode: 'follow' })`);
+    await t.until(() => t.g(`document.querySelectorAll('${P} .ctl.ctl-grey').length === 0`), 3000, 'Table: none greyed');
+    rl.setupDone = was.setupDone; rl.noFlash = was.noFlash; if (was.mode) rl.mode = was.mode; else delete rl.mode;
+    await t.g(`Play.Floats.hide('lights')`);
+  });
+
+  area.quick('YB16: a starred Toolbox tile fills its star and stays in place until the Toolbox opens again', async (t) => {
+    const keep = await t.g(`localStorage.getItem('toolboxFavs')`);
+    await t.g(`localStorage.setItem('toolboxFavs', '[]'); Play.closePop(); Play.openPop('toolbox'); 1`); await t.sleep(300);
+    const order = () => t.g(`[...document.querySelectorAll('#pop .tb-tile')].map((b) => b.dataset.id)`);
+    const o0 = await order();
+    const id = o0[4];
+    await t.g(`document.querySelectorAll('#pop .tb-tile')[4].querySelector('.tb-star').click()`); await t.sleep(200);
+    t.eq(await order(), o0, 'the tiles stay where they were');
+    t.ok(await t.g(`document.querySelector('#pop .tb-tile[data-id="${id}"] .tb-star').classList.contains('on')`), 'its star is filled');
+    await t.g(`Play.openPop('toolbox'); 1`); await t.sleep(200);
+    t.eq(await order(), o0, 'still in place while the Toolbox stays open');
+    await t.g(`Play.closePop(); Play.openPop('toolbox'); 1`); await t.sleep(300);
+    t.eq((await order())[0], id, 'opened again: on top with the favourites');
+    await t.g(`localStorage.setItem('toolboxFavs', ${JSON.stringify(keep || '[]')}); Play.closePop(); 1`);
   });
 };

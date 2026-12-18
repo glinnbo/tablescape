@@ -22,6 +22,79 @@ module.exports = (area) => {
     const onCorner = (v) => Math.abs(v / k - Math.round(v / k)) < 0.001;
     t.ok(onCorner(fb.x) && onCorner(fb.y), 'it sits on a grid corner', [fb.x / k, fb.y / k]);
     await t.until(async () => { const d = await t.tvDebug(); return d.fx && d.fx.spells >= 1; }, 3000, 'the spell on the TV');
+    await t.until(async () => (await t.tool()) === 'select', 2000, '(YU11) a Burst cast: back to Select');
+    await t.click(at.x + 40, at.y + 40);
+    await t.sleep(300);
+    t.eq(t.L().spells.length, n0 + 1, '(YU11) the next press casts nothing');
+    // a Stays area keeps Spells in hand
+    await t.g(`Play.setTool('spell')`);
+    const mode0 = await t.g(`Play.ui.spell.mode`);
+    await t.g(`Play.ui.spell.mode = 'stay'`);
+    try {
+      const at2 = await t.scr(6 * k, 6 * k);
+      await t.click(at2.x, at2.y);
+      await t.until(() => t.L().spells.length === n0 + 2, 3000, 'the lasting area');
+      await t.sleep(200);
+      t.eq(await t.tool(), 'spell', '(YU11) Stays: Spells stays in hand');
+    } finally {
+      await t.g(`Play.ui.spell.mode = ${JSON.stringify(mode0)}`);
+      t.handle('spell.clear', { mapId: t.L().id }); // (no burst left to fade in the middle of the next check)
+      await t.g(`Play.setTool('select')`);
+    }
+  });
+
+  // (review 14 Dec 2026, point 4) after a Burst the tool is Select; a spell picked in the Spells panel that is still open
+  // takes Spells in hand again, so the next click on the map places it (before, it did nothing until the panel was reopened)
+  area.quick('after a Burst, another spell clicked in the still-open Spells panel is placed with the next click on the map', async (t) => {
+    await t.g(`Play.setTool('select'); Play.closePop(); 1`);
+    t.gm().webContents.focus();
+    await t.sleep(950); // (an Enter in a search field before holds the letter keys back for 0.9 s)
+    await t.key('A');
+    await t.until(async () => (await t.popTitle()) === 'Spells', 3000, 'the Spells panel');
+    await t.g(`(() => { const s = document.querySelector('#pop .spell-search'); s.value = ''; s.dispatchEvent(new Event('input')); return 1; })()`);
+    await t.clickText('#pop .spell-row', 'Fireball');
+    const k = t.L().grid.size;
+    const n0 = t.L().spells.length;
+    try {
+      const at = await t.scr(14 * k, 9 * k);
+      await t.click(at.x, at.y);
+      await t.until(() => t.L().spells.length === n0 + 1, 3000, 'the Fireball');
+      await t.until(async () => (await t.tool()) === 'select', 2000, 'a Burst cast: back to Select');
+      t.eq(await t.popTitle(), 'Spells', 'the Spells panel is still open');
+      await t.g(`(() => { const s = document.querySelector('#pop .spell-search'); s.value = 'Shatter'; s.dispatchEvent(new Event('input')); return 1; })()`);
+      // (a click on the row itself: the panel can still shift while the Burst ends, so a click by position may miss it)
+      await t.until(() => t.g(`(() => { const r = document.querySelector('#pop .spell-list .spell-row[data-n="Shatter"]'); if (!r) return false; r.click(); return true; })()`), 3000, 'Shatter in the list, clicked');
+      await t.until(async () => (await t.tool()) === 'spell', 2000, 'the pick takes Spells in hand again');
+      const at2 = await t.scr(6 * k, 6 * k);
+      await t.click(at2.x, at2.y);
+      await t.until(() => t.L().spells.length === n0 + 2, 3000, 'the second spell on the map');
+      t.eq(t.L().spells[n0 + 1].name, 'Shatter', 'the spell picked in the panel is placed');
+    } finally {
+      await t.g(`(() => { const s = document.querySelector('#pop .spell-search'); if (s) { s.value = ''; s.dispatchEvent(new Event('input')); } return 1; })()`);
+      t.handle('spell.clear', { mapId: t.L().id });
+      await t.g(`Play.setTool('select'); Play.closePop(); 1`);
+    }
+  });
+
+  // YI17: a lasting area hidden, shown again or removed fades out and in on the TV instead of going in one frame
+  area.deep('a lasting area hidden, shown again and removed fades on the TV', async (t) => {
+    const m = t.L(); const k = m.grid.size;
+    const r = t.handle('spell.add', { mapId: m.id, name: 'Fade test', shape: 'cube', size: 15, x: 8 * k, y: 8 * k, mode: 'stay' });
+    const id = (r && r.id) || t.L().spells[t.L().spells.length - 1].id;
+    const F = (what) => t.t(`(() => { const v = Table.liveView(); const F = v && v.spF; return F ? F.${what}.has(${JSON.stringify(id)}) : null; })()`);
+    try {
+      await t.until(async () => { const d = await t.tvDebug(); return d.fx && d.fx.spells >= 1; }, 3000, 'the area on the TV');
+      await t.sleep(1100);
+      t.handle('spell.update', { mapId: m.id, id, hidden: true });
+      await t.until(() => F('gone'), 1500, 'hidden: it fades away');
+      await t.until(async () => (await F('gone')) === false, 2000, 'and is gone after the fade');
+      t.handle('spell.update', { mapId: m.id, id, hidden: false });
+      await t.until(() => F('back'), 1500, 'shown again: it fades in');
+      await t.sleep(500);
+      t.handle('spell.remove', { mapId: m.id, id });
+      await t.until(() => F('gone'), 1500, 'removed: it fades away');
+      await t.until(async () => (await F('gone')) === false, 2000, 'and is gone after the fade');
+    } finally { if (t.L().spells.some((s) => s.id === id)) t.handle('spell.remove', { mapId: m.id, id }); }
   });
 
   area.quick('the search finds a spell by name; Enter picks it', async (t) => {
@@ -31,6 +104,21 @@ module.exports = (area) => {
     await t.type('burning');
     await t.key('Enter');
     t.eq(await t.g('Play.ui.spell && Play.ui.spell.name'), 'Burning Hands', 'the spell picked');
+  });
+
+  area.quick('YI36: Up and Down move through the search matches; Enter takes the lit one', async (t) => {
+    t.gm().webContents.focus();
+    await t.sleep(950); // (the Enter in the search field of the check before holds the letter keys back for 0.9 s, so A did nothing here on a fast run)
+    for (let i = 0; i < 2 && !(await t.g(`!!document.querySelector('#pop .spell-search')`)); i++) { await t.key('A'); await t.sleep(400); } // (A again when it found Spells already in hand)
+    await t.until(() => t.g(`!!document.querySelector('#pop .spell-search')`), 3000, 'the Spells panel');
+    await t.g(`(() => { const s = document.querySelector('#pop .spell-search'); s.value = ''; s.dispatchEvent(new Event('input')); s.focus(); })()`);
+    await t.type('cone');
+    const third = await t.g(`(() => { const r = [...document.querySelectorAll('#pop .spell-list .spell-row')][2]; return r ? r.dataset.n || r.textContent : null; })()`);
+    t.ok(third, 'three cones at least');
+    await t.key('Down'); await t.key('Down'); await t.key('Down');
+    t.eq(await t.count('#pop .spell-row.hi'), 1, 'one row is lit');
+    await t.key('Enter');
+    t.eq(await t.g('Play.ui.spell && Play.ui.spell.name'), third, 'the third match picked');
   });
 
   area.quick('Clear all spell areas empties the map; Undo brings them back', async (t) => {
@@ -73,6 +161,23 @@ module.exports = (area) => {
     t.ok(fire[0] > 60 && fire[0] > fire[2] * 1.6, 'the fire is orange-red where it burns', fire);
     t.ok(cold[2] >= cold[0] && cold[2] > 30, 'the cold is blue-white', cold);
     t.ok(green[1] > green[0] && green[1] > green[2], 'a fire the GM made green burns green', green);
+    t.handle('spell.clear', { mapId: m.id });
+  });
+
+  // (YF11) Web and Grease look like the Elements' webs and oil slick
+  area.quick('YF11: Web and Grease are drawn as webs and an oil slick', async (t) => {
+    const F = require('../../renderer/fx-data');
+    t.eq(['Web', 'Grease'].map((n) => F.SPELLS.find((s) => s.name === n).skin), ['web', 'grease'], 'their looks');
+    const m = t.L(); const k = m.grid.size;
+    t.handle('spell.clear', { mapId: m.id });
+    t.handle('spell.add', { mapId: m.id, name: 'Grease', shape: 'cube', size: 10, skin: 'grease', x: 6 * k, y: 6 * k, mode: 'stay' });
+    t.handle('spell.add', { mapId: m.id, name: 'Web', shape: 'cube', size: 20, skin: 'web', x: 16 * k, y: 6 * k, mode: 'stay' });
+    await t.sleep(1500);
+    const scan = (x, y, light) => t.t(`(() => { let n = 0; for (let i = -12; i <= 12; i++) for (let j = -12; j <= 12; j++) { const p = window.__table.probeMap('spell', (${x} + i * 0.25) * ${k}, (${y} + j * 0.25) * ${k}); if (p && p[3] > 30 && (${light} ? p[0] + p[1] + p[2] > 450 : p[0] + p[1] + p[2] < 200)) n++; } return n; })()`);
+    const oil = await scan(6, 6, false); const web = await scan(16, 6, true);
+    await t.shot(t.tv(), 'web-grease-tv');
+    t.ok(oil > 20, 'Grease: a dark slick on the TV', oil);
+    t.ok(web > 3, 'Web: pale strands on the TV', web);
     t.handle('spell.clear', { mapId: m.id });
   });
 
@@ -202,6 +307,38 @@ module.exports = (area) => {
     await t.until(() => t.t(`document.querySelectorAll('.tv-layer.shown .sv-spell-label b').length >= 1`), 3000, 'the round on the TV');
   });
 
+  // (audit YJ3) the Cast wheel and the spell in hand belong to the game played: seven Cyberpunk RED areas cast last
+  // leave D&D's wheel full, and D&D's own spell comes back to hand
+  area.deep('the Cast wheel and the spell in hand belong to the game: after seven Cyberpunk RED areas, the D&D wheel shows D&D spells and its own spell is in hand', async (t) => {
+    const m = await ownMap(t); const k = m.grid.size;
+    const rules0 = t.settings.rules || 'dnd2014';
+    try {
+      if (rules0 !== 'dnd2014') { await t.g(`window.ts.settings({ rules: 'dnd2014' })`); await t.sleep(400); }
+      await pick(t, 'Fireball');
+      await t.g(`window.ts.settings({ rules: 'cpred' })`);
+      await t.until(() => t.g(`document.body.dataset.rules === 'cpred'`), 3000, 'Cyberpunk RED');
+      await t.g(`(() => { const red = FXDATA.spellsFor('cpred').slice(0, 7).map((s) => s.name); Play.ui.recent = [...red, ...Play.ui.recent.filter((n) => !red.includes(n))]; })()`);
+      t.ok(await t.g(`FXDATA.spellsFor('cpred').some((s) => s.name === Play.ui.spell.name)`), 'a Cyberpunk RED area in hand', await t.g('Play.ui.spell.name'));
+      await t.g(`window.ts.settings({ rules: 'dnd2014' })`);
+      await t.until(() => t.g(`document.body.dataset.rules === 'dnd2014'`), 3000, 'D&D again');
+      t.eq(await t.g('Play.ui.spell.name'), 'Fireball', 'D&D\'s own spell back in hand');
+      t.gm().webContents.focus();
+      await t.key('V');
+      const p = await t.scr(18.5 * k, 10.5 * k);
+      await t.click(p.x, p.y, 'right');
+      await t.until(() => t.g(`!!document.querySelector('#radial.on')`), 3000, 'the map\'s wheel');
+      await t.clickText('.radial-item', 'Cast spell');
+      await t.until(() => t.g(`[...document.querySelectorAll('#radial.on .radial-item.arc span')].some((x) => /^More /.test(x.textContent))`), 3000, 'the Cast wheel');
+      const items = await t.g(`[...document.querySelectorAll('#radial.on .radial-item.arc span')].map((x) => x.textContent)`);
+      const dnd = await t.g(`FXDATA.spellsFor('dnd2014').map((s) => s.name)`);
+      const own = items.filter((n) => !/^More /.test(n));
+      t.ok(own.length >= 5 && own.every((n) => dnd.includes(n)), 'the wheel full of D&D spells, none of Cyberpunk RED (five, the rest under More)', items);
+      await t.key('Escape');
+    } finally {
+      await t.g(`window.ts.settings({ rules: ${JSON.stringify(rules0)} })`); await t.sleep(300);
+    }
+  });
+
   area.deep('a spell that lasts two rounds ends when its time is up', async (t) => {
     const m = await ownMap(t); const k = m.grid.size;
     await t.cmd('spell.add', { mapId: own, name: 'Short spell', shape: 'cube', size: 10, x: 18 * k, y: 8 * k, mode: 'stay', rounds: 0, duration: 2 });
@@ -218,12 +355,16 @@ module.exports = (area) => {
     const m = await ownMap(t); const k = m.grid.size;
     await t.g('window.ts.settings({ burstSeconds: 2 })');
     await t.cmd('spell.add', { mapId: own, name: 'Stays', shape: 'cube', size: 10, x: 22 * k, y: 4 * k, mode: 'stay' });
+    await t.cmd('spell.add', { mapId: own, name: 'Counted', shape: 'sphere', size: 10, x: 4 * k, y: 4 * k, mode: 'burst', rounds: 1, duration: 3 }); // (YI4)
+    const cn = sp(t).find((x) => x.name === 'Counted');
+    t.ok(cn && cn.mode === 'stay' && cn.expires == null, 'a burst cast to last 3 rounds stays', cn);
     await pick(t, 'shatter');
     const at = await t.scr(18 * k, 9 * k);
     await t.click(at.x, at.y);
     await t.until(() => sp(t).some((x) => x.name === 'Shatter'), 3000, 'the burst');
     await t.until(() => !sp(t).some((x) => x.name === 'Shatter'), 8000, 'the burst to fade');
     t.ok(sp(t).some((x) => x.name === 'Stays'), 'the lasting area is still there');
+    t.ok(sp(t).some((x) => x.name === 'Counted'), 'the one lasting 3 rounds is still there');
     await t.g('window.ts.settings({ burstSeconds: 8 })');
   });
 
@@ -257,5 +398,18 @@ module.exports = (area) => {
       await t.until(() => /\[table\] spells: drawn by the graphics card .*the TV's own timing \(999 ms\)/.test(require('fs').readFileSync(logFile, 'utf8')), 4000, 'the log to say why');
     }
     await t.t(`(async () => { SpellGL.TEST.fakeSlow = 0; await SpellGL.retry(); return 0; })()`);
+  });
+
+  // YI27: the 5e presets go by level, the breaths last; YI26: an area placed hidden stays off the TV
+  area.quick('YI27, YI26: spells by level; an area placed hidden is hidden', async (t) => {
+    const F = require('../../renderer/fx-data');
+    const lv = F.SPELLS_2024.map((s) => s.level ?? 99);
+    t.ok(lv.every((v, i) => !i || v >= lv[i - 1]), 'the 2024 list goes by level', lv);
+    t.eq([F.SPELLS_2024.find((s) => s.name === 'Sleep').level, F.levelLabel(1), F.levelLabel(0)], [1, '1st', 'Cantrip'], 'Sleep is 1st level');
+    t.ok(/breath/.test(F.SPELLS[F.SPELLS.length - 1].name), 'the breaths last');
+    const m = t.L();
+    const r = t.handle('spell.add', { mapId: m.id, name: 'Glyph', shape: 'sphere', size: 10, x: 100, y: 100, mode: 'stay', hidden: true });
+    t.ok(r.ok && t.L().spells.find((s) => s.id === r.selected).hidden, 'placed hidden', r);
+    t.handle('spell.clear', { mapId: m.id });
   });
 };

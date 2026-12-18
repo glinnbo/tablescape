@@ -59,6 +59,36 @@ const FX = (() => {
     return Math.min(1, d) * shake;
   }
 
+  // ---------- things that rise (review 14 Dec 2026, point 14) ----------
+  // (Glinn: "flames and effects like that … always go outwards from the table so it looks right") The TV lies flat and
+  // people sit all round it, so nothing rises "up the screen". What rises is seen from an eye over the middle of the TV,
+  // the falling weather's eye backwards (eyeOf): a point z high over the spot (x, y) is seen pushed away from the middle
+  // and a little bigger; a fire right under the eye sends its embers straight at it (they grow and fade in place).
+  // RISE: that eye in the units being drawn. scene-view sets it with the view (mapXform: the TV's middle in map inches,
+  // EYE times the TV's longer side, on the GM screen the same as on the TV); off (the Effects panel's tiles, a drawing
+  // with no table): straight up the picture, as before. Heights are "tall" (Glinn: "we take the tall effects, because
+  // they look better even if they're not logical"): embers about 6.5 times a fire's size, smoke about 9 times.
+  const RISE = { on: false, cx: 0, cy: 0, eye: 1 };
+  let RX = 0; let RY = 0; // (where rise() put it: no new array per particle)
+  function setRise(cx, cy, eye) {
+    if (eye > 0 && Number.isFinite(cx) && Number.isFinite(cy)) { RISE.on = true; RISE.cx = cx; RISE.cy = cy; RISE.eye = eye; } else RISE.on = false;
+  }
+  // the eye now ({ cx, cy, eye } or null), and back to one saved so (the tiles draw without it)
+  const riseEye = () => (RISE.on ? { cx: RISE.cx, cy: RISE.cy, eye: RISE.eye } : null);
+  const riseSet = (E) => (E ? setRise(E.cx, E.cy, E.eye) : setRise(0, 0, 0));
+  // where a thing z high over (x, y) is seen (RX, RY), and how much bigger (returned); without an eye: (x + ox, y + oy),
+  // the old way up the picture, at its size. Never at the eye: above a third of its height it slows (at most 0.7 of it)
+  function rise(x, y, z, ox, oy) {
+    if (!RISE.on) { RX = x + ox; RY = y + oy; return 1; }
+    const E = RISE.eye; const k = 0.35 * E;
+    if (z > k) z = k + k * (1 - Math.exp((k - z) / k));
+    const s = E / (E - z);
+    RX = RISE.cx + (x - RISE.cx) * s; RY = RISE.cy + (y - RISE.cy) * s;
+    return s;
+  }
+  // the same for the other drawings (creatures, grenades, spells, moments): out = [x, y, s]
+  function riseTo(x, y, z, ox, oy, out) { out[2] = rise(x, y, z, ox, oy); out[0] = RX; out[1] = RY; return out; }
+
   // mix two colours: t = 0 gives a, t = 1 gives b
   function mix(a, b, t) {
     const x = rgb(a); const y = rgb(b);
@@ -93,23 +123,36 @@ const FX = (() => {
         const fA = C || '#ff9a2e'; const fB = C ? mix(C, '#ffffff', 0.45) : '#ffd36b';
         const ember = C ? mix(C, '#ffffff', 0.3) : '#ffb347';
         const fl = flicker(t, s);
+        const on = RISE.on; // (review 14 Dec, point 14: seen from the eye over the TV's middle; the tiles as before)
+        // (smoke first, under the flames: it lies between the eye and the fire)
+        if (big && on) smoke(ctx, s, x, y, r * 0.8, t, 0.6 * I, '#8a8a8e', 10, r * 9);
+        ctx.globalCompositeOperation = 'lighter';
         dot(ctx, sprite(glow), x, y, r * 2.6 * fl, 0.32 * I);
-        dot(ctx, sprite(core, 0.2), x, y - r * 0.1, r * 0.75 * fl, 0.55 * I);
+        let k = rise(x, y, r * 0.1, 0, -r * 0.1);
+        dot(ctx, sprite(core, 0.2), RX, RY, r * 0.75 * fl * k, 0.55 * I);
+        // the licks: seen from above a flame has no lean of its own; their tips at its own modest height (near the TV's
+        // edge a little outward, in the middle not at all)
         const n = count(big ? 14 : fx.preset === 'candle' ? 3 : 7, fx);
+        const lh = r * (big ? 1.5 : 1.1); const lw = r * (big ? 0.9 : 0.45);
         for (let i = 0; i < n; i++) {
           const ph = fract(t * (big ? 1.4 : 1.8) + h(s + i));
-          const px = x + (h(s + i * 3) - 0.5) * r * (big ? 0.9 : 0.45) + Math.sin(t * 7 + i) * r * 0.05;
-          const py = y - ph * r * (big ? 1.5 : 1.1);
-          dot(ctx, sprite(i % 2 ? fA : fB), px, py, r * (big ? 0.42 : 0.36) * (1 - ph * 0.7), (1 - ph) * 0.65 * I);
+          const px = x + (h(s + i * 3) - 0.5) * lw + Math.sin(t * 7 + i) * r * 0.05;
+          k = rise(px, on ? y + (h(s + i * 5) - 0.5) * lw : y, ph * lh, 0, -ph * lh);
+          dot(ctx, sprite(i % 2 ? fA : fB), RX, RY, r * (big ? 0.42 : 0.36) * (1 - ph * 0.7) * k, (1 - ph) * 0.65 * I);
         }
+        // the embers: each wanders its own way over the ground as it rises toward the eye (tall: 6.5 r, a torch's 4.6 r)
         const ne = fx.preset === 'candle' ? 0 : count(big ? 14 : 6, fx);
+        const eh = r * (big ? 4.5 : 3.2); const et = r * (big ? 6.5 : 4.6);
         for (let i = 0; i < ne; i++) {
           const ph = fract(t * 0.42 + h(s + i * 7));
-          const px = x + (h(s + i * 11) - 0.5) * r * 0.7 + Math.sin(t * 2.1 + i) * r * 0.35 * ph;
-          const py = y - ph * r * (big ? 4.5 : 3.2);
-          dot(ctx, sprite(ember, 0.4), px, py, r * 0.06, (1 - ph) * 0.9 * I);
+          const wob = Math.sin(t * 2.1 + i) * r * 0.35 * ph;
+          if (on) {
+            const a = h(s + i * 13) * TAU;
+            k = rise(x + (h(s + i * 11) - 0.5) * r * 0.7 + Math.cos(a) * wob, y + (h(s + i * 17) - 0.5) * r * 0.7 + Math.sin(a) * wob, ph * et, 0, 0);
+          } else k = rise(x + (h(s + i * 11) - 0.5) * r * 0.7 + wob, y, 0, 0, -ph * eh);
+          dot(ctx, sprite(ember, 0.4), RX, RY, r * 0.06 * k, (1 - ph) * 0.9 * I);
         }
-        if (big) smoke(ctx, s, x, y - r * 1.2, r * 0.8, t, 0.6 * I, '#8a8a8e', 10);
+        if (big && !on) smoke(ctx, s, x, y - r * 1.2, r * 0.8, t, 0.6 * I, '#8a8a8e', 10);
         break;
       }
       case 'glow':
@@ -127,9 +170,12 @@ const FX = (() => {
         const n = count(9, fx);
         for (let i = 0; i < n; i++) {
           const ph = fract(t * 0.45 + h(s + i));
-          const px = x + (h(s + i * 5) - 0.5) * r * 0.5 + Math.sin(t + i) * r * 0.2 * ph;
-          const py = y - ph * r * 2.2;
-          dot(ctx, sprite(C || '#f2f5f8'), px, py, r * (0.3 + ph * 0.7), 0.22 * Math.sin(ph * Math.PI) * I);
+          const wob = Math.sin(t + i) * r * 0.2 * ph; let k;
+          if (RISE.on) { // (review 14 Dec, point 14: toward the table's eye, tall: 5 r)
+            const a = h(s + i * 13) * TAU;
+            k = rise(x + (h(s + i * 5) - 0.5) * r * 0.5 + Math.cos(a) * wob, y + (h(s + i * 9) - 0.5) * r * 0.5 + Math.sin(a) * wob, ph * r * 5, 0, 0);
+          } else k = rise(x + (h(s + i * 5) - 0.5) * r * 0.5 + wob, y, 0, 0, -ph * r * 2.2);
+          dot(ctx, sprite(C || '#f2f5f8'), RX, RY, r * (0.3 + ph * 0.7) * k, 0.22 * Math.sin(ph * Math.PI) * I);
         }
         break;
       }
@@ -332,6 +378,43 @@ const FX = (() => {
         }
         break;
       }
+      case 'wire': { // (15 Dec 2026, Glinn: "Life wire sparks are too fast and the discharges are way too large. Sparks should remain on floor for a second and then glow away"; placed, no longer painted) a loose cable's end: a small discharge now and then; its sparks fly a little way, lie on the floor a second and glow away
+        const col = C || '#9fc8ff'; const g0 = Math.floor(t / WIRE_PER);
+        ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+        dot(ctx, sprite(col), x, y, r * 0.14, (0.1 + 0.06 * Math.sin(t * 31 + s) * Math.sin(t * 17)) * I); // (the end itself, restless)
+        for (const g of [g0 - 1, g0]) {
+          const age = t - wireStart(s, g); if (age < 0) continue;
+          if (age < WIRE_ON) { // the discharge: two or three short arcs, jumping about
+            const k = Math.floor(age * 16); const fl = 0.7 + 0.3 * h(k * 3 + g + s);
+            const arcs = 2 + (h(g * 5 + s) > 0.5 ? 1 : 0);
+            for (let b = 0; b < arcs; b++) {
+              if (h(k * 7 + b + g * 3 + s) < 0.25) continue;
+              const a = h(g * 17 + b * 9 + s) * TAU + (h(k * 5 + b + s) - 0.5) * 0.6; const len = r * (0.16 + 0.2 * h(g * 23 + b * 7 + k + s));
+              const ca = Math.cos(a); const sa = Math.sin(a); const seg = 6; const path = [];
+              for (let i = 0; i <= seg; i++) { const f = i / seg; const j = (h(k * 13 + b * 5 + i + g + s) - 0.5) * len * 0.5 * Math.sin(Math.PI * Math.min(1, f * 1.15)); path.push(x + ca * len * f - sa * j, y + sa * len * f + ca * j); }
+              for (const [w, c, al] of [[r * 0.045, col, 0.3], [r * 0.013, '#ffffff', 0.95]]) {
+                ctx.globalAlpha = Math.min(1, al * fl * I); ctx.strokeStyle = c; ctx.lineWidth = w;
+                ctx.beginPath(); ctx.moveTo(path[0], path[1]); for (let i = 2; i < path.length; i += 2) ctx.lineTo(path[i], path[i + 1]); ctx.stroke();
+              }
+            }
+            dot(ctx, sprite(col), x, y, r * 0.42, 0.32 * fl * I); dot(ctx, sprite('#ffffff', 0.5), x, y, r * 0.08, 0.9 * fl * I);
+          }
+          const n = count(7, fx); // its sparks: out a little way, slowing; then they lie and glow, white to orange, and fade
+          for (let i = 0; i < n; i++) {
+            const a0 = age - h(g * 31 + i * 7 + s) * WIRE_ON * 0.8; if (a0 < 0) continue;
+            const fly = 0.45 + 0.25 * h(g * 13 + i * 3 + s); const rest = 0.9 + 0.5 * h(g * 19 + i * 5 + s); const fade = 0.75;
+            if (a0 > fly + rest + fade) continue;
+            const ang = h(g * 41 + i * 11 + s) * TAU; const dist = r * (0.22 + 0.6 * h(g * 43 + i * 13 + s));
+            const u = Math.min(1, a0 / fly); const e = 1 - (1 - u) * (1 - u);
+            const px = x + Math.cos(ang) * dist * e; const py = y + Math.sin(ang) * dist * e;
+            if (a0 < fly) { dot(ctx, sprite('#ffffff', 0.5), px, py, r * 0.032, 0.95 * I); dot(ctx, sprite(col), px, py, r * 0.085, 0.4 * I); continue; }
+            const lie = a0 - fly; const kk = lie < rest ? 1 : 1 - (lie - rest) / fade; const hot = Math.max(0, 1 - lie / (rest * 0.6));
+            dot(ctx, sprite(mix('#ff9a3c', '#ffffff', 0.7 * hot), 0.5), px, py, r * 0.028, (0.55 + 0.4 * hot) * kk * I);
+            dot(ctx, sprite('#ff8a2a'), px, py, r * 0.075, 0.22 * kk * I);
+          }
+        }
+        break;
+      }
       case 'vent': { // bursts every few seconds: steam, gas or fire; a thin wisp in between
         const kind = fx.variant || 'steam';
         const L = ventLevel(fx, tReal);
@@ -349,7 +432,9 @@ const FX = (() => {
           const ne = count(10, fx);
           for (let i = 0; i < ne; i++) {
             const ph = fract(t * 0.5 + h(s + i * 7));
-            dot(ctx, sprite('#ffb347', 0.4), x + wx * ph * r * 2 + Math.sin(t + i) * r * 0.2, y + wy * ph * r * 2 + Math.cos(t + i) * r * 0.2, r * 0.035, (1 - ph) * (0.3 + 0.6 * L) * I);
+            // (review 14 Dec, point 14: with the table's eye they rise toward it, tall: 3 r; else the vent's own way)
+            const k = rise(x + Math.sin(t + i) * r * 0.2, y + Math.cos(t + i) * r * 0.2, ph * r * 3, wx * ph * r * 2, wy * ph * r * 2);
+            dot(ctx, sprite('#ffb347', 0.4), RX, RY, r * 0.035 * k, (1 - ph) * (0.3 + 0.6 * L) * I);
           }
         } else {
           ctx.globalCompositeOperation = 'source-over';
@@ -362,14 +447,16 @@ const FX = (() => {
             if (u < 0 || u > 1) continue;
             const a = h(s + j * 3.7 + Math.floor(cyc)) * TAU;
             const d = r * (0.15 + u * 1.3);
-            const px = x + Math.cos(a) * d * 0.6 + wx * u * r * 1.4; const py = y + Math.sin(a) * d * 0.6 + wy * u * r * 1.4;
-            dot(ctx, sprite(col), px, py, r * (0.35 + u * 1.1), (kind === 'gas' ? 0.3 : 0.34) * Math.sin(Math.PI * Math.min(1, u * 1.4)) * I);
+            // (review 14 Dec, point 14: the puffs rise toward the table's eye, tall: 3.5 r; else the vent's own way)
+            const k = rise(x + Math.cos(a) * d * 0.6, y + Math.sin(a) * d * 0.6, u * r * 3.5, wx * u * r * 1.4, wy * u * r * 1.4);
+            dot(ctx, sprite(col), RX, RY, r * (0.35 + u * 1.1) * k, (kind === 'gas' ? 0.3 : 0.34) * Math.sin(Math.PI * Math.min(1, u * 1.4)) * I);
           }
           if (L > 0) dot(ctx, sprite(mix(col, '#ffffff', 0.5)), x, y, r * 0.5, 0.35 * L * I);
           // in between: a thin wisp, so the table always sees where it is
           for (let j = 0; j < 4; j++) {
             const ph = fract(t * 0.3 + j / 4);
-            dot(ctx, sprite(col), x + wx * ph * r * 0.8, y + wy * ph * r * 0.8, r * (0.2 + ph * 0.35), 0.17 * Math.sin(Math.PI * ph) * I);
+            const k = rise(x, y, ph * r * 2, wx * ph * r * 0.8, wy * ph * r * 0.8);
+            dot(ctx, sprite(col), RX, RY, r * (0.2 + ph * 0.35) * k, 0.17 * Math.sin(Math.PI * ph) * I);
           }
         }
         break;
@@ -405,6 +492,9 @@ const FX = (() => {
         }
         break;
       }
+      case 'flare': case 'glass': case 'sunpatch': // (review 14 Dec 2026: Daylight's kinds; their light is on the sun layer, daylight.js: here only the flare's sparks)
+        if (typeof Daylight === 'object') Daylight.sparks(ctx, fx, x, y, tReal, r, I);
+        break;
       default:
         // Second Builder (second-water-works): the living effects of creatures.js (Rapids, Whirlpool, Geyser, ...)
         if (typeof Creatures === 'object' && Creatures.emitter(ctx, fx, x, y, t, r, I, C)) break;
@@ -418,6 +508,22 @@ const FX = (() => {
   function beamSprite(col) { return tinted(shaftHaze(), col); }
   // a vent's burst right now: 0 between bursts, up to 1 at its height (also for the light a fire vent throws)
   const VENT_PER = 5.5; // seconds from one burst to the next (at speed 1)
+  // (15 Dec 2026) Live wires: a discharge about every WIRE_PER seconds, each a little early or late, WIRE_ON long.
+  // wireLevel: how bright it is now (its flash on a dark map); wireStill: a moment in the middle of one (its tile)
+  const WIRE_PER = 3.6; const WIRE_ON = 0.32;
+  const wireStart = (s, g) => (g + 0.55 * h(g * 7.3 + s)) * WIRE_PER;
+  function wireLevel(fx, t) {
+    const s = seedOf(fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
+    for (const g of [g0 - 1, g0]) { const age = tt - wireStart(s, g); if (age >= 0 && age < WIRE_ON + 0.25) v = Math.max(v, age < WIRE_ON ? 1 : 1 - (age - WIRE_ON) / 0.25); }
+    return v;
+  }
+  // how much its sparks on the floor still glow (1 while they lie, then away): a faint warm light, so a dark map shows them
+  function wireEmbers(fx, t) {
+    const s = seedOf(fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
+    for (const g of [g0 - 1, g0]) { const age = tt - wireStart(s, g); if (age >= 0 && age < 2.5) v = Math.max(v, Math.min(1, age / 0.3) * (age < 1.5 ? 1 : 1 - (age - 1.5))); }
+    return v;
+  }
+  const wireStill = (fx) => wireStart(seedOf(fx.id || 'w'), 3) + WIRE_ON * 0.6;
   function ventLevel(fx, t) {
     const cyc = FXDATA.phaseT(fx, t) / VENT_PER + h(seedOf(fx.id || 'v'));
     const age = (cyc - Math.floor(cyc)) * VENT_PER;
@@ -425,13 +531,20 @@ const FX = (() => {
     return Math.min(1, age / 0.15) * (age > 1.1 ? 1 - (age - 1.1) / 0.8 : 1);
   }
 
-  function smoke(ctx, s, x, y, r, t, I, col, n) {
+  // (review 14 Dec, point 14) with the table's eye: rising toward it, top high (tall: 7.5 r; a fire's smoke 9 times the
+  // fire), each puff wandering its own way; without it straight up the picture as before
+  function smoke(ctx, s, x, y, r, t, I, col, n, top = r * 7.5) {
     ctx.globalCompositeOperation = 'source-over';
+    const img = sprite(col);
     for (let i = 0; i < n; i++) {
       const ph = fract(t * 0.16 + h(s + i));
-      const px = x + (h(s + i * 5) - 0.5) * r * 0.4 + Math.sin(t * 0.6 + i) * r * 0.45 * ph;
-      const py = y - ph * r * 3.2;
-      dot(ctx, sprite(col), px, py, r * (0.35 + ph * 1.2), 0.2 * Math.sin(ph * Math.PI) * I);
+      const wob = Math.sin(t * 0.6 + i) * r * 0.45 * ph;
+      let k;
+      if (RISE.on) {
+        const a = h(s + i * 13) * TAU;
+        k = rise(x + (h(s + i * 5) - 0.5) * r * 0.4 + Math.cos(a) * wob, y + (h(s + i * 9) - 0.5) * r * 0.4 + Math.sin(a) * wob, ph * top, 0, 0);
+      } else k = rise(x + (h(s + i * 5) - 0.5) * r * 0.4 + wob, y, 0, 0, -ph * r * 3.2);
+      dot(ctx, img, RX, RY, r * (0.35 + ph * 1.2) * k, 0.2 * Math.sin(ph * Math.PI) * I);
     }
     ctx.globalCompositeOperation = 'lighter';
   }
@@ -1008,6 +1121,13 @@ const FX = (() => {
   const bloodCache = new Map();
   // seconds since a stroke was painted (strokes remember when; older files don't, they count as old)
   const strokeAge = (st) => (st.t0 ? Math.max(0, (Date.now() - st.t0) / 1000) : 99);
+  // (YF13) the size of the lumps on a painted box's edge: by its smaller side, within limits
+  function polyLump(q) {
+    let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+    for (let i = 0; i < q.length; i += 2) { x0 = Math.min(x0, q[i]); x1 = Math.max(x1, q[i]); y0 = Math.min(y0, q[i + 1]); y1 = Math.max(y1, q[i + 1]); }
+    const R = Math.max(0.05, Math.min(x1 - x0, y1 - y0));
+    return Math.min(R * 0.07, Math.max(R * 0.03, 25));
+  }
   function blood(ctx, fx) {
     const m = ctx.getTransform(); const W = ctx.canvas.width; const H = ctx.canvas.height;
     const I = fx.intensity ?? 1; const base = fx.color || '#5d0909';
@@ -1015,7 +1135,7 @@ const FX = (() => {
     const spreading = ages.some((a) => a < 1.7);
     const key = `${W}x${H}|${m.a.toFixed(4)},${m.e.toFixed(1)},${m.f.toFixed(1)}|${strokeSig(fx)}|${base}|${I}|${fx.density ?? 1}`;
     const cached = bloodCache.get(fx.id);
-    const B = regionBox(ctx, fx, Math.max(...(fx.strokes || []).map((st) => st.r), 0.2) * 5.5); // room for the spatter and trails
+    const B = regionBox(ctx, fx, Math.max(...(fx.strokes || []).map((st) => (st.poly && !st.cut ? polyLump(st.pts) * 1.3 : st.r)), 0.2) * 5.5); // room for the spatter and trails
     if (!B) return;
     if (!spreading && cached && cached.key === key) { drawFlat(ctx, cached.c, B); return; }
     const c = (cached && cached.c) || document.createElement('canvas');
@@ -1031,19 +1151,66 @@ const FX = (() => {
       // (Beta 3.41) what was erased goes, with a clean edge; a box or a round is a pool of that shape, its dots the lumps in it
       if (st.cut) { g.globalAlpha = 1; g.fillStyle = g.strokeStyle = '#000'; g.lineCap = g.lineJoin = 'round'; drawStrokes(g, [st], 0); return; }
       if (st.poly) {
-        g.globalAlpha = Math.min(1, 0.92 * I); g.fillStyle = g.strokeStyle = base; g.lineJoin = 'round'; drawStrokes(g, [st], 0);
-        // (darker where it is deep: soft patches at some of its dots, in one go and kept inside its outline)
         const S = fx.strokes; const q = st.pts; let any = false;
+        // (YF13) a painted box or round: its edge broken by lumps and bites, splatter round it, the inside uneven
+        let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
+        for (let i = 0; i < q.length; i += 2) { x0 = Math.min(x0, q[i]); x1 = Math.max(x1, q[i]); y0 = Math.min(y0, q[i + 1]); y1 = Math.max(y1, q[i + 1]); }
+        const e = polyLump(q); // (the size of a lump)
+        const ps = s0 + si * 97 + (st.sid ? seedOf(String(st.sid)) : 0);
+        const rim = []; // points along the outline, a lump apart, with the way out
+        let cx = 0; let cy = 0; for (let i = 0; i < q.length; i += 2) { cx += q[i]; cy += q[i + 1]; } cx /= q.length / 2; cy /= q.length / 2;
+        for (let i = 0; i < q.length; i += 2) {
+          const ax = q[i]; const ay = q[i + 1]; const bx = q[(i + 2) % q.length]; const by = q[(i + 3) % q.length];
+          const d = Math.hypot(bx - ax, by - ay); if (!d) continue;
+          let nx = (by - ay) / d; let ny = -(bx - ax) / d;
+          if ((ax + bx) / 2 * nx + (ay + by) / 2 * ny < cx * nx + cy * ny) { nx = -nx; ny = -ny; }
+          for (let k = 0; k < d; k += e) rim.push([ax + ((bx - ax) * k) / d, ay + ((by - ay) * k) / d, nx, ny]);
+        }
+        g.globalAlpha = Math.min(1, 0.92 * I); g.fillStyle = g.strokeStyle = base; g.lineJoin = 'round'; drawStrokes(g, [st], 0);
+        g.beginPath();
+        rim.forEach(([x, y, nx, ny], j) => { // lumps bulging out of the edge, a few short runs further
+          const w = h(ps + j * 3.7); if (w < 0.35) return;
+          const rr = e * (0.5 + 0.9 * w ** 2); const o = rr * (0.1 + 0.5 * h(ps + j * 5.1));
+          g.moveTo(x + nx * o + rr, y + ny * o); g.arc(x + nx * o, y + ny * o, rr, 0, TAU);
+          if (h(ps + j * 7.9) < 0.12) { const l = e * (1.2 + 1.6 * h(ps + j * 8.3)); const ex = x + nx * (rr + l * 0.5); const ey = y + ny * (rr + l * 0.5); const a = Math.atan2(ny, nx); g.moveTo(ex + Math.cos(a) * l * 0.5, ey + Math.sin(a) * l * 0.5); g.ellipse(ex, ey, l * 0.5, rr * 0.3, a, 0, TAU); }
+        });
+        // spatter round it: drops of every size, thinning out away from the edge
+        const nsp = Math.round(rim.length * 1.6 * drops);
+        for (let k = 0; k < nsp; k++) {
+          const [x, y, nx, ny] = rim[Math.floor(h(ps + k * 9.7 + 0.3) * rim.length)] || [cx, cy, 0, 0];
+          const d = e * (1.4 + 5 * h(ps + k * 11.3 + 0.1) ** 1.8); const sx = (h(ps + k * 13.1) - 0.5) * e * 2;
+          const dr = Math.max(0.01, e * (0.05 + 0.4 * h(ps + k * 15.7) ** 3));
+          const ex = x + nx * d - ny * sx; const ey = y + ny * d + nx * sx;
+          g.moveTo(ex + dr, ey); g.arc(ex, ey, dr, 0, TAU);
+        }
+        g.fill();
+        g.save(); // bites out of the edge, so it is not a clean line where the lumps leave gaps
+        g.globalCompositeOperation = 'destination-out';
+        g.beginPath();
+        rim.forEach(([x, y, nx, ny], j) => { if (h(ps + j * 17.3) > 0.22) return; const rr = e * (0.35 + 0.5 * h(ps + j * 19.1)); g.moveTo(x - nx * rr * 0.2 + rr, y - ny * rr * 0.2); g.arc(x - nx * rr * 0.2, y - ny * rr * 0.2, rr, 0, TAU); });
+        g.fill();
+        g.restore();
+        // (darker where it is deep: soft patches at some of its dots and over the whole inside, kept inside its outline)
         g.save();
         g.beginPath(); g.moveTo(q[0], q[1]); for (let i = 2; i < q.length; i += 2) g.lineTo(q[i], q[i + 1]); g.closePath(); g.clip();
-        g.globalAlpha = Math.min(1, 0.55 * I); g.fillStyle = dark; g.filter = `blur(${Math.max(1, 0.16 * m.a).toFixed(1)}px)`;
+        g.globalAlpha = Math.min(1, 0.55 * I); g.fillStyle = dark; g.filter = `blur(${Math.max(1, Math.max(0.16, e * 0.6) * m.a).toFixed(1)}px)`;
         g.beginPath();
         for (let j = si + 1; j < S.length && S[j].nm; j++) {
           const d = S[j]; const sd = s0 + si * 97 + j * 3.1; if (h(sd) < 0.3) continue;
           const rr = d.r * (0.35 + 0.5 * h(sd + 1.7)); const x = d.pts[0] + (h(sd + 2.9) - 0.5) * d.r * 0.8; const y = d.pts[1] + (h(sd + 4.3) - 0.5) * d.r * 0.8;
           g.moveTo(x + rr, y); g.arc(x, y, rr, 0, TAU); any = true;
         }
+        const np = Math.min(60, Math.round(((x1 - x0) * (y1 - y0)) / (e * e * 9)) + 2);
+        for (let k = 0; k < np; k++) {
+          const rr = e * (0.8 + 2.2 * h(ps + k * 21.1)); const x = x0 + (x1 - x0) * h(ps + k * 23.9); const y = y0 + (y1 - y0) * h(ps + k * 25.3);
+          if (h(ps + k * 27.7) < 0.4) continue;
+          g.moveTo(x + rr, y); g.arc(x, y, rr, 0, TAU); any = true;
+        }
         if (any) g.fill();
+        g.globalAlpha = Math.min(1, 0.07 * I); g.fillStyle = '#ffffff'; // a wet sheen here and there
+        g.beginPath();
+        for (let k = 0; k < Math.ceil(np / 4); k++) { const x = x0 + (x1 - x0) * h(ps + k * 31.3); const y = y0 + (y1 - y0) * h(ps + k * 33.7); g.moveTo(x + e * 1.6, y); g.ellipse(x, y, e * 1.6, e * 0.6, -0.6, 0, TAU); }
+        g.fill();
         g.filter = 'none';
         g.restore();
         return;
@@ -1400,7 +1567,8 @@ const FX = (() => {
     if (u === fx) { regionRaw(ctx, fx, t); return; }
     ctx.save();
     ctx.scale(k, k);
-    try { regionRaw(ctx, u, t); } finally { ctx.restore(); }
+    const on = RISE.on; if (on) { RISE.cx /= k; RISE.cy /= k; RISE.eye /= k; } // (the table's eye in squares too, point 14)
+    try { regionRaw(ctx, u, t); } finally { ctx.restore(); if (on) { RISE.cx *= k; RISE.cy *= k; RISE.eye *= k; } }
   }
   function regionLights(fx, k = 1) {
     const u = inSquares(fx, k);
@@ -1415,7 +1583,7 @@ const FX = (() => {
     const s = seedOf(fx.id);
     const I = fx.intensity ?? 1;
     const C = fx.color || null;
-    t = FXDATA.phaseT(fx, t); // (M2)
+    const tIn = t; t = FXDATA.phaseT(fx, t); // (M2)
     const n = Math.min(160, count(8 + pts.length * 2, fx));
     const at = (i, salt) => {
       const p = pts[Math.floor(h(s + i * 13 + salt) * pts.length)];
@@ -1600,7 +1768,8 @@ const FX = (() => {
           if (ph > 0.85) { ctx.globalCompositeOperation = 'lighter'; dot(ctx, sprite(glow, 0.3), px, py, r * 0.12, (ph - 0.85) * 4 * I); }
           const fph = fract(t * 0.12 + h(s + i * 11));
           ctx.globalCompositeOperation = 'source-over';
-          dot(ctx, sprite(glow), px + Math.sin(t * 0.3 + i) * r * 0.3, py - fph * r * 0.6, r * (0.3 + fph * 0.5), 0.07 * Math.sin(Math.PI * fph) * I);
+          const fk = rise(px + Math.sin(t * 0.3 + i) * r * 0.3, py, fph * r * 1.4, 0, -fph * r * 0.6); // (point 14: fumes toward the table's eye, tall: 1.4 r)
+          dot(ctx, sprite(glow), RX, RY, r * (0.3 + fph * 0.5) * fk, 0.07 * Math.sin(Math.PI * fph) * I);
         }
         break;
       }
@@ -1642,7 +1811,8 @@ const FX = (() => {
           const ph = fract(t * 0.5 + h(s + i * 3));
           dot(ctx, sprite(hot, 0.5), px, py, r * 0.12 * ph, (1 - ph) * 0.8 * I);
           const eph = fract(t * 0.35 + h(s + i * 9));
-          dot(ctx, sprite(em, 0.4), px + Math.sin(t + i) * r * 0.2, py - eph * r * 1.5, r * 0.04, (1 - eph) * 0.7 * I);
+          const ek = rise(px + Math.sin(t + i) * r * 0.2, py, eph * r * 2.2, 0, -eph * r * 1.5); // (point 14: toward the table's eye, tall: 2.2 r)
+          dot(ctx, sprite(em, 0.4), RX, RY, r * 0.04 * ek, (1 - eph) * 0.7 * I);
         }
         break;
       }
@@ -1795,21 +1965,23 @@ const FX = (() => {
           const ph = fract(t * 1.7 + h(s + i * 2.3));
           const ang = h(s + i * 4.7) * TAU;
           const d = ph * r * 0.15;
-          const x = px + Math.cos(ang) * d + wx * ph * r * 0.1; const y = py + Math.sin(ang) * d + wy * ph * r * 0.1;
-          dot(ctx, sprite(i % 2 ? fA : fB, 0.3), x, y, r * 0.1 * (1 - ph * 0.6), (1 - ph) * 0.55 * I);
+          // (review 14 Dec, point 14: no lean of their own; with the table's eye their tips at a modest height, 0.3 r)
+          const lk = rise(px + Math.cos(ang) * d, py + Math.sin(ang) * d, ph * r * 0.3, wx * ph * r * 0.1, wy * ph * r * 0.1);
+          dot(ctx, sprite(i % 2 ? fA : fB, 0.3), RX, RY, r * 0.1 * (1 - ph * 0.6) * lk, (1 - ph) * 0.55 * I);
           if (i % 3 === 0) dot(ctx, sprite('#fff1c0', 0.4), px, py, r * 0.045 * fl, 0.4 * I);
         }
         for (let i = 0; i < Math.round(nf * 0.6); i++) {
           const [px, py, r] = at(i, 43);
           const ph = fract(t * 0.4 + h(s + i * 7));
-          const x = px + wx * ph * r * 1.6 + Math.sin(t * 2 + i) * r * 0.1; const y = py + wy * ph * r * 1.6 + Math.cos(t * 1.7 + i) * r * 0.1;
-          dot(ctx, sprite(em, 0.4), x, y, r * 0.03, (1 - ph) * 0.9 * I);
+          const ek = rise(px + Math.sin(t * 2 + i) * r * 0.1, py + Math.cos(t * 1.7 + i) * r * 0.1, ph * r * 2.3, wx * ph * r * 1.6, wy * ph * r * 1.6); // (point 14: tall, 2.3 r)
+          dot(ctx, sprite(em, 0.4), RX, RY, r * 0.03 * ek, (1 - ph) * 0.9 * I);
         }
         ctx.globalCompositeOperation = 'source-over';
         for (let i = 0; i < Math.round(nf * 0.15); i++) {
           const [px, py, r] = at(i, 47);
           const ph = fract(t * 0.12 + h(s + i * 9));
-          dot(ctx, sprite('#3a3634'), px + wx * ph * r * 2.2, py + wy * ph * r * 2.2, r * (0.4 + ph * 0.9), 0.14 * Math.sin(ph * Math.PI) * I);
+          const sk = rise(px, py, ph * r * 5, wx * ph * r * 2.2, wy * ph * r * 2.2); // (point 14: smoke toward the table's eye, tall: 5 r)
+          dot(ctx, sprite('#3a3634'), RX, RY, r * (0.4 + ph * 0.9) * sk, 0.14 * Math.sin(ph * Math.PI) * I);
         }
         break;
       }
@@ -1993,6 +2165,9 @@ const FX = (() => {
         stamp(ctx, sc, mask, 'lighter');
         break;
       }
+      case 'leafsun': case 'dapple': case 'godrays': // (review 14 Dec 2026: Daylight's painted kinds; their light is on the sun layer, daylight.js: here the leaves' shade, the dust in the rays)
+        if (typeof Daylight === 'object') Daylight.areaTop(ctx, fx, tIn);
+        break;
       default:
         // Second Builder (second-water-works): the painted effects of creatures.js
         if (typeof Creatures === 'object') Creatures.region(ctx, fx, t, { pts, n, at, s, I, C });
@@ -2187,7 +2362,7 @@ const FX = (() => {
       const a = alphaOf(L);
       if (a < 0.02 || !L.color) continue;
       const f = L.flicker ? 0.97 + 0.02 * Math.sin(t * 11 + L.s) + 0.01 * Math.sin(t * 23 + L.s * 1.3) : 1;
-      if (L.mask) { drawMask(ctx, L, tinted(L.mask.img, L.color), a); n++; continue; }
+      if (L.mask) { drawMask(ctx, L, L.mask.tint || tinted(L.mask.img, L.color), a); n++; continue; } // (15 Dec 2026: tint, a picture in its own colours: the glows' soft light)
       const D = L.D * f;
       for (const sh of shapesOf(L)) {
         const ak = a * sh.k;
@@ -2291,10 +2466,14 @@ const FX = (() => {
     return out;
   }
   const wrap = (v, lo, span) => lo + ((((v - lo) % span) + span) % span);
-  // a layer fades in when added and out when removed (weather.fade seconds)
+  // a layer fades in when added and out when removed (FXDATA.CHANGE_S seconds, or a snapshot's own fs)
+  // (YF6) a layer shown or hidden fades over 0.6 s (L.hidAt: when); (YF8) the GM screen drew a hidden one faint (hidK); since 16 Dec 2026 hidK stays 0: hidden is gone on both screens
+  const HIDE_MS = 600; let hidK = 0;
   function layerAlpha(L, now, fadeMs) {
-    if (L.hidden) return 0;
-    let a = clamp(L.opacity ?? 1, 0, 1);
+    const lo = hidK; let v = L.hidden ? lo : 1;
+    if (L.hidAt && now - L.hidAt < HIDE_MS) { const k = clamp((now - L.hidAt) / HIDE_MS, 0, 1); v = L.hidden ? 1 + (lo - 1) * k : lo + (1 - lo) * k; }
+    if (v <= 0) return 0;
+    let a = clamp(L.opacity ?? 1, 0, 1) * v;
     if (L.fs) fadeMs = L.fs * 1000; // a snapshot that fades in brings its own time
     if (fadeMs > 0) {
       if (L.born) a *= clamp((now - L.born) / fadeMs, 0, 1);
@@ -2439,6 +2618,10 @@ const FX = (() => {
   function falling(P, kind) {
     const F = FALL[kind]; const E = eyeOf(P); const { eye, pr } = E; const top = F.top * eye;
     const n = Math.floor(F.n * P.amt * Q); const cyc = F.dur + F.lie; const D = P.g * GUST_MAX * F.gust; const v = top / F.dur;
+    // (14 Dec 2026, Glinn: snow "is still going downwards" at the bottom of the screen; "If nothing is set with the
+    // wind, I always want them to fall in": a layer whose Direction nobody turned has no steady wind, so every flake
+    // comes straight in toward the middle; a slow faller's drift was as big as its way in. Gusts still shove.)
+    const wind = P.blow === false ? 0 : F.wind;
     const fly = []; const lie = [];
     for (let i = 0; i < n; i++) {
       const tt = P.ts + h(i * 7.31 + P.s) * cyc; const c = Math.floor(tt / cyc); const at = tt - c * cyc;
@@ -2448,14 +2631,14 @@ const FX = (() => {
       if (at < start) continue; // (a rise's top: not yet in the air)
       if (at >= land) { if (!E.seen || E.seen(lx, ly, zL)) lie.push({ i, c, x: lx, y: ly, z: zL, ph: (at - land) / (cyc - land) }); continue; }
       const left = land - at; const zf = left / (land - start);
-      let x = lx - P.dx * F.wind * left; let y = ly - P.dy * F.wind * left; let q = 0;
+      let x = lx - P.dx * wind * left; let y = ly - P.dy * wind * left; let q = 0;
       if (D > 0 && P.fronts.length) { const gq = gustAt(P, x, y); x += D * gq.ox * zf; y += D * gq.oy * zf; q = gq.q; }
       const z = zL + zf * (top - zL);
       if (E.seen && !E.seen(x, y, z)) continue;
       fly.push({ i, c, x, y, z, zf, u: (at - start) / (land - start), q, k: (top - zL) / (land - start) / v, zg: E.at ? E.at(x, y) : 0 });
     }
     fly.sort((a, b) => a.z - b.z);
-    return { fly, lie, pr, top, eye, F, E };
+    return { fly, lie, pr, top, eye, F, E, wind };
   }
   // a leaf (almond, its midrib) or a petal (a rounded drop), rx long, flat: how much of its width shows (it tumbles)
   function leafAt(ctx, x, y, rx, ang, flat, a, col, petal) {
@@ -2476,7 +2659,7 @@ const FX = (() => {
       ctx.lineCap = 'round';
       const bins = [new Path2D(), new Path2D(), new Path2D(), new Path2D()]; const gust = new Path2D();
       for (const p of R.fly) {
-        const dz = blur * (1 + 0.6 * p.q) * p.k; const back = (dz / (vz * p.k)) * R.F.wind; // (a moment ago: higher, a little upwind; 11 Dec 2026: down a pit it falls faster)
+        const dz = blur * (1 + 0.6 * p.q) * p.k; const back = (dz / (vz * p.k)) * R.wind; // (a moment ago: higher, a little upwind; 11 Dec 2026: down a pit it falls faster)
         const [ax, ay] = R.pr(p.x - P.dx * back, p.y - P.dy * back, Math.min(p.z + dz, R.eye * 0.9));
         const [bx, by] = R.pr(p.x, p.y, p.z);
         const path = p.q > 0.3 ? gust : bins[Math.min(3, Math.floor(p.zf * 4))];
@@ -2552,17 +2735,26 @@ const FX = (() => {
         }
       }
     },
-    embers(ctx, P) {
+    // (review 14 Dec 2026, point 14: they rose "up the screen", one side of the table) each ember rises from a spot on
+    // the ground toward the eye over the TV's middle (eyeOf: the falling weather's, backwards), so they go outward,
+    // grow a little and fade; in the middle they come straight at you. Turned to a way by the GM: that wind carries the
+    // spots as before (calm, the default: outward only). Their round runs on the layer's anchored clock (P.ts)
+    embers(ctx, P, L) {
       ctx.globalCompositeOperation = 'lighter';
       const n = Math.floor(120 * P.amt * P.dens * Q);
       const glow = sprite(P.col); const core = sprite(mix(P.col, '#fff2c0', 0.6), 0.5);
+      const { eye, pr } = eyeOf(P); const top = 0.3 * eye; const wind = !!(L && L.dir != null);
       for (let i = 0; i < n; i++) {
-        const p = drift(P, i, 0.8 * (0.6 + h(i * 3)), 0.5);
-        const sw = Math.sin(P.t * 1.3 + i) * 0.45;
-        const x = p.x - P.dy * sw; const y = p.y + P.dx * sw;
-        const fl = 0.55 + 0.45 * Math.sin(P.t * 6 + i);
-        dot(ctx, glow, x, y, 0.12 * P.size, 0.25 * fl * P.A);
-        dot(ctx, core, x, y, 0.035 * P.size, 0.9 * fl * P.A);
+        const dur = 4.5 + 3 * h(i * 7); const u = P.ts / dur + h(i * 11 + P.s); const c = Math.floor(u); const ph = u - c;
+        let x; let y;
+        if (wind) { const p = drift(P, i, 0.8 * (0.6 + h(i * 3)), 0.5); const sw = Math.sin(P.t * 1.3 + i) * 0.45; x = p.x - P.dy * sw; y = p.y + P.dx * sw; } else {
+          const a = hi(i * 9 + P.s, c) * TAU; const sw = Math.sin(P.t * 1.3 + i) * 0.45 * ph;
+          x = hi(i * 3 + P.s, c) * P.W + Math.cos(a) * sw; y = hi(i * 5 + 1 + P.s, c + 7919) * P.H + Math.sin(a) * sw;
+        }
+        const [sx, sy, k] = pr(x, y, ph * top);
+        const fl = (0.55 + 0.45 * Math.sin(P.t * 6 + i)) * Math.min(1, ph / 0.08) * (1 - ph);
+        dot(ctx, glow, sx, sy, 0.12 * P.size * k, 0.25 * fl * P.A);
+        dot(ctx, core, sx, sy, 0.035 * P.size * k, 0.9 * fl * P.A);
       }
     },
     leaves(ctx, P, L) {
@@ -2684,16 +2876,18 @@ const FX = (() => {
       ctx.restore();
     },
     // bubbles come up here and there, wobble, and pop
-    bubbles(ctx, P) {
+    // (review 14 Dec 2026, point 14) rising to the surface is rising toward the eye over the TV's middle: they spread
+    // outward as they come up and grow a little (they drifted "up the screen"); their way only when the GM turned it
+    bubbles(ctx, P, L) {
       const n = Math.floor(120 * P.amt * Q);
       const hi = sprite('#ffffff', 0.5);
       ctx.strokeStyle = P.col;
+      const { eye, pr } = eyeOf(P); const top = 0.2 * eye; const wd = L && L.dir != null ? 0.4 : 0;
       for (let i = 0; i < n; i++) {
         const u = P.ts / (2.4 + h(i * 3) * 2) + h(i * 11 + P.s);
         const k = Math.floor(u); const ph = u - k;
-        const x = h(i * 7 + k * 1.37 + P.s) * P.W + P.dx * ph * 0.4 + Math.sin(P.t * 3 + i) * 0.03;
-        const y = h(i * 13 + k * 2.71 + P.s) * P.H + P.dy * ph * 0.4 + Math.cos(P.t * 2.7 + i) * 0.03;
-        const r = (0.06 + 0.15 * h(i * 5 + k) ** 1.5) * P.size * (0.4 + 0.6 * Math.min(1, ph / 0.8));
+        const [x, y, zk] = pr(h(i * 7 + k * 1.37 + P.s) * P.W + P.dx * ph * wd + Math.sin(P.t * 3 + i) * 0.03, h(i * 13 + k * 2.71 + P.s) * P.H + P.dy * ph * wd + Math.cos(P.t * 2.7 + i) * 0.03, Math.min(ph, 0.86) * top);
+        const r = (0.06 + 0.15 * h(i * 5 + k) ** 1.5) * P.size * (0.4 + 0.6 * Math.min(1, ph / 0.8)) * zk;
         if (ph < 0.86) {
           ctx.globalAlpha = Math.min(1, 0.8 * P.A * Math.min(1, ph * 6));
           ctx.lineWidth = Math.max(0.014, r * 0.16);
@@ -2732,24 +2926,33 @@ const FX = (() => {
     },
     // heat rising off the ground: faint bands of brighter and darker air wavering upwards (a shimmer, not a
     // real distortion of the picture: that would cost the TV too much)
+    // (review 14 Dec 2026, point 14: the bands slid "up the screen") the bands flow outward from the TV's middle, as
+    // the heat rises toward the eye over it: each pattern swells about that middle, twice over a round, and fades out as
+    // its twin (half a round behind) fades in, so nothing jumps. The round runs on the layer's anchored clock (P.ts)
     haze(ctx, P) {
       const m = ctx.getTransform();
-      const ang = (Math.atan2(P.dy, P.dx) * 180) / Math.PI + 90;
-      const v = 0.7;
+      const E = eyeOf(P); const ex = m.e + E.cx * m.a; const ey = m.f + E.cy * m.a;
       ctx.save();
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       const Wd = ctx.canvas.width; const Hd = ctx.canvas.height;
       ctx.globalAlpha = Math.min(1, 0.05 * P.A * P.amt);
       ctx.fillStyle = P.col;
       ctx.fillRect(0, 0, Wd, Hd);
-      ctx.globalCompositeOperation = 'lighter';
-      ctx.globalAlpha = Math.min(1, 0.09 * P.A * P.amt);
-      ctx.fillStyle = patternAt(ctx, tinted(noiseTile(), P.col), m, 1.6 * P.size, P.T.x * v, P.T.y * v, ang, 2.5);
-      ctx.fillRect(0, 0, Wd, Hd);
-      ctx.globalCompositeOperation = 'source-over';
-      ctx.globalAlpha = Math.min(1, 0.045 * P.A * P.amt);
-      ctx.fillStyle = patternAt(ctx, tinted(noiseTile(), '#2a1a08'), m, 1.15 * P.size, P.T.x * v * 1.3 + 0.4, P.T.y * v * 1.3, ang + 8, 2.2);
-      ctx.fillRect(0, 0, Wd, Hd);
+      const L2 = [[tinted(noiseTile(), P.col), 'lighter', 0.09, 1.6, 0, 2.5], [tinted(noiseTile(), '#2a1a08'), 'source-over', 0.045, 1.15, 0.37, 2.2]];
+      for (const [tile, op, al, sz, salt, sx] of L2) {
+        let byG = pats.get(tile); if (!byG) { byG = new WeakMap(); pats.set(tile, byG); }
+        let pat = byG.get(ctx); if (!pat) { pat = ctx.createPattern(tile, 'repeat'); byG.set(ctx, pat); }
+        const k = (m.a * sz * P.size) / tile.width;
+        ctx.globalCompositeOperation = op;
+        for (let j = 0; j < 2; j++) {
+          const u = P.ts * 0.045 + salt + j / 2; const c = Math.floor(u); const q = u - c; // (q: 0 … 1 of its round)
+          const rot = (c * 47 + j * 90) % 360; const ox = h(c * 3.7 + salt) * tile.width; const oy = h(c * 5.3 + salt) * tile.width;
+          pat.setTransform(new DOMMatrix().translateSelf(ex, ey).scaleSelf(2 ** q, 2 ** q).rotateSelf(rot).scaleSelf(k * sx, k).translateSelf(-ox, -oy));
+          ctx.globalAlpha = Math.min(1, 0.8 * al * P.A * P.amt * Math.sin(Math.PI * q)); // (0.8: the two together about as strong as the one before)
+          ctx.fillStyle = pat;
+          ctx.fillRect(0, 0, Wd, Hd);
+        }
+      }
       ctx.restore();
     },
   };
@@ -2760,7 +2963,7 @@ const FX = (() => {
   // G (11 Dec 2026): with Drop or Rise on the map, the ground under the weather: { eye, cx, cy, zHi, at(x, y) } (falling)
   function weather(ctx, w, W, H, t, now = Date.now(), G = null) {
     if (!w || !Array.isArray(w.layers)) return;
-    const fadeMs = (w.fade || 0) * 1000;
+    const fadeMs = FXDATA.CHANGE_S * 1000; // (review 14 Dec, second walkthrough: one time for every change)
     // (10 Dec 2026) a layer's frame; peer: for Splashes, the rain or hail they splash for
     const mk = (L, A) => {
       const def = wtype(L.type);
@@ -2773,7 +2976,7 @@ const FX = (() => {
       // gust fronts start just upwind of the table and cross it in GUST_CROSS seconds
       const u0 = Math.min(0, W * dx) + Math.min(0, H * dy) - 1; const u1 = Math.max(0, W * dx) + Math.max(0, H * dy) + 1;
       const P = {
-        W, H, t, T: tr, ts: tr.s, A, s, g, speed, dx, dy,
+        W, H, t, T: tr, ts: tr.s, A, s, g, speed, dx, dy, blow: L.dir != null && L.dir !== def.dir, // (14 Dec 2026: blow: the GM turned its Direction himself; a layer added from its tile carries its kind's own way, which counts as untouched)
         fronts: gustFronts(t, g, s % 7, ang), u0, uc: (u1 - u0) / GUST_CROSS,
         dens: ((W + 2 + 2 * GUST_MAX) * (H + 2 + 2 * GUST_MAX)) / ((W + 2) * (H + 2)), // the wider wrap margin, made up for
         amt: clamp(L.amount ?? 1, 0.05, 4), size: clamp(L.size ?? 1, 0.2, 4),
@@ -2799,15 +3002,15 @@ const FX = (() => {
   function flashes(w, t, now = Date.now()) {
     const out = [];
     if (!w || !Array.isArray(w.layers)) return out;
-    const fadeMs = (w.fade || 0) * 1000;
+    const fadeMs = FXDATA.CHANGE_S * 1000; // (review 14 Dec, second walkthrough: one time for every change)
     for (const L of w.layers) {
-      if (L.type !== 'lightning' || L.thunder === false || layerAlpha(L, now, fadeMs) < 0.2) continue;
+      if (L.type !== 'lightning' || L.hidden || L.thunder === false || layerAlpha(L, now, fadeMs) < 0.2) continue;
       const f = flashOf(L, t);
       if (f && f.ph < 0.2) out.push({ ...f, size: L.size ?? 1 });
     }
     return out;
   }
-  const weatherOn = (w) => !!(w && Array.isArray(w.layers) && w.layers.some((l) => !l.hidden));
+  const weatherOn = (w) => !!(w && Array.isArray(w.layers) && w.layers.some((l) => !l.hidden || hidK > 0 || (l.hidAt && Date.now() - l.hidAt < HIDE_MS + 200))); // (YF6, YF8: fading out; faint on the GM screen)
 
   // =====================================================================
   // Spell areas
@@ -2867,8 +3070,9 @@ const FX = (() => {
     // Second Builder (second-spell-looks): with a graphics card the area is drawn by spell-gl.js; the old drawing
     // below stays for PCs without one
     // (6 Dec 2026: the grenades and the EMP of Cyberpunk RED have a drawing of their own, grenades.js)
-    const own = typeof Grenades === 'object' && Grenades.has(sp.skin) && Grenades.draw(ctx, sp, tpl, env, now, { ...opts, alpha: A, quality: Q }); // (7 Dec 2026: and the other eleven of that game, their fields by SpellGL at the effects' quality)
-    const gpu = own || (!opts.flat && typeof SpellGL === 'object' && SpellGL.draw(ctx, sp, tpl, sk, env, now, { alpha: A, cell: opts.cell, seed: s, quality: Q }));
+    const ground = !!(FXDATA.SKINS[sp.skin] && FXDATA.SKINS[sp.skin].ground) && spellGround(ctx, sp, tpl, now, A, opts); // (YF11: Web and Grease as webs and oil)
+    const own = !ground && typeof Grenades === 'object' && Grenades.has(sp.skin) && Grenades.draw(ctx, sp, tpl, env, now, { ...opts, alpha: A, quality: Q }); // (7 Dec 2026: and the other eleven of that game, their fields by SpellGL at the effects' quality)
+    const gpu = ground || own || (!opts.flat && typeof SpellGL === 'object' && SpellGL.draw(ctx, sp, tpl, sk, env, now, { alpha: A, cell: opts.cell, seed: s, quality: Q }));
     if (!gpu) {
     ctx.save();
     Geom.tracePath(ctx, tpl);
@@ -2922,6 +3126,30 @@ const FX = (() => {
     ctx.setLineDash([]);
   }
 
+  // (YF11) a spell area drawn as a painted element (Web: webs; Grease: an oil slick): a box over the area, with dots as
+  // the Elements' boxes have (mapstate.js groundStrokes), clipped to the area's own shape; made again when it moves
+  const grounds = new Map();
+  function spellGround(ctx, sp, tpl, now, A, opts) {
+    const b = tpl.bbox; if (!b || !(b[2] > b[0] && b[3] > b[1])) return false;
+    const g = opts.cell > 0 ? opts.cell : Math.max(0.01, (b[2] - b[0]) / 4);
+    const [x0, y0, x1, y1] = b; const preset = FXDATA.SKINS[sp.skin].ground;
+    const key = `${preset}|${sp.color || ''}|${b.map((v) => Math.round(v * 100)).join(',')}|${Math.round(g * 1000)}`;
+    let fx = grounds.get(sp.id);
+    if (!fx || fx._k !== key) {
+      const strokes = [{ sid: 'm', r: 0, poly: true, pts: [x0, y0, x1, y0, x1, y1, x0, y1] }];
+      let s = g * 0.9; const rows = ((x1 - x0) / s) * ((y1 - y0) / s); if (rows > 380) s *= Math.sqrt(rows / 380);
+      const dotR = (g * 0.55 * s) / (g * 0.9); let n = 0;
+      for (let y = y0 + s / 2; y < y1 && n < 400; y += s) for (let x = x0 + s / 2; x < x1 && n < 400; x += s) { const d = Math.min(x - x0, x1 - x, y - y0, y1 - y); if (d >= g * 0.15) strokes.push({ sid: `d${n++}`, r: Math.min(dotR, d), pts: [x, y], nm: true }); }
+      if (!n) strokes.push({ sid: 'd0', r: Math.max(0.05, Math.min(g * 0.4, (x1 - x0) / 2, (y1 - y0) / 2)), pts: [(x0 + x1) / 2, (y0 + y1) / 2], nm: true });
+      fx = { id: `sp-${sp.id}`, kind: 'region', preset, strokes, intensity: 1, color: sp.color || null, density: 1, speed: 1, _k: key };
+      grounds.set(sp.id, fx); if (grounds.size > 64) grounds.delete(grounds.keys().next().value);
+    }
+    ctx.save();
+    Geom.tracePath(ctx, tpl);
+    ctx.clip();
+    try { region(ctx, A < 0.999 ? { ...fx, intensity: A } : fx, now / 1000 - FXDATA.TBASE, g); } finally { ctx.restore(); } // (the animation's small time, never the raw one)
+    return true;
+  }
   function particles(ctx, sp, tpl, sk, t, tb, S, s, A, lw) {
     const P = (i, salt = 0) => inside(tpl, i + s, salt);
     switch (FXDATA.lookOf(sp.skin)) { // (5 Dec 2026: a Remaster damage name is drawn as the look it is a name over)
@@ -2930,12 +3158,14 @@ const FX = (() => {
         for (let i = 0; i < 46; i++) {
           const [x, y] = P(i);
           const ph = fract(t * 1.2 + h(s + i));
-          dot(ctx, sprite(i % 3 ? sk.c : sk.l), x + Math.sin(t * 6 + i) * S * 0.01, y - ph * S * 0.12, S * 0.075 * (1 - ph * 0.6), (1 - ph) * 0.55 * A);
+          const k = rise(x + Math.sin(t * 6 + i) * S * 0.01, y, ph * S * 0.12, 0, -ph * S * 0.12); // (point 14: the licks' tips at their own height, toward the table's eye)
+          dot(ctx, sprite(i % 3 ? sk.c : sk.l), RX, RY, S * 0.075 * (1 - ph * 0.6) * k, (1 - ph) * 0.55 * A);
         }
         for (let i = 0; i < 24; i++) {
           const [x, y] = P(i, 5);
           const ph = fract(t * 0.6 + h(s + i * 3));
-          dot(ctx, sprite('#ffd27a', 0.5), x + Math.sin(t * 2 + i) * S * 0.03, y - ph * S * 0.3, Math.max(lw * 1.5, S * 0.006), (1 - ph) * A);
+          const k = rise(x + Math.sin(t * 2 + i) * S * 0.03, y, ph * S * 0.45, 0, -ph * S * 0.3); // (sparks, tall: 0.45 S)
+          dot(ctx, sprite('#ffd27a', 0.5), RX, RY, Math.max(lw * 1.5, S * 0.006 * k), (1 - ph) * A);
         }
         break;
       }
@@ -3035,7 +3265,8 @@ const FX = (() => {
         for (let i = 0; i < 16; i++) {
           const [x, y] = P(i, 7);
           const ph = fract(t * 0.18 + h(s + i));
-          dot(ctx, sprite('#140a22'), x + Math.sin(t * 0.4 + i) * S * 0.04, y - ph * S * 0.15, S * 0.14 * (0.5 + ph), 0.45 * Math.sin(ph * Math.PI) * A);
+          const k = rise(x + Math.sin(t * 0.4 + i) * S * 0.04, y, ph * S * 0.36, 0, -ph * S * 0.15); // (point 14: wisps toward the table's eye, tall: 0.36 S)
+          dot(ctx, sprite('#140a22'), RX, RY, S * 0.14 * (0.5 + ph) * k, 0.45 * Math.sin(ph * Math.PI) * A);
         }
         ctx.globalCompositeOperation = 'lighter';
         for (let i = 0; i < 18; i++) {
@@ -3112,10 +3343,15 @@ const FX = (() => {
           ctx.globalAlpha = 0.8 * A;
           ctx.beginPath();
           ctx.moveTo(x, y);
-          ctx.bezierCurveTo(x + S * 0.06 + sw, y - S * 0.05, x - S * 0.05, y - S * 0.1 + sw, x + sw, y - S * 0.16);
+          // (review 14 Dec, point 14: with the table's eye the vine stands up toward it, leaning outward; its heights
+          // half as tall again; without it it curls up the picture as before)
+          rise(x + S * 0.06 + sw, y, S * 0.075, 0, -S * 0.05); const ax = RX; const ay = RY;
+          rise(x - S * 0.05, y, (S * 0.1 - sw) * 1.5, 0, -S * 0.1 + sw); const bx = RX; const by = RY;
+          rise(x + sw, y, S * 0.24, 0, -S * 0.16);
+          ctx.bezierCurveTo(ax, ay, bx, by, RX, RY);
           ctx.stroke();
           ctx.fillStyle = sk.l;
-          ctx.beginPath(); ctx.ellipse(x + sw, y - S * 0.16, S * 0.018, S * 0.008, i, 0, TAU); ctx.fill();
+          ctx.beginPath(); ctx.ellipse(RX, RY, S * 0.018, S * 0.008, i, 0, TAU); ctx.fill();
         }
         break;
       }
@@ -3241,7 +3477,8 @@ const FX = (() => {
         for (let i = 0; i < 34; i++) {
           const [x, y] = P(i, 14);
           const ph = fract(t * 0.3 + h(s + i));
-          dot(ctx, sprite(sk.l, 0.4), x + Math.sin(t + i) * S * 0.02, y - ph * S * 0.08, Math.max(lw, S * 0.009), Math.sin(ph * Math.PI) * A);
+          const k = rise(x + Math.sin(t + i) * S * 0.02, y, ph * S * 0.15, 0, -ph * S * 0.08); // (point 14: motes toward the table's eye, tall: 0.15 S)
+          dot(ctx, sprite(sk.l, 0.4), RX, RY, Math.max(lw, S * 0.009 * k), Math.sin(ph * Math.PI) * A);
         }
     }
     ctx.globalAlpha = 1;
@@ -3386,7 +3623,8 @@ const FX = (() => {
     samples, flowLines, along, heading, regionMask, regionBox, scratch, stamp, patternAt, noiseTile, causticTile, tinted, flowDir, h, count, dot, smoke, centreOf,
     areaOf, // (Beta 3.63: how big a painted area really is)
     hits, edge, scratchSet, forget, _webShapes: (fx) => webShapes(fx, seedOf(fx.id)), _orbSpider: orbSpider, /* (for the self-test, XA8) */ swayOf: (id) => swaySrc.get(id) || null, // (swayOf: for the self-test, WI7) // (Beta 3.64: a click in an area picks it; its outline; the playing picture's own scratch canvases)
-    layerAlpha, // (second-birds: the Birds layer fades in and out like the others)
+    layerAlpha, gmHidden: (k) => { hidK = clamp(Number(k) || 0, 0, 1); }, // (YF8: the GM screen's faint hidden weather) (second-birds: the Birds layer fades in and out like the others)
     maxInfo: () => ({ ...maxStats, card: !!MG, forced: maxForce }), maxWay: (way) => { maxForce = way === 'cpu' ? 'cpu' : null; }, // (how overlapping lights are worked out, and the self-test's switch)
-    setQuality, emitter, waveOf, ventLevel, region, regionLights, anchor, sway, roof, lightMask, windowIcon, darkness, glow, weather, flashes, strike, weatherOn, spell, ghost, envelope, seedOf, sprite, rgba, mix, skinOf, flowTurn };
+    setRise, riseEye, riseSet, riseTo, riseOn: () => RISE.on, // (review 14 Dec, point 14: what rises goes outward from the table's middle)
+    setQuality, emitter, waveOf, ventLevel, wireLevel, wireEmbers, wireStill, region, regionLights, anchor, sway, roof, lightMask, windowIcon, darkness, glow, weather, flashes, strike, weatherOn, spell, ghost, envelope, seedOf, sprite, rgba, mix, skinOf, flowTurn };
 })();
