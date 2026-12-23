@@ -27,17 +27,19 @@ module.exports = (area) => {
     t.ok(id && id !== t.state.editMapId, 'the demo night map, not open yet', id);
     await t.g(`(() => { window.__gaps = []; let last = performance.now(); window.__gapOn = true; const f = (n) => { window.__gaps.push(n - last); last = n; if (window.__gapOn) requestAnimationFrame(f); }; requestAnimationFrame(f); return true; })()`);
     await t.sleep(200);
+    try {
     t.handle('edit.open', { id });
     await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(id)}`), 8000, 'the map to open');
-    await t.until(() => t.g(`!!(Play.view().stats.living && Play.view().stats.living.on)`), 8000, 'its living layer to show');
+    await t.until(() => t.g(`!!(Play.view().stats.living && Play.view().stats.living.on)`), 45000, 'its living layer to show'); // (22 Dec 2026: 7 s alone, 14 s and more beside three other test apps that build theirs; what counts is the longest frame)
     const gap = await t.g(`(() => { window.__gapOn = false; return Math.round(Math.max(...window.__gaps)); })()`);
     t.ok(gap < 400, 'the longest frame while it opened, in ms (was about 1450)', gap);
-    t.handle('edit.open', { id: was });
+    } finally { t.handle('edit.open', { id: was }); } // (also when it fails: the checks after it send the map being edited)
     await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(was)}`), 8000, 'the first map again');
   });
 
   area.quick('the TV shows what the map holds: tokens (not the hidden one), fog, the overlay', async (t) => {
     await t.send();
+    if (!t.L().layers.some((l) => l.role === 'token' && l.hidden)) { const one = t.L().layers.filter((l) => l.role === 'token').pop(); t.handle('layer.update', { mapId: t.L().id, id: one.id, hidden: true }); await t.until(async () => (await t.tvDebug()).tokensVisible < (await t.tvDebug()).tokensTotal, 4000, 'one token hidden'); } // (the demo map shows all of its own)
     const m = t.L();
     const toks = m.layers.filter((l) => l.role === 'token');
     const d = await t.tvDebug();
@@ -416,6 +418,36 @@ module.exports = (area) => {
     await t.until(() => t.t(`window.__table && window.__table.debug() && window.__table.debug().liveId === ${JSON.stringify(live)}`), 15000, 'the map on the TV again');
     t.expectCrashOff();
   }, { allow: /stopped|gone|crash|table window/i });
+  // (22 Dec 2026, Glinn: A and G) the areas that count rounds and the travelling of the table's map in rows of their own
+  area.quick('the rows under the preview: areas count their rounds down and end there; a travelling map goes and halts there', async (t) => {
+    await t.send();
+    const m = t.L();
+    const rows = (cls) => t.g(`[...document.querySelectorAll('#table-ctl .hud-row.${cls}:not(.leave)')].map((r) => [...r.querySelectorAll('span, small, button')].filter((x) => !x.children.length || x.nodeName === 'BUTTON').map((x) => x.textContent).filter(Boolean).join(' · '))`);
+    const add = async (o) => (await t.cmd('spell.add', { mapId: m.id, shape: 'circle', x: 4, y: 4, size: 20, skin: 'fog', mode: 'stay', ...o })).selected;
+    await add({ name: 'Fog Cloud', rounds: 1, duration: 3 }); await add({ name: 'Web', rounds: 1, duration: 2 }); await add({ name: 'Hex', rounds: 1 }); await add({ name: 'A wall' });
+    try {
+      t.eq(await t.until(async () => { const r = await rows('hud-area'); return r.length === 3 && r; }, 4000, 'three rows (the one that counts nothing has none)'), ['Web · 2 rounds left', 'Fog Cloud · 3 rounds left', 'Hex · Round 1'], 'the one that ends first on top');
+      await t.cmd('round.next', { mapId: m.id });
+      await t.until(async () => (await rows('hud-area')).join('|') === 'Web · Last round|Fog Cloud · 2 rounds left|Hex · Round 2', 4000, 'a round later');
+      await t.cmd('round.next', { mapId: m.id });
+      await t.until(async () => (await rows('hud-area')).join('|') === 'Fog Cloud · Last round|Hex · Round 3', 4000, 'Web ended by itself');
+      await t.g(`document.querySelector('#table-ctl .hud-area .icon-btn[aria-label="End Hex"]').click()`);
+      await t.until(() => !t.L().spells.some((s) => s.name === 'Hex'), 3000, '✕ ends an area');
+      await t.until(async () => (await rows('hud-area')).length === 1, 3000, 'and its row');
+    } finally { await t.cmd('spell.clear', { mapId: m.id }); await t.cmd('round.set', { mapId: m.id, n: null }); }
+    t.eq(await rows('hud-travel'), [], 'a map that does not travel: no row');
+    await t.cmd('travel.set', { mapId: m.id, dir: 'e', sq: 6 });
+    try {
+      await t.until(async () => (await rows('hud-travel')).join() === 'Travel · Go', 4000, 'a travelling map at rest: Go');
+      await t.g(`document.querySelector('#table-ctl .hud-travel .btn').click()`);
+      await t.until(() => !!t.L().travel.go, 3000, 'Go sends it on its way');
+      await t.until(async () => (await rows('hud-travel')).join() === 'On the way · Halt', 4000, 'the row says so');
+      await t.g(`document.querySelector('#table-ctl .hud-travel .btn').click()`);
+      await t.until(() => !t.L().travel.go, 3000, 'Halt');
+    } finally { await t.cmd('travel.reset', { mapId: m.id }); }
+    await t.until(async () => !(await rows('hud-travel')).length, 4000, 'back to normal: no row');
+  });
+
   // Beta 3.15: what stays on the TV has a row under the preview to end it, coloured by what it is and sorted by colour
   area.quick('the rows under the preview: a fight (red), a world map, handouts and a conversation (green), the rest (pale orange), in that order', async (t) => {
     // (the sound row (F6) shows whenever the chapter's ambience plays: the Sound area checks it; left out here)
@@ -629,8 +661,8 @@ module.exports = (area) => {
       };
       // one gesture: sixty steps as the GM screen sends them, compared in mid-move and after the hand rested
       const gesture = async (what, step) => {
-        await t.sleep(450); // (the last one came to rest)
-        const c0 = await counts();
+        await t.sleep(450); // (the last one came to rest; on a busy PC its whole state reaches the TV later)
+        let c0 = await counts(); for (let i = 0; i < 12; i++) { await t.sleep(250); const c = await counts(); if (J(c) === J(c0)) break; c0 = c; }
         for (let i = 0; i < 60; i++) { const r = step(i); if (!r || !r.ok || !r.soft) throw new Error(`${what}: step ${i} did not go the small way: ${JSON.stringify(r)}`); await t.sleep(6); }
         await t.sleep(60);
         const c1 = await counts(); const mid = await same();
@@ -1153,20 +1185,21 @@ module.exports = (area) => {
     await t.until(() => t.t(`window.__table.debug().liveId === ${JSON.stringify(b)}`), 6000, 'up again');
     await t.until(() => t.t('!window.__table.debug().floorBusy'), 14000, 'the change of floor done');
     t.eq(covered, false, 'no cover on the way down or up');
-    t.eq(t.store.map(b).floor.look, { small: 0.1, dim: 0.5, blur: 2, move: 3 }, 'Smaller, Dimmer, Blur kept after a floor change (and the length of the move, three seconds)');
+    const kept = (l) => [l.dim, l.blur, l.move, l.style, 'small' in l];
+    t.eq(kept(t.store.map(b).floor.look), [0.5, 2, 2, 'ascend', false], 'Dimmer and Blur kept after a floor change (the move: Ascend, two seconds; 22 Dec 2026: Smaller is gone)');
     const fl = await t.t(`(() => { const w = document.querySelector('#table-stage .fl-floor'); return [w.style.transform, w.style.filter, FloorBelow.stats.look]; })()`);
-    t.eq(fl, ['scale(0.9)', '', '0.5,2'], 'the TV shows them (Dimmer and Blur baked into its picture, the floor only moves)', fl);
+    t.eq(fl, ['', '', '0.5,2'], 'the TV shows them (Dimmer and Blur baked into its picture, at its own size)', fl);
     // (16 Dec 2026, Glinn's video: with the Map tool in hand the GM screen showed the floor below at full size and sharp, nothing
     // like the TV, and jumped at every move) the floor below lines up with this one only while this floor is sized by hand
     { const v0 = { ...t.store.map(b).view };
       await t.g(`Play.setTool('map')`); await t.sleep(500);
       const look = () => t.g(`(() => { const F = [...document.querySelectorAll('#viewport .fl-floor')]; const e = F[F.length - 1]; return [document.querySelector('#viewport .fl-live').classList.contains('fl-align'), Math.round(new DOMMatrixReadOnly(getComputedStyle(e).transform).a * 100)]; })()`);
-      t.eq(await look(), [false, 90], 'the Map tool in hand: the floor below as the TV shows it');
+      t.eq(await look(), [false, 100], 'the Map tool in hand: the floor below as the TV shows it');
       await t.g(`(() => { const vp = document.querySelector('#viewport'); const r = vp.getBoundingClientRect(); vp.dispatchEvent(new WheelEvent('wheel', { deltaY: -40, altKey: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, bubbles: true, cancelable: true })); })()`);
       await t.sleep(350);
       t.eq(await look(), [true, 100], 'the floor sized by hand: the floor below at full size under it, to line them up');
       await t.sleep(1600);
-      t.eq(await look(), [false, 90], 'the hand off: the stack\'s look again');
+      t.eq(await look(), [false, 100], 'the hand off: the stack\'s look again');
       await t.g(`Play.setTool('select')`);
       t.handle('view.update', { mapId: b, x: v0.x, y: v0.y, zoom: v0.zoom }); await t.sleep(300); }
     // one place on the table for the stack: the table's frame moved on the top floor moves both floors, and the floor
@@ -1224,8 +1257,8 @@ module.exports = (area) => {
       const made = async () => [await t.t('FloorBelow.stats.made'), await t.g('FloorBelow.stats.made')];
       const deepReady = async (n0) => { await t.until(() => t.t(`(() => { const d = window.__table.debug(); return !d.floorBusy && FloorBelow.stats.made > ${n0[0]}; })()`), 10000, 'the still of floor 1 on the TV'); await t.until(() => t.g(`FloorBelow.stats.made > ${n0[1]}`), 10000, 'the still of floor 1 on the GM screen'); await t.sleep(1800); };
       await deepReady([0, 0]);
-      const k = 0.93;
-      // a map point as seen n floors down, on each screen (the floors below shrink about the table's middle)
+      const k = 1;
+      // a map point as seen n floors down, on each screen (22 Dec 2026: the floors below keep their size; k: how much smaller each is)
       const seen = (w, ev, p, n) => t.js(w, `(() => { const v = ${ev}; const r = v.world.getBoundingClientRect(); const s = v.cam.s; const P = (x, y) => { const q = v.mapToPx(x, y); return [r.left + q.x * s, r.top + q.y * s]; };
         const M = [r.left + v.W * s / 2, r.top + v.H * s / 2]; const S = P(${p.x}, ${p.y}); const f = ${k} ** ${n}; return [M[0] + (S[0] - M[0]) * f, M[1] + (S[1] - M[1]) * f, innerWidth]; })()`);
       const look3 = async (tag, shot) => {
@@ -1236,8 +1269,8 @@ module.exports = (area) => {
           const green = await px({ x: mid.x + 1.5 * sq, y: mid.y - 0.8 * sq }, 2);
           const token = await px(mid, 2);
           const camp = await px({ x: mid.x - 1.2 * sq, y: mid.y }, 2);
-          // floor 3's hole over floor 2's solid part: a point right of floor 2's hole
-          const B = t.store.map(b).bg; const purple = await px({ x: B.x + B.nw * B.scale * 0.86, y: B.y + B.nh * B.scale * 0.4 }, 1);
+          // floor 3's hole over floor 2's solid part: a point above floor 2's hole (near the middle: on the GM screen no panel lies there, however big the window)
+          const purple = await px({ x: mid.x + 0.5 * sq, y: mid.y - 4.5 * sq }, 1);
           t.ok(green[1] > 45 && green[1] > green[0] + 25 && green[1] > green[2] + 25, `${tag}, ${name}: floor 1 through both holes`, green);
           t.ok(token[0] > token[1] + 25 && token[0] > token[2] + 25, `${tag}, ${name}: floor 1's token is there`, token);
           // (15 Dec 2026, Glinn: "if I go all the way up and I still have the screenshot, at least I would still have the indicated flames")
@@ -1263,16 +1296,19 @@ module.exports = (area) => {
       const n1 = await made();
       t.handle('floor.go', { dir: 'up' });
       // (15 Dec 2026, Glinn: going up from the second floor "the lowest map doesn't decrease in size") the floors below go one step deeper with the move
-      const kOf = (w, which) => t.js(w, `(() => { const F = [...document.querySelectorAll('.fl-stack .fl-floor')]; const e = F[${which === 'deep' ? 0 : 'F.length - 1'}]; if (!e) return null; const m = new DOMMatrixReadOnly(getComputedStyle(e).transform); return m.a; })()`);
-      const k1 = (w) => kOf(w, 'deep'); const kNear = (w) => kOf(w, 'near');
+      // (22 Dec 2026, the Lab's Ascend: only the upper sheet moves; the floors below keep their size and place, darker by a step)
+      const kNear = (w) => t.js(w, `(() => { const F = [...document.querySelectorAll('.fl-stack .fl-floor')]; const e = F[F.length - 1]; if (!e) return null; const m = new DOMMatrixReadOnly(getComputedStyle(e).transform); return m.a; })()`);
       const inStep = [];
-      for (const [w, name] of [[t.tv(), 'TV'], [t.gm(), 'GM screen']]) inStep.push(await t.until(async () => { const x = await k1(w); return x != null && x < 0.92 && x > 0.86 && x; }, 6000, `${name}: going up from floor 2 the floors below shrink with the move`));
+      for (const [w, name] of [[t.tv(), 'TV'], [t.gm(), 'GM screen']]) {
+        const x = await t.until(() => t.js(w, `(() => { const F = [...document.querySelectorAll('.fl-stack .fl-floor')]; return F.length >= 2 && F.map((e) => Math.round(new DOMMatrixReadOnly(getComputedStyle(e).transform).a * 1000)); })()`), 6000, `${name}: going up from floor 2 both floors below are there during the move`);
+        t.ok(x.every((k) => k === 1000), `${name}: and keep their size`, x); inStep.push(x);
+      }
       await t.until(() => t.t(`window.__table.debug().liveId === ${JSON.stringify(c)} && !window.__table.debug().floorBusy`), 18000, 'up to floor 3 again');
       await t.until(() => t.g(`!document.body.classList.contains('fl-moving')`), 8000, 'up to floor 3 again on the GM screen'); await t.sleep(2500);
       // (16 Dec 2026, the floor stack) the floors below only move one step deeper: none is pictured again (the GM screen
       // makes its picture of floor 2 again, taken in its own look at the click, as the TV shows it)
       { const n2 = await made(); t.ok(n2[0] === n1[0] && n2[1] <= n1[1] + 1, 'the pictures of the floors below went one step deeper as they stood, on both screens', [n1, n2, inStep]); }
-      t.eq([await kNear(t.tv()), await kNear(t.gm())].map((x) => Math.round(x * 100)), [93, 93], 'after the move the floor below is one step down again');
+      t.eq([await kNear(t.tv()), await kNear(t.gm())].map((x) => Math.round(x * 100)), [100, 100], 'after the move the floor below lies at its own size');
       await look3('up again', true);
       // (15 Dec 2026, Glinn: going up from the second floor "a token blinking in and out real quickly … the token from the very
       // first floor") the picture of floor 2 holds nothing of floor 1: its first picture was taken while the tokens of the
@@ -1318,7 +1354,7 @@ module.exports = (area) => {
     await t.until(() => t.g(`document.body.dataset.screen === 'play' && !!Play.state().map`), 8000, 'the campaign to open again');
     const A = t.store.map(a); const B = t.store.map(b);
     t.ok(A && B && A.floor && B.floor && A.floor.stack === B.floor.stack && A.floor.n < B.floor.n, 'the stack after opening again', [A && A.floor, B && B.floor]);
-    t.eq(B.floor.look, { small: 0.1, dim: 0.5, blur: 2, move: 3 }, 'and its look');
+    t.eq(kept(B.floor.look), [0.5, 2, 2, 'ascend', false], 'and its look');
   }, { ms: 240000 });
   area.deep('Floors, the GM prepares: Add a floor leaves the TV, the arrows take the TV along only from its floor, Send to table is the move, copies and Take out are plain maps, a stack moves whole, PageUp / PageDown', async (t) => {
     const fs = require('fs'); const path = require('path');
@@ -1650,6 +1686,11 @@ module.exports = (area) => {
     await t.sleep(1600);
     const p1 = await t.t('Table.liveView().stats.travel.p[0]');
     t.ok(Math.abs(p1 - p0 - 30) < 0.05, 'a new round slid the ground on by the speed (30 squares)', [p0, p1]);
+    // (22 Dec 2026) a fight that begins while the map is on its way: the ground halts and the rounds move it, without a Go
+    t.handle('travel.set', { mapId: id, go: true, fight: false });
+    t.handle('init.start', { mapId: id, list: [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }] });
+    t.eq([t.L().travel.go, t.L().travel.fight], [false, true], 'a fight begun under way: the rounds move the ground');
+    t.handle('init.end', {});
     t.ok(g > 0, 'grid size', g);
     t.handle('map.remove', { id });
   });
@@ -1661,7 +1702,7 @@ module.exports = (area) => {
     await t.until(() => t.g('!!document.querySelector(".fl-set")'), 3000, 'the Floors button');
     await t.g('(document.querySelector(".fl-set").click(), 0)');
     await t.until(() => t.g('!!document.querySelector(".fl-card.tp-card")'), 3000, 'the Floors panel');
-    t.ok(await t.g('document.querySelector(".fl-reset-all").disabled && document.querySelector(".fl-look").hidden'), 'a map without floors: Reset greyed, no look to set');
+    t.ok(await t.g('document.querySelector(".fl-reset-all").disabled && !document.querySelector(".fl-settings").offsetParent'), 'a map without floors: Reset greyed, no look to set');
     const r = t.handle('floor.add', { dir: 'above' }); const b = r.id;
     const n = (id) => t.store.map(id).floor.n;
     t.ok(n(a) < n(b), 'the new floor is above', [n(a), n(b)]);
@@ -1676,6 +1717,11 @@ module.exports = (area) => {
       await t.key('Escape');
       await t.until(() => t.g('!document.querySelector(".fl-card.tp-side")'), 2000, 'Esc closes the floor\'s card');
       t.ok(await t.g('!!document.querySelector(".fl-card.tp-card")'), 'the Floors panel stays');
+      // (22 Dec 2026) Transition & depth: a row, its settings beside the panel
+      await t.g('(document.querySelector(".fl-settings").click(), 0)');
+      await t.until(() => t.g('(() => { const s = document.querySelector(".fl-card.tp-side"); return !!s && s.querySelectorAll(".fl-modes .seg-btn").length === 3 && !!s.querySelector(".fl-lower"); })()'), 2000, 'Transition & depth: the way it changes and the floors below');
+      await t.key('Escape');
+      await t.until(() => t.g('!document.querySelector(".fl-card.tp-side")'), 2000, 'Esc closes it');
       await t.key('Escape');
       await t.until(() => t.g('!document.querySelector(".fl-card.tp-card")'), 2000, 'the next Esc closes the panel');
     } finally { t.handle('map.remove', { id: b }); t.handle('map.remove', { id: a }); }
@@ -1795,27 +1841,28 @@ module.exports = (area) => {
     await t.until(() => t.g(`(() => { const n = Play.view().nodes.get(${JSON.stringify(raft)}); return !!(n && n.media && n.media.naturalWidth); })()`), 8000, 'the raft on the GM screen');
     // the card, its row, Add, a click on the raft
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()');
+    await t.g('document.querySelector(".tr-card .tr-rail [data-page=assets]").click()'); // (22 Dec 2026: three pages, Travel, Spawn and Assets)
     await t.until(() => t.g('!!document.querySelector(".tr-card .tr-tiles .tr-add")'), 3000, 'the Travel panel with its strips');
     await t.g('document.querySelector(".tr-card .tr-add").click()');
     await t.g(`(() => { const r = Play.view().assetRect(${JSON.stringify(raft)}); const el = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2); el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2, button: 0, pointerId: 1, isPrimary: true })); el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 4, button: 0, pointerId: 1, isPrimary: true })); el.dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + 4 })); })()`);
     await t.until(() => t.L().layers.find((l) => l.id === raft).goes, 4000, 'the raft to be a travel asset');
     await t.until(() => t.g('document.querySelectorAll(".tr-card .tr-t").length === 1'), 3000, 'its strip');
-    await t.g('document.querySelector(".tr-card .tr-t .tr-strip-main").click()'); // (a click on its strip: its settings beside the card)
-    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-part[data-k=motion]")'), 3000, 'its settings beside the card');
-    t.ok(await t.g('!!document.querySelector(".tr-card .tr-t.open") && document.querySelector(".tr-side .os-fly-head b").textContent.length > 0'), 'its strip open, its settings named');
-    // (18 Dec 2026, "A · Strips") its parts: Motion and Glow while it stands still; one open at a time; a motion brings its wake
-    t.ok(await t.g('[...document.querySelectorAll(".tr-side .tr-part")].map((e) => e.dataset.k).join() === "motion,glow"'), 'a still asset: Motion and Glow');
-    await t.g('document.querySelector(".tr-side .tr-part[data-k=motion].open") || document.querySelector(".tr-side .tr-part[data-k=motion] .tr-strip-main").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-part[data-k=motion].open .tr-motions")'), 3000, 'Motion open: its chips');
+    await t.g('document.querySelector(".tr-card .tr-t .tr-strip-main").click()'); // (a click on its strip: its settings under it)
+    await t.until(() => t.g('!!document.querySelector(".tr-inline .tr-part[data-k=motion]")'), 3000, 'its settings under it');
+    t.ok(await t.g('!!document.querySelector(".tr-card .tr-t.open")'), 'its strip open');
+    // (18 Dec 2026, "A · Strips") its parts: no Wake while it stands still; one open at a time, beside the card; a motion brings its wake
+    t.ok(await t.g('[...document.querySelectorAll(".tr-inline .tr-part")].map((e) => e.dataset.k).join() === "riders,motion,glow,grade"'), 'a still asset: Riders, Motion, Glow and Look');
+    await t.g('document.querySelector(".tr-inline .tr-part[data-k=motion].open") || document.querySelector(".tr-inline .tr-part[data-k=motion] .tr-strip-main").click()');
+    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-motions") && document.querySelector(".tr-side .os-fly-head b").textContent === "Motion"'), 3000, 'Motion open beside the card: its chips');
     t.handle('layer.update', { mapId: id, id: raft, tmo: 'drift', wake: 0.5 });
-    await t.until(() => t.g('[...document.querySelectorAll(".tr-side .tr-part")].map((e) => e.dataset.k).join() === "motion,wake,glow" && /Drift/.test(document.querySelector(".tr-card .tr-t .st").textContent)'), 3000, 'a motion: Wake comes, the strip says how it moves');
-    await t.g('document.querySelector(".tr-side .tr-part[data-k=wake] .tr-strip-main").click()');
-    await t.until(() => t.g('document.querySelectorAll(".tr-side .tr-part.open").length === 1 && !!document.querySelector(".tr-side .tr-part[data-k=wake].open input[type=range]")'), 3000, 'Wake open, Motion shut: one part at a time');
-    await t.g('document.querySelector(".tr-side .tr-wake-on").click()');
+    await t.until(() => t.g('[...document.querySelectorAll(".tr-inline .tr-part")].map((e) => e.dataset.k).join() === "riders,motion,wake,glow,grade" && /Drift/.test(document.querySelector(".tr-card .tr-t .st").textContent)'), 3000, 'a motion: Wake comes, the strip says how it moves');
+    await t.g('document.querySelector(".tr-inline .tr-part[data-k=wake] .tr-strip-main").click()');
+    await t.until(() => t.g('document.querySelectorAll(".tr-inline .tr-part.open").length === 1 && document.querySelector(".tr-side .os-fly-head b").textContent === "Wake" && !!document.querySelector(".tr-side input[type=range]")'), 3000, 'Wake open, Motion shut: one part at a time');
+    await t.g('document.querySelector(".tr-inline .tr-wake-on").click()');
     await t.until(() => t.L().layers.find((l) => l.id === raft).wake === 0, 3000, 'its switch: no wake');
-    await t.g('document.querySelector(".tr-side .tr-wake-on").click()');
+    await t.g('document.querySelector(".tr-inline .tr-wake-on").click()');
     await t.until(() => t.L().layers.find((l) => l.id === raft).wake === 0.5, 3000, 'on again: as it was');
-    await t.g('document.querySelector(".tr-side .tr-mo-on").click()');
+    await t.g('document.querySelector(".tr-inline .tr-mo-on").click()');
     await t.until(() => t.L().layers.find((l) => l.id === raft).tmoOff === true, 3000, 'Motion\'s switch pauses it');
     t.handle('layer.update', { mapId: id, id: raft, tmo: null, tmoOff: false });
     await t.sleep(200);
@@ -1856,6 +1903,7 @@ module.exports = (area) => {
     t.handle('travel.layer', { mapId: id, id: boat, goes: true });
     const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: mid[0], y: mid[1] }).selected;
     await t.until(() => t.g(`(() => { const n = Play.view().nodes.get(${JSON.stringify(boat)}); return !!(n && n.media && n.media.naturalWidth); })()`), 8000, 'the boat on the GM screen');
+    await t.until(() => t.g(`(() => { const v = Play.view(); const r = v.tokenScreen(${JSON.stringify(tok)}); return !!r && v.assetSolidAt(${JSON.stringify(boat)}, r.x, r.y) && !!Play.state().map.layers.find((l) => l.id === ${JSON.stringify(boat)}).goes; })()`), 8000, 'the GM screen to show the token standing on the boat');
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()');
     await t.until(() => t.g('!!document.querySelector(".tr-card .tr-go")'), 3000, 'the Travel panel');
     await t.g('document.querySelector(".tr-card .tr-go").click()'); // (Go: the token on the boat rides)
@@ -1889,22 +1937,23 @@ module.exports = (area) => {
     if (!(await t.t('typeof SkyGL === "object" && SkyGL.supported()'))) { t.ok(true, 'this card has no WebGL 2: no glow'); return; }
     const lay = () => t.L().layers.find((l) => l.id === boat);
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()');
+    await t.g('document.querySelector(".tr-card .tr-rail [data-page=assets]").click()');
     await t.until(() => t.g('!!document.querySelector(".tr-card .tr-t .tr-strip-main")'), 3000, 'the asset\'s strip');
     await t.g('document.querySelector(".tr-card .tr-t.open") || document.querySelector(".tr-card .tr-t .tr-strip-main").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-glow-row")'), 3000, 'the Glow part in its settings');
-    await t.g('(() => { const p = document.querySelector(".tr-side .tr-part[data-k=glow]"); if (p.classList.contains("open")) p.querySelector(".tr-strip-main").click(); })()');
+    await t.until(() => t.g('!!document.querySelector(".tr-inline .tr-glow-row")'), 3000, 'the Glow part in its settings');
+    await t.g('(() => { const p = document.querySelector(".tr-inline .tr-part[data-k=glow]"); if (p.classList.contains("open")) p.querySelector(".tr-strip-main").click(); })()');
     await t.until(() => t.g('!document.querySelector(".tr-side .tr-glow")'), 3000, 'the part shut');
-    t.ok(await t.g('!document.querySelector(".tr-side .tr-glow-on").checked'), 'shut: its strip with its switch, off');
-    await t.g('document.querySelector(".tr-side .tr-glow-row .tr-strip-main").click()');
+    t.ok(await t.g('!document.querySelector(".tr-inline .tr-glow-on").checked'), 'shut: its strip with its switch, off');
+    await t.g('document.querySelector(".tr-inline .tr-glow-row .tr-strip-main").click()');
     await t.until(() => t.g('(() => { const b = document.querySelector(".tr-side .tr-glow"); return !!b && b.classList.contains("off") && b.querySelectorAll(".swatch").length === 5; })()'), 3000, 'open: its settings stand back while it is off');
-    await t.g('document.querySelector(".tr-side .tr-glow-on").click()');
+    await t.g('document.querySelector(".tr-inline .tr-glow-on").click()');
     await t.until(() => !!lay().glow, 3000, 'the glow on');
     await t.until(() => t.g('(() => { const b = document.querySelector(".tr-side .tr-glow"); return !!b && !b.classList.contains("off") && b.querySelectorAll(".swatch").length === 5 && b.querySelectorAll("input[type=range]").length === 3 && /glow/.test(document.querySelector(".tr-card .tr-t .st").textContent); })()'), 3000, 'its five colours and three sliders, the part still open; the strip says glow');
     await t.g('document.querySelectorAll(".tr-side .tr-glow .swatch")[3].click()');
     await t.until(() => lay().glow.c === 3, 3000, 'the fourth colour picked');
     // what the glow's picture shows on the TV: how much of it is drawn, where its middle lies (shares of the table), its colour
-    const seen = () => t.t('(() => { const v = Table.liveView(); if (!v.sky || v.sky.el.hidden) return { any: 0, hidden: true }; v.drawSky(Date.now(), true); const gl = v.sky.L.gl; const w = v.sky.el.width; const h = v.sky.el.height; const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); let n = 0; let A = 0; let sx = 0; let sy = 0; let r = 0; let bl = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; const a = b[i + 3]; if (a > 40) { n++; A += a; sx += x * a; sy += y * a; r += b[i]; bl += b[i + 2]; } } return { any: n / (w * h), cx: n ? sx / A / w : 0, cy: n ? 1 - sy / A / h : 0, r: n ? r / n : 0, b: n ? bl / n : 0, glows: v.stats.sky.glows, sky: v.stats.sky.on, hidden: false }; })()');
-    await t.until(async () => { const s = await seen(); return s.any > 0.002; }, 5000, 'the glow drawn on the TV');
+    const seen = () => t.t('(() => { const v = Table.liveView(); if (!v.sky || v.sky.el.hidden || v.sky.L.pending) return { any: 0, hidden: true }; v.drawSky(Date.now(), true); const gl = v.sky.L.gl; const w = v.sky.el.width; const h = v.sky.el.height; const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); let n = 0; let A = 0; let sx = 0; let sy = 0; let r = 0; let bl = 0; for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) { const i = (y * w + x) * 4; const a = b[i + 3]; if (a > 40) { n++; A += a; sx += x * a; sy += y * a; r += b[i]; bl += b[i + 2]; } } return { any: n / (w * h), cx: n ? sx / A / w : 0, cy: n ? 1 - sy / A / h : 0, r: n ? r / n : 0, b: n ? bl / n : 0, glows: v.stats.sky ? v.stats.sky.glows : 0, sky: v.stats.sky.on, hidden: false }; })()');
+    await t.until(async () => { const s = await seen(); return s.any > 0.002; }, 15000, 'the glow drawn on the TV');
     const gold = await seen();
     t.ok(gold.glows === 1 && gold.sky === false && Math.abs(gold.cx - 0.5) < 0.03 && Math.abs(gold.cy - 0.5) < 0.04, 'one glow, round the asset in the table\'s middle, with Flying high off', gold);
     t.ok(gold.r > gold.b * 1.4, 'gold: more red than blue', gold);
@@ -1916,7 +1965,7 @@ module.exports = (area) => {
     t.ok(Math.abs(blue.cx - gold.cx - 5 * sq) < 0.6 * sq, 'the asset moved five squares: its glow went with it', { from: gold.cx, to: blue.cx, sq });
     t.handle('light.update', { mapId: id, darkness: 0.8 });
     await t.until(() => t.t('Table.liveView().stats.lights >= 1'), 4000, 'in the dark the glow lifts the dark round its hull');
-    await t.g('document.querySelector(".tr-side .tr-glow-on").click()');
+    await t.g('document.querySelector(".tr-inline .tr-glow-on").click()');
     await t.until(() => !lay().glow, 3000, 'the glow off');
     await t.until(() => t.t('Table.liveView().stats.lights === 0'), 4000, 'its light in the dark gone with it');
     await t.sleep(300);
@@ -1934,14 +1983,13 @@ module.exports = (area) => {
     if (!(await t.t('typeof Trees === "object" && Trees.supported()'))) { t.ok(true, 'no graphics card for the trees here'); return; }
     const sp = () => t.L().spawn;
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-card .tr-spawn-row")'), 3000, 'the Travel card');
-    await t.g('document.querySelector(".tr-side[data-k=spawn]") || document.querySelector(".tr-card .tr-spawn-row .tr-strip-main").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-sp-living")'), 3000, 'the Living button');
-    await t.g('document.querySelector(".tr-side .tr-sp-tray") || document.querySelector(".tr-side .tr-sp-living").click()');
-    await t.until(() => t.g('document.querySelectorAll(".tr-side .tr-sp-lt").length > 3'), 3000, 'the tray of living kinds');
-    const kind = await t.g('(() => { const b = document.querySelector(".tr-side .tr-sp-lt"); b.click(); return b.dataset.v; })()');
+    await t.g('document.querySelector(".tr-card .tr-rail [data-page=spawn]").click()');
+    await t.until(() => t.g('!!document.querySelector(".tr-card .tr-sp-living")'), 3000, 'the Living button');
+    await t.g('document.querySelector(".tr-card .tr-sp-tray") || document.querySelector(".tr-card .tr-sp-living").click()');
+    await t.until(() => t.g('document.querySelectorAll(".tr-card .tr-sp-lt").length > 3'), 3000, 'the tray of living kinds');
+    const kind = await t.g('(() => { const b = document.querySelector(".tr-card .tr-sp-lt"); b.click(); return b.dataset.v; })()');
     await t.until(() => !!(sp() && sp().on && sp().list.length === 1 && sp().list[0].tree && sp().list[0].tree.v === kind), 4000, 'the kind in the list, Spawning on', sp());
-    await t.until(() => t.g('document.querySelectorAll(".tr-side .tr-sp-t.living").length === 1 && document.querySelector(".tr-side .tr-sp-lt").classList.contains("on")'), 3000, 'its row with the leaf; its tile in the tray lit');
+    await t.until(() => t.g('document.querySelectorAll(".tr-card .tr-sp-t.living").length === 1 && document.querySelector(".tr-card .tr-sp-lt").classList.contains("on")'), 3000, 'its row with the leaf; its tile in the tray lit');
     t.ok(!!sp().list[0].rel && /Living trees/.test(sp().list[0].rel), 'kept by its name in the library, as a living tree on a map is', sp().list[0].rel);
     t.handle('travel.spawn', { mapId: id, per: { path: sp().list[0].path, per: 60 } });
     const live = (w, ev) => t.js(w, `(() => { const v = ${ev}; v.drawSpawn(Date.now()); v.drawTrees(); const s = v.stats.spawn; return s ? { live: s.live, drawn: s.liveDrawn, shown: s.shown, kinds: s.kinds, cap: s.cap, after: !!(v.tcv.spawn && v.spawn && v.spawn.el.nextSibling === v.tcv.spawn.el), moves: v.treesMove(), why: [v.spawnLiving(), v.playing, !!v.dark] } : null; })()`);
@@ -1955,19 +2003,19 @@ module.exports = (area) => {
     t.handle('travel.spawn', { mapId: id, per: { path: sp().list[0].path, per: 300 } }); await t.sleep(400);
     const many = await live(t.tv(), 'Table.liveView()');
     t.ok(many.cap < 1 && many.live > a.live && many.live <= Travel.SPAWN_LIVE * 1.6, 'far more asked than the table takes: about ' + Travel.SPAWN_LIVE + ' at the most', many);
-    await t.g('document.querySelector(".tr-side .tr-sp-lt.on").click()');
+    await t.g('document.querySelector(".tr-card .tr-sp-lt.on").click()');
     await t.until(() => sp().list.length === 0, 3000, 'taken out again by its tile in the tray');
     await t.until(() => t.t('(() => { const v = Table.liveView(); v.drawSpawn(Date.now()); v.drawTrees(); return !v.stats.spawn && !v.treesMove(); })()'), 4000, 'nothing left on the TV, the trees\' loop at rest');
-    await t.g('document.querySelector(".tr-side .tr-sp-living").click()'); // (the tray shut again, the settings back: as the next check finds them)
-    await t.until(() => t.g('!document.querySelector(".tr-side .tr-sp-tray")'), 3000, 'the tray shut');
-    await t.g('(() => { const x = document.querySelector(".tr-side .tr-pop-head .icon-btn"); if (x) x.click(); })()');
+    await t.g('document.querySelector(".tr-card .tr-sp-living").click()'); // (the tray shut again, the settings back: as the next check finds them)
+    await t.until(() => t.g('!document.querySelector(".tr-card .tr-sp-tray")'), 3000, 'the tray shut');
+    await t.g('document.querySelector(".tr-card .icon-btn[aria-label=Close]").click()');
   });
 
   // (18 Dec 2026, Glinn's mock-up, its third tab) Spawning: assets from the library scattered over the ground. A
   // strip in the Travel card with its switch; its settings beside the card: its list (Library opens the library, a pick
   // adds one and the library stays open), a number a minute for each; the same things at the same places on both
   // screens; a painted area keeps them inside it; on the way they slide with the ground and new ones come in
-  area.quick('Spawning: a strip in the Travel card; the list\'s assets scattered over the ground, a number a minute of each, the same on both screens; painted: only there; on the way they slide with the ground', async (t) => {
+  area.quick('Spawning: a page of the Travel card; the list\'s assets scattered over the ground, a number a minute of each, the same on both screens; painted: only there; on the way they slide with the ground', async (t) => {
     const fs = require('fs'); const path = require('path'); const os = require('os'); const Travel = require('../../renderer/travel');
     const id = await t.newMap('Spawning', { tv: true });
     const dot = async (col, w, h) => { const b = await t.g(`(() => { const c = document.createElement("canvas"); c.width = ${w}; c.height = ${h}; const x = c.getContext("2d"); x.fillStyle = "${col}"; x.beginPath(); x.ellipse(${w / 2}, ${h / 2}, ${w / 2 - 2}, ${h / 2 - 2}, 0, 0, 7); x.fill(); return c.toDataURL("image/png").split(",")[1]; })()`); const f = path.join(os.tmpdir(), `ts-spawn-${col.slice(1)}-${Date.now()}.png`); fs.writeFileSync(f, Buffer.from(b, 'base64')); return f; };
@@ -1982,20 +2030,17 @@ module.exports = (area) => {
       const nx = Math.round((10 * sq * 60) / plan.cs); const ny = Math.round(across / plan.cs); for (let ix = 0; ix < nx; ix++) for (let iy = 0; iy < ny; iy++) { const o = Travel.spawnAt(s, plan, ix, iy); if (o) by[o.i]++; }
       const per = by.map((n) => Math.round((n / 60) * 10) / 10);
       t.ok(Math.abs(per[0] - 12) < 2 && Math.abs(per[1] - 30) < 4 && Math.abs(per[2] - 5) < 1.5, 'the rule: 12 and 30 a minute pass by; one of an older map without a number: 5', per); }
-    // the card: a strip with its switch; the card itself holds no settings
+    // the card's Spawn page: its switch, the list, where; Distribution and Look beside the card (22 Dec 2026)
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-card .tr-spawn")'), 3000, 'the Spawning strip in the Travel card');
-    await t.g('(() => { const x = document.querySelector(".tr-side .tr-pop-head .icon-btn"); if (x) x.click(); })()');
-    t.ok(await t.g('!document.querySelector(".tr-side") && !document.querySelector(".tr-card input[type=range]") && !document.querySelector(".tr-card .tr-spawn-box")'), 'the card: strips, no settings in it');
-    await t.g('document.querySelector(".tr-card .tr-spawn").click()');
+    await t.g('document.querySelector(".tr-card .tr-rail [data-page=spawn]").click()');
+    await t.until(() => t.g('!!document.querySelector(".tr-card .tr-spawn-on")'), 3000, 'the Spawn page');
+    t.ok(await t.g('!document.querySelector(".tr-side") && !document.querySelector(".tr-spawn-box input[type=range]")'), 'no slider on the page');
+    await t.g('document.querySelector(".tr-card .tr-spawn-on").click()');
     await t.until(() => !!(sp() && sp().on), 3000, 'Spawning on');
-    await t.until(() => t.g('document.querySelector(".tr-card .tr-spawn-row .st").textContent === "Nothing yet"'), 3000, 'the strip to say what it holds');
-    t.ok(await t.g('!document.querySelector(".tr-side")'), 'its switch turns it on without opening it');
-    await t.g('document.querySelector(".tr-card .tr-spawn-row .tr-strip-main").click()');
-    await t.until(() => t.g('(() => { const b = document.querySelector(".tr-side[data-k=spawn] .tr-spawn-box"); return !!b && !!b.querySelector(".tr-sp-add") && !!b.querySelector(".tr-sp-living") && b.querySelectorAll(".tr-sp-t").length === 0; })()'), 3000, 'a click on the strip: its settings beside the card, an empty list with Library and Living');
+    await t.until(() => t.g('(() => { const b = document.querySelector(".tr-card .tr-spawn-box"); return !!b && !!b.querySelector(".tr-sp-add") && !!b.querySelector(".tr-sp-living") && b.querySelectorAll(".tr-sp-t").length === 0; })()'), 3000, 'an empty list with Library and Living');
     t.ok((await t.t('Table.liveView().stats.spawn')) == null, 'an empty list: nothing is drawn');
     // Library opens the library to pick assets; a pick adds one and the library stays open; Esc closes it, the card stays
-    await t.g('document.querySelector(".tr-side .tr-sp-add").click()');
+    await t.g('document.querySelector(".tr-card .tr-sp-add").click()');
     await t.until(() => t.g('(() => { const d = document.querySelector("#drawer"); return !!d && d.classList.contains("on") && /spawn in/.test(d.textContent); })()'), 4000, 'the library open, asking for what spawns in');
     const pick = await t.g('(async () => { const w = (ms) => new Promise((r) => setTimeout(r, ms)); for (let i = 0; i < 30 && !document.querySelector("#drawer .lt-assets"); i++) { const fs = [...document.querySelectorAll("#drawer .lib-folders > *")]; const f = fs.find((e) => /Nature|Structures|Furniture/.test(e.textContent)) || fs[0]; if (f) f.click(); await w(150); } const e = document.querySelector("#drawer .lt-assets"); if (!e) return null; e.click(); return (e.querySelector(".lt-name") || e).textContent; })()');
     if (pick) {
@@ -2004,20 +2049,19 @@ module.exports = (area) => {
       t.ok(sp().list[0].w >= 0.25 && !!sp().list[0].url, 'it has a width in squares and its picture', sp().list[0]);
       await t.key('Escape');
       await t.until(() => t.g('!document.querySelector("#drawer").classList.contains("on")'), 3000, 'Esc closes the library');
-      t.ok(await t.g('!!document.querySelector(".tr-card") && !!document.querySelector(".tr-side[data-k=spawn]")'), 'the Travel card and its settings stay');
-      t.ok(sp().list[0].per === 5 && await t.g('document.querySelector(".tr-side .tr-sp-t output").textContent === "5" && document.querySelector(".tr-card .tr-spawn-row .st").textContent === "5 a minute"'), 'a new one: 5 a minute, in its row and on the strip', sp().list[0]);
+      t.ok(await t.g('!!document.querySelector(".tr-card[data-page=spawn]")'), 'the Travel card stays on its Spawn page');
+      t.ok(sp().list[0].per === 5 && await t.g('document.querySelector(".tr-card .tr-sp-t output").textContent === "5"'), 'a new one: 5 a minute, in its row', sp().list[0]);
       // its stepper: one more a minute
-      await t.g('(() => { const b = document.querySelectorAll(".tr-side .tr-sp-t .stepper .icon-btn")[1]; b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); b.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); b.click(); })()');
+      await t.g('(() => { const b = document.querySelectorAll(".tr-card .tr-sp-t .stepper .icon-btn")[1]; b.dispatchEvent(new PointerEvent("pointerdown", { bubbles: true })); b.dispatchEvent(new PointerEvent("pointerup", { bubbles: true })); b.click(); })()');
       await t.until(() => sp().list[0].per >= 6, 3000, 'the plus: more a minute', sp().list[0]);
-      await t.g('document.querySelector(".tr-side .tr-sp-x").click()');
+      await t.g('document.querySelector(".tr-card .tr-sp-x").click()');
       await t.until(() => sp().list.length === 0, 3000, 'its cross takes it out of the list');
     } else { await t.key('Escape'); t.ok(true, 'no asset in the test library to pick'); }
     t.handle('travel.spawn', { mapId: id, add: { path: red, w: 1 } }); t.handle('travel.spawn', { mapId: id, add: { path: blue, w: 1.5 } });
     t.handle('travel.spawn', { mapId: id, add: { path: red, w: 1 } }); // (twice the same: once in the list)
     t.ok(sp().list.length === 2, 'two assets in the list', sp().list.map((a) => a.name));
-    await t.until(() => t.g('document.querySelectorAll(".tr-side .tr-sp-t").length === 2'), 3000, 'two rows in its settings');
+    await t.until(() => t.g('document.querySelectorAll(".tr-card .tr-sp-t").length === 2'), 3000, 'two rows in its settings');
     t.handle('travel.spawn', { mapId: id, per: { path: sp().list[0].path, per: 40 } }); t.handle('travel.spawn', { mapId: id, per: { path: sp().list[1].path, per: 40 } });
-    await t.until(() => t.g('document.querySelector(".tr-card .tr-spawn-row .st").textContent === "80 a minute"'), 3000, 'the strip: 80 a minute');
     // what is drawn: how many things, how much red and blue, where (shares of the table)
     const seen = (w, ev) => t.js(w, `(() => { const v = ${ev}; v.drawSpawn(Date.now()); const s = v.stats.spawn; if (!s || !v.spawn || v.spawn.el.hidden) return { shown: 0, n: 0 }; const c = v.spawn.el; const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data; let n = 0; let r = 0; let b = 0; let sx = 0; let sy = 0; let right = 0; for (let y = 0; y < c.height; y += 2) for (let x = 0; x < c.width; x += 2) { const i = (y * c.width + x) * 4; if (d[i + 3] < 128) continue; n++; sx += x; sy += y; if (x > c.width / 2) right++; if (d[i] > 150 && d[i + 2] < 90) r++; else if (d[i + 2] > 150 && d[i] < 90) b++; } return { shown: s.shown, tint: s.tint, at: s.at, n, r, b, right, cx: n ? Math.round((sx / n / c.width) * 1000) / 1000 : 0, cy: n ? Math.round((sy / n / c.height) * 1000) / 1000 : 0, before: [...v.world.children].indexOf(v.spawn.el) < [...v.world.children].indexOf(v.wakeCv) }; })()`);
     const tv = () => seen(t.tv(), 'Table.liveView()'); const gm = () => seen(t.gm(), 'Play.view()');
@@ -2038,20 +2082,21 @@ module.exports = (area) => {
     t.handle('travel.spawn', { mapId: id, per: { path: redP, per: 80 } }); t.handle('travel.set', { mapId: id, sq: 12 }); await t.sleep(300); const fast = await kinds();
     t.ok(fast[0] < k80[0] * 0.75 && fast[0] > k80[0] * 0.25, 'twice the Speed: about half as many lie on the table', [k80, fast]);
     t.handle('travel.set', { mapId: id, sq: 6 }); t.handle('travel.spawn', { mapId: id, per: { path: redP, per: 40 } }); await t.sleep(300); const lots = await tv();
-    // Look, folded: Size, Mixed sizes, Random turn, Shadow, Shuffle (another scatter)
-    t.ok(await t.g('!document.querySelector(".tr-side input[type=range]")'), 'no slider until Look is opened');
-    await t.g('document.querySelector(".tr-side .tr-look-row .tr-strip-main").click()');
-    await t.until(() => t.g('!!document.querySelector(".tr-side .tr-part[data-k=look].open .tr-spawn-new") && document.querySelectorAll(".tr-side .tr-part[data-k=look] input[type=range]").length === 1'), 3000, 'Look open: Size and Shuffle');
-    await t.g('document.querySelector(".tr-side .tr-spawn-new").click()'); await t.until(() => sp().seed === 2, 3000, 'Shuffle'); await t.sleep(300); const other = await tv();
+    // Distribution: Size, Variation, Density, Random turn, Shadow; Shuffle (another scatter) on the page
+    const strip = (name) => t.g(`[...document.querySelectorAll('.tr-spawn-box .tr-strip')].find((e) => e.querySelector('.nm').textContent === '${name}').querySelector('.tr-strip-main').click()`);
+    await strip('Look'); await t.until(() => t.g('document.querySelectorAll(".tr-side[data-k=grade] input[type=range]").length === 5'), 3000, 'Look: its five sliders beside the card');
+    await strip('Distribution');
+    await t.until(() => t.g('document.querySelectorAll(".tr-side[data-k=spread] input[type=range]").length === 3'), 3000, 'Distribution in its place: Size, Variation and Density');
+    await strip('Distribution'); await t.clickText('.tr-spawn-box .btn', 'Shuffle'); await t.until(() => sp().seed === 2, 3000, 'Shuffle'); await t.sleep(300); const other = await tv();
     t.ok(sp().seed === 2 && (other.cx !== lots.cx || other.cy !== lots.cy), 'Shuffle: another scatter', [lots.cx, other.cx]);
     // Size: the things grow
-    t.handle('travel.spawn', { mapId: id, size: 1, mixed: false, turn: false }); await t.sleep(300); const s1 = await tv();
+    t.handle('travel.spawn', { mapId: id, size: 1, spread: 0, turn: false }); await t.sleep(300); const s1 = await tv();
     t.handle('travel.spawn', { mapId: id, size: 2 }); await t.sleep(300); const s2 = await tv();
     t.ok(s2.n > s1.n * 2.5, 'Size 200 %: about four times the paint', [s1.n, s2.n]);
     t.handle('travel.spawn', { mapId: id, size: 1 });
     // Painted: nothing until something is painted; the left half painted: things only there
-    t.ok(await t.g('!!document.querySelector(".tr-side .tr-spawn-box .seg-btn[data-v=paint]") && document.querySelector(".tr-side .tr-spawn-tools").hidden'), 'Where: shown with a picture; its brush only for Painted');
-    await t.g('document.querySelector(".tr-side .tr-spawn-box .seg-btn[data-v=paint]").click()');
+    t.ok(await t.g('!!document.querySelector(".tr-card .tr-spawn-box .seg-btn[data-v=paint]") && document.querySelector(".tr-card .tr-spawn-tools").hidden'), 'Where: shown with a picture; its brush only for Painted');
+    await t.g('document.querySelector(".tr-card .tr-spawn-box .seg-btn[data-v=paint]").click()');
     await t.until(() => sp().area === 'paint', 3000, 'Painted');
     await t.sleep(300); t.ok((await tv()).shown === 0, 'nothing painted: nothing spawns');
     const box = await t.t('(() => { const v = Table.liveView(); const g = v.spawnGeo(); const r = v.tableRectInMap ? v.tableRectInMap() : null; return { box: g.box, rep: g.rep, table: r }; })()');
@@ -2061,12 +2106,13 @@ module.exports = (area) => {
     await t.sleep(350); const half = await tv();
     t.ok(half.shown > 2 && half.cx < 0.4 && half.right < half.n * 0.06, 'the left of the table painted: things only there', half);
     // the GM's brush: Paint, a stroke on the right of the map; the area shows on the GM screen only
-    await t.until(() => t.g('!document.querySelector(".tr-side .tr-spawn-tools").hidden'), 3000, 'the brush for Painted');
+    await t.until(() => t.g('!document.querySelector(".tr-card .tr-spawn-tools").hidden'), 3000, 'the brush for Painted');
     t.handle('travel.spawn', { mapId: id, mask: null });
-    await t.g('document.querySelector(".tr-side .tr-spawn-tools [data-m=paint]").click()');
+    await t.until(() => t.g('!(Play.state().map.spawn && Play.state().map.spawn.mask)'), 4000, 'the GM screen to know the area is empty (a stroke adds to what it knows)');
+    await t.g('document.querySelector(".tr-card .tr-spawn-tools [data-m=paint]").click()');
     const fr = await t.rect('#frame'); const drawer0 = await t.g('document.querySelector("#drawer").classList.contains("on")');
-    // (a stroke on the right of the map, clear of the card and of the settings beside it)
-    const card = await t.rect('.tr-card'); const side = await t.rect('.tr-side'); const x0 = side.x + side.w + 24; const x1 = fr.x + fr.w - 24;
+    // (a stroke on the right of the map, under the card)
+    const card = await t.rect('.tr-card'); const x0 = fr.x + fr.w * 0.6; const x1 = fr.x + fr.w - 24;
     const sy = Math.max(fr.y + fr.h * 0.75, card.y + card.h + 24);
     await t.drag({ x: x0, y: sy }, { x: x1, y: sy }, 12);
     await t.until(() => !!(sp().mask && sp().mask.d && Travel.maskBits(sp().mask).some((b) => b)), 4000, 'a stroke painted', { drawer0, x0, x1 });
@@ -2074,9 +2120,7 @@ module.exports = (area) => {
     t.ok(gmP.tint === true && tvP.tint === false, 'the painted area shows on the GM screen, not on the TV', [gmP.tint, tvP.tint]);
     t.ok(tvP.shown >= 1 && tvP.shown < a.shown && tvP.cy > 0.55 && tvP.cx > 0.5, 'things only round the stroke', tvP);
     await t.key('Escape');
-    t.ok(await t.g('!!document.querySelector(".tr-card") && !!document.querySelector(".tr-side") && !document.querySelector(".tr-side .tr-spawn-tools [data-m=paint]").classList.contains("on") && !document.querySelector("#stage").classList.contains("tr-painting")'), 'Esc puts the brush down; the card and its settings stay');
-    await t.key('Escape');
-    t.ok(await t.g('!!document.querySelector(".tr-card") && !document.querySelector(".tr-side") && !Play.view().spawnShow'), 'Esc again: the settings go back, the painted area is no longer shown, the card stays');
+    t.ok(await t.g('!!document.querySelector(".tr-card") && !Play.view().spawnShow && !document.querySelector(".tr-card .tr-spawn-tools [data-m=paint]").classList.contains("on") && !document.querySelector("#stage").classList.contains("tr-painting")'), 'Esc puts the brush down, the painted area is no longer shown, the card stays');
     // on the way: the ground slides, the things with it; new ones come in
     t.handle('travel.spawn', { mapId: id, area: 'all' }); await t.sleep(350); const still = await tv();
     t.handle('travel.set', { mapId: id, go: true, dir: 'e', sq: 30 });
@@ -2086,7 +2130,7 @@ module.exports = (area) => {
     t.ok(Math.abs(gmM.at[0] - moved.at[0]) < 3, 'the GM screen travels along', [gmM.at, moved.at]);
     t.handle('travel.set', { mapId: id, go: false });
     // off: gone on the TV
-    await t.g('document.querySelector(".tr-card .tr-spawn").click()');
+    await t.g('document.querySelector(".tr-card .tr-spawn-on").click()');
     await t.until(() => !sp().on, 3000, 'Spawning off');
     await t.sleep(200);
     t.ok(await t.t('(() => { const v = Table.liveView(); v.drawSpawn(Date.now()); return !v.spawn || v.spawn.el.hidden; })()'), 'off: nothing on the TV');
@@ -2123,6 +2167,7 @@ module.exports = (area) => {
     const share = () => t.t('(() => { const v = Table.liveView(); if (!v.sky) return null; v.drawSky(Date.now(), true); const gl = v.sky.L.gl; const w = v.sky.el.width; const h = v.sky.el.height; const b = new Uint8Array(w * h * 4); gl.readPixels(0, 0, w, h, gl.RGBA, gl.UNSIGNED_BYTE, b); let full = 0; let any = 0; for (let i = 3; i < b.length; i += 4) { if (b[i] > 250) full++; if (b[i] > 8) any++; } return { full: full / (w * h), any: any / (w * h), far: !!v.skyFarOn, hidden: v.sky.el.hidden, under: v.sky.el.nextSibling === v.wakeCv }; })()');
     const near = () => t.t(`(Table.liveView().nodes.get(${JSON.stringify(boat)}).el.style.filter || '').includes('drop-shadow')`);
     t.handle('travel.sky', { mapId: id, ground: 'gen' });
+    await t.until(() => t.t('(() => { const s = Table.liveView().sky; return !!s && !s.L.pending; })()'), 10000, 'the sky\'s shader (22 Dec 2026: made in the background)');
     await t.sleep(400);
     const gen = await share();
     t.ok(gen && gen.full > 0.99 && gen.under && !gen.hidden, 'a land drawn by the app covers the table, under the travel assets', gen);
@@ -2167,6 +2212,7 @@ module.exports = (area) => {
     t.handle('travel.layer', { mapId: id, id: boat, goes: true });
     const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: mid[0], y: mid[1] }).selected;
     await t.until(() => t.g(`(() => { const n = Play.view().nodes.get(${JSON.stringify(boat)}); return !!(n && n.media && n.media.naturalWidth); })()`), 8000, 'the boat on the GM screen');
+    await t.until(() => t.g(`(() => { const v = Play.view(); const r = v.tokenScreen(${JSON.stringify(tok)}); return !!r && v.assetSolidAt(${JSON.stringify(boat)}, r.x, r.y) && !!Play.state().map.layers.find((l) => l.id === ${JSON.stringify(boat)}).goes; })()`), 8000, 'the GM screen to show the token standing on the boat');
     t.handle('travel.set', { mapId: id, sq: 6, dir: 'e', geo: await t.g('Play.view().travelGeo()') });
     await t.g('document.querySelector(".tr-card") || document.querySelector(".tr-set").click()'); await t.sleep(200);
     await t.g('document.querySelector(".tr-card .tr-go").click()');

@@ -20,7 +20,7 @@ module.exports = (area) => {
     t.eq(fb.name, 'Fireball', 'the spell cast');
     t.eq(fb.shape, 'sphere', 'its shape');
     const onCorner = (v) => Math.abs(v / k - Math.round(v / k)) < 0.001;
-    t.ok(onCorner(fb.x) && onCorner(fb.y), 'it sits on a grid corner', [fb.x / k, fb.y / k]);
+    t.ok(onCorner(fb.x - (t.L().grid.ox || 0)) && onCorner(fb.y - (t.L().grid.oy || 0)), 'it sits on a grid corner', [fb.x / k, fb.y / k]);
     await t.until(async () => { const d = await t.tvDebug(); return d.fx && d.fx.spells >= 1; }, 3000, 'the spell on the TV');
     await t.until(async () => (await t.tool()) === 'select', 2000, '(YU11) a Burst cast: back to Select');
     await t.click(at.x + 40, at.y + 40);
@@ -75,6 +75,28 @@ module.exports = (area) => {
       await t.g(`Play.setTool('select'); Play.closePop(); 1`);
     }
   });
+
+  // (22 Dec 2026) the GM screen as a new installation has it (Balanced: standing still; the kit runs it at 'light'): only the
+  // first instant of an area was drawn, at size nothing, and one taken away stayed until the view was moved
+  area.deep('the GM screen on Balanced: an area just placed is there, stands still, and is gone when it is taken away', async (t) => {
+    const m = t.L(); const k = m.grid.size; const own = t.state.editMapId; t.handle('edit.open', { id: m.id }); await t.settle();
+    const ink = () => t.g(`(() => { const c = Play.view().cv.spell; const e = c.el || c.ctx.canvas; if (!e.width) return 0; const s = document.createElement('canvas'); s.width = 64; s.height = 36; const g = s.getContext('2d'); g.drawImage(e, 0, 0, 64, 36); const d = g.getImageData(0, 0, 64, 36).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return n; })()`);
+    const frames = () => t.g('Play.view().stats.frames');
+    await t.g(`ts.settings({ basePreset: 'Balanced', dmDetail: 25, tvDetail: 100 })`); await t.sleep(400);
+    try {
+      t.handle('spell.clear', { mapId: m.id }); await t.until(async () => (await ink()) === 0, 4000, 'no area yet');
+      for (const mode of ['stay', 'burst']) {
+        t.handle('spell.add', { mapId: m.id, name: 'Still test', shape: 'sphere', size: 20, skin: 'fire', x: 10 * k, y: 6 * k, mode });
+        await t.until(async () => (await ink()) > 2000, 4000, `${mode}: the area on the GM screen`);
+        await t.sleep(3200); t.ok((await ink()) > 2000, `${mode}: still there`);
+        const f0 = await frames(); await t.sleep(700); t.ok((await frames()) - f0 <= 1, `${mode}: the GM screen stands still again`, (await frames()) - f0);
+        t.handle('spell.clear', { mapId: m.id }); await t.until(async () => (await ink()) === 0, 4000, `${mode}: gone`);
+      }
+    } finally {
+      t.handle('spell.clear', { mapId: m.id });
+      await t.g(`ts.settings({ fpsWatch: false, basePreset: 'Custom', dmDetail: 100, gmFx: 'light', gmAnim: 'light' })`); t.handle('edit.open', { id: own }); await t.settle();
+    }
+  }, { ms: 60000 });
 
   // YI17: a lasting area hidden, shown again or removed fades out and in on the TV instead of going in one frame
   area.deep('a lasting area hidden, shown again and removed fades on the TV', async (t) => {

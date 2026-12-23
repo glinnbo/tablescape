@@ -362,4 +362,18 @@ module.exports = (area) => {
     await t.cmd('fx.update', { mapId: own, id: party.id, x: 8.5 * k, y: 8.5 * k }); // (back where the other checks expect it)
     await t.key('Escape');
   });
+
+  area.quick('4.0: a door between two rooms drawn side by side: open, one sees through it (both walls on the line get it)', async (t) => {
+    const M = require('../../mapstate'); const V = require('../../renderer/vision');
+    const room = (a, b, c, d) => [[a, b, c, b], [c, b, c, d], [c, d, a, d], [a, d, a, b]];
+    const m = M.normalize({ name: 'x', grid: { size: 1 }, vision: { on: true } }); const ap = (type, p) => M.apply(m, type, p, () => ({}));
+    ap('wall.add', { segs: room(1, 1, 5, 5) }); ap('wall.add', { segs: room(5, 0, 9, 7) });
+    const w = m.walls.find((q) => Math.abs(q.x1 - 5) < 0.01 && Math.abs(q.x2 - 5) < 0.01 && Math.min(q.y1, q.y2) <= 2.5 && Math.max(q.y1, q.y2) >= 3.5);
+    const L = Math.abs(w.y2 - w.y1); const at = (3 - w.y1) / (w.y2 - w.y1);
+    ap('wall.split', { id: w.id, t0: at - 0.5 / L, t1: at + 0.5 / L, door: 1 });
+    const d = m.walls.find((q) => q.door); const sees = () => V.inPoly(V.visibility(V.blockers(m), 3, 3, 0, V.boundsFor(m, 3, 3)), 7, 3);
+    t.eq(sees(), false, 'the closed door blocks');
+    ap('wall.door', { id: d.id, open: true });
+    t.eq(sees(), true, 'the open one shows the next room');
+  });
 };

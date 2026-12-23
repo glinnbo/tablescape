@@ -184,7 +184,7 @@ const FXDATA = (() => {
       areas: { recent: ['Fireball', 'Breathe Fire', 'Lightning Bolt', 'Darkness', 'Mist', 'Noise Blast', 'Bless'] }, // (audit YJ11: the wheel's seven are this game's own)
       // (5 Dec 2026, the review) no advantage and no death-save reel (Dying is a condition); darkvision has no range in this game: one
       // switch, as under Cyberpunk RED (low-light vision needs nothing: dim light shows as far as bright light does here); no 5e extra moves
-      dice: { adv: false, explode: null, death: false }, turn: { bonus: 'Perception' } }, // (audit YJ32: PF2 rolls Perception for the turn order)
+      dice: { adv: false, explode: null, death: false }, turn: { bonus: 'Perception', tie: 'foe' } }, // (audit YJ32: PF2 rolls Perception for the turn order)
     ...(CPRED ? { cpred: CPRED.rules } : {}),
   };
   // What every ruleset has unless it says otherwise (the 5e game as Tablescape grew up with it): the grid's cell and

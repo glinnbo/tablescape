@@ -96,7 +96,7 @@
 
   // ---------- drawing (windows only) ----------
   let Q = 1;
-  const setQuality = (q) => { Q = q === 'low' ? 0.45 : q === 'medium' ? 0.7 : 1; };
+  const setQuality = (q, percent) => { Q = percent ? percent / 100 : q === 'low' ? 0.45 : q === 'medium' ? 0.7 : 1; };
   const sprites = new Map();
   function sprite(r, g, b, hard = 0) {
     const key = `${r},${g},${b},${hard}`;

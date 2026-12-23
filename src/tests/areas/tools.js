@@ -68,7 +68,7 @@ module.exports = (area) => {
       t.gm().webContents.focus();
       await t.key(key);
       await t.sleep(250);
-      await after(t, id, want);
+      await after(t, id, id === 'map' ? { ...want, tool: 'select' } : want); // (YC6: M opens the map's look and takes no tool)
       if (want.win) { await t.key(key); await after(t, id, want, false); }
     });
   }
@@ -214,7 +214,7 @@ module.exports = (area) => {
   });
 
   // audit 12 Dec 2026, YC17 to YC27: setting a map up, and sorting maps into chapters
-  area.quick('a grid never matched opens on Fit with the kind first; Squares 1 inch asks for the match; Layers and the map bar (YC17-YC27)', async (t) => {
+  area.quick('a grid never matched opens on Fit with the kind first; Scale to 1 inch asks for the match; Layers and the map bar (YC17-YC27)', async (t) => {
     const here = t.state.editMapId;
     const made = [];
     let ch2 = null;
@@ -225,15 +225,38 @@ module.exports = (area) => {
       await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; 0`);
       await t.g(`document.querySelector('.rail-btn[data-id="grid"]').click()`); await t.sleep(350);
       t.eq(await t.g(`[Play.ui.tool, Play.ui.gridShape, !!document.querySelector('#pop .grid-step.on')]`), ['grid', 'fit', true], 'YC17, YC18: Grid from the rail: the grid tool in hand, on Fit, step 1 lit');
+      // (Glinn, 22 Dec 2026) a matched grid opens on Match too, never with the eraser; it rests: a drag does not match again
+      await t.cmd('grid.update', { mapId: id, size: 2, matched: true }); await t.settle();
+      for (const how of ['rail', 'key']) {
+        await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; 0`); await t.sleep(150);
+        if (how === 'rail') await t.g(`document.querySelector('.rail-btn[data-id="grid"]').click()`); else await t.g(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'G', code: 'KeyG', shiftKey: true, bubbles: true }))`);
+        await t.sleep(350);
+        t.eq(await t.g(`[Play.ui.tool, Play.ui.gridShape, !!Play.ui.align, !!document.querySelector('#pop .grid-steps')]`), ['grid', 'fit', false, true], `a matched grid opens on Match, at rest (${how})`);
+      }
+      // YC6: M opens the map's look and takes no tool
+      await t.g(`Play.closePop(); Play.setTool('select'); 0`); await t.sleep(150);
+      await t.g(`document.dispatchEvent(new KeyboardEvent('keydown', { key: 'm', code: 'KeyM', bubbles: true }))`); await t.sleep(350);
+      t.eq(await t.g(`[Play.ui.tool, !!document.querySelector('#pop .look-peek')]`), ['select', true], 'M: the panel opens, Select stays in hand');
+      await t.cmd('grid.update', { mapId: id, size: 1, matched: false }); await t.settle();
+      await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; document.querySelector('.rail-btn[data-id="grid"]').click()`); await t.sleep(350);
       t.ok(await t.g(`(() => { const k = document.querySelector('#pop .grid-kinds'); const st = document.querySelector('#pop .grid-steps'); return !!(k && st && (k.compareDocumentPosition(st) & Node.DOCUMENT_POSITION_FOLLOWING)); })()`), 'YC19: the kind tiles come before the two steps');
       const z0 = t.E().view.zoom;
       await t.g(`Play.oneInch(); 0`); await t.sleep(350);
-      t.eq(t.E().view.zoom, z0, 'YC20: Squares 1 inch does not scale a map whose grid was never matched');
+      t.eq(t.E().view.zoom, z0, 'YC20: Scale to 1 inch does not scale a map whose grid was never matched');
       t.ok(await t.g(`[...document.querySelectorAll('.toast')].some((x) => /Match the print first/.test(x.textContent))`), 'YC20: it says "Match the print first"');
       await t.g(`Play.closePop(); Play.setTool('select'); Play.ui.gridShape = 'brush'; 0`);
-      // YC22: no walls yet: the import on top
+      // YC22, 22 Dec 2026 (Glinn's picture): Kind, the two switches, Sight, Load; the foot has the count and Remove all
       await t.g(`Play.setTool('walls'); Play.openPop('walls'); 0`); await t.sleep(300);
-      t.ok(await t.g(`(() => { const b = document.querySelector('#pop .wl-load-top'); return !!(b && b.offsetParent && b === document.querySelector('#pop .walls-pop').firstElementChild); })()`), 'YC22: "Load walls from a file" stands at the top while there are no walls');
+      const wp = () => t.g(`(() => { const p = document.querySelector('#pop .walls-pop'); return { rows: [...p.children].map((e) => (e.querySelector('.ctl-label, .fold-label') || e).textContent.trim()), val: p.querySelector('.fold-val').textContent, load: document.querySelectorAll('#pop .wl-load').length, foot: [...document.querySelectorAll('#pop .os-status .btn')].filter((b) => b.offsetParent).map((b) => b.textContent.trim()), says: document.querySelector('#pop .wl-status').textContent }; })()`);
+      for (const m of ['wall', 'room', 'door', 'edit', 'erase']) {
+        await t.g(`Play.ui.walls.mode = '${m}'; Play.openPop('walls'); 0`); await t.sleep(200);
+        const w = await wp();
+        t.eq(w.rows.slice(-5, -1), ['Snap to the grid', 'Walls stop sight and light', 'Sight', 'Load walls from a file'], `Walls, ${m}: the switches, Sight, Load`);
+        t.eq([w.rows[0], w.load, w.foot, w.says], ['Kind', 1, ['Remove all'], 'No walls yet'], `Walls, ${m}: Kind first, one Load, the foot`);
+      }
+      await t.g(`Play.ui.walls.mode = 'wall'; Play.openPop('walls'); 0`); await t.sleep(200);
+      await t.cmd('vision.update', { on: true, dim: 0.5 }); await t.until(async () => (await wp()).val === '50% darker', 3000, 'the row Sight says what it is set to');
+      await t.cmd('vision.update', { on: false }); await t.until(async () => (await wp()).val === 'Off', 3000, 'and Off while walls stop nothing');
       await t.g(`Play.closePop(); Play.setTool('select'); 0`);
       // YC25: to another chapter and back to the same place
       const c2 = await t.cmd('chapter.add', { name: 'Zz moved to (test)', withMap: false }); ch2 = c2.id;
@@ -271,9 +294,9 @@ module.exports = (area) => {
     for (const l of ['+ Token', '+ Effect', 'Ambience …']) t.ok(!lay.includes(l), `Layers no longer has "${l}" (Beta 3.68, Glinn: the rail has them)`, lay);
     await pop('map', 'map');
     const mp = await btns();
-    t.ok(mp.includes('Squares 1 inch') && !mp.includes('Grid squares = 1 inch'), 'the Map panel names 1 inch as the Grid panel does', mp);
+    t.ok(mp.includes('Scale to 1 inch') && !mp.includes('Squares 1 inch'), 'the Map panel names 1 inch as the Grid panel does', mp);
     await t.g(`Play.ui.gridShape = 'fit'`); await pop(null, 'grid');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .grid-step span')].map((s) => s.textContent)`), ['Match the print', 'Squares 1 inch'], 'the Grid panel has its two set-up buttons side by side (Beta 3.61; 11 Dec 2026: Fit\'s steps 1 and 2)');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .grid-step span')].map((s) => s.textContent)`), ['Match the print', 'Scale to 1 inch'], 'the Grid panel has its two set-up buttons side by side (Beta 3.61; 11 Dec 2026: Fit\'s steps 1 and 2)');
     await t.g(`Play.ui.gridShape = 'brush'`);
     await pop('walls', 'walls');
     t.ok((await btns()).includes('Remove all'), 'Walls: "Remove all" is a labelled button in the foot (Beta 3.61)', await btns());

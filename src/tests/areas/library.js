@@ -675,6 +675,29 @@ module.exports = (area) => {
       await t.g(`Play.closePop()`);
     }
   });
+  area.deep('a large picture dropped on a map that has one offers New map first: the token goes, the picture is a map of its own in the same chapter', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library');
+    const src = t.pic('maps'); const ext = path.extname(src); const f = path.join(library.root, 'Tokens', `Second map${ext}`);
+    fs.copyFileSync(src, f);
+    const mapId = t.state.editMapId; const n0 = t.store.map(mapId).layers.length; const had = t.store.allMapIds(); let id = null;
+    try {
+      await t.g(`Play._dropAs(${JSON.stringify(f)}, 'image', 'token', 'Second map${ext}', true, true)`);
+      const said = `[...document.querySelectorAll('.toast')].find((x) => x.textContent.includes('Second map${ext} placed as'))`;
+      await t.until(() => t.g(`!!${said}`), 3000, 'the word names the guess');
+      t.eq(await t.g(`[...${said}.querySelectorAll('.toast-undo')].map((b) => b.textContent)`), ['New map', 'Asset', 'Overlay', 'Map picture'], 'New map stands first');
+      t.ok(await t.g(`(() => { const r = ${said}.getBoundingClientRect(); return r.left >= 0 && r.right <= innerWidth; })()`), 'the word fits the window');
+      await t.g(`${said}.querySelector('.toast-undo').click()`);
+      id = await t.until(() => t.store.allMapIds().find((x) => !had.includes(x)) || null, 5000, 'a new map');
+      t.eq(t.store.map(mapId).layers.length, n0, 'the token is gone');
+      t.eq(t.store.chapterOf(id).id, t.store.chapterOf(mapId).id, 'in the same chapter');
+      t.ok(!fs.existsSync(f) && /Second map/.test(String((t.store.map(id).bg || {}).path)), 'its copy moved to Maps', (t.store.map(id).bg || {}).path);
+    } finally {
+      const p = id && t.store.map(id) && (t.store.map(id).bg || {}).path; if (id) await t.cmd('map.remove', { id });
+      for (const x of [f, p]) if (x && /Second map/.test(x)) { try { fs.rmSync(x, { force: true }); } catch { /* still shown */ } }
+      if (t.state.editMapId !== mapId) await t.cmd('edit.open', { id: mapId });
+    }
+  });
+
   area.deep('YR20: a picture dropped on the map says what it became; a chip turns the token into an asset and moves the copy to Assets', async (t) => {
     const fs = require('fs'); const path = require('path'); const library = require('../../library');
     const src = t.pic('tokens', /Goblin/i); const ext = path.extname(src);

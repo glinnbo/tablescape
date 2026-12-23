@@ -163,10 +163,12 @@ const TransferUI = (() => {
     if (!info || !info.ok) { toast((info && info.error) || 'That file can\'t be read.', { kind: 'error' }); return; }
     importDialog(info);
   }
+  let asking = null; // (the same file double-clicked twice: one question, not two on top of each other)
   function importDialog(info) {
+    if (asking) asking.close();
     const kind = KINDS.find((k) => k.id === info.kind) || KINDS[1];
     const go = h('button', { class: 'btn primary', onclick: () => run() }, iconEl('file-import'), 'Import');
-    const dlg = dialog(`Import ${info.name}`, h('div', { class: 'stack tr-import' },
+    const dlg = asking = dialog(`Import ${info.name}`, h('div', { class: 'stack tr-import' },
       h('div', { class: 'tr-sum-line' }, iconEl(kind.icon), h('span', {}, info.kind === 'adventure' ? 'An adventure, as it was prepared' : 'A full copy, as it was played')),
       h('div', { class: 'tr-sum-line' }, iconEl('package'), h('span', {}, `${plural(info.maps || 0, 'map', 'maps')} · ${plural(info.files, 'file', 'files')} · ${size(info.bytes)}`)),
       info.have ? h('div', { class: 'tr-sum-line faint' }, iconEl('check'), h('span', {}, `${plural(info.have, 'file looks', 'files look')} like ${info.have === 1 ? 'one' : 'ones'} in your library already: the same ones are used, not copied twice`)) : null,
@@ -179,10 +181,10 @@ const TransferUI = (() => {
       imported(await T('import', { file: info.file }));
     }
   }
-  // Beta 3.17: Options → Library → Add the demo campaign (the one a new install starts with)
+  // Beta 3.17: Options → Library → Add the demo campaigns (the ones a new install starts with; 4.0: two)
   async function importDemo() {
     if (ring) return;
-    showRing('Unpacking the demo campaign');
+    showRing('Unpacking the demo campaigns');
     imported(await T('demo'));
   }
   function imported(r) {
@@ -198,6 +200,13 @@ const TransferUI = (() => {
   }
 
   function start() {
+    // a campaign file dropped anywhere in the window: as a double click on it
+    window.addEventListener('drop', (e) => {
+      const f = [...((e.dataTransfer && e.dataTransfer.files) || [])].find((x) => /\.tablescape$/i.test(x.name));
+      if (!f) return;
+      e.preventDefault(); e.stopPropagation();
+      importFile(window.ts.pathForFile(f));
+    }, true);
     window.ts.onEvent((e) => {
       if (!e) return;
       if (e.kind === 'transfer') { if (!ring && e.what === 'export') showRing(`Packing ${exporting}`, true); onProgress(e); }

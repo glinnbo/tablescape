@@ -17,7 +17,7 @@ const Play = (() => {
   let els = {};
   const ui = {
     tool: 'select', fogMode: 'reveal', fogShape: 'brush', brushIn: 2,
-    gridMode: 'erase', gridShape: 'brush', gridIn: 2, gridSoft: 0, gridLookFly: false, // (11 Dec 2026: the grid painted on and off; Fit; the Look card; the brush's Softness, 0: a hard edge)
+    gridMode: 'erase', gridShape: 'brush', gridIn: 2, gridSoft: 0, gridCard: null, gridLastTool: 'brush', // (11 Dec 2026: the grid painted on and off; Fit; the Look card; the brush's Softness, 0: a hard edge)
     folds: {}, // (review 14 Dec 2026, point 8: the fold whose card stands open beside each panel)
     selected: null, selFx: null, selFxs: [], selSpell: null, drawer: null, rosterCollapsed: false,
     align: null, expanded: null, viewChapterId: null, lastEditId: null,
@@ -71,7 +71,63 @@ const Play = (() => {
   // UI audit VA6: what is dragged on the map is one undo step however long the hand rests (`held`: main.js, History.before)
   let gesture = false;
   const held = (p) => (gesture && p && p.coalesce ? { ...p, held: true } : p);
-  const cmd = (type, payload) => { if (type === 'history.undo' || type === 'history.redo') endDrafts(); if ((type === 'fog.op' || type === 'fog.stroke') && payload) payload = fogKeepOff(payload); if ((type === 'fx.stroke' || type === 'fx.shape' || type === 'fx.cut') && payload && view) { const gs = view.groundShift(); if (gs) payload = { ...payload, gs }; } /* (travel maps, 17 Dec 2026: the picture's own painted effects go into its frame, mapstate travelGs) */ return ts.cmd(type, held(payload)).then(crashSaid(type)); };
+  function routePoint(type, p) {
+    if (!view?.routeEdit || map()?.travel?.on || !p) return p;
+    if (type === 'fx.many' || type === 'layer.many') return !p.patches ? p : { ...p, patches: p.patches.map((q) => routePoint(type.split('.')[0] + '.update', q)) };
+    if (type === 'fx.sign' && p.q) {
+      const a = routePoint('fx.add', { x: p.q[0], y: p.q[1] });
+      return { ...p, q: p.q.map((n, i) => n + (i % 2 ? a.y - p.q[1] : a.x - p.q[0])) };
+    }
+    if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) return p;
+    if (type === 'layer.add' || type === 'layer.update') {
+      const l = type === 'layer.add' ? p : layer(p.id);
+      if (!l || l.role !== 'asset' || Travel.rides(l)) return p;
+    } else if (type === 'fx.add' || type === 'fx.update' || type === 'fx.fixture') {
+      if (!Travel.fxGround(type === 'fx.update' ? { ...fxOf(p.id), ...p } : p)) return p;
+    } else return p;
+    const { box: b, rep } = view.spawnGeo();
+    if (!b) return p;
+    return { ...p, x: rep[0] ? Travel.near(p.x, b.x + b.w / 2, b.w) : p.x, y: rep[1] ? Travel.near(p.y, b.y + b.h / 2, b.h) : p.y };
+  }
+  let route = null, routeGesture = null, spawnCancel = null;
+  const unavailable = () => !!(route || map()?.travel?.on);
+  const heldBack = (type) => unavailable() && type !== 'fog.bake' && /^(fog|wall|walls|vision|door)\./.test(type); // (fog.bake is the app's own: old fog folded into one picture, the same fog)
+  const routeWarning = () => (route || Travel.moving(map().travel) ? refuse('Fog, walls, doors and vision are unavailable during travel.', { ms: 2400 }) : refuse('Fog, walls, doors and vision rest on a map that has travelled. Reset in Travel brings them back.', { ms: 5000 }));
+  function routePayload(type, p) {
+    const t = view.trv, b = t && view.bgBox();
+    if (!b) return p;
+    const tile = { x0: b.x, y0: b.y, x1: b.x + b.w, y1: b.y + b.h,
+      dx: t.ax === 0 || t.cross ? b.w : 0, dy: t.ax === 1 || t.cross ? b.h : 0,
+      ground: t.P.map((n, i) => n - t.B[i] * t.g) };
+    const out = { ...p, gs: t.s.slice(), tile, soft: false };
+    if (type === 'fx.cut') return out;
+    const target = fxOf(p.id);
+    const picture = Travel.inBox(target || { kind: 'region', preset: p.preset });
+    const pt = p.pts || [p.x, p.y];
+    if (!routeGesture || routeGesture.sid !== p.sid || routeGesture.map !== map().id) {
+      const q = target && Travel.refOf(target);
+      const offset = tile.ground.map((n, i) => {
+        const len = i ? tile.dy : tile.dx;
+        const mid = q ? q[i] : i ? b.y + b.h / 2 : b.x + b.w / 2;
+        return len ? Travel.near(pt[i] + n, mid, len) - pt[i] : n;
+      });
+      routeGesture = { sid: p.sid, map: map().id, offset, part: 0 };
+    }
+    if (picture) {
+      out.part = routeGesture.part++;
+      out.tail = routeGesture.tail;
+      if (p.pts) routeGesture.tail = p.pts.slice(-2);
+    } else {
+      const d = routeGesture.offset;
+      if (p.pts) out.pts = p.pts.map((v, i) => v + d[i % 2]);
+      if (Number.isFinite(p.x)) { out.x += d[0]; out.y += d[1]; }
+    }
+    return out;
+  }
+  const cmd = (type, payload) => {
+    payload = routePoint(type, payload);
+    if (heldBack(type)) { routeWarning(); return Promise.resolve({ ok: false }); }
+    if (type === 'history.undo' || type === 'history.redo') endDrafts(); if ((type === 'fog.op' || type === 'fog.stroke') && payload) payload = fogKeepOff(payload); if ((type === 'fx.stroke' || type === 'fx.shape' || type === 'fx.cut') && payload && view) { payload = routePayload(type, payload); } /* (travel maps, 17 Dec 2026: the picture's own painted effects go into its frame, mapstate travelGs) */ return ts.cmd(type, held(payload)).then(crashSaid(type)); };
   // YT12: a command that broke inside says so (once per kind a minute) instead of doing nothing; Report opens the Guide's problem tab
   const crashAt = new Map();
   const crashSaid = (type) => (r) => {
@@ -93,12 +149,14 @@ const Play = (() => {
   let closingPress = null; let closedAt = 0; let lastPress = null;
   let mouseAt = null; // (UI audit VH1: where the mouse is, for "Esc closes the panel under the mouse")
   window.addEventListener('mousemove', (e) => { mouseAt = { x: e.clientX, y: e.clientY }; }, true);
-  window.addEventListener('pointerdown', (e) => { lastPress = { x: e.clientX, y: e.clientY, t: performance.now() }; closingPress = e.button === 0 && (document.querySelector(CLOSES) || strayPick()) ? e : null; }, true);
+  window.addEventListener('pointerdown', (e) => { lastPress = { x: e.clientX, y: e.clientY, t: performance.now() }; closingPress = e.button === 0 && (document.querySelector(CLOSES) || (strayPick() && !trPick)) ? e : null; }, true);
   function endDrafts() { try { if (Walls) Walls.endChain(); } catch { /* (not made yet) */ } cancelArea(); try { OS.cancel(); } catch { /* (not made yet) */ } } // (bug hunt DR5, 30 Nov 2026: nor a shape half drawn in Draw: its corners could land on the other map)
   // rAF-throttled sender for continuous input (drags, sliders); latest value per key wins.
   const pending = new Map();
   let frameQueued = false;
   function send(key, type, payload) {
+    payload = routePoint(type, payload);
+    if (heldBack(type)) return;
     pending.set(key, [type, held({ coalesce: key, ...payload, soft: true })]); // (D5: a payload may name the undo step it joins) // (soft: the hand is on it. Speed 5, WE1: main sends only what moved, see softLive there)
     if (frameQueued) return;
     frameQueued = true;
@@ -244,17 +302,17 @@ const Play = (() => {
       { id: 'oldschool', icon: 'pencil', label: 'Draw', key: 'Y', tool: true, pop: true, tip: 'Draw this map: rooms, caves, walls and doors' }, // (Beta 3.22: only on Oldschool maps)
       { id: 'map', icon: 'map-2', label: 'Map', key: 'M', tool: true, pop: true, tip: 'Move and scale the map; its brightness, contrast and colours' },
       { id: 'grid', icon: 'grid-4x4', label: 'Grid', tool: true, pop: true, tip: 'The grid: its look, where it shows, its size (Shift + G; G shows or hides it)' },
-      { id: 'fx', icon: 'flame', label: 'Effects', key: 'E', tool: true, pop: true, tip: 'Lights, mist, water, fire, darkness and weather' },
+      { id: 'fx', icon: 'tool-fx', label: 'Effects', key: 'E', tool: true, pop: true, tip: 'Lights, mist, water, fire, darkness and weather' },
       { id: 'asset', icon: 'trees', label: 'Assets', key: 'S', tool: true, pop: true, tip: 'Trees, rocks, furniture: stamp or scatter them on the map' },
       { id: 'walls', icon: 'wall', label: 'Walls', key: 'W', tool: true, pop: true, tip: 'Walls and doors: they stop light and line of sight' },
       { id: 'layers', icon: 'stack-2', label: 'Layers', key: 'K', pop: true, tip: 'Everything placed on this map' },
-      { id: 'sound', icon: 'volume', label: 'Ambience', pop: true, tip: 'Chapter ambience, map sounds and fight music' }] }, // (Prototype 14: Map notes moved to the Toolbox)
+      { id: 'sound', icon: 'tool-ambience', label: 'Ambience', pop: true, tip: 'Chapter ambience, map sounds and fight music' }] }, // (Prototype 14: Map notes moved to the Toolbox)
     // 4.5: the Toolbox on its own between Build and Play (and the panels pinned from it); 4.5.1: without a heading
     { group: 'extra', items: [
       { id: 'toolbox', icon: 'briefcase', label: 'Toolbox', key: 'Q', pop: true, tip: 'Map tools and panels: pointer, sketch, marks, initiative, sounds, screen effects and more' }] },
     { group: 'play', title: 'Play', items: [
       { id: 'select', icon: 'pointer', label: 'Select', key: 'V', tool: true, get tip() { return `Select and move tokens, ${FXDATA.areaWord()} and lights`; } }, // (5 Dec 2026, the review: the ruleset's words)
-      { id: 'token', icon: 'user-plus', label: 'Tokens', key: 'N', tool: true, pop: true, tip: 'Drop NPCs with a click' },
+      { id: 'token', icon: 'tool-tokens', label: 'Tokens', key: 'N', tool: true, pop: true, tip: 'Drop NPCs with a click' },
       // (8 Dec 2026, Glinn) below Tokens; under Cyberpunk RED it is Tactical: the areas and every piece of the map
       { id: 'spell', get icon() { return spellToolIcon(); }, get label() { return spellToolName(); }, key: 'A', tool: true, pop: true, get tip() { return rules().tactical ? rules().tactical.tip : rules().areas.tip; } },
       { id: 'fog', icon: 'cloud-fog', label: 'Fog', key: 'R / C', tool: true, pop: true, tip: 'Reveal (R) or cover (C) with fog' },
@@ -264,7 +322,7 @@ const Play = (() => {
     'spacer',
     { group: 'end', items: [{ id: 'library', icon: 'photo', label: 'Library', key: 'L', tip: 'Maps, tokens, overlays and sounds' },
       { id: 'home', icon: 'home', label: 'Home', tip: 'The home screen: players, table check' }, { id: 'table', icon: 'settings', label: 'Settings', tip: 'Settings' }, // (Glinn, 6 Dec 2026: the map screen's Settings opens the campaign's)
-      { id: 'help', icon: 'keyboard', label: 'Guide', key: '?', tip: 'First evening, keys, what\'s new, report a problem' }] },
+      { id: 'help', icon: 'tool-guide', label: 'Guide', key: '?', tip: 'First evening, keys, what\'s new, report a problem' }] },
   ];
   const BUILD = new Set(['oldschool', 'map', 'asset', 'fx', 'walls', 'grid', 'layers', 'sound']);
   // Beta 3.2: the Build tools stay open unless you fold them; folded, they stay folded (on every map, also after a
@@ -411,14 +469,23 @@ const Play = (() => {
     ts.onFps((r) => {
       const n = typeof r === 'number' ? r : r && r.fps;
       if (!Number.isFinite(n)) return;
+      if (r.status && r.mapId && S && r.mapId !== S.table.liveMapId) return;
+      if (ui.fpsAsk && S && (!S.settings.fpsWatch || S.settings.autoLower || ui.fpsAsk.mapId !== S.table.liveMapId || ui.fpsAsk.next === S.settings.liveQuality)) {
+        const box = $('.fps-ask', els.stage);
+        if (box) box.remove();
+        ui.fpsAsk = null;
+      }
+      const idle = r.status === 'idle';
+      const hidden = r.status === 'hidden' || r.status === 'reset';
       const el = $('.tc-fps', els.tctl);
       if (el) {
-        el.textContent = `${n} fps`;
-        el.classList.toggle('slow', n < slowBelow());
+        el.textContent = hidden ? '—' : idle ? 'Idle' : `${n} fps`;
+        el.classList.toggle('slow', !hidden && !idle && n < slowBelow(r.quality));
       }
       ui.tableFps = n;
       if (Date.now() - (ui.fpsSimAt || 0) < 15000) return; // the self-test is simulating the TV's frame rate
-      fpsWatch(n, (r && r.hitches) || 0, (r && r.heavy) || null);
+      if (hidden || idle || (r.quality && S && r.quality !== S.settings.liveQuality)) { fpsLog.length = 0; return; }
+      fpsWatch(n, r.hitches || 0, r.heavy || null);
     });
     ts.onPreview((url) => {
       lastPreview = url;
@@ -434,22 +501,39 @@ const Play = (() => {
   // FPS watch: when the TV stutters for a while, offer lighter effects for that map
   // =====================================================================
   const hz = () => (S && S.view && S.view.hz) || 60;
-  const slowBelow = () => Math.round(Math.min(hz(), 120) * 0.85);
+  // The scene clock can alternate refresh intervals to meet the cap.
+  const slowBelow = (q) => Math.round(Math.min(hz(), S?.settings?.tvFps || (q === 'low' ? 30 : 60)) * 0.85);
   const fpsLog = []; // the last reports: { fps, hitches, t }
   const fpsSnooze = new Set(); // maps the GM said "Not now" for (this session)
   function fpsWatch(fps, hitches, heavy) {
     ui.fpsHeavy = heavy;
     // only reports while it watches count (turning the watch on starts afresh)
-    if (!S || !S.table.open || S.table.blackout || !S.table.liveMapId || !S.settings || S.settings.fpsWatch === false) { fpsLog.length = 0; return; }
-    fpsLog.push({ fps, hitches, t: Date.now() });
-    while (fpsLog.length > 6) fpsLog.shift();
+    if (!S || !S.table.open || S.table.blackout || !S.table.liveMapId || !S.settings || S.table.loading || S.table.title || S.settings.measuringPerformance || S.settings.fpsWatch === false) { fpsLog.length = 0; return; }
     const id = S.table.liveMapId;
     const q = S.settings.liveQuality || 'high';
+    const config = [S.settings.autoLower, S.settings.particles, S.settings.fxRes, S.settings.treeShade].join('|');
+    if (fpsLog.length && (fpsLog[0].config !== config || fpsLog[0].id !== id || fpsLog[0].q !== q || fpsLog[0].cap !== S.settings.tvFps)) fpsLog.length = 0;
+    fpsLog.push({ fps, hitches, t: Date.now(), id, q, config, cap: S.settings.tvFps });
+    while (fpsLog.length > 6) fpsLog.shift();
     if (q === 'low' || fpsSnooze.has(id) || ui.fpsAsk) return;
-    // five reports in a row (ten seconds): below 85 % of the TV's refresh rate, or frames that took too long
+    // Five reports in a row below the scene rate or with repeated long gaps.
     const recent = fpsLog.slice(-5);
     if (recent.length < 5 || recent[0].t < Date.now() - 13000) return;
-    const bad = recent.every((x) => x.fps < slowBelow() || x.hitches >= 3);
+    const bad = recent.every((x) => x.fps < slowBelow(q) || x.hitches >= 3);
+    if (bad && S.settings.autoLower) {
+      const level = q === 'high' ? 'medium' : 'low';
+      fpsLog.length = 0;
+      const previous = S.settings.mapQuality?.[id] || null;
+      ts.settings({ mapQuality: { mapId: id, level } });
+      toast((S.table.liveName || 'Live map') + ' · TV stuttered. Map limit changed to ' + level + '.', {
+        undo: () => {
+          if (S.settings.mapQuality?.[id] !== level) return { gone: true };
+          fpsSnooze.add(id);
+          ts.settings({ mapQuality: { mapId: id, level: previous } });
+        }
+      });
+      return;
+    }
     if (bad) askLighter(id, Math.round(recent.reduce((a, x) => a + x.fps, 0) / recent.length), heavy, q);
   }
   function askLighter(mapId, fps, heavy, q) {
@@ -458,9 +542,9 @@ const Play = (() => {
     ui.fpsAsk = { mapId, next };
     const box = h('div', { class: 'fps-ask', role: 'alertdialog', 'aria-label': 'The TV is stuttering' },
       h('div', { class: 'fps-ask-text' }, iconEl('gauge'),
-        h('span', {}, h('b', {}, `The TV is stuttering (${fps} fps).`), ` Switch ${name} to ${next === 'medium' ? 'Medium' : 'Low'} effects?`, heavy ? h('small', {}, `Heaviest here: ${heavy}`) : null)),
+        h('span', {}, h('b', {}, `The TV is stuttering (${fps} fps).`), ` Switch ${name} to ${next === 'medium' ? 'Medium' : 'Low'} effects?`, heavy ? h('small', {}, `Likely contributor: ${heavy}`) : null)),
       h('div', { class: 'fps-ask-btns' },
-        h('button', { class: 'btn small primary', onclick: () => { ts.settings({ mapQuality: { mapId, level: next } }); done(); toast(`${name} plays lighter (Effects on the TV: ${next === 'medium' ? 'Medium' : 'Low'}; Tablescape settings → Performance)`); } }, `Switch to ${next === 'medium' ? 'Medium' : 'Low'}`),
+        h('button', { class: 'btn small primary', onclick: () => { ts.settings({ mapQuality: { mapId, level: next } }); done(); toast(`${name} plays lighter (Map limit: ${next === 'medium' ? 'Medium' : 'Low'}; Tablescape settings → Performance)`); } }, `Switch to ${next === 'medium' ? 'Medium' : 'Low'}`),
         h('button', { class: 'btn small ghost', onclick: () => { fpsSnooze.add(mapId); done(); } }, 'Not now')));
     const done = () => { box.remove(); ui.fpsAsk = null; fpsLog.length = 0; };
     els.tctl.after(box);
@@ -518,6 +602,10 @@ const Play = (() => {
   function update(s) {
     patchStats.states++;
     const prevMapId = S && S.map ? S.map.id : null;
+    if (prevMapId !== s.map?.id) { spawnCancel?.(); routeGesture = null; }
+    const routeCam = route && route.id !== s.map?.id ? route.cam : null; // (the map left while its route was edited: it keeps the camera from before the edit)
+    if (route && (route.id !== s.map?.id || s.map?.travel?.go || s.map?.travel?.fight || !s.map?.bg)) endRoute(route.id === s.map?.id);
+    document.body.classList.toggle('route-locked', !!(route || s.map?.travel?.on));
     const prevRules = S && S.settings ? FXDATA.rulesOf(S.settings.rules).id : null;
     phonesSaid(S && S.players, s && s.players);
     S = s;
@@ -539,9 +627,11 @@ const Play = (() => {
     const m = s.map;
     const switched = (m ? m.id : null) !== prevMapId;
     if (switched) {
+      if (popId === 'grid' && ui.gridCard === 'align') setTimeout(() => { if (popId === 'grid') openPop('grid'); }, 0); // (Reset alignment goes back to this map's own tilt and position)
       endDrafts(); // (N3: a line of walls or a fog area half drawn on the map before doesn't go on here)
       cancelDrag(); // (bug hunt GM13, 30 Nov 2026: nor a drag in the hand, when the map was changed by a key: a fog stroke went on on the new map)
-      if (prevMapId && !view.cam.auto) cams.set(prevMapId, { s: view.cam.s, tx: view.cam.tx, ty: view.cam.ty });
+      const cam = routeCam || view.cam;
+      if (prevMapId && !cam.auto) cams.set(prevMapId, { s: cam.s, tx: cam.tx, ty: cam.ty });
       ui.selected = null; ui.selFx = null; ui.selFxs = []; ui.selSpell = null; ui.aimFrom = null;
       ui.trigPlace = null; ui.trigPick = null; ui.netPick = null; // (VD5: a trigger of the other map no longer waits for a click)
       ui.expanded = null;
@@ -551,9 +641,12 @@ const Play = (() => {
       if (ui.tool === 'oldschool' && !(m && m.os)) setTool('select');
     }
     const q = (s.settings && (s.settings.editQuality || s.settings.quality)) || 'high';
-    FX.setQuality(q); Moments.setQuality(q); view.setQuality(q);
+    const detail = s.settings.dmDetail;
+    const density = detail === 75 ? 85 : 0;
+    FX.setQuality(q, density); Moments.setQuality(q, density);
+    view.setQuality(q, { ...s.settings, tvFps: 0, fxRes: 0, particles: density, treeShade: 'auto' });
     if (typeof SpellGL === 'object') SpellGL.setOff(!!(s.settings && s.settings.spellGpu === false)); // Second Builder (second-spell-warmup)
-    view.setWide(wideFor(ui.tool));
+    view.setWide(!!route || wideFor(ui.tool));
     view.setAnimMode((s.settings && s.settings.gmAnim) || 'light');
     view.setFxMode((s.settings && s.settings.gmFx) || 'light'); // Prototype 19
     view.setDrawMode((s.settings && s.settings.animDraw) || 'cpu');
@@ -565,6 +658,7 @@ const Play = (() => {
     const mv = s.floorMove; const flMove = !!(mv && m && mv.to === m.id && view.map && view.map.id === mv.from && mv.at !== floorSeen);
     if (flMove) floorSeen = mv.at;
     // (16 Dec 2026, the floor stack) the floor left, as it is on the screen now: a still of it, its floors below seen through its holes
+    if (switched && !flMove && floorRunG) { below.halt(); floorRunG = null; floorStill(false); } // (another map opened during a move: it takes clicks at once)
     if (flMove) below.halt(); // (a move still running ends first: the floor left is pictured unscaled)
     const flLeft = flMove ? FloorBelow.capture(view, els.viewport, { cut: below.on || mv.dir === 'down', gm: true }) : null;
     const flLeftMap = flMove ? view.map : null;
@@ -678,22 +772,27 @@ const Play = (() => {
     if (it.id === 'toolbox' && popId !== 'toolbox') ui.tb = 'home';
     if (it.tool) {
       if (ui.tool === it.id && it.pop) { togglePop(it.id, btn); return; }
-      if (it.id === 'grid' && gridUnmatched()) ui.gridShape = 'fit'; // (YC18: a grid never matched opens on Fit, step 1 lit)
-      setTool(it.id);
+      if (it.id === 'grid') pickGrid(); else setTool(it.id);
       if (it.pop) openPop(it.id, btn); else closePop();
       return;
     }
     togglePop(it.id, btn);
   }
 
+  // Grid opens on Match (Glinn, 22 Dec 2026; before, with the eraser in hand: a click took the grid away). A grid never
+  // matched has step 1 armed (YC18); on a matched one a drag looks around, and step 1 arms it again
+  function pickGrid() { if (ui.gridShape !== 'fit') { settleArea(); ui.gridLastTool = ui.gridShape; ui.gridShape = 'fit'; } setTool('grid', { rest: !gridUnmatched() }); }
   function setTool(t, opts = {}) {
+    if (unavailable() && ['walls', 'fog'].includes(t)) { routeWarning(); return; }
+    if (t !== ui.tool && trPaint) { spawnCancel?.(); trPaint = null; els.stage.classList.remove('tr-painting'); trCard?.refresh(); }
     if (t === 'notes') t = 'mark'; // (U1: the old Notes tool is Marks; an old rail pin may still name it)
     // 4.8: the Map tool in hand: both screens keep the fog ready for a move
     if ((t === 'map') !== (ui.tool === 'map')) { if (view) view.prepareMove(t === 'map'); cmd('move.prepare', { on: t === 'map' }); }
     if (t !== 'fx') fxPolySettle(); // (11 Dec 2026: a Shape of Paint effect, as Draw's)
-    if (t !== 'oldschool') { OS.settle(); OS.leaveTool(); OS.closeLists(); } // (YH27: and its floating tile lists) (Beta 3.22: a shape half drawn goes; Beta 3.68: and a picked light; UI audit VG3: from three corners the shape is closed instead)
-    if (t !== ui.tool) ui.fitRest = false; // (YC1: Fit picked up again matches again)
+    if (t !== 'oldschool') { OS.settle(); OS.closeLists(); } // (YH27: and its floating tile lists) (Beta 3.22: a shape half drawn goes; Beta 3.68: and a picked light; UI audit VG3: from three corners the shape is closed instead)
+    if (t !== ui.tool || opts.rest) ui.fitRest = !!opts.rest; // (YC1: Fit picked up again matches again; from pickGrid: at rest)
     ui.tool = t;
+    if (t !== 'oldschool') OS.leaveTool(); // (after the change: before it, the faint frame of the largest drawing was drawn once more and could stay)
     floorAlign();
     ui.pickAny = false; // (VA5)
     endTrigAim(); // (VD5)
@@ -710,13 +809,13 @@ const Play = (() => {
     view.setHandles(t === 'fx' ? 'all' : WallsTool.PLAY_TOOLS.includes(t) ? 'party' : false); // (Prototype 4: the party's marker in every Play tool)
     syncAreas(); // (Beta 3.64: the outlines of the painted areas, only in Effects → Elements)
     view.setGizmo(t === 'asset'); // (Beta 3.10: the frame round a picked asset)
-    view.setWide(wideFor(t)); // (Prototype 5: the Build tools show the whole map with its light and effects)
+    view.setWide(!!route || wideFor(t)); // (Prototype 5: the Build tools show the whole map with its light and effects)
     Party.toolChanged(t);
     view.setAreaMode(t === 'fog');
     if (t !== (ui.areaTool || 'fog')) settleArea(); // (VG3; 11 Dec 2026: a Shape of the grid's is ended by leaving the Grid tool)
     if (t !== 'fog' && t !== 'grid') view.setRoomPreview(null);
     if (t !== 'fog') ui.markRoom = false; // (YE25)
-    if (t === 'grid' && ui.gridShape === 'fit') armFit(); else if (ui.align && ui.align.fit) stopAlign(); // (11 Dec 2026: Fit in hand)
+    if (t === 'grid' && ui.gridShape === 'fit' && !ui.fitRest) armFit(); else if (ui.align && ui.align.fit) stopAlign(); // (11 Dec 2026: Fit in hand)
     updateReadout();
     updateAssetGhost();
     placeCard();
@@ -794,7 +893,10 @@ const Play = (() => {
     // (5 Dec 2026, rulesets) Spells is the Areas tool under Cyberpunk RED
     // (8 Dec 2026) and Tactical, the areas with every piece of the map
     const spBtn = els.rail.querySelector('[data-id="spell"]'); const A = rules().tactical || rules().areas;
-    if (spBtn && spBtn.dataset.tool !== A.tool) { spBtn.dataset.tool = A.tool; spBtn.dataset.tip = A.tip; const lb = spBtn.querySelector('.rail-label'); if (lb) lb.textContent = A.tool; }
+    if (spBtn && spBtn.dataset.tool !== A.tool) { spBtn.dataset.tool = A.tool; spBtn.dataset.tip = A.tip; const lb = spBtn.querySelector('.rail-label'); if (lb) lb.textContent = A.tool;
+      // (the rail is built before a campaign is open: its picture, its name for a screen reader and the two tips that name the game's things)
+      spBtn.setAttribute('aria-label', A.tool); const ic = spBtn.querySelector('svg'); if (ic) ic.replaceWith(iconEl(spellToolIcon()));
+      for (const g of RAIL) for (const it of g.items || []) if (it.id === 'select' || it.id === 'party') { const b = els.rail.querySelector(`.rail-btn[data-id="${it.id}"]`); if (b) b.dataset.tip = it.tip; } }
     // Point and Draw are in the Toolbox: while one of them is in use, the Toolbox button stays lit
     // and carries that tool's icon as a small badge
     const mapTool = ui.tool === 'point' || ui.tool === 'draw' || ui.tool === 'mark';
@@ -842,14 +944,15 @@ const Play = (() => {
       'Blending is how a floor runs into the floors around it: Sharp, Soft, Natural or Tiled; the small button beside it fine-tunes. A floor blends with the floors at its own height; where a higher or lower one begins there is a step.',
       'Doors open and shut on the table: the leaf swings when you open a door.',
       'Your own tiles go into the library\'s Tiles section; the first time you use one, you set its grid. Right-click any floor → Adjust grid: its joints are the squares. Drag a tile from the library onto a floor to give it that tile.'],
-    map: ['Drag the map to move it; Alt + wheel scales it. Fog, grid, tokens and effects move with it.', 
+    map: ['With the Map tool from the rail, drag the map to move it; Alt + wheel scales it. M opens only this panel. Fog, grid, tokens and effects move with it.', 
       'Colours change the picture and its assets only. Each map keeps its own. Fine-tune the colours has the four sliders.', 'Hold Original to compare, here and on the table.',
       'Right-drag or Space-drag moves your view; F fits it to the table, Shift + F shows everything.'],
     fx: () => [...({ // (Beta 3.60: by group)
       scene: ['On this map (beside the panel; ‹ slides it in, the tab slides it out): a tile for each weather layer, each kind of effect and the lights. A click opens its settings beside it (a weather layer\'s trash is there); a double-click on an effect opens its settings, the eye hides it from the players. Add puts a single weather layer in.',
-        'Weather covers the whole table and stays put when you move the map. Your game\'s mixes come first; More shows the others and your own. Save mix keeps this map\'s weather for other maps. With lightning in the mix, the Lightning button flashes it whenever you like.',
-        'Wind: the living trees, the grass and what drifts take it from the weather until you move the slider. Advanced wind: where it blows from, how the trees take it, Storm, and back to the weather\'s wind.',
+        'Weather covers the whole table and stays put when you move the map. Your game’s presets come first, followed by the other presets and your saved mixes. Save mix keeps this map’s weather for other maps.',
+        'Wind has its own tab beside Elements.',
         'Indoors: paint over houses and caves; the weather stays off there.', 'New weather and a new light come in over 2 seconds.', 'The mixes work on the hotbar and the button deck too.'],
+      wind: ['Drag the compass to turn the wind. The sample oak uses the map’s wind.', 'Changing a setting takes over from the weather. Follows the weather hands control back. Storm overrides either setting until you switch it off or make a manual adjustment.', 'Strength sets a starting point for Lean, Branches and Leaves. Fine-tune those three last.'],
       lights: ['Map light (on top): Day, Dawn, Dusk, Night, Cave, Darkness and the colour of the dark set the light of the whole map; lights and fires shine through the dark. Day, Dusk, Night and Cave work on the hotbar and the button deck too.', 'Holder: a light with what holds it (a wall light sits on the wall near the click). Flame: a flame and its light. Just light: light only; click a token so it carries it. Daylight: Window light, Light shaft, Lens flare, Stained glass and Sun patch with a click; Sun through leaves, Dappled light and God rays you paint. Their settings are on the card beside the panel; Ctrl + wheel turns one that has a direction. Select (beside the panel) picks a light to change or move it.', 'With Select, click a light to pick it: the same rows change it, drag moves it, Delete removes it.', 'The same panel is in Draw → Structure → Light.', 'The party\'s own light is set in Party marker (U).', 'Lights show once the map is dark: Map light or Darkness.'],
       elements: ['Pick an effect: a click on the map places it, or a drag paints it. The effect knows which.', 'For painted effects Box, Round, Brush and Erase come out at the side. Alt erases with the shape in hand; [ and ] size the brush.',
         'Select (on top of the tools beside the panel) shows what is on the map: a marker on every click effect, a thin outline round every painted area. Click a marker, or inside an area, to change it (a second click takes the area under it); drag a marker to move it, right-click it for more; a click beside lets go. With any other tool the map is clean and a click or drag makes the effect.', 'Each effect remembers its own colour and size. Painting in another colour starts a new area by itself.',
@@ -869,19 +972,19 @@ const Play = (() => {
       walled() ? 'Line of sight: they see what the walls allow.' : 'No walls (or line of sight off): they reveal a circle around them.',
       'What they revealed stays revealed, also when you remove the party.', 'A split group: Another party.'],
     get spell() { const A = rules().areas; const G = rules().grid; return [`Pick ${A.one === 'spell' ? 'a spell' : 'an area'} from the list, or set up your own: a shape at the side, its size, its look.`, `Click the map to ${A.verb}; drag to aim a cone, line${rules().shapes && !rules().shapes.includes('cube') ? '' : ' or cube'}.`, 'Ctrl + wheel turns the area before you place it (Shift: small steps).', `+ and − change the size in ${Geom.dist(G.sizes[0])} steps.`,
-      'Shift snaps the aim to 15°, Alt skips the grid.', 'Right-click a placed area for its options; H hides it from the players.', `Drag ${A.one === 'spell' ? 'a spell' : 'an area'} onto the hotbar to ${A.verb} it with a number key.`, `When it is ${A.verbed}: a screen effect, whether players see the squares, counting rounds, the sounds. Speakers: Tablescape settings → Sound.`,
+      'Shift snaps the aim to 15°, Alt skips the grid.', 'Right-click a placed area for its options; H hides it from the players.', `Drag ${A.one === 'spell' ? 'a spell' : 'an area'} onto the hotbar to ${A.verb} it with a number key.`, `When it is ${A.verbed}: screen effects, squares, hidden placement, rounds and sound. Escape closes the open card first. Speakers: Tablescape settings → Sound.`,
       ...(tactical() ? ['A piece\'s tile places one per click; Alt places it off the squares.', 'Select: a click on a piece opens its sheet (H hides it, Del removes it).', 'Ctrl + wheel turns the piece in hand.'] : [])]; }, // (audit YJ28: the pieces too) // (5 Dec 2026, the review: the ruleset's words)
     asset: ['Stamp places one per click, Scatter paints many.', 'Library: your own pictures and animations. Living: trees, bushes and mushrooms that move in the wind.',
       'Every living tree looks a little different and is turned a little differently; Another look gives a selected one a new look. Mixed sizes and Scatter paint a forest.',
-      'The wind in the trees is the map\'s wind: Effects → Scene.', 'Look is the look of the next one you place; a picked asset shows its own look in the panel.',
+      'The wind in the trees is the map\'s wind: Effects → Wind.', 'Look is the look of the next one you place; a picked asset shows its own look in the panel.',
       'Click a placed asset to select it; Shift + click or Shift + drag selects several.', 'Drag to move, Ctrl + wheel to turn, [ and ] to resize.',
       'A picked asset has a frame: pull a side to make it flat or long, a corner to size it, the knob to turn it (Shift: steps of 15°).',
       'Assets lie under tokens and only react while this tool is on.'],
     layers: ['Click a row to open its settings; a token\'s row also picks it on the map.', 'The eye hides a thing from the players, the bin removes it; Ctrl + Z brings it back.'], // (YC35: what is true for every row)
-    get grid() { return ['A new map: Match (on top beside the panel). Drag across the grid printed on the map, then Squares 1 inch so miniatures fit.', `One cell is ${Geom.dist(rules().grid.cell)}.`, 'G switches the grid on or off.',
+    get grid() { return ['A new map: Match (on top beside the panel). Drag across the grid printed on the map, then Scale to 1 inch so miniatures fit.', `One cell is ${Geom.dist(rules().grid.cell)}.`, 'G switches the grid on or off.',
       'Erase takes the grid off where you paint, Paint puts it back on: Brush (Softness gives it a soft edge), Box, Shape (click its corners), Room. Alt does the other one; [ and ] size the brush. Erase all, then Paint, for a grid only where you want it.',
       'No grid on keeps the grid off the trees among the assets, painted Roofs and Drop pits.',
-      'Opacity and Look are at the foot of Match; Look opens a card: the eight looks, the colour (Auto: light on dark ground, dark on light), the line width and whether the grid lies over or under the assets.']; },
+      'Alignment fine-tunes tilt and position. Look opens from Match or Paint: the eight looks, the colour (Auto: light on dark ground, dark on light), the line width and whether the grid lies over or under the assets.']; },
     sound: ['The chapter\'s ambience plays on every map of this chapter that has no sounds of its own.', 'A map with its own sounds replaces the chapter ambience while it is on the table. A video map\'s own sound has its row too.',
       'Fight music fades in over the ambience and out again when the fight ends. With "Fight music starts with Initiative" a fight in Initiative starts and ends it.',
       'The card that sounds on the table says Playing. Mute fades everything out, for talk out of the game.',
@@ -903,8 +1006,8 @@ const Play = (() => {
       ? ['Click the map to place the counter. Its − and + work in every tool.', ui.mark.auto ? 'It moves on Next round; counting down stops at 0 and lights up.' : 'It changes only when you click − or +.']
       : ['Click the map to place it; type in Text first and it says something.', 'Only me: only on your screen, never on the TV. J starts a note like that.', 'Drag a mark to move it; click it, or its row in the list, for its options.']),
     timer: ['Normal: a round dial at a short end or in the middle of the TV.', 'Dramatic: a big number in the middle, pulsing darker towards zero.', 'A running dial can still move to another end.'],
-    talk: ['Click a portrait to bring it in, click it again to take it out. The newest one stands in front.', 'With players on both long sides, the far side gets its own copy.',
-      'The chips pick Ready, All or one of your Portraits folders; Library has every portrait.', 'The mirror button turns a portrait to face the other way.', 'The look of the band: Campaign settings → Looks.'],
+    talk: ['Click a portrait below, or drag it onto the small TV: it comes in and speaks. Take out, or the ✕, sends it away; five stand there at most.', 'With players on both long sides, the far side gets its own copy.',
+      'The groups at the side: Ready (ticked for this chapter), Spoke today, and All with your Portraits folders.', 'Under the small TV, for the picked portrait: Take out, Mirror, Hidden, Height, Size, Blood and Shade.', 'The look of the band: Campaign settings → Looks.'],
     toolbox: ['P and D switch the map tools, X is the marker.', 'Right-click a panel to pin it to the rail or put it on the hotbar.'],
     round: ['Drag the badge over the picture of the TV.', 'With players on both long sides, the second badge follows, turned towards the far side.'],
   };
@@ -915,7 +1018,7 @@ const Play = (() => {
         `Sight on a player's line: their token reveals the fog by its own line of sight, light and ${dvSwitch() ? 'whether it sees in the dark' : 'darkvision'}; the party marker on that map rests.`,
         'Ctrl + wheel turns a token (with Shift: in small steps).'];
   const HELP_VARIANTS = {
-    fx: [{ fxMode: 'place' }, { fxMode: 'light', lightTab: 'sources' }, { fxMode: 'weather' }],
+    fx: [{ fxMode: 'wind' }, { fxMode: 'place' }, { fxMode: 'light', lightTab: 'sources' }, { fxMode: 'weather' }],
     walls: ['wall', 'room', 'door', 'edit', 'erase'].map((m) => ({ 'walls.mode': m })),
     point: ['ping', 'laser', 'spot', 'measure'].map((m) => ({ 'point.mode': m })),
     draw: ['chalk', 'pen', 'erase'].map((m) => ({ 'draw.mode': m })),
@@ -948,8 +1051,8 @@ const Play = (() => {
     for (const x of TB.PANELS) { const tips = TB.PANEL_TIPS[x.id]; if (tips) add(x.label, tips, x.id); }
     add('Snapshots', Snaps.def().tips, 'snaps');
     // (audit MENU-1) the "?" of Floors and Travel
-    add('Floors', ['A click on a floor: its card. A double-click or Enter: go there.', 'Drag a floor onto another to move it; right-click a floor: Rename, Move, Take out, Delete.', 'Page Up and Page Down go a floor up or down.', 'The floor below: how the floors under this one show through its holes.'], 'floors');
-    add('Travel', ['Go or Halt slides the ground under the table; in a fight, each round moves it after Go.', 'A strip says what a feature or an asset is set to: its switch turns it on, a click puts its settings out beside the card.', 'Travel assets: a boat or cart the party stands on goes with the map. Add, then click the asset.', 'A token left behind shows an arrow at the edge: right-click it to Catch up or Move to the edge.', 'Reset puts everything back to before the first Go.'], 'travel');
+    add('Floors', ['A click on a floor: its card. A double-click or Enter: go there.', 'Drag a floor onto another to move it; right-click a floor: Rename, Move, Take out, Delete.', 'Page Up and Page Down go a floor up or down.', 'Transition & depth: Ascend, Fade or Instant, and how the floors under this one show through its holes.'], 'floors');
+    add('Travel', ['Go or Halt slides the ground under the table; in a fight, Move each round lets the rounds move it.', 'Edit route shows the whole strip, to place scenery along the way. Spawn: what passes by.', 'A strip says what a feature or an asset is set to: its switch turns it on, a click puts its settings out beside the card.', 'Travel assets: a boat or cart the party stands on goes with the map. Add, then click the asset.', 'A token left behind shows an arrow at the edge: right-click it to Catch up or Move to the edge.', 'Reset puts everything back to before the first Go.'], 'travel');
     add('Tokens on the map', SHEET_TIPS(), 'sheet');
     // H4: the hotbar (it has no "?" of its own)
     add('Hotbar', ['Right-click an empty slot to pick an action, a panel or a tool for it; 1 to 0 play the slots.', 'Anything from the Library or a panel (a token, a sound, a handout, a portrait): drag it onto a slot.',
@@ -958,7 +1061,7 @@ const Play = (() => {
     add('Ready', ['Each chapter has one Ready list: the tokens, portraits, handouts and sounds you want at hand there.', 'The tick on a picture (in the Library, All tokens, the portraits\' and the handouts\' lists) puts it on the list, or takes it off. Dragging onto the Library\'s Ready row does the same.',
       'Tokens, Conversation and Handouts show their part of it; with nothing ready yet they show everything.', 'Right-click the map → Ready to drop something from it in.'], 'ready');
     // (YR49) the Library's "?"
-    add('Library', ['A click uses a file: a map opens, a token is picked up, a sound plays once. Drag one onto the map to place it there.',
+    add('Library', ['A click on a map, handout, portrait or overlay shows it big, with its buttons; a token is picked up, a sound plays once. Drag one onto the map to place it there.',
       'Ctrl-click tokens and portraits to pick several, then put them all on the Ready list.', 'The tick on a picture puts it on this chapter\'s Ready list, the strip at the bottom.',
       'The star keeps a file on the Starred shelf.', 'Right-click a file: Rename, Move, Delete, Show in folder.', 'Shift L: full screen and back to the side.'], 'library');
     return out;
@@ -1072,6 +1175,7 @@ const Play = (() => {
     }
   }
   function openPop(id, anchor) {
+    if (unavailable() && ['walls', 'fog', 'vision'].includes(id)) { routeWarning(); return; }
     if (id === 'talk' && S) { TB.openPanel('talk'); renderRail(); return; } // (YU15.4: the open rail panel stays, as with Handouts) // (Second Builder, second-conversation-stage: a window of its own)
     if (!POPS[id] || !S) return;
     // N2 (open point): a chapter without a map: the map's panels don't open (they broke with "ran into a problem")
@@ -1088,7 +1192,7 @@ const Play = (() => {
     // YH7 (audit 12 Dec 2026): the same panel built anew after a pick keeps its top while it fits, and the keyboard stays
     // on the button just pressed
     popHeld = again && els.pop.style.top ? parseFloat(els.pop.style.top) : null;
-    const focusWas = again && els.pop.contains(document.activeElement) ? focusKeyOf(document.activeElement) : null;
+    const focusWas = again && (id !== 'grid' || UI.keyOpener()) && els.pop.contains(document.activeElement) ? focusKeyOf(document.activeElement) : null;
     popId = id;
     refreshers = [];
     const p = POPS[id];
@@ -1143,6 +1247,7 @@ const Play = (() => {
   function fitFlies() {
     const sr = els.stage.getBoundingClientRect(); const roster = els.roster ? els.roster.getBoundingClientRect().height : 0;
     for (const f of els.pop.querySelectorAll('.os-fly:not(.out)')) {
+      if (f.closest('.pop-dock')) continue;
       f.style.maxHeight = ''; f.classList.remove('fly-scroll');
       const room = Math.floor(sr.bottom - roster - 12 - f.getBoundingClientRect().top);
       if (room > 120 && f.scrollHeight > room + 1) { f.style.maxHeight = `${room}px`; f.classList.add('fly-scroll'); }
@@ -1157,6 +1262,38 @@ const Play = (() => {
     const roster = els.roster ? els.roster.getBoundingClientRect().height : 0;
     const ph = els.pop.getBoundingClientRect().height;
     const top = `${clamp(popHeld != null ? popHeld : popWant, 10, Math.max(10, sr.height - roster - ph - 12))}px`;
+    if (popId === 'fx') {
+      const bar = document.querySelector('#cmdk .ck-bar');
+      const edge = els.pop.getBoundingClientRect().right;
+      const rect = bar && bar.offsetParent && bar.getBoundingClientRect();
+      const inset = rect && rect.left < edge + 166 && rect.right > edge
+        ? Math.max(8, Math.ceil(rect.bottom + 6 - sr.top - parseFloat(top))) : 8;
+      for (const rail of els.pop.querySelectorAll(':scope > .os-tabs')) rail.style.top = inset + 'px';
+      const dock = els.pop.querySelector(':scope > .light-dock');
+      if (dock) dock.style.top = (inset + els.pop.querySelector('.fx-groups').offsetHeight + 6) + 'px';
+    }
+    if (popId === 'spell') {
+      const shapes = els.pop.querySelector('.sp-shapes');
+      if (shapes) {
+        const bar = document.querySelector('#cmdk .ck-bar');
+        const rect = bar && bar.offsetParent && bar.getBoundingClientRect();
+        const edge = els.pop.getBoundingClientRect().right;
+        const clearance = rect && rect.left < edge + 66 && rect.right > edge ? rect.bottom - sr.top - parseFloat(top) + 6 : 0;
+        const inset = Math.max(8, clearance);
+        shapes.style.top = inset + 'px';
+        for (const dock of els.pop.querySelectorAll('.sp-dock')) dock.style.top = (inset + shapes.offsetHeight + 6) + 'px';
+      }
+    }
+    if (popId === 'grid') {
+      const primary = els.pop.querySelector('.grid-modes-rail'), secondary = els.pop.querySelector('.grid-paint-tools');
+      const bar = document.querySelector('#cmdk .ck-bar'), rect = bar && bar.offsetParent && bar.getBoundingClientRect();
+      const edge = els.pop.getBoundingClientRect().right;
+      const inset = rect && rect.left < edge + (secondary ? 134 : 66) && rect.right > edge ? Math.max(8, rect.bottom - sr.top - parseFloat(top) + 6) : 8;
+      if (primary) primary.style.top = inset + 'px';
+      if (secondary) secondary.style.top = inset + 'px';
+      const dock = els.pop.querySelector('.grid-dock');
+      if (dock && primary) dock.style.top = (inset + (secondary || primary).offsetHeight + 6) + 'px';
+    }
     if (els.pop.style.top === top) return;
     // YS1: a fold or a pick that changes the height: the panel glides there (0.18 s) instead of jumping under the mouse
     els.pop.classList.toggle('pop-glide', !!glide && !!els.pop.style.top);
@@ -1198,14 +1335,17 @@ const Play = (() => {
     if (Hot && Hot.place) Hot.place();
     const pop = popId && els.pop.classList.contains('on') ? els.pop : null;
     const right = pop ? pop.offsetLeft + Math.max(pop.offsetWidth, ...[...pop.children].map((c) => c.offsetLeft + c.offsetWidth)) : 0;
+    const side = $('.fl-col', els.tctl) || els.tctl; // (Floors and Travel beside the table preview: "Send to table" never goes under them)
     for (const el of [els.hint, els.topbar]) {
       if (!el) continue;
       if (el.style.left) el.style.left = '';
       const w = el.offsetWidth; const host = el.offsetParent;
-      if (!pop || !w || !host || pop.offsetParent !== host) continue;
+      if (!w || !host) continue;
       const at = host.clientWidth / 2 - w / 2;
-      const need = right + 10 - at; const room = host.clientWidth - 8 - (at + w);
-      if (need > 0 && pop.offsetTop < el.offsetTop + el.offsetHeight) el.style.left = `calc(50% + ${Math.round(Math.max(0, Math.min(need, room)))}px)`;
+      const end = side && side.offsetWidth ? side.getBoundingClientRect().left - host.getBoundingClientRect().left : host.clientWidth;
+      const need = pop && pop.offsetParent === host && pop.offsetTop < el.offsetTop + el.offsetHeight ? Math.max(0, right + 10 - at) : 0;
+      const by = Math.max(8 - at, Math.min(need, end - 8 - (at + w)));
+      if (Math.abs(by) >= 1) el.style.left = `calc(50% + ${Math.round(by)}px)`;
     }
   }
   function refreshPop() {
@@ -1312,7 +1452,7 @@ const Play = (() => {
   // the fold out to the side") a fold is a row that reads as a button, its icon and an arrow to the right; a click
   // slides its content out as a card beside the panel, as Grid's Look does; again, its ✕ or Esc slides it back. One card
   // a panel; it stays as it was left while the app runs (ui.folds, as Grid's Look card)
-  const FOLD_ICONS = { mapFine: 'adjustments-horizontal', mapTurn: 'rotate', fogAreas: 'map-pin', fogSight: 'eye', fxMoreWind: 'wind', asFx: 'sparkles' };
+  const FOLD_ICONS = { ltMore: 'adjustments-horizontal', mapFine: 'adjustments-horizontal', mapTurn: 'rotate', fogAreas: 'map-pin', fogSight: 'eye', wallsSight: 'eye', asLook: 'adjustments-horizontal', asFx: 'sparkles' };
   let foldNow = null; // (the open fold's card in this build: { key, row, card, taken })
   const foldKey = () => (popId && ui.folds[popId]) || null;
   function foldSet(key) {
@@ -1375,6 +1515,7 @@ const Play = (() => {
     if (!popId) return;
     for (const w of els.pop.querySelectorAll(':scope > .os-flywrap')) { if (w.classList.contains('docked')) continue; if (w._place) w._place(); else placeBeside(w); }
     fitFlies();
+    if (Hot && Hot.place) Hot.place(); // (the bar was placed before the card had its place: the card lay on its first slots)
   }
   const popFoot = (text, ...btns) => h('div', { class: 'row os-status' }, typeof text === 'string' ? h('span', { class: 'grow hint' }, text) : text, ...btns.filter(Boolean));
   const secLabel = (t) => h('span', { class: 'ctl-label pop-sec' }, t);
@@ -1459,7 +1600,7 @@ const Play = (() => {
     });
     const twoBtns = h('div', { class: 'pop-two' },
       btn('Fit to table', 'maximize', fitTable, { tip: 'Show the whole map on the table' }),
-      btn('Squares 1 inch', 'ruler-measure', oneInch, { tip: 'Scale the map so one grid cell is one inch on the table' }));
+      btn('Scale to 1 inch', 'ruler-measure', oneInch, { tip: 'Scale the map so one grid cell is one inch on the table' }));
     // (11 Dec 2026, Glinn: "We don't need the ground option here anymore given that we can set everything in the drop and
     // rise effect now. You can leave it for the oldschool tool") no Ground here: a drawn map has it in Draw → Ground
     const has = h('div', { class: 'stack map-has' }, size, twoBtns, videoBox,
@@ -1579,7 +1720,7 @@ const Play = (() => {
     const mapId = S.editMapId;
     toast('Map scaled: one grid cell is now one inch on the table.', { undo: () => cmd('history.undo', { mapId }) });
   }
-  // (YC32) Fit to table says so, with Undo, as Squares 1 inch does
+  // (YC32) Fit to table says so, with Undo, as Scale to 1 inch does
   async function fitTable() {
     const f = fitView(); const mapId = S.editMapId;
     if (!f) return;
@@ -1816,7 +1957,7 @@ const Play = (() => {
     return d ? d.label : f.preset;
   };
   // colour swatches: the effect's own colours, a few presets and a picker
-  function colorSwatches(get, set, label = 'Colour', list = FXDATA.COLORS) { // (point 13: list, the colours of the dark)
+  function colorSwatches(get, set, label = 'Colour', list = FXDATA.COLORS, listen = bind) { // (point 13: list, the colours of the dark)
     const wrap = h('div', { class: 'swatches color-row' });
     for (const c of list) {
       wrap.append(h('button', {
@@ -1831,7 +1972,7 @@ const Play = (() => {
     const pick = UI.colour({ 'aria-label': 'Any colour', oninput: (e) => set(e.target.value, pickKey) });
     const pickBox = h('label', { class: 'swatch pick', 'data-tip': 'Any colour' }, iconEl('palette'), pick);
     wrap.append(pickBox);
-    bind(() => {
+    listen(() => {
       const v = get() || '';
       let preset = false;
       for (const b of wrap.querySelectorAll('button.swatch')) { const on = b.dataset.v === v; b.classList.toggle('on', on); preset = preset || on; }
@@ -2160,7 +2301,7 @@ const Play = (() => {
     const cone = () => { const f = P(); return f ? !!f.cone : !!ltDef().cone; };
     const flameBase = () => { const f = P(); const d = f ? Fixtures.defOfLight(f) : ltDef(); return ((d && d.r) || 1) * cellK(); };
     const satOwn = () => { const f = P(); return f ? ltSat({ ...f, sat: null }) : ui.lt.color ? 0.7 : 0.25; };
-    const more = popFold('ltMore', 'More', // (YE30: the same fold as every other panel's More)
+    const more = popFold('ltMore', popId === 'fx' ? 'Light settings' : 'More', // (YE30: the same fold as every other panel's More)
         slider({ label: 'Brightness', min: 0.1, max: 1, step: 0.05, get: () => { const f = P(); return f ? f.intensity ?? 1 : ui.lt.intensity ?? ltDef().intensity ?? 1; }, set: (v, k) => { if (P()) upd({ intensity: v }, k); else { ui.lt.intensity = v; saveLt(); } }, fmt: pct }),
         // (YE26: one choice for how it lives: Steady and Flicker are the flicker switch, Pulse and Sputter the wave)
         seg({ label: 'Its light', options: [{ value: 'steady', label: 'Steady' }, { value: 'flicker', label: 'Flicker', tip: 'A flame\'s restless light' }, { value: 'pulse', label: 'Pulse', tip: 'Breathes slowly: magic, a heartbeat' }, { value: 'sputter', label: 'Sputter', tip: 'A dying torch: it gutters and almost goes out now and then' }],
@@ -2212,11 +2353,12 @@ const Play = (() => {
   // The group follows ui.fxMode ('weather' Scene · 'light' Lights · 'place' and 'paint' Elements), as everything that
   // opens Effects sets it; a click on a group tab sets it back.
   const FX_GROUPS = [
-    { id: 'scene', label: 'Scene', icon: 'sun-moon', tip: 'The whole map: weather, wind' }, // (review 14 Dec, point 13: the light went to Lights)
+    { id: 'scene', label: 'Scene', icon: 'sun-moon', tip: 'Weather and indoors' }, // (review 14 Dec, point 13: the light went to Lights)
     { id: 'lights', label: 'Lights', icon: 'bulb', tip: 'Lamps, lanterns, torches, candles, fires and plain light, and the map\'s light' },
-    { id: 'elements', label: 'Elements', icon: 'flame', get tip() { return rules().elements.tip; } }]; // (5 Dec 2026, the review: no magic under Cyberpunk RED)
+    { id: 'elements', label: 'Elements', icon: 'flame', get tip() { return rules().elements.tip; } },
+    { id: 'wind', label: 'Wind', icon: 'wind', tip: 'Wind across the map and how the trees respond' }]; // (5 Dec 2026, the review: no magic under Cyberpunk RED)
   const indoors = () => ui.fxMode === 'paint' && ui.region === 'roof';
-  const fxGroup = () => (ui.fxMode === 'light' ? (ui.lightTab === 'sources' ? 'lights' : 'scene') : ui.fxMode === 'weather' || indoors() ? 'scene' : dayNow() ? 'lights' : 'elements'); // (Beta 3.64: Daylight is part of Lights)
+  const fxGroup = () => (ui.fxMode === 'wind' ? 'wind' : ui.fxMode === 'light' ? (ui.lightTab === 'sources' ? 'lights' : 'scene') : ui.fxMode === 'weather' || indoors() ? 'scene' : dayNow() ? 'lights' : 'elements'); // (Beta 3.64: Daylight is part of Lights)
   const elKey = (el) => `${el.kind === 'region' ? 'r' : 'e'}:${el.id}`; // (YF10: as FXDATA.ELEMENTS' keys)
   const elOf = (kind, id) => FXDATA.ELEMENTS.find((x) => x.kind === kind && x.id === id) || (kind === 'region' && id === 'birdflight' ? { key: 'r:birdflight', kind, id, family: 'life', label: 'Circling birds' } : null); // (C14: no tile of its own: Circling birds → Over an area)
   // Beta 3.64: painted areas show a thin outline while Elements is open (Indoors: the roofs), and a click inside one
@@ -2256,7 +2398,8 @@ const Play = (() => {
   function setFxGroup(g) {
     if (ui.selFx || ui.selFxs.length) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
     if (g !== 'scene') ui.wxOpen = null; // (a weather layer's card beside Scene goes with it)
-    if (g === 'scene') ui.fxMode = 'weather';
+    if (g === 'wind') { fxPolySettle(); ui.fxMode = 'wind'; ui.fxSel = false; ui.fxFly = false; }
+    else if (g === 'scene') ui.fxMode = 'weather';
     else if (g === 'lights') { if (ui.ltDay) armDaylight(); else { ui.fxMode = 'light'; ui.lightTab = 'sources'; } } else armElement(ui.fxEl);
     openPop('fx'); updateBrushCursor(); showToolHint();
   }
@@ -2283,16 +2426,20 @@ const Play = (() => {
     const group = fxGroup();
     syncAreas();
     let body = []; let fly = null; let om = null;
-    if (group === 'scene') ({ body, fly, om } = sceneRows(o));
+    if (group === 'wind') body = windSection();
+    else if (group === 'scene') ({ body, fly, om } = sceneRows(o));
     else if (group === 'lights' && dayNow()) { ({ body, fly } = elementRows({ day: true })); body = [mapLightRows(), ...body]; } // (review 14 Dec, point 13: Map light on top)
     else if (group === 'lights') body = [mapLightRows(), h('div', { class: 'light-card' }, ...lightPanel({ picked: () => lookTarget(), rebuild: () => openPop('fx'), head: true, remove: true, day: () => { armDaylight(); openPop('fx'); updateBrushCursor(); showToolHint(); } }))];
-    else { ({ body, fly } = elementRows()); om = onThisMap(weatherPanel({ parts: true, first: () => rules().weather }), o); } // (YF9: On this map beside Elements too; review 14 Dec, point 3: against the tab column, as beside Scene: the second column it made room for is gone since YE15)
+    else { ({ body, fly } = elementRows()); om = onThisMap(weatherPanel({ parts: true, first: () => rules().weather }), { ...o, past: true }); }
     if (ui.selFxs.length > 1) { // (XA7: several picked on the map: what they share, for all of them)
       const ids = ui.selFxs.filter((id) => fxOf(id)); const kit = detailKit('fp');
       body = [h('div', { class: 'light-card' }, fxAllDetail(ids, ids.every((id) => Fixtures.isLight(fxOf(id))), 'pick', kit.local, kit.sl))]; fly = null; om = null; foldNow = null;
     }
     if (!om) omShown = null;
-    if (foldNow) { if (fly) foldDrop(); else fly = foldTake(); } // (review 14 Dec, point 8: a fold's card stands where Effects' cards stand, one at a time)
+    if (foldNow?.key === 'ltMore' && group === 'lights' && !fly) {
+      dockAssetCard();
+      foldNow.card.classList.add('light-dock');
+    } else if (foldNow) { if (fly) foldDrop(); else fly = foldTake(); } // (review 14 Dec, point 8: a fold's card stands where Effects' cards stand, one at a time)
     // (Beta 3.66: the tools beside the panel: Select first, then how the effect in hand goes down: Box, Round, Brush,
     // Erase for a painted one, Place for a click effect or a light)
     const paints = ((group === 'elements' || group === 'lights') && ui.fxMode === 'paint') || indoors(); // (review 14 Dec 2026: Sun through leaves and God rays are painted in Lights → Daylight)
@@ -2305,20 +2452,16 @@ const Play = (() => {
     const groups = h('div', { class: `os-tools os-tabs os-groups fx-groups${o.again ? '' : ' slide'}` }, ...FX_GROUPS.map((g, i) => h('button', {
       class: `tile ${g.id === group ? 'open' : ''}`, dataset: { v: `fxg-${g.id}`, g: g.id }, 'data-tip': g.id === group ? null : g.tip, 'aria-label': g.label, style: `--i:${i}`, onclick: () => setFxGroup(g.id), // (YF14: no tip over the tools from the open tab)
     }, iconEl(g.icon), h('span', {}, g.label))));
-    const shapes = tools ? h('div', { class: `os-tools os-tabs os-tabs2 fx-tools1 g-${group}${slide}` }, ...toolList.map(([v, label, icon, tip], i) => h('button', {
-      class: `tile ${toolOn(v) ? 'on' : ''}`, dataset: { v: `fxt-${v}` }, 'data-tip': tip, 'data-key': v === 'select' ? 'E' : null, 'aria-label': label, style: `--i:${i}`,
+    const shapes = tools ? h('div', { role: 'group', 'aria-label': 'Placement tools', class: `os-tools os-tabs os-tabs2 fx-placement g-${group}${slide}` }, ...toolList.map(([v, label, icon, tip], i) => h('button', {
+      class: `tile ${toolOn(v) ? 'on' : ''}`, 'aria-pressed': String(toolOn(v)), dataset: { v: `fxt-${v}` }, 'data-tip': tip, 'data-key': v === 'select' ? 'E' : null, 'aria-label': label, style: `--i:${i}`,
       onclick: () => { fxPolySettle(); if (v !== 'select' && v !== 'place') ui.paintShape = v; setFxSel(v === 'select'); },
     }, iconEl(icon), h('span', {}, label)))) : null;
     // (fixes C 3) with On this map slid out, a tile's card stands beside it, level with the tile, and slides under it
-    const wrap = fly ? h('div', { class: 'os-flywrap fx-flywrap', style: om && om.cardOff ? `--off:${om.cardOff}px` : null }, fly) : null;
+    const wrap = fly ? h('div', { class: 'os-flywrap fx-flywrap' + (tools ? ' past-parts' : ''), style: om && om.cardOff ? `--off:${om.cardOff}px` : null }, fly) : null;
     if (foldNow && wrap) foldNow.wrap = wrap;
     if (wrap) wrap._place = () => (om && om.place(wrap)) || placeBeside(wrap); // (review 14 Dec, second walkthrough: a weather layer's card level with its tile, any other from the panel's top; a fold's card: placeFold)
     fxSides = { els: [groups, shapes, wrap, ...(om ? om.els : [])], after: om ? () => { om.clear(); if (wrap) om.place(wrap); } : null };
-    const list = btn('List', 'stack-2', () => openPop('layers'), { kind: 'small', tip: 'All effects in Layers' });
-    if (group === 'scene') return h('div', { class: 'stack fx-panel fx-scene' }, ...body.filter(Boolean), h('div', { class: 'row os-status' }, h('span', { class: 'grow' }), list)); // (8 Dec 2026: On this map counts what is there; review 14 Dec, second walkthrough: Changes come in went, every change comes in over FXDATA.CHANGE_S)
-    const count = group === 'elements' ? h('span', { class: 'grow hint om-foot', role: 'button', tabindex: '0', 'aria-label': 'On this map', onclick: () => { ui.fxOnMap = !ui.fxOnMap; try { localStorage.setItem('fxOnMap', ui.fxOnMap ? '1' : '0'); } catch {} openPop('fx'); } }) : h('span', { class: 'grow hint' }); // (YF9: the count opens On this map)
-    bind(() => { const n = map().fx.filter((f) => !f.os && f.preset !== 'roof' && f.preset !== 'party' && !f.eye).length; count.textContent = n ? `${n} effect${n === 1 ? '' : 's'} on this map` : 'No effects on this map yet'; });
-    return h('div', { class: `stack fx-panel fx-${group}` }, ...body.filter(Boolean), h('div', { class: 'row os-status' }, count, list));
+    return h('div', { class: 'stack fx-panel fx-' + (group === 'wind' ? 'windpage' : group) }, ...body.filter(Boolean));
   }
   // Scene (8 Dec 2026, Glinn's layout A): WEATHER: this game's mixes (More for the rest), Lightning, the wind. (Review 14 Dec 2026, point 13: the map's light went to the top of Lights, mapLightRows) ON THIS MAP (fixes C 3, his mock-up A) is a slide-out
   // beside the rail: a tile for each weather layer, each kind of effect placed and the lights (a click opens its
@@ -2341,7 +2484,6 @@ const Play = (() => {
   }
   function sceneRows(o = {}) {
     const W = weatherPanel({ parts: true, first: () => rules().weather });
-    const wind = windSection();
     const roof = btn('Indoors', 'umbrella', () => {
       if (indoors()) ui.fxMode = 'weather'; else { ui.fxMode = 'paint'; ui.region = 'roof'; if (ui.paintShape === 'erase') ui.paintShape = 'box'; }
       openPop('fx'); updateBrushCursor(); showToolHint();
@@ -2352,10 +2494,8 @@ const Play = (() => {
       fly: onMap.fly, om: onMap,
       body: [
         h('div', { class: 'ctl' }, sec('cloud', 'Weather', W.save, roof), W.presets),
-        indoors() ? greyIf(() => ui.paintShape !== 'brush' && ui.paintShape !== 'erase', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` })) : null,
         W.strike,
-        wind.main,
-        fxFold('fxMoreWind', 'Advanced wind', ...wind.adv), // (Beta 3.66)
+        indoors() ? greyIf(() => ui.paintShape !== 'brush' && ui.paintShape !== 'erase', slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` })) : null,
       ],
     };
   }
@@ -2684,13 +2824,11 @@ const Play = (() => {
     const kinds = (ls) => [...new Set(ls.map((l) => l.type))].sort().join('+');
     // (YF2) a mix with layers is lit only when it is the one chosen (by its name), not an own mix of the same kinds
     const lit = (p, now) => (p.layers.length ? now !== '' && wmap().weather.name === String(p.label).slice(0, 40) && kinds(p.layers) === now : now === '');
-    // (8 Dec 2026, Glinn: the list was too mixed) o.first: () => the ids of this game's mixes (rules().weather). They
-    // come first, then a More tile; More opens the others and the GM's own mixes after it (ui.wxMore)
-    const MORE = { id: 'more' };
+    // The current game's presets first, then all other presets and saved mixes.
     bind(() => {
       const now = kinds(wxLayers());
       const first = o.first ? o.first() || null : null;
-      const sig = JSON.stringify([own().map((p) => p.name), now, wmap().weather.name, first, first ? !!ui.wxMore : 0]);
+      const sig = JSON.stringify([own().map((p) => p.name), now, wmap().weather.name, first]);
       if (presets.dataset.sig === sig) return;
       presets.dataset.sig = sig;
       presets.innerHTML = '';
@@ -2699,15 +2837,9 @@ const Play = (() => {
       if (first) {
         const top = first.map((id) => WEATHER.find((p) => p.id === id)).filter(Boolean);
         const rest = all.filter((p) => !top.includes(p));
-        if (rest.length) list = [...top, MORE, ...(ui.wxMore ? rest : [])];
-        MORE.lit = !ui.wxMore && rest.some((p) => lit(p, now)); // (the weather on the map is one of those under More)
+        list = [...top, ...rest];
       }
       for (const p of list) {
-        if (p === MORE) {
-          presets.append(h('button', { class: `tile wx-more${MORE.lit ? ' on' : ''}`, dataset: { v: 'more' }, 'aria-expanded': String(!!ui.wxMore), 'data-tip': ui.wxMore ? 'Only this game\'s weather' : 'The other weather and your own mixes',
-            onclick: () => { ui.wxMore = !ui.wxMore; again(); placePop(); } }, iconEl(ui.wxMore ? 'chevron-up' : 'dots'), h('span', {}, ui.wxMore ? 'Less' : 'More')));
-          continue;
-        }
         presets.append(offer(h('button', {
           class: `tile ${lit(p, now) ? 'on' : ''}`, 'data-tip': p.own ? 'Your own mix. Right-click to delete it' : `${p.layers.length ? p.layers.map((l) => (WT[l.type] || {}).label).join(' + ') : 'No weather'}`,
           onclick: () => { if (!lit(p, kinds(wxLayers()))) applyWeather(p); }, // (YF2: a click on the lit mix leaves the tuned weather as it is)
@@ -2740,8 +2872,7 @@ const Play = (() => {
     });
     // lightning on demand, while the mix has lightning in it
     const strike = row(Hotbar.offer(btn('Lightning', 'bolt', () => { cmd('strike.now', {}); toast('Lightning!', { ms: 1200 }); }, { kind: 'primary wx-strike', tip: 'A lightning flash on the table right now; thunder follows' }), doHot('strike')));
-    // (YF16: in Scene it stands always, greyed without lightning, so the wind below it does not jump)
-    bind(() => { const on = wxLayers().some((l) => l.type === 'lightning' && !l.hidden); strike.hidden = !!o.plain || (!o.parts && !on); const b = strike.querySelector('button'); if (b) b.disabled = !on; });
+    if (strike) bind(() => { const on = wxLayers().some((l) => l.type === 'lightning' && !l.hidden); strike.hidden = !!o.plain || !on; const b = strike.querySelector('button'); if (b) b.disabled = !on; });
     // every single layer as a switch: lit while it is in the mix, click again to take it out
     async function toggleLayer(t) {
       const ls = wxLayers().filter((l) => l.type === t.id);
@@ -2757,7 +2888,7 @@ const Play = (() => {
         const layers = ls.map(({ type, amount, opacity, size, speed, color, dir, gust, thunder }) => ({ type, amount, opacity, size, speed, color, dir, gust, thunder }));
         const before = own().slice(); const was = before.some((o) => o.name === name);
         await ts.settings({ weatherPresets: [...before.filter((o) => o.name !== name), { name, layers }] });
-        if (o.first && !ui.wxMore) { ui.wxMore = true; again(); placePop(); } // (YF16: the new mix in sight, under More)
+        if (o.first) { again(); placePop(); }
         toast(was ? `${name} replaced` : `${name} saved with your mixes`, was ? { undo: () => ts.settings({ weatherPresets: before }) } : undefined); // (YF16: replacing one can be undone)
       }, { kind: o.parts ? 'small ghost fx-savemix' : '', tip: 'Keep this mix to use on other maps' });
     // (Beta 3.60) Effects → Scene lays the parts out itself (8 Dec 2026: Save mix in the Weather heading; the layers are
@@ -2787,19 +2918,63 @@ const Play = (() => {
   // as it is (from the weather until it is moved); moving it makes the wind the map's own. Advanced: back to the
   // weather's wind, where it blows from, how the trees take it, and the Storm button (also a hotbar button)
   const windWord = (s) => (s < 0.5 ? 'Still' : s < 1.3 ? 'A breeze' : s < 1.9 ? 'Windy' : s < 2.35 ? 'A gale' : 'A storm');
+  // The same wind and crown renderer as the map, with an isolated sample tree.
+  function windBanner(dial) {
+    const tree = { id: 'wind-sample', variant: 'oak_dark_green', base: 0, seed: 643, size: 4, x: 3, y: 2.5, rotation: 0, opacity: 1, hue: 0, bright: 1 };
+    const sample = [tree];
+    const still = h('img', { class: 'wind-still', src: Trees.stillUrl(tree.variant, 'large'), alt: '', draggable: false });
+    const crown = h('canvas', { width: 566, height: 308, 'aria-hidden': 'true' });
+    const air = h('canvas', { width: 566, height: 308, 'aria-hidden': 'true' });
+    const title = h('b', {}), source = h('span', {});
+    const banner = h('div', { class: 'os-prev wind-window' }, still, crown, air, h('div', { class: 'cap' }, title, source), dial);
+    const ctx = air.getContext('2d');
+    const reduced = matchMedia('(prefers-reduced-motion: reduce)');
+    const particles = Array.from({ length: 24 }, (_, i) => ({ x: (i * 197) % 566, y: (i * 131) % 308, k: 0.56 + (i % 6) * 0.1 }));
+    let w, target, last = 0, level, ready = false;
+    bind(() => {
+      target = Trees.windOf(map());
+      title.textContent = windWord(target.strength);
+      source.textContent = ({ storm: 'Storm override', weather: 'Following weather', calm: 'Following weather', own: 'Manual' })[target.from];
+      banner.classList.toggle('stormy', target.from === 'storm');
+    });
+    function frame(t) {
+      if (!banner.isConnected) { level?.free(); return; }
+      requestAnimationFrame(frame);
+      if (document.hidden || t - last < 32) return;
+      const dt = last ? Math.min(0.08, (t - last) / 1000) : 0;
+      last = t;
+      if (level === undefined) level = Trees.level(crown, () => { ready = false; });
+      const quiet = reduced.matches;
+      if (quiet && ready && Trees.settled(w, target)) return;
+      w = quiet ? { ...target } : Trees.ease(w, target, dt * 5);
+      const dir = w.dir * Math.PI / 180, dx = Math.cos(dir), dy = Math.sin(dir);
+      if (level && level.frame(sample, { dt, wind: w, shadows: true, animate: !quiet, matrix: [52, 0, 0, 52, 0, 0] }) && level.ready(sample)) {
+        still.hidden = true; ready = true;
+      } else { still.hidden = false; still.style.translate = dx * w.lean * 10 + 'px ' + dy * w.lean * 10 + 'px'; }
+      ctx.clearRect(0, 0, 566, 308);
+      if (w.strength <= 0.01) return;
+      ctx.lineCap = 'round'; ctx.lineWidth = 2;
+      for (const p of particles) {
+        const speed = w.strength * p.k;
+        if (!quiet) { p.x = (p.x + dx * speed * 118 * dt + 566) % 566; p.y = (p.y + dy * speed * 118 * dt + 308) % 308; }
+        const len = 3 + speed * 9;
+        ctx.strokeStyle = 'rgba(245,239,203,' + (0.2 * p.k + 0.1 * speed) + ')';
+        ctx.beginPath(); ctx.moveTo(p.x, p.y); ctx.lineTo(p.x + dx * len, p.y + dy * len); ctx.stroke();
+      }
+    }
+    requestAnimationFrame(frame);
+    return banner;
+  }
+
   function windSection() {
     const W = () => map().wind || { auto: true };
     const now = () => Trees.windOf(map());
     const set = (patch, key) => (key ? send(key, 'wind.set', patch) : cmd('wind.set', patch));
-    const word = windWord;
     // a change by hand: the wind is the map's own from now on, starting from the wind as it is
     const mine = (patch, key) => { const w = now(); set({ auto: false, storm: false, dir: Math.round(w.dir), strength: round(w.strength, 2), lean: round(w.lean, 2), branches: round(w.branches, 2), rustle: round(w.rustle, 2), ...patch }, key); };
-    const main = slider({ label: 'Wind', min: 0, max: 3, step: 0.05, get: () => now().strength, fmt: (v) => (W().auto === false ? `${word(v)} · own` : word(v)), // (YF23: while it does not follow the weather)
+    const main = slider({ label: 'Strength', aria: 'Wind strength', min: 0, max: 3, step: 0.05, get: () => now().strength, fmt: (v) => round(v, 2) + '×',
       set: (v, k) => { const f = Trees.fromStrength(0, v); mine({ strength: v, lean: round(f.lean, 2), branches: round(f.branches, 2), rustle: round(f.rustle, 2) }, k || 'wind-strength'); } });
     main.classList.add('fx-wind'); main.dataset.flash = 'wind';
-    const back = ib('arrow-back-up', 'Follow the weather', (e) => { e.preventDefault(); cmd('wind.set', { auto: true }); }, { cls: 'wind-back' }); // (YF23: the wind given back to the weather)
-    bind(() => { back.hidden = W().auto !== false; });
-    main.querySelector('.ctl-label').append(back);
     const follow = toggle({ label: 'Follows the weather', get: () => W().auto !== false, set: (v) => { if (v) cmd('wind.set', { auto: true }); else mine({}); } });
     const storm = Hotbar.offer(btn('Storm', 'tornado', () => cmd('wind.storm', {}), { kind: 'small', tip: 'A storm until you click again, whatever the weather' }), doHot('storm'));
     bind(() => storm.classList.toggle('primary', !!W().storm));
@@ -2809,7 +2984,13 @@ const Play = (() => {
       slider({ label: 'Lean', def: 0, min: 0, max: 1, step: 0.05, get: () => now().lean ?? 0, set: (v, k) => mine({ lean: v }, k || 'wind-lean'), fmt: pct }),
       slider({ label: 'Branches', def: 1, min: 0, max: 3, step: 0.05, get: () => now().branches ?? 1, set: (v, k) => mine({ branches: v }, k || 'wind-branches'), fmt: pct }),
       slider({ label: 'Leaves', def: 1, min: 0, max: 3, step: 0.05, get: () => now().rustle ?? 1, set: (v, k) => mine({ rustle: v }, k || 'wind-rustle'), fmt: pct })];
-    return { main, adv };
+    const [switches, dial, ...response] = adv;
+    switches.classList.add('wind-switch');
+    return [
+      windBanner(dial),
+      switches, main, sep(),
+      h('div', { class: 'stack wind-response' }, h('span', { class: 'ctl-label fx-sec' }, iconEl('trees'), 'Trees'), ...response)
+    ];
   }
   function wxDetail(L, def, local, o = {}) {
     const wmap = o.map || map; const cmd = o.cmd || ((type, payload) => ts.cmd(type, payload)); const wsend = o.send || send; // (this map's own commands)
@@ -2914,7 +3095,7 @@ const Play = (() => {
   // how long a spell area lasts, in rounds ("Next round" ends it)
   const DURS = [null, 1, 2, 3, 5, 10, 60, 100];
   const stepDur = (v, d) => DURS[clamp(DURS.indexOf(v ?? null) + d, 0, DURS.length - 1)] ?? null;
-  const durText = (v) => (v == null ? 'Until removed' : v === 10 ? '1 minute' : v === 100 ? '10 minutes' : `${v} round${v === 1 ? '' : 's'}`);
+  const durText = (v) => (v == null ? 'Until removed' : rules().id !== 'cpred' && v === 10 ? '1 minute' : rules().id !== 'cpred' && v === 100 ? '10 minutes' : `${v} round${v === 1 ? '' : 's'}`); // (a round is 6 seconds in D&D and Pathfinder, 3 in Cyberpunk RED: there it says rounds)
   const WIDTHS = () => rules().grid.widths;
   const stepIn = (list, v, d) => (d > 0 ? list.find((x) => x > v) ?? list[list.length - 1] : [...list].reverse().find((x) => x < v) ?? list[0]);
   // (Beta 3.61) the spell in hand on a banner, the shapes by name at the side, the looks by name, and what is set once
@@ -3069,7 +3250,7 @@ const Play = (() => {
       }
       for (const sp of items) {
         list.append(Hotbar.offer(h('button', { class: `spell-row ${ui.spell.name === sp.name ? 'on' : ''}`, role: 'option', dataset: { n: sp.name }, onclick: () => { spellInHand(); pickSpell(sp); renderList(); } },
-          skinDot(sp.skin), h('span', { class: 'grow ellipsis' }, sp.name), h('span', { class: 'spell-meta' }, spellMeta(sp))), { kind: 'spell', ref: sp.name, label: sp.name, icon: skinOf(sp.skin).icon || 'flame' })); // (YJ6: the slot shows its look's icon)
+          skinDot(sp.skin), h('span', { class: 'grow ellipsis', 'data-tip': sp.name }, sp.name), h('span', { class: 'spell-meta' }, spellMeta(sp))), { kind: 'spell', ref: sp.name, label: sp.name, icon: skinOf(sp.skin).icon || 'flame' })); // (YJ6: the slot shows its look's icon)
       }
       if (!list.children.length) list.append(hint('No preset matches. Set up your own below.'));
     };
@@ -3092,12 +3273,13 @@ const Play = (() => {
     const ban = h('div', { class: 'os-prev sp-ban' }, art, cap);
     bind(() => {
       const sp = ui.spell; const sk = skinOf(sp.skin);
-      const sig = JSON.stringify([sp.name, sp.shape, sp.size, sp.width, sp.skin, sp.color, sp.mode, sk.label, unit()]);
+      const stays = sp.count || sp.duration || sp.mode === 'stay';
+      const sig = JSON.stringify([sp.name, sp.shape, sp.size, sp.width, sp.skin, sp.color, stays, sk.label, unit()]);
       if (ban.dataset.sig === sig) return;
       ban.dataset.sig = sig;
       art.dataset.shape = sp.shape;
       art.style.cssText = `--c:${sp.color || sk.c};--l:${sp.color ? `color-mix(in srgb, ${sp.color} 45%, #fff)` : sk.l};--d:${sp.color ? `color-mix(in srgb, ${sp.color} 40%, #000)` : sk.d}`;
-      cap.replaceChildren(h('b', {}, sp.name), [spellMeta(sp), sk.label.toLowerCase(), sp.mode === 'stay' ? 'stays' : 'a burst'].join(' · '));
+      cap.replaceChildren(h('b', {}, sp.name), [spellMeta(sp), sk.label.toLowerCase(), stays ? 'stays' : 'a burst'].join(' · '));
     });
 
     // the looks: a tile each, with its name (5 Dec 2026: the ruleset's: PF2 names them electricity, sonic, void, vitality …; Cyberpunk RED Ballistic, Explosive …)
@@ -3107,11 +3289,39 @@ const Play = (() => {
     bind(() => { for (const b of skins.children) { const on = b.dataset.v === ui.spell.skin; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } });
 
     const widthBox = h('div', {}, stepper({ name: 'Width', label: 'Width', get: () => ui.spell.width, prev: (v) => stepIn(WIDTHS(), v, -1), next: (v) => stepIn(WIDTHS(), v, 1), set: (v) => setSpell({ width: v }), fmt: (v) => Geom.dist(v) }));
+    widthBox.classList.add('sp-width');
     bind(() => { widthBox.hidden = ui.spell.shape !== 'line'; });
 
     // at the side: the shapes, by name; and the card of what is set once
     const shapes = sideTabs(shapesFor().map((x) => ({ value: x.id, label: shapeLabel(x.id), icon: x.icon, tip: x.id === 'aura' ? `${rules().aura === 'Aura' ? 'An aura' : 'An emanation'} from a token: click the token` : x.id === 'sphere' && rules().sphere === 'Burst' ? 'A burst from a grid corner' : x.id === 'cone' && rules().cone === 'quarter' ? 'A quarter circle from the caster' : null })), () => ui.spell.shape, (v) => setSpell({ shape: v }), { cls: 'side-tools sp-shapes', again: o.again, label: 'Shape' });
-    const card = ui.spellFly ? flyCard(`When it is ${A.verbed}`, () => { ui.spellFly = false; openPop('spell'); }, [
+    // Keep the active preset and the list viewport intact when changing cards.
+    const lookValue = h('span', { class: 'sp-value' });
+    const castValue = h('span', { class: 'sp-value' });
+    const strip = (key, label, icon, value) => h('button', {
+      type: 'button', class: 'fold-row sp-strip', dataset: { v: key }, 'aria-expanded': 'false',
+      onclick: () => showCard(openKey === key ? null : key),
+    }, iconEl(icon), h('span', { class: 'fold-label grow' }, label), value, iconEl('chevron-right'));
+    const castTitle = `When it is ${A.verbed}`;
+    const strips = { look: strip('look', 'Look', 'palette', lookValue), cast: strip('cast', castTitle, 'adjustments-horizontal', castValue) };
+    let openKey = null, current = null;
+    let lastLook = '';
+    bind(() => {
+      const sp = ui.spell, sk = skinOf(sp.skin);
+      const sig = [sp.skin, sp.color, sk.label].join('|');
+      if (lastLook !== sig) {
+        lastLook = sig;
+        const dot = skinDot(sp.skin);
+        if (sp.color) dot.style.setProperty('--c', sp.color);
+        lookValue.replaceChildren(dot, sk.label);
+      }
+      const status = sp.hidden ? 'Hidden' : sp.duration ? durText(sp.duration) : sp.count ? 'Count rounds' : S.settings?.sfxOn ? 'Sound on' : 'Silent';
+      if (castValue.textContent !== status) castValue.replaceChildren(iconEl(sp.hidden ? 'eye-off' : sp.count || sp.duration ? 'hourglass' : S.settings?.sfxOn ? 'volume' : 'volume-off'), status);
+      castValue.classList.toggle('sp-hidden', !!sp.hidden);
+      ban.classList.toggle('sp-secret', !!sp.hidden);
+    });
+    const closeCard = () => showCard(null);
+    const lookCard = flyCard('Look', closeCard, [skins, colorSwatches(() => ui.spell.color, (v) => setSpell({ color: v }))]);
+    const castCard = flyCard(castTitle, closeCard, [
       impactCtl(),
       toggle({ label: 'Players see the affected squares', get: () => ui.spell.squares, set: (v) => setSpell({ squares: v }) }),
       toggle({ label: 'Place it hidden', get: () => !!ui.spell.hidden, set: (v) => setSpell({ hidden: v }) }), // (YI26: no TV, no sound, no screen effect; H shows it)
@@ -3119,8 +3329,43 @@ const Play = (() => {
       stepper({ name: 'Duration', label: 'Lasts', get: () => ui.spell.duration ?? null, prev: (v) => stepDur(v, -1), next: (v) => stepDur(v, 1), set: (v) => setSpell({ duration: v }), fmt: durText, minusTip: 'Shorter', plusTip: 'Longer' }),
       toggle({ label: `${A.one === 'spell' ? 'Spell' : 'Area'} sounds`, get: () => S.settings && S.settings.sfxOn, set: (v) => ts.settings({ sfxOn: v }) }),
       slider({ label: 'Bursts fade after', def: 8, min: 2, max: 30, step: 1, get: () => S.settings && S.settings.burstSeconds, set: (v) => settingsLater({ burstSeconds: v }), fmt: (v) => `${v} s` }),
-    ]) : null;
-    spellSides = { els: [shapes, card] };
+    ]);
+    const cards = { look: lookCard, cast: castCard };
+    for (const [key, wrap] of Object.entries(cards)) {
+      wrap.classList.add('pop-dock', 'docked', 'sp-dock', 'sp-' + key);
+      wrap.hidden = true;
+      wrap.id = 'spell-' + key;
+      strips[key].setAttribute('aria-controls', wrap.id);
+      const body = wrap.firstElementChild;
+      body.classList.add('docked');
+      body.querySelector('.os-fly-head button').onclick = closeCard;
+      wrap._dismiss = closeCard;
+    }
+    function showCard(next) {
+      const prev = openKey;
+      if (prev === next) return;
+      openKey = next;
+      if (current) {
+        const old = current, body = old.firstElementChild;
+        old.inert = true;
+        body.classList.remove('slide');
+        body.classList.add('out');
+        if (next) old.hidden = true;
+        else setTimeout(() => { if (old.inert) old.hidden = true; }, 200);
+        strips[prev].classList.remove('open');
+        strips[prev].setAttribute('aria-expanded', 'false');
+        current = null;
+      }
+      if (!next) { strips[prev]?.focus({ preventScroll: true }); return; }
+      const wrap = current = cards[next], body = wrap.firstElementChild;
+      strips[next].classList.add('open');
+      strips[next].setAttribute('aria-expanded', 'true');
+      wrap.hidden = false; wrap.inert = false;
+      body.classList.remove('out');
+      body.classList.add('slide');
+      body.scrollTop = 0;
+    }
+    spellSides = { els: [shapes, lookCard, castCard] };
     const count = h('span', { class: 'grow hint' });
     const clear = btn('Clear', 'trash', () => undoable('spell.clear', {}), { kind: 'small danger sp-clear', tip: `Remove every ${A.one === 'spell' ? 'spell area' : 'area'} from this map` });
     bind(() => { const n = map().spells.length; const w = A.one === 'spell' ? 'spell area' : 'area'; count.textContent = n ? `${n} ${w}${n === 1 ? '' : 's'} on this map` : `No ${w}s on this map`; clear.disabled = !n; });
@@ -3129,9 +3374,7 @@ const Play = (() => {
       stepper({ name: 'Size', label: () => shapeInfo(ui.spell.shape).sizeLabel, get: () => ui.spell.size, prev: (v) => stepIn(SIZES(), v, -1), next: (v) => stepIn(SIZES(), v, 1), set: (v) => setSpell({ size: v }), fmt: (v) => Geom.dist(v), minusKey: '−', plusKey: '+' }),
       widthBox,
       seg({ options: [{ value: 'burst', label: 'Burst', icon: 'bolt', tip: 'Plays, then fades after a few seconds' }, { value: 'stay', label: 'Stays', icon: 'hourglass', tip: 'Stays until you remove it' }], get: () => (ui.spell.count || ui.spell.duration ? 'stay' : ui.spell.mode), set: (v) => setSpell(v === 'burst' ? { mode: v, count: false, duration: null } : { mode: v }) }), // (YI4: counted rounds stay; Burst stops counting)
-      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Look'), skins),
-      colorSwatches(() => ui.spell.color, (v) => setSpell({ color: v })),
-      btn(`When it is ${A.verbed}`, 'adjustments-horizontal', () => { ui.spellFly = !ui.spellFly; openPop('spell'); }, { kind: `wide os-fxset${ui.spellFly ? ' on' : ''}`, tip: 'A screen effect, the squares, counting rounds, sounds' }),
+      strips.look, strips.cast,
       popFoot(count, clear));
   }
 
@@ -3262,7 +3505,7 @@ const Play = (() => {
       const offs = offTable();
       const nsig = JSON.stringify([[...offs.keys()], m.layers.map((l) => [l.id, l.name, l.hidden, l.role, l.anchor, l.n, l.locked]), m.fx.map((f) => [f.id, f.preset, f.hidden, f.attachTo, f.lit, f.holder]),
         m.marks.map((k) => [k.id, k.hidden, k.label, k.value, k.text, k.n]), m.draw.map((d) => [d.id, d.hidden, d.text]),
-        m.spells.map((s) => [s.id, s.name, s.hidden]), m.weather.name, m.weather.layers.filter((l) => !l.dying).length, ui.selected, ui.selFx, ui.selSpell, ui.expanded, [...view.broken],
+        m.spells.map((s) => [s.id, s.name, s.hidden]), m.weather.name, m.weather.layers.filter((l) => !l.dying).length, ui.selected, ui.selFx, ui.selSpell, ui.selAsset, ui.expanded, [...view.broken],
         m.walls.length, m.walls.filter((w) => w.door).length, m.vision.on, ui.lyFold]);
       if (nsig === sig) { for (const f of detailRefs) f(); return; }
       sig = nsig;
@@ -3335,7 +3578,13 @@ const Play = (() => {
       // Beta 3.68 (Glinn): a section folds at its title; two or more of a kind are one row that opens to each
       // (folded at first). What is folded or opened is kept while the app runs (ui.lyFold).
       const fold = ui.lyFold || (ui.lyFold = {});
+      // (22 Dec 2026, Glinn: "leave the groups closed so the list doesn't look so messy") the sections are folded at first
+      // too (fold['s:…'] = opened). What is picked on the map opens its section by itself, once: then it can be folded
       const flip = (k) => { fold[k] = !fold[k]; refreshPop(); };
+      const isPicked = (it) => !!(it.sel || ui.expanded === it.id || ui.selAsset === it.id);
+      const was = ui.lyPicked && ui.lyPicked.fold === fold ? ui.lyPicked.ids : [];
+      const pickedNow = groups.flatMap(([title, items]) => items.filter(isPicked).map((it) => { if (!was.includes(it.id)) fold[`s:${title}`] = true; return it.id; }));
+      ui.lyPicked = { fold, ids: pickedNow };
       const rowOf = (it, inKind) => {
         const open = ui.expanded === it.id || it.sel;
         const off = offs.get(it.id);
@@ -3352,7 +3601,7 @@ const Play = (() => {
       for (const [title, items] of groups) {
         if (!items.length) continue;
         any = true;
-        const shut = !!fold[`s:${title}`];
+        const shut = !fold[`s:${title}`];
         list.append(h('button', { class: `layer-group ${shut ? 'shut' : ''}`, dataset: { g: title }, 'aria-expanded': String(!shut), onclick: () => flip(`s:${title}`) },
           iconEl(shut ? 'chevron-right' : 'chevron-down'), h('span', { class: 'grow' }, title), shut ? h('span', { class: 'layer-n' }, String(items.length)) : null));
         if (shut) continue;
@@ -3416,7 +3665,9 @@ const Play = (() => {
           lsl({ label: 'Size', k: 'w', min: 0.2, max: 24, step: 0.1, fmt: (v) => `${round(v, 1)}″` }),
           turn(5),
           lsl({ label: 'Opacity', k: 'opacity', min: 0.1, max: 1, step: 0.05, def: 1, fmt: pct }),
-          lsl({ label: 'Darken', k: 'dark', min: 0, max: 0.8, step: 0.05, def: 0, fmt: pct }));
+          sl({ ...assetBrightness, key: l.id + '-dark', get: () => -(lr('dark') || 0), set: (v, key) => send(key, 'layer.update', { id: l.id, dark: -v }) }),
+          sl({ ...assetContrast, key: l.id + '-contrast', get: () => lr('contrast') || 0, set: (v, key) => send(key, 'layer.update', { id: l.id, contrast: v }) }),
+          sl({ ...assetSaturation, key: l.id + '-saturation', get: () => lr('saturation') || 0, set: (v, key) => send(key, 'layer.update', { id: l.id, saturation: v }) }));
       } else if (l.role === 'token') {
         box.append(
           // (bug hunt GM5, 30 Nov 2026: the third way to size a token snaps it too, as + / − and the size menu do)
@@ -3484,17 +3735,10 @@ const Play = (() => {
     const a = (g.angle || 0) * D2R;
     send(key, 'grid.update', { ox: o.u * Math.cos(a) - o.v * Math.sin(a), oy: o.u * Math.sin(a) + o.v * Math.cos(a) });
   }
-  // 4.5.1: the tilt with an arrow back to 0°
-  function tiltRow() {
-    const back = ib('arrow-back-up', 'Tilt back to 0°', () => rotateGrid(0, `grid-tilt0-${Date.now()}`), { cls: 'tilt-reset' });
-    bind(() => { back.disabled = Math.abs(grid().angle || 0) < 0.05; });
-    return h('div', { class: 'slider-reset' },
-      slider({ label: 'Tilt', def: 0, min: -45, max: 45, step: 0.1, get: () => grid().angle || 0, set: (v, k) => rotateGrid(v, k), fmt: (v) => `${round(v, 1)}°` }), back);
-  }
   // (11 Dec 2026, Glinn: "hide parts of the grid. Brush, soft brush, more options for grid visuals. Rework menu", "also
   // add ability to paint grid not only erase"; then "rearrange the menu ... for the workflow", menu B with "Fit at the
   // side, all the way on top") the panel shows what the hand does. Fit, on top of the tools beside it, sets a new map's
-  // grid up: Match the print (a drag on the map, again as often as wanted), then Squares 1 inch; the kind,
+  // grid up: Match the print (a drag on the map, again as often as wanted), then Scale to 1 inch; the kind,
   // size, tilt and shifts, and the Look (Glinn: "Put the 'Look' setting into the fit and combine soft and brush"). Brush
   // (with its Softness), Box, Shape and Room paint it off and on: their settings, then By itself. Fit ends with Opacity
   // and the Look row, which opens a card beside the panel (the eight looks, colour, width, over or under)
@@ -3528,6 +3772,8 @@ const Play = (() => {
   function setGridShape(v) {
     if (v !== 'shape') settleArea();
     const other = (ui.gridShape === 'fit') !== (v === 'fit'); // (Fit and the brushes have panels of their own)
+    if (other) ui.gridCard = null;
+    if (v !== 'fit') ui.gridLastTool = v;
     ui.gridShape = v; view.setRoomPreview(null);
     if (v === 'fit') { ui.fitRest = false; armFit(); } else if (ui.align && ui.align.fit) stopAlign();
     if (other && popId === 'grid') openPop('grid'); else refreshPop();
@@ -3552,12 +3798,12 @@ const Play = (() => {
   function gridLookRow() {
     const c = h('canvas', { width: 112, height: 64 });
     const sub = h('small');
-    const row = h('button', { class: 'grid-look-row', 'aria-label': 'Look of the grid', onclick: () => { ui.gridLookFly = !ui.gridLookFly; restFit(); openPop('grid'); } },
+    const row = h('button', { class: 'grid-look-row', 'aria-label': 'Look of the grid', dataset: { gridCard: 'look' }, onclick: () => gridShowCard('look') },
       c, h('span', { class: 'grow' }, 'Look', sub), iconEl('chevron-right'));
     let drawn = '';
     bind(() => {
       const g = grid(); const look = g.look || 'lines'; const w = g.width || 1.5;
-      row.classList.toggle('open', !!ui.gridLookFly);
+      row.classList.toggle('open', ui.gridCard === 'look'); row.setAttribute('aria-expanded', String(ui.gridCard === 'look'));
       sub.textContent = `${(GRID_LOOKS.find((x) => x[0] === look) || GRID_LOOKS[0])[1]} · ${GRID_COLOUR(g.color)} · ${round(w, 2)} px`;
       const col = g.color === 'auto' || !/^#[0-9a-f]{6}$/i.test(g.color || '') ? '#ffffff' : g.color;
       const key = `${look}|${col}|${g.type}|${w}`; if (key === drawn) return; drawn = key;
@@ -3578,35 +3824,146 @@ const Play = (() => {
     cmd('grid.stroke', { id: d.id, mode: d.mode, r: d.r, soft: d.soft, pts, coalesce: d.id });
   }
   const eraseAllGrid = () => undoable('grid.base', { base: 'none' });
+  function gridSample(fit) {
+    const canvas = h('canvas', { width: 566, height: 220, 'aria-label': 'Grid sample' });
+    const image = canvas.getContext('2d');
+    const layer = h('canvas', { width: 566, height: 220 });
+    const ink = layer.getContext('2d');
+    const title = h('b'), detail = h('span');
+    const root = h('div', { class: 'os-prev grid-sample' }, canvas, h('div', { class: 'cap' }, title, detail));
+    let last = '', source;
+    function paint() {
+      const g = grid(), z = zoom(), c = tableCenterMap(), p = view.bgPlacement(), el = view.bgNode?.el;
+      const ready = !!(p && el && (el.naturalWidth || el.readyState >= 2 || el.width && el.tagName === 'CANVAS'));
+      const brush = !fit && ui.gridShape === 'brush';
+      const sig = JSON.stringify([g.type, g.size, g.angle, g.ox, g.oy, g.show, g.look, g.opacity, g.color, g.width, p, ready, view.bgTurn(), c, z, ui.gridShape, ui.gridMode, ui.gridSoft, ui.gridIn]);
+      if (sig === last && source === el) return;
+      last = sig; source = el;
+      const large = !fit && !brush;
+      root.classList.toggle('tall', large);
+      const W = canvas.width, H = large ? 356 : 220;
+      if (canvas.height !== H) { canvas.height = H; layer.height = H; }
+      const scale = brush ? Math.min(86, 174 / ui.gridIn) : 86;
+      const k = Math.max(scale * z, 7 / g.size);
+      const r = { x: c.x + (p ? Math.min(3.6 / z, p.w * 0.16) : 0) - W / 2 / k, y: c.y - H / 2 / k, w: W / k, h: H / k };
+      image.fillStyle = '#50493e'; image.fillRect(0, 0, W, H);
+      if (ready) {
+        image.save();
+        image.setTransform(k, 0, 0, k, (p.x + p.w / 2 - r.x) * k, (p.y + p.h / 2 - r.y) * k);
+        image.rotate(view.bgTurn() * D2R);
+        image.drawImage(el, -p.w / 2, -p.h / 2, p.w, p.h);
+        image.restore();
+      }
+      ink.clearRect(0, 0, W, H);
+      const auto = g.color === 'auto';
+      if (g.show) {
+        ink.save(); ink.setTransform(k, 0, 0, k, -r.x * k, -r.y * k);
+        drawGridLook(ink, g, r, { look: g.look || 'lines', color: auto ? '#fff' : g.color, alpha: g.opacity, width: g.width || 1, px: 2 / k, dev: k });
+        ink.restore();
+        if (brush) {
+          const radius = scale * ui.gridIn / 2;
+          ink.save();
+          ink.globalCompositeOperation = ui.gridMode === 'erase' ? 'destination-out' : 'destination-in';
+          ink.filter = ui.gridSoft ? 'blur(' + Math.max(0.5, ui.gridSoft * radius * 0.5) + 'px)' : 'none';
+          ink.beginPath(); ink.arc(W * 0.62, H * 0.46, radius * (1 - ui.gridSoft * 0.35), 0, 2 * Math.PI); ink.fill(); ink.restore();
+        }
+        image.save(); if (auto) image.globalCompositeOperation = 'difference';
+        image.drawImage(layer, 0, 0); image.restore();
+        if (brush) {
+          image.save(); image.lineWidth = 2; image.strokeStyle = '#ffcb83'; image.setLineDash([6, 5]);
+          image.beginPath(); image.arc(W * 0.62, H * 0.46, scale * ui.gridIn / 2, 0, 2 * Math.PI); image.stroke(); image.restore();
+        }
+      }
+      title.textContent = !g.show ? 'Grid hidden' : fit ? ({ square: 'Squares', 'hex-pointy': 'Hex rows', 'hex-flat': 'Hex columns' }[g.type] || 'Squares') : (ui.gridMode === 'erase' ? 'Erase' : 'Paint') + ' · ' + ({ brush: 'Brush', rect: 'Box', shape: 'Shape', room: 'Room' }[ui.gridShape]);
+      detail.textContent = brush ? round(ui.gridIn, 2) + '″ · ' + pct(ui.gridSoft) + ' soft' : round(g.size * z, 2) + '″ · ' + Geom.dist(rules().grid.cell) + ' per cell';
+    }
+    bind(paint);
+    requestAnimationFrame(() => { if (root.isConnected) paint(); });
+    return root;
+  }
+  function gridFineControl(o) {
+    const nudge = (dir) => {
+      let v = Math.round(o.get() / o.step) * o.step + dir * o.step;
+      v = o.wrap ? (v + 1) % 1 : clamp(v, o.min, o.max);
+      o.set(round(v, 5), 'grid-step-' + o.label + '-' + Date.now());
+    };
+    return h('div', { class: 'grid-fine' }, ib('minus', 'Decrease ' + o.label, () => nudge(-1)), slider(o), ib('plus', 'Increase ' + o.label, () => nudge(1)));
+  }
+  const gridCardGone = () => { if (popId === 'grid' && ui.gridCard) gridShowCard(null); }; // (its ✕: the card has slid out already)
+  function gridShowCard(key) {
+    if (popId !== 'grid') return;
+    const old = ui.gridCard;
+    if (old === key) key = null;
+    if (ui.gridShape === 'fit') restFit();
+    ui.gridCard = key;
+    const finish = () => {
+      if (popId !== 'grid' || ui.gridCard !== key) return;
+      openPop('grid');
+      if (key && UI.keyOpener()) els.pop.querySelector('.grid-dock .os-fly-head button')?.focus({ preventScroll: true });
+      if (!key) els.pop.querySelector('[data-grid-card="' + old + '"]')?.focus({ preventScroll: true });
+    };
+    const card = els.pop.querySelector('.grid-dock .os-fly');
+    if (!key && card && !card.classList.contains('out')) {
+      card.classList.remove('slide'); card.classList.add('out'); setTimeout(finish, 210);
+    } else finish();
+  }
+
   function buildGridPop(o = {}) {
     const SW = ['#ffffff', '#000000', '#e3963e', '#7fd0ff'];
     const fit = ui.gridShape === 'fit';
-    // beside the panel: Fit on top, then the brushes
-    const shapes = sideTabs([
-      { value: 'fit', label: 'Match', icon: 'ruler-2', tip: 'Set the grid up: drag across the grid printed on the map, then Squares 1 inch' },
+    if (!o.again) ui.gridCard = null;
+    const switchMode = (v) => {
+      if (v === 'fit' && !fit) ui.gridLastTool = ui.gridShape;
+      if (ui.tool !== 'grid') setTool('grid');
+      if ((v === 'fit') === fit) return;
+      setGridShape(v === 'fit' ? 'fit' : ui.gridLastTool || 'brush');
+      if (UI.keyOpener()) els.pop.querySelector('.grid-modes-rail .open')?.focus({ preventScroll: true });
+    };
+    const groups = sideTabs([
+      { value: 'fit', label: 'Match', icon: 'ruler-2', tip: 'Align the grid with the map' },
+      { value: 'paint', label: 'Paint', icon: 'brush', tip: 'Choose where the grid appears' }
+    ], () => fit ? 'fit' : 'paint', switchMode, { groups: true, cls: 'grid-modes-rail', again: o.again, label: 'Grid mode' });
+    const shapes = fit ? null : sideTabs([
       { value: 'brush', label: 'Brush', icon: 'brush', tip: 'Paint the grid off or on ([ and ] size the brush)' },
       { value: 'rect', label: 'Box', icon: 'square', tip: 'Drag a box (or hold Shift with the brush)' },
       { value: 'shape', label: 'Shape', icon: 'polygon', tip: 'Click its corners; Enter or a double-click ends it' },
       { value: 'room', label: 'Room', icon: 'door', tip: 'Click inside a room: up to its walls and closed doors (needs walls, W)' }],
-    () => ui.gridShape, (v) => { setTool('grid'); setGridShape(v); }, { cls: 'side-tools grid-shapes', again: o.again, label: 'Tool' });
+    () => ui.gridShape, (v) => { if (ui.tool !== 'grid') setTool('grid'); setGridShape(v); }, { second: true, cls: 'g-elements grid-paint-tools', again: false, label: 'Grid tool' });
     const show = toggle({ label: 'Show grid', get: () => grid().show, set: (v) => cmd('grid.update', { show: v }) });
     // the Look card beside the panel
     const sw = h('div', { class: 'swatches' }, ...SW.map((c) => h('button', { class: 'swatch', dataset: { c }, style: { background: c }, 'aria-label': `Grid colour: ${UI.colourName(c)}`, 'data-tip': UI.colourName(c), onclick: () => cmd('grid.update', { color: c }) })), // (UI audit VJ11: a name on hover)
       h('button', { class: 'swatch grid-auto', dataset: { c: 'auto' }, 'aria-label': 'Grid colour: Auto', 'data-tip': 'Auto: light on dark ground, dark on light', onclick: () => cmd('grid.update', { color: 'auto' }) }),
       UI.colour({ 'aria-label': 'Custom grid colour', oninput: (e) => send('grid-color', 'grid.update', { color: e.target.value }) }));
     bind(() => { for (const b of sw.querySelectorAll('.swatch')) b.classList.toggle('on', b.dataset.c === grid().color); const ci = sw.querySelector('input'); if (document.activeElement !== ci && /^#[0-9a-f]{6}$/i.test(grid().color || '')) ci.value = grid().color; });
-    const card = fit && ui.gridLookFly ? flyCard('Look', () => { ui.gridLookFly = false; openPop('grid'); }, [
-      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Look'), gridLookTiles()),
+    let card = ui.gridCard === 'look' ? flyCard('Look', gridCardGone, [
+      gridLookTiles(),
       h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Colour'), sw),
       slider({ label: 'Line width', def: 1.5, min: 0.5, max: 4, step: 0.25, get: () => grid().width || 1.5, set: (v, k) => send(k, 'grid.update', { width: v }), fmt: (v) => `${round(v, 2)} px` }),
       seg({ label: 'Grid lies', options: [
         { value: 'over', label: 'Over all', tip: 'The grid is drawn over assets and effects' },
         { value: 'under', label: 'Under assets', tip: 'Trees, furniture and painted effects cover the grid lines' }],
       get: () => (grid().under ? 'under' : 'over'), set: (v) => cmd('grid.update', { under: v === 'under' }) })], false) : null;
-    if (card) card._place = () => placeBeside(card, { row: els.pop.querySelector('.grid-look-row') }); // (review 14 Dec, second walkthrough: level with its row, never below the panel)
+    const offset = (axis, label) => gridFineControl({ label, min: 0, max: 1, step: 0.005, wrap: true, get: () => shiftGet(axis), set: (v, k) => shiftSet(axis, v, k), fmt: (v) => round(100 * v, 1) + '%' });
+    const alignSummary = h('span', { class: 'grid-offset' });
+    bind(() => { alignSummary.textContent = round(grid().angle || 0, 1) + '° · ' + round(shiftGet('u') * 100, 1) + '% / ' + round(shiftGet('v') * 100, 1) + '%'; });
+    const alignRow = h('button', { class: 'fold-row grid-align' + (ui.gridCard === 'align' ? ' open' : ''), dataset: { gridCard: 'align' }, 'aria-expanded': String(ui.gridCard === 'align'), onclick: () => gridShowCard('align') },
+      iconEl('adjustments-horizontal'), h('span', { class: 'grow' }, 'Alignment'), alignSummary, iconEl('chevron-right'));
+    if (fit && ui.gridCard === 'align') {
+      const { angle = 0, ox, oy } = grid();
+      card = flyCard('Alignment', gridCardGone, [
+        gridFineControl({ label: 'Tilt', min: -45, max: 45, step: 0.1, def: 0, get: () => grid().angle || 0, set: (v, k) => rotateGrid(v, k), fmt: (v) => round(v, 1) + '°' }),
+        offset('u', 'Shift sideways'), offset('v', 'Shift up / down'),
+        btn('Reset alignment', 'arrow-back-up', () => cmd('grid.update', { angle, ox, oy }), { kind: 'small ghost', tip: 'Restore the tilt and position from when you opened Alignment' })
+      ]);
+    }
+    if (card) {
+      card.classList.add('grid-dock', 'docked', 'pop-dock', 'grid-card-' + ui.gridCard);
+      card.firstElementChild.classList.add('docked');
+    }
+    gridSides = { els: [groups, shapes, card] };
+    const preview = gridSample(fit);
     if (fit) {
-      gridSides = { els: [shapes, card] };
-      // 1 · Match the print (in hand while Fit is), 2 · Squares 1 inch
+      // 1 · Match the print (in hand while Fit is), 2 · Scale to 1 inch
       const step = (n, icon, label, tip, go, on) => {
         const b = h('button', { class: 'tile grid-step', 'data-tip': tip, 'aria-label': label, onclick: go }, h('b', {}, String(n)), iconEl(icon), h('span', {}, label));
         if (on) bind(() => { b.classList.toggle('on', on()); });
@@ -3619,22 +3976,18 @@ const Play = (() => {
       () => grid().type, (v) => cmd('grid.update', { type: v }));
       kinds.classList.add('pop-tiles', 'n3', 'grid-kinds');
       const flat = kinds.querySelector('[data-v="hex-flat"] .i'); if (flat) flat.classList.add('rot90');
-      return h('div', { class: 'stack grid-pop' }, show,
+      return h('div', { class: 'stack grid-pop' }, preview, show,
         kinds, // (YC19: the kind first, the match uses it)
         h('div', { class: 'tiles pop-tiles n2 grid-steps' },
-          step(1, 'ruler-2', 'Match the print', 'Drag across the grid printed on the map; only the grid changes', () => { ui.fitRest = false; if (ui.align && ui.align.fit) return; armFit(); refreshPop(); }, () => !!(ui.align && ui.align.fit)),
-          step(2, 'ruler-measure', 'Squares 1 inch', 'Scale the map with everything on it so one cell is one inch on the table', oneInch)),
+          step(1, 'ruler-2', 'Match the print', 'Drag across the grid printed on the map; only the grid changes', () => { if (ui.gridCard) { ui.gridCard = null; openPop('grid'); } ui.fitRest = false; if (ui.align && ui.align.fit) return; armFit(); refreshPop(); }, () => !!(ui.align && ui.align.fit)),
+          step(2, 'ruler-measure', 'Scale to 1 inch', 'Scale the map with everything on it so one cell is one inch on the table', oneInch)),
         // (review 14 Dec 2026, Glinn: "we don't need to have this setting. I think it's just confusing": people, cars and
         // pieces have a size of their own) One square is no longer in the panel
-        slider({ label: 'Grid size', min: 0.3, max: 3, step: 0.01, get: () => grid().size * zoom(), set: (v, k) => scaleGrid(v / zoom(), k), fmt: (v) => `${round(v, 2)}″` }),
-        tiltRow(),
-        slider({ label: 'Shift sideways', min: 0, max: 1, step: 0.005, get: () => shiftGet('u'), set: (v, k) => shiftSet('u', v, k), fmt: pct }),
-        slider({ label: 'Shift up / down', min: 0, max: 1, step: 0.005, get: () => shiftGet('v'), set: (v, k) => shiftSet('v', v, k), fmt: pct }),
+        gridFineControl({ label: 'Grid size', min: 0.3, max: 3, step: 0.01, get: () => grid().size * zoom(), set: (v, k) => scaleGrid(v / zoom(), k), fmt: (v) => `${round(v, 2)}″` }),
         slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, get: () => grid().opacity, set: (v, k) => { if (!ui.fitRest) restFit(); send(k, 'grid.update', { opacity: v }); }, fmt: pct }), // (11 Dec 2026, Glinn: Opacity into Fit, with the Look; YC1: and the match lets go)
-        gridLookRow());
+        alignRow, gridLookRow());
     }
-    gridSides = { els: [shapes] };
-    const modes = tiles([{ id: 'erase', label: 'Erase', icon: 'eraser' }, { id: 'paint', label: 'Paint', icon: 'brush' }], () => ui.gridMode, (v) => { ui.gridMode = v; setTool('grid'); updateBrushCursor(); });
+    const modes = tiles([{ id: 'erase', label: 'Erase', icon: 'eraser' }, { id: 'paint', label: 'Paint', icon: 'brush' }], () => ui.gridMode, (v) => { ui.gridMode = v; setTool('grid'); updateBrushCursor(); refreshPop(); });
     modes.classList.add('pop-tiles', 'n2', 'grid-modes');
     const by = (k, label, icon) => {
       const b = h('button', { class: 'chip', dataset: { k }, onclick: () => { const B = { ...(grid().by || {}) }; B[k] = !B[k]; cmd('grid.update', { by: B }); } }, iconEl(icon), label);
@@ -3642,12 +3995,13 @@ const Play = (() => {
       return b;
     };
     const brushy = () => ui.gridShape === 'brush';
-    return h('div', { class: 'stack grid-pop' }, show,
+    return h('div', { class: 'stack grid-pop' }, preview, show,
       modes,
-      shownIf(brushy, slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.gridIn, set: (v) => { ui.gridIn = v; peekBrush(); }, fmt: (v) => `${v}″` })),
-      shownIf(brushy, slider({ label: 'Softness', min: 0, max: 1, step: 0.05, get: () => ui.gridSoft, set: (v) => { ui.gridSoft = v; updateBrushCursor(); }, fmt: pct })), // (11 Dec 2026: Soft and Brush are one)
-      h('div', { class: 'pop-two' }, btn('Erase all', 'eraser', eraseAllGrid), btn('Paint all', 'grid-4x4', () => undoable('grid.base', { base: 'all' }))),
-      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'No grid on'), h('div', { class: 'chips grid-by' }, by('trees', 'Trees', 'trees'), by('roofs', 'Roofs', 'home'), by('pits', 'Pits', 'arrow-bar-to-down'))));
+      shownIf(brushy, slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.gridIn, set: (v) => { ui.gridIn = v; peekBrush(); refreshPop(); }, fmt: (v) => `${v}″` })),
+      shownIf(brushy, slider({ label: 'Softness', min: 0, max: 1, step: 0.05, get: () => ui.gridSoft, set: (v) => { ui.gridSoft = v; updateBrushCursor(); refreshPop(); }, fmt: pct })), // (11 Dec 2026: Soft and Brush are one)
+      h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'No grid on'), h('div', { class: 'chips grid-by' }, by('trees', 'Trees', 'trees'), by('roofs', 'Roofs', 'home'), by('pits', 'Pits', 'arrow-bar-to-down'))),
+      gridLookRow(),
+      h('div', { class: 'pop-two grid-whole' }, btn('Erase all', 'eraser', eraseAllGrid), btn('Paint all', 'grid-4x4', () => undoable('grid.base', { base: 'all' }))));
   }
 
   // ---------- sound popover: everything the table hears ----------
@@ -3853,9 +4207,12 @@ const Play = (() => {
         add.classList.remove('drop-ok');
         const files = [...e.dataTransfer.files].map((f) => ts.pathForFile(f)).filter((p) => p && /\.(png|jpe?g|webp|gif|avif|webm|mp4|m4v|mov|dd2vtt|uvtt|df2vtt)$/i.test(p));
         if (!files.length) { toast('Drop picture or video files to add them as maps.'); return; }
+        const left = e.dataTransfer.files.length - files.length; // (before the wait: the drop's list is empty after it)
         const r = await ts.library('import', { files, cat: 'maps' });
-        if (!r || !r.ok) return;
-        for (const it of r.items) await cmd('map.add', { chapterId: ch.id, path: it.path });
+        if (!r || !r.ok) { toast((r && r.error) || 'The files could not be added.', { kind: 'error' }); return; }
+        if (r.lost) toast(r.lost, { kind: 'error' });
+        if (left) toast(`${left === 1 ? '1 file was' : `${left} files were`} left out: only pictures and videos can be maps`, { kind: 'error' });
+        await UI.withLoader(`Adding ${r.items.length === 1 ? 'the map' : `${r.items.length} maps`} …`, async () => { for (const it of r.items) await cmd('map.add', { chapterId: ch.id, path: it.path }); }, 600);
         toast(`${r.items.length === 1 ? r.items[0].name : `${r.items.length} maps`} added${r.copied ? ' (copied into the library)' : ''}`);
       });
       strip.append(add);
@@ -3937,19 +4294,18 @@ const Play = (() => {
   }
   async function floorZoom(mv, left, leftMap, toV) {
     const up = mv.dir !== 'down';
-    const run = { holed: up || below.floors.length > 1 };
+    const run = { holed: up || below.floors.length > (mv.distance || 1) };
     floorRunG = run; const mine = () => floorRunG === run;
     floorStill(true); // (no click, wheel or token card on the map while it is scaled; the "On the table" frame, measured on the screen, is away and fades back at the end)
     floorAdjust(false, true);
     below.camera(view.cam, floorOrigin());
     FloorBelow.hole(view, run.holed);
-    let ok = false; view.whenReady(4000).then(() => { ok = true; }, () => { ok = true; });
-    const arrive = up ? below.still(mv.to) : null; // (a floor been on before: its still comes in, the live floor fades in over it)
-    const wait = up && !arrive ? () => Promise.race([view.whenReady(1500), new Promise((k) => setTimeout(k, 1500))]) : null; // (a floor new to this screen: shown once its picture is there)
-    await below.move({ up, from: mv.from, to: mv.to, left, leftMap, look: mv.look || {}, live: els.live, after: els.live, arrive, arriveV: toV, wait, ready: () => ok && FloorBelow.riseReady(view) });
+    const waiting = view.whenReady(3000);
+    await below.move({ up, from: mv.from, to: mv.to, left, leftMap, look: mv.look || {}, live: els.live, after: els.live,
+      mv, screen: 'gm', wait: () => waiting, ready: () => FloorBelow.riseReady(view) });
     if (!mine()) return;
     floorRunG = null; FloorBelow.hole(view, below.on);
-    floorStill(false);
+    floorStill(false); if (mv.clock) window.ts.cmd("floor.done", { clock: mv.clock, screen: "gm" });
     placeFrame(); placeCard();
   }
   // (Floors) this floor alone moved or sized (the Map tool, its wheel, its sliders): the floor below at full size and
@@ -4021,15 +4377,21 @@ const Play = (() => {
   let flCard = null; let flSide = null;
   function closeFloorCard() {
     if (!flCard) return false;
-    flCard.remove(); flCard = null; if (flSide) { flSide.remove(); flSide = null; } ui.flSel = null;
+    flCard.watch?.disconnect(); flCard.remove(); flCard = null; if (flSide) { flSide.remove(); flSide = null; } ui.flSel = null;
     for (const b of document.querySelectorAll('.fl-set[aria-expanded="true"]')) b.setAttribute('aria-expanded', 'false');
     return true;
   }
-  function placeFloorCard() { if (placeTopCard(flCard, '.fl-set')) placeSide(flSide, flCard); }
+  function dockFloor() {
+    if (!flSide || !flCard?.isConnected) return;
+    const st = els.stage.getBoundingClientRect(), c = flCard.getBoundingClientRect();
+    flSide.style.right = Math.max(8, st.right - c.left - 1) + 'px';
+    flSide.style.top = Math.max(8, c.bottom - st.top - flSide.offsetHeight) + 'px';
+  }
+  function placeFloorCard() { if (placeTopCard(flCard, '.fl-set')) dockFloor(); }
   function floorCard() {
     if (closeFloorCard()) return;
     closeTravelCard();
-    const look = () => (editFloor() || {}).look || { small: 0.07, dim: 0.35, blur: 1.5, move: 3 };
+    const look = () => (editFloor() || {}).look || { dim: 0.24, blur: 1, move: 2 };
     // a slider in the hand: this screen shows it at once, the TV by a light message, the command (saved) once, on change
     const slide = (k) => (v, key) => {
       const L = { ...look(), [k]: v };
@@ -4044,29 +4406,48 @@ const Play = (() => {
     // the defaults. Taking a floor out of its stack is in its card and its right-click menu
     const flReset = h('button', { class: 'icon-btn fl-reset-all', 'aria-label': 'Reset', 'data-tip': 'Reset', onclick: () => cmd('floor.look', { reset: true }) }, iconEl('restore'));
     // (15 Dec 2026, Glinn: "give me a slider in the options where I can adjust the zoom in and out speed. That way we can set it to instant")
-    const zoom = UI.slider(bindF, { label: 'Zoom', min: 0, max: 6, step: 0.5, def: 3, get: () => (Number.isFinite(look().move) ? look().move : 3), set: slide('move'), fmt: (v) => (v > 0 ? `${v} s` : 'Instant') });
+    const zoom = UI.slider(bindF, { label: 'Duration', min: 0.5, max: 6, step: 0.5, def: 2, get: () => (Number.isFinite(look().move) ? look().move : 3), set: slide('move'), fmt: (v) => (v > 0 ? `${v} s` : 'Instant') });
     // (audit FLOOR-5) the floor below looks the same from every floor of the stack: its sliders here, folded (complexity by choice)
     const lowerBody = h('div', { class: 'fl-lower' },
-      UI.slider(bindF, { label: 'Smaller', min: 0, max: 0.3, step: 0.01, def: 0.07, get: () => look().small, set: slide('small'), fmt: (v) => `${Math.round(v * 100)}%` }),
-      UI.slider(bindF, { label: 'Dimmer', min: 0, max: 0.6, step: 0.01, def: 0.35, get: () => look().dim, set: slide('dim'), fmt: (v) => `${Math.round(v * 100)}%` }),
-      UI.slider(bindF, { label: 'Blur', min: 0, max: 6, step: 0.1, def: 1.5, get: () => look().blur, set: slide('blur'), fmt: (v) => `${Math.round(v * 10) / 10}px` }));
-    lowerBody.hidden = !ui.flLower;
-    const lowerRow = h('button', { class: `fold-row fl-lower-row${ui.flLower ? ' open' : ''}`, 'aria-expanded': String(!!ui.flLower), onclick: () => { ui.flLower = !ui.flLower; lowerBody.hidden = !ui.flLower; lowerRow.classList.toggle('open', ui.flLower); lowerRow.setAttribute('aria-expanded', String(ui.flLower)); } },
-      iconEl('stairs'), h('span', { class: 'grow fold-label' }, 'The floor below'), iconEl('chevron-down'));
-    const lookBox = h('div', { class: 'fl-look' }, zoom, lowerRow, lowerBody);
-    const sec = h('div'); const tiles = h('div', { class: 'fx-onmap fl-tiles', role: 'list', 'aria-label': 'Floors' });
-    const card = h('div', { class: 'fl-card tp-card', role: 'dialog', 'aria-label': 'Floors' },
-      tpHead('stairs', 'Floors', flReset, close), h('div', { class: 'tp-body' }, lookBox, sec, tiles));
+      UI.slider(bindF, { label: 'Darkness', min: 0, max: 0.6, step: 0.01, def: 0.24, get: () => look().dim, set: slide('dim'), fmt: (v) => `${Math.round(v * 100)}%` }),
+      UI.slider(bindF, { label: 'Blur', min: 0, max: 6, step: 0.1, def: 1, get: () => look().blur, set: slide('blur'), fmt: (v) => `${Math.round(v * 10) / 10}px` }));
+    const tiles = h('div', { class: 'fx-onmap fl-tiles', role: 'list', 'aria-label': 'Floors' });
+    const time = h('span', { class: 'fl-time' });
+    const lookBox = h('button', { class: 'fold-row fl-settings', onclick: () => {
+      ui.flSel = null; card.depth = !card.depth; card.refresh();
+    } }, iconEl('adjustments-horizontal'), h('span', { class: 'grow fold-label' }, 'Transition & depth'), time, iconEl('chevron-left'));
+    const card = h('div', { class: 'fl-card tp-card fl-levels', role: 'dialog', 'aria-label': 'Floors' },
+      tpHead('stairs', 'Floors', flReset, close), h('div', { class: 'tp-body' }, tiles, lookBox));
+    const style = () => look().move === 0 ? 'instant' : look().style || 'ascend';
+    const modes = seg({ bind: bindF, label: 'Transition', cls: 'fl-modes', options: [
+      { label: 'Ascend', value: 'ascend' }, { label: 'Fade', value: 'fade' }, { label: 'Instant', value: 'instant' }],
+      get: style, set: (v) => cmd('floor.look', { style: v, move: look().move || 2 }) });
+    const amount = (k, label, def) => UI.slider(bindF, { label, min: 0, max: 1, step: 0.01, def, get: () => look()[k] ?? def,
+      set: slide(k), fmt: (v) => Math.round(v * 100) + '%' });
+    const lift = amount('lift', 'Drop height', 0.4);
+    const colours = [['#648397', 'Mist'], ['#526598', 'Moonlight'], ['#79618f', 'Amethyst'], ['#537861', 'Moss'],
+      ['#bd985c', 'Sandstone'], ['#b26546', 'Embers'], ['#adb6bf', 'Ash']].map(([hex, label]) => ({ hex, label }));
+    const palette = colorSwatches(() => look().air || '#648397', (air, key) => {
+      if (!key) { cmd('floor.look', { air, tint: look().tint || 0.06 }); return; }
+      slide('air')(air, key);
+    }, 'Atmospheric tint', colours, bindF);
+    lowerBody.append(amount('desat', 'Desaturation', 0.16), amount('shadow', 'Edge shadow', 0.55),
+      palette, amount('tint', 'Tint strength', 0.06));
+    bindF(() => { zoom.style.display = style() === 'instant' ? 'none' : ''; lift.style.display = style() === 'ascend' ? '' : 'none';
+      if (flSide) requestAnimationFrame(dockFloor); });
+    card.controls = h('div', { class: 'fl-look' }, modes, zoom, lift,
+      h('div', { class: 'tp-sec' }, iconEl('stairs'), h('b', {}, 'Floors below')), lowerBody);
+    let details = '';
     const add = (dir) => () => structural('floor.add', { dir }); // (a toast with Undo; the table stays where it is)
     let sig = '';
     const paint = () => {
       const m0 = map(); const f0 = editFloor();
       const list = (f0 ? stackOf(m0) : [m0]).filter(Boolean).sort((a, b) => ((b.floor && b.floor.i) || 0) - ((a.floor && a.floor.i) || 0)); // (the top floor first)
       if (ui.flSel && !list.some((m) => m.id === ui.flSel && m.floor)) ui.flSel = null;
-      const s = JSON.stringify([list.map((m) => [m.id, m.name, m.bgPath, m.drawn, m.floor && m.floor.i, m.floor && m.floor.n]), S.editMapId, S.table.liveMapId, ui.flSel]);
+      const s = JSON.stringify([list.map((m) => [m.id, m.name, m.bgPath, m.drawn, m.floor && m.floor.i, m.floor && m.floor.n]), S.editMapId, S.table.liveMapId]);
       if (s !== sig) {
         sig = s;
-        sec.replaceChildren(tpSec('stairs', 'Floors', list.length));
+
         const tile = (m) => {
           const f = m.floor; const i = f ? f.i : 0; const open = m.id === S.editMapId;
           const ty = m.id === S.table.liveMapId ? 'On the table' : !f ? '' : i === f.n - 1 ? 'Top floor' : i === 0 ? 'Bottom floor' : '';
@@ -4074,25 +4455,42 @@ const Play = (() => {
             h('span', { class: `om-count${open ? ' open' : ''}` }, open ? `${i + 1} · open` : String(i + 1)));
           // (Glinn: "a double click goes to that floor") one click: its card beside (audit FLOOR-20: a click picks, no toggle;
           // Enter goes there); right-click: its menu (MENU-24); drag onto another tile: the floor moves there (D4, Glinn 17 Dec)
-          const goTo = () => { ui.flSel = f ? m.id : null; if (m.id !== S.editMapId && f) floorCmd({ to: m.id }); card.refresh(); };
-          const el = h('div', { class: `om-t fl-t${ui.flSel === m.id ? ' sel' : ''}`, role: 'listitem', draggable: f ? 'true' : 'false', dataset: { id: m.id },
+          const goTo = () => { card.depth = false; ui.flSel = f ? m.id : null; if (m.id !== S.editMapId && f) floorCmd({ to: m.id }); card.refresh(); };
+          const el = h('div', { class: 'om-t fl-t' + (open ? ' editing' : '') + (m.id === S.table.liveMapId ? ' showing' : ''), role: 'listitem', draggable: f ? 'true' : 'false', dataset: { id: m.id },
             ondragstart: (e) => { e.dataTransfer.setData('text/x-ts-floor', m.id); e.dataTransfer.effectAllowed = 'move'; },
             ondragover: (e) => { if (f && e.dataTransfer.types.includes('text/x-ts-floor')) { e.preventDefault(); el.classList.add('drop'); } },
             ondragleave: () => el.classList.remove('drop'),
             ondrop: (e) => { el.classList.remove('drop'); const id = e.dataTransfer.getData('text/x-ts-floor'); if (f && id && id !== m.id) { e.preventDefault(); structural('floor.move', { id, to: m.id }); } },
             oncontextmenu: (e) => { e.preventDefault(); if (f) floorMenu(m, e.clientX, e.clientY, list); } },
             h('button', { class: 'om-main', 'aria-label': m.name, 'data-tip': f ? 'Its card · double-click: go there' : null,
-              onclick: () => { if (!f) return; ui.flSel = m.id; card.refresh(); }, ondblclick: goTo,
+              onclick: () => { if (!f) return; card.depth = false; ui.flSel = m.id; card.refresh(); }, ondblclick: goTo,
               onkeydown: (e) => { if (e.key === 'Enter' && f) { e.preventDefault(); goTo(); } } },
-            pic, h('span', { class: 'om-nm ellipsis' }, m.name), h('span', { class: 'om-ty' }, ty || '\u00a0')));
+            pic, h('span', { class: 'fl-desc' }, h('b', { class: 'om-nm ellipsis' }, m.name),
+                h('span', { class: 'om-ty' }, ty || (list[list.indexOf(m) + 1] ? `Above ${list[list.indexOf(m) + 1].name}` : ''))), f ? iconEl('chevron-left') : null));
           return el;
         };
         tiles.replaceChildren(
           h('button', { class: 'om-t om-add fl-add-wide', 'aria-label': 'Add a floor above', 'data-tip': 'A new empty floor above', onclick: add('above') }, iconEl('arrow-bar-to-up'), h('span', {}, 'Add above')),
           ...list.map(tile),
           h('button', { class: 'om-t om-add fl-add-wide', 'aria-label': 'Add a floor below', 'data-tip': 'A new empty floor below', onclick: add('below') }, iconEl('arrow-bar-to-down'), h('span', {}, 'Add below')));
+        const active = tiles.querySelector('.editing');
+        if (active) requestAnimationFrame(() => { if (active.isConnected) active.scrollIntoView({ block: 'nearest' }); });
+      }
+      if (!f0) card.depth = false;
+      const key = JSON.stringify([s, ui.flSel, card.depth]);
+      if (details !== key) {
+        details = key;
+        for (const row of tiles.querySelectorAll('.fl-t')) {
+          const selected = row.dataset.id === ui.flSel;
+          row.classList.toggle('sel', selected);
+          row.querySelector('button').setAttribute('aria-expanded', String(selected));
+        }
+        lookBox.classList.toggle('open', !!card.depth);
+        lookBox.setAttribute('aria-expanded', String(!!card.depth));
         floorSide(card);
       }
+      const duration = look().move ?? 3;
+      time.textContent = style() === 'instant' ? 'Instant' : (style() === 'fade' ? 'Fade' : 'Ascend') + ' · ' + duration + ' s';
       lookBox.hidden = !f0; flReset.disabled = !f0; // (audit FLOOR-8: no stack, nothing to set; Reset greyed, not gone)
     };
     flCard = card; card.stack = editFloor() ? editFloor().stack : null; card.mapId = S.editMapId;
@@ -4107,7 +4505,7 @@ const Play = (() => {
     };
     card.refresh();
     if (!flCard) return;
-    els.stage.append(card);
+    els.stage.append(card); card.watch = new ResizeObserver(dockFloor); card.watch.observe(card);
     placeFloorCard();
   }
   // (audit MENU-24, FLOOR-6) a floor's right-click menu: the same as its card
@@ -4127,8 +4525,10 @@ const Play = (() => {
   // a floor's card beside: what can be done with this floor (the look of the floor below is the panel's, the same on every floor)
   function floorSide(card) {
     const m = ui.flSel ? (stackOf(map()) || []).find((x) => x.id === ui.flSel) : null;
-    if (!m) { if (flSide) { flSide.remove(); flSide = null; } return; }
-    const el = tpSide(m.name, () => { ui.flSel = null; card.refresh(); },
+    if (!m && !card.depth) { if (flSide) { flSide.remove(); flSide = null; } return; }
+    const shut = () => { card.depth = false; ui.flSel = null; card.refresh(); };
+    const el = card.depth ? tpSide('Transition & depth', shut, card.controls) : tpSide(m.name, shut,
+      h('div', { class: 'fl-window' }, m.bgPath ? Thumbs.img(m.bgPath, m.bgKind, m.drawn ? (window.ts.fileUrl ? window.ts.fileUrl(m.bgPath) : UI.pathToUrl(m.bgPath)) : null) : iconEl(m.drawn ? 'pencil' : 'map-2')),
       // (16 Dec 2026, Glinn: "we definitely need it there") this floor out of the stack, or gone; the same as its right-click menu
       h('div', { class: 'fl-out-btns tp-tools' },
         h('button', { class: 'btn', disabled: m.id === S.editMapId, onclick: () => { if (m.id !== S.editMapId) floorCmd({ to: m.id }); } }, iconEl('player-play'), 'Go there'),
@@ -4137,8 +4537,8 @@ const Play = (() => {
         h('button', { class: 'btn danger', 'data-tip': 'Delete this floor', onclick: () => floorDelete(m) }, iconEl('trash'), 'Delete')));
     el.refs = [];
     if (flSide) flSide.replaceWith(el); else els.stage.append(el);
-    flSide = el;
-    requestAnimationFrame(() => placeSide(flSide, card));
+    el.classList.add('fl-detail');
+    flSide = el; dockFloor(); requestAnimationFrame(dockFloor);
   }
 
   // ---- Travel maps (16 Dec 2026, Glinn's mock-up and decisions; travel.js) ----
@@ -4151,17 +4551,87 @@ const Play = (() => {
     const tr = travelOf();
     return h('button', { class: `tr-set${tr && tr.go ? ' going' : ''}`, 'aria-label': 'Travel', 'data-tip': 'Travel', 'data-tip-side': 'left', 'aria-expanded': trCard ? 'true' : 'false', onclick: () => travelCard() }, iconEl('route'));
   }
+  function routeFit() {
+    const b = view.bgBox(), t = view.trv;
+    if (!b || !t) return;
+    const r = els.viewport.getBoundingClientRect();
+    const p = lastPointer && lastPointer.x >= r.left && lastPointer.x <= r.right && lastPointer.y >= r.top && lastPointer.y <= r.bottom
+      ? lastPointer : { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+    const q = view.toMap(p.x, p.y);
+    const origin = [b.x - t.s[0], b.y - t.s[1]].map((o, i) => {
+      const len = i ? b.h : b.w;
+      return o + ((i === t.ax || t.cross) ? clamp(Math.floor(((i ? q.y : q.x) - o) / len), -2, 2) * len : 0);
+    });
+    const a = view.mapToPx(...origin);
+    view.fitRect({ ...a, w: b.w * view.ppi * view.v.zoom, h: b.h * view.ppi * view.v.zoom });
+  }
+  function partyPoint() {
+    const m = map(), marker = m.fx.find((f) => f.preset === 'party' && !f.hidden);
+    const l = m.layers.find((a) => a.role === 'asset' && a.goes && !a.hidden) || m.layers.find((a) => a.role === 'token' && Travel.rides(a) && !a.hidden);
+    return marker ? view.fxPos(marker) : l ? shownAt(l) : null;
+  }
+  function findParty() {
+    const q = partyPoint(); if (!q) { view.fit(); return; }
+    const p = view.mapToScreen(q.x, q.y), r = els.viewport.getBoundingClientRect();
+    view.panBy(r.left + r.width / 2 - p.x, r.top + r.height / 2 - p.y);
+  }
+  function endRoute(restore = true) {
+    if (!route) return;
+    const old = route; route = null;
+    spawnCancel?.(); closeTravelCard(); old.observer.disconnect(); old.bar.remove();
+    view.routeEdit = false; view.routePick = null; view.trvSig = ''; view.editCache = null;
+    document.body.classList.remove('route-edit');
+    document.body.classList.toggle('route-locked', !!map()?.travel?.on);
+    view.travelTick(); view.setWide(wideFor(ui.tool)); view.renderHandles(); view.renderGizmo(); view.redrawSoon();
+    if (restore) { if (old.cam.auto) view.fit(); else view.setCamera(old.cam); }
+  }
+  async function editRoute(button) {
+    if (route) { endRoute(); return; }
+    const id = map().id;
+    if (button.dataset.busy) return;
+    button.dataset.busy = '1'; button.disabled = true;
+    const ready = () => { delete button.dataset.busy; button.disabled = false; button.textContent = 'Halt & edit'; };
+    const tr = travelOf();
+    if (tr?.go || tr?.fight) await travelSend({ go: false, fight: false });
+    for (let i = 0; i < 100 && map()?.id === id && Travel.moving(travelOf()); i++) {
+      button.textContent = 'Settling…'; await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    if (map()?.id !== id || route || !button.isConnected || Travel.moving(travelOf()) || travelOf()?.fight || travelOf()?.go) { ready(); if (trCard) trCard.refresh(); return; }
+    closeTravelCard();
+    if (['fog', 'walls', 'map'].includes(ui.tool)) { closePop(); setTool('select'); }
+    const action = (name, fn) => h('button', { class: 'btn', onclick: fn }, name);
+    const bar = h('div', { class: 'route-bar' }, h('strong', {}, 'Edit route'),
+      h('span', { class: 'route-help' }, 'Scenery repeats · Riders stay unique'),
+      action('Fit tile', routeFit), action('Find party', findParty), action('TV frame', () => view.fit()), action('Done', () => endRoute()));
+    route = { id, bar, cam: { ...view.cam } };
+    document.body.classList.add('route-edit', 'route-locked');
+    els.stage.append(bar);
+    const place = () => bar.style.setProperty('--route-bottom', (Math.min(els.viewport.getBoundingClientRect().bottom, document.querySelector('.hotbar:not([hidden]):not(.moved):not(.docked)')?.getBoundingClientRect().top || Infinity) - els.stage.getBoundingClientRect().top - 10) + 'px');
+    place(); route.observer = new ResizeObserver(place); route.observer.observe(els.viewport);
+    view.routeEdit = true; view.trvSig = ''; view.travelTick(); view.setWide(true); view.renderHandles(); view.redrawSoon();
+  }
+  function routeLight(m, pt) {
+    if (!view?.editPaused() || !m) return Fixtures.under(m, pt);
+    const f = Fixtures.under({ ...m, fx: view.editEffects() }, pt);
+    return f ? fxOf(f.id) : null;
+  }
   let trCard = null; let trSide = null; let trPick = false; let trSideSig = '';
   let trPaint = null; // (18 Dec 2026: 'paint' or 'erase' while the area where things spawn is painted on the map)
   function closeTravelCard() {
     if (!trCard) return false;
-    trCard.remove(); trCard = null; if (trSide) { trSide.remove(); trSide = null; } trPick = false; ui.trOpen = null; trSideSig = '';
+    spawnCancel?.();
+    trCard.dropTip(); trCard.watch?.disconnect(); trCard.remove(); trCard = null; if (trSide) { trSide.remove(); trSide = null; } trPick = false; ui.trOpen = null; trSideSig = '';
     trPaint = null; els.stage.classList.remove('tr-painting'); if (view && view.spawnShow) { view.spawnShow = false; view.redrawSoon(); }
     if (view && view.trHover) view.trHover(null);
     for (const b of document.querySelectorAll('.tr-set[aria-expanded="true"]')) b.setAttribute('aria-expanded', 'false');
     return true;
   }
-  function placeTravelCard() { if (placeTopCard(trCard, '.tr-set')) placeTrSide(trCard); }
+  function placeTravelCard() {
+    if (!placeTopCard(trCard, '.tr-set')) return;
+    const p = trCard.getBoundingClientRect(), b = document.querySelector('#cmdk .ck-bar')?.getBoundingClientRect(), st = els.stage.getBoundingClientRect();
+    const top = Math.max(p.top - st.top, b && b.right > p.left - 138 && b.left < p.right ? b.bottom - st.top + 6 : 0);
+    trCard.style.top = top + 'px'; trCard.style.maxHeight = (st.height - top - 9) + 'px'; placeTrSide(trCard);
+  }
   // (18 Dec 2026, Glinn's mock-up, its third tab) terrain that spawns in. One more asset for its list: its width from
   // its picture, 256 px a square, as the Assets brush has it
   function spawnAdd(it) {
@@ -4177,12 +4647,20 @@ const Play = (() => {
     const g = grid().size || 1; const sw = geo.box.w / g; const sh = geo.box.h / g; const cell = Math.max(0.5, Math.max(sw, sh) / Travel.MASK_MAX);
     const w = Math.max(1, Math.min(Travel.MASK_MAX, Math.ceil(sw / cell))); const hh = Math.max(1, Math.min(Travel.MASK_MAX, Math.ceil(sh / cell)));
     const cur = m.spawn && m.spawn.mask; const bits = cur && cur.w === w && cur.h === hh ? Travel.maskBits(cur) : new Uint8Array(Math.ceil((w * hh) / 8));
+    if (cur && (cur.w !== w || cur.h !== hh)) {
+      const src = Travel.maskBits(cur);
+      for (let y = 0; y < hh; y++) for (let x = 0; x < w; x++) {
+        const j = Math.floor((y + 0.5) * cur.h / hh) * cur.w + Math.floor((x + 0.5) * cur.w / w);
+        const i = y * w + x;
+        if (src[j >> 3] & (1 << (j & 7))) bits[i >> 3] |= 1 << (i & 7);
+      }
+    }
     return { w, h: hh, bits, geo, cell: sw / w };
   }
   function spawnDab(M, pt, erase) {
     const b = M.geo.box; let u = (pt.x + M.geo.P[0] - b.x) / b.w; let v = (pt.y + M.geo.P[1] - b.y) / b.h;
     if (M.geo.rep[0]) u -= Math.floor(u); if (M.geo.rep[1]) v -= Math.floor(v);
-    const R = 1.5 / M.cell; const cx = u * M.w; const cy = v * M.h; let hit = false; // (a brush a square and a half wide each way)
+    const R = trSizes[erase ? 'erase' : 'paint'] / (2 * M.cell); const cx = u * M.w; const cy = v * M.h; let hit = false;
     for (let y = Math.floor(cy - R); y <= Math.ceil(cy + R); y++) for (let x = Math.floor(cx - R); x <= Math.ceil(cx + R); x++) {
       if ((x + 0.5 - cx) ** 2 + (y + 0.5 - cy) ** 2 > R * R) continue;
       let xx = x; let yy = y;
@@ -4194,18 +4672,77 @@ const Play = (() => {
     return hit;
   }
   // one stroke: from the press to the release, sent a dozen times a second at the most
-  function spawnStroke(pt) {
+  // A drag marks a rectangle or a freehand region. Rasterise into the existing travel mask.
+  function trRegion(e, mode) {
     const M = spawnMaskOf(); if (!M) return;
+    const id = map().id, pts = [[e.clientX, e.clientY]], b = M.geo.box;
+    const mask = h('canvas', { width: innerWidth, height: innerHeight, class: 'tr-outline' });
+    const x = mask.getContext('2d'); document.body.append(mask);
+    let ring = [];
+    function move(ev) {
+      if (ev.pointerId !== e.pointerId) return;
+      const a = ev.clientX, d = ev.clientY, [u, v] = pts[0];
+      if (mode === 'box') ring = [[u, v], [a, v], [a, d], [u, d]];
+      else {
+        if (Math.hypot(a - pts.at(-1)[0], d - pts.at(-1)[1]) < 2) return;
+        pts.push([a, d]); ring = pts;
+      }
+      x.clearRect(0, 0, mask.width, mask.height); x.beginPath();
+      for (const q of ring) x.lineTo(...q); x.closePath(); x.fillStyle = '#ed9b352e'; x.fill('evenodd');
+      x.lineWidth = 1.5; x.strokeStyle = '#f5aa4c'; x.setLineDash([6, 3]); x.stroke();
+    }
+    function finish(ev) {
+      if (ev.pointerId !== e.pointerId) return;
+      spawnCancel = null;
+      window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', finish, true); window.removeEventListener('pointercancel', finish, true);
+      mask.remove();
+      if (ev.type !== 'pointerup' || map()?.id !== id || trPaint !== mode || !trCard) return;
+      move(ev); if (ring.length < 3) return;
+      const poly = new Path2D();
+      const low = [Infinity, Infinity], high = [-Infinity, -Infinity];
+      for (const [x, y] of ring) {
+        const p = view.toMap(x, y);
+        const uv = [(p.x + M.geo.P[0] - b.x) / b.w, (p.y + M.geo.P[1] - b.y) / b.h];
+        for (let i = 0; i < 2; i++) { low[i] = Math.min(low[i], uv[i]); high[i] = Math.max(high[i], uv[i]); }
+        poly.lineTo(uv[0] * M.w, uv[1] * M.h);
+      }
+      poly.closePath();
+      const ctx = h('canvas', { width: M.w, height: M.h }).getContext('2d');
+      const reps = (i) => {
+        if (!M.geo.rep[i]) return [0];
+        const start = -Math.floor(high[i]), end = -Math.floor(low[i]);
+        return Array.from({ length: Math.min(7, 1 + end - start) }, (_, n) => start + n);
+      };
+      for (const dx of reps(0)) for (const dy of reps(1)) {
+        ctx.setTransform(1, 0, 0, 1, dx * M.w, dy * M.h);
+        ctx.fillStyle = '#fff'; ctx.fill(poly, 'evenodd');
+      }
+      const pixels = ctx.getImageData(0, 0, M.w, M.h).data;
+      for (let i = 0; i < M.w * M.h; i++) if (pixels[4 * i + 3] > 100) {
+        if (e.altKey) M.bits[i >> 3] &= ~(1 << (i & 7)); else M.bits[i >> 3] |= 1 << (i & 7);
+      }
+      cmd('travel.spawn', { mapId: id, mask: Travel.maskPack(M.w, M.h, M.bits), area: 'paint' });
+    }
+    spawnCancel = () => finish({ pointerId: e.pointerId, type: 'pointercancel' });
+    window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', finish, true); window.addEventListener('pointercancel', finish, true);
+  }
+
+  function spawnStroke(pt, pointerId) {
+    const M = spawnMaskOf(); if (!M) return;
+    const mapId = map().id;
     const erase = trPaint === 'erase'; const g = grid().size || 1; let prev = pt; let dirty = spawnDab(M, pt, erase); let last = 0; let timer = 0;
-    const flush = () => { timer = 0; if (!dirty) return; dirty = false; last = performance.now(); cmd('travel.spawn', { mask: Travel.maskPack(M.w, M.h, M.bits), area: 'paint' }); };
+    const strokeKey = 'spawn-stroke-' + performance.now();
+    const flush = () => { timer = 0; if (map()?.id !== mapId || !dirty) return; dirty = false; last = performance.now(); cmd('travel.spawn', { mapId, mask: Travel.maskPack(M.w, M.h, M.bits), area: 'paint', coalesce: strokeKey, held: true, stepLabel: 'Paint spawn area' }); };
     const soon = () => { if (!timer) timer = setTimeout(flush, Math.max(0, 80 - (performance.now() - last))); };
     soon();
     const move = (ev) => {
-      const q = view.toMap(ev.clientX, ev.clientY); const n = Math.max(1, Math.ceil(Math.hypot(q.x - prev.x, q.y - prev.y) / (0.75 * g))); // (no gaps in a quick stroke)
+      if (ev.pointerId !== pointerId) return;
+      const q = view.toMap(ev.clientX, ev.clientY); const n = Math.max(1, Math.ceil(Math.hypot(q.x - prev.x, q.y - prev.y) / (Math.min(0.75, trSizes[erase ? 'erase' : 'paint'] / 4) * g))); // (no gaps in a quick stroke)
       for (let i = 1; i <= n; i++) if (spawnDab(M, { x: prev.x + ((q.x - prev.x) * i) / n, y: prev.y + ((q.y - prev.y) * i) / n }, erase)) dirty = true;
       prev = q; if (dirty) soon();
     };
-    const up = () => { window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); if (timer) { clearTimeout(timer); timer = 0; } flush(); };
+    const up = (ev) => { if (ev && ev.pointerId !== pointerId) return; spawnCancel = null; window.removeEventListener('pointermove', move, true); window.removeEventListener('pointerup', up, true); window.removeEventListener('pointercancel', up, true); if (timer) { clearTimeout(timer); timer = 0; } flush(); };
+    spawnCancel = up;
     window.addEventListener('pointermove', move, true); window.addEventListener('pointerup', up, true); window.addEventListener('pointercancel', up, true);
   }
   // (18 Dec 2026, Glinn picked "A · Strips": "when we open the menu, we have our options. And then when you click on
@@ -4314,26 +4851,40 @@ const Play = (() => {
   function placeTrSide(card) {
     if (!trSide || !card || !card.isConnected) return;
     const st = els.stage.getBoundingClientRect(); const c = card.getBoundingClientRect();
-    const strip = card.querySelector('.tr-strip.open'); const s = strip ? strip.getBoundingClientRect() : c;
-    trSide.style.right = `${Math.max(8, st.right - c.left + 8)}px`;
-    trSide.style.top = `${Math.max(8, Math.min(s.top - st.top - 8, st.height - (trSide.offsetHeight || 0) - 8))}px`;
+    trSide.style.right = Math.max(8, st.right - c.left - 1) + 'px';
+    const rail = card.querySelector('.tr-spawn-tools:not([hidden])');
+    const limit = Math.max(120, Math.min(c.bottom, st.bottom - 8) - c.top - (rail ? 213 : 193));
+    trSide.style.maxHeight = limit + 'px';
+    trSide.style.top = Math.max(8, c.bottom - st.top - trSide.offsetHeight) + 'px';
   }
   function travelSide(card) {
     const m = map(); let open = ui.trOpen || null;
     const sel = open === 'asset' && m ? m.layers.find((l) => l.id === ui.trSel && l.role === 'asset' && l.goes) : null;
     if (open === 'asset' && !sel) { ui.trOpen = null; open = null; }
+    const inline = card.querySelector('.tr-inline');
+    if (open !== 'asset' && inline.childElementCount) inline.replaceChildren();
     if (!open || !m) { if (trSide) { trSide.remove(); trSide = null; } trSideSig = ''; return; }
     const cell = Geom.unit().cell || 5; const sp = m.spawn || Travel.SPAWN;
-    const sig = open === 'asset' ? JSON.stringify(['asset', sel.id, sel.name, sel.url, sel.tmo || '', sel.own > 0, cell, ui.trPart || '', !!(ui.trFine || sel.wox || sel.woy)])
-      : open === 'spawn' ? JSON.stringify(['spawn', sp.list.map((a) => [a.path, a.missing, !!a.tree]), !!(m.bg && m.bg.path), !!ui.trTray, !!ui.trLook]) : 'fly';
+    const sig = open === 'asset' ? JSON.stringify(['asset', sel.id, sel.name, sel.url, sel.tmo || '', sel.own > 0, ui.trPart === 'riders' ? m.layers.filter((t) => t.role === 'token').map((t) => [t.id, t.name, t.ride, t.goes]) : null, cell, ui.trPart || '', !!(ui.trFine || sel.wox || sel.woy)])
+      : open === 'grade' ? JSON.stringify([m.id, open, ui.trGradePath, sp.list.map((a) => a.path)]) : open;
     if (trSide && sig === trSideSig) { for (const fn of trSide.refs) fn(); placeTrSide(card); return; }
     const same = !!trSide && trSide.dataset.k === open; const top = same ? trSide.scrollTop : 0; // (the same settings made anew: where they were scrolled to, and no coming in again)
     trSideSig = sig;
     const refs = []; const bindF = (fn) => { refs.push(fn); fn(); };
-    const shut = () => { ui.trOpen = null; card.refresh(); };
-    const el = open === 'fly' ? travelFlyPop(bindF, shut) : open === 'spawn' ? travelSpawnPop(bindF, shut, card) : travelAssetPop(sel, bindF, shut, card);
+    const shut = () => { if (open === 'asset' && ui.trPart) ui.trPart = null; else ui.trOpen = null; card.refresh(); };
+    const el = open === 'fly' ? travelFlyPop(bindF, shut) : open === 'grade' || open === 'spread' ? travelGradeCard(bindF, shut, card, open === 'spread') : travelAssetPop(sel, bindF, shut, card);
     el.classList.add('tr-side'); if (same) el.classList.add('still'); el.dataset.k = open; el.refs = refs;
     if (trSide) trSide.replaceWith(el); else els.stage.append(el);
+    if (open === 'asset') {
+      const body = el.querySelector('.tr-pop-body'), buttons = el.querySelector('.tr-tools'), detail = body.querySelector('.tr-part-body');
+      inline.replaceChildren(body, buttons);
+      for (const bar of body.querySelectorAll('.tr-strip .chev')) bar.style.transform = 'rotate(90deg)';
+      if (detail) {
+        const group = detail.parentElement;
+        el.querySelector('.os-fly-head b').textContent = group.querySelector('.nm').textContent;
+        el.append(detail);
+      } else el.hidden = true;
+    }
     trSide = el; el.scrollTop = top;
     placeTrSide(card); requestAnimationFrame(() => placeTrSide(card));
   }
@@ -4366,17 +4917,17 @@ const Play = (() => {
   // painted on it); how they look, folded
   function travelSpawnPop(bindF, shut, card) {
     const m = map(); const spOf = () => { const mm = map(); return (mm && mm.spawn) || Travel.SPAWN; };
-    const spSet = (patch) => cmd('travel.spawn', patch);
+    const spSet = (patch, key) => cmd('travel.spawn', key ? { ...patch, coalesce: key } : patch); // (key: a held stepper is one undo step)
     const pct = (v) => `${Math.round(v * 100)}%`;
     const sp = spOf(); const pic = !!(m.bg && m.bg.path); const full = sp.list.length >= Travel.SPAWN_MAX; // (no picture: nothing to paint on, they appear everywhere)
     const sw = trSwitch('tr-spawn-on', 'Spawning', (on) => spSet({ on })); bindF(() => { sw.input.checked = !!spOf().on; });
     const row = (a) => {
       const cur = () => spOf().list.find((x) => x.path === a.path) || a;
       const st = stepper({ bind: bindF, name: a.name || 'It', label: '', typed: true, min: 0, max: Travel.SPAWN_PER_MAX, minusTip: 'Fewer', plusTip: 'More', get: () => cur().per ?? Travel.SPAWN_PER,
-        set: (v) => spSet({ per: { path: a.path, per: clamp(Math.round(v), 0, Travel.SPAWN_PER_MAX) } }), prev: (v) => (v <= 20 ? v - 1 : v <= 100 ? v - 5 : v - 10), next: (v) => (v < 20 ? v + 1 : v < 100 ? v + 5 : v + 10), fmt: (v) => String(v) }).querySelector('.stepper');
+        set: (v) => spSet({ per: { path: a.path, per: clamp(Math.round(v), 0, Travel.SPAWN_PER_MAX) } }, `spawn-per-${a.path}`), prev: (v) => (v <= 20 ? v - 1 : v <= 100 ? v - 5 : v - 10), next: (v) => (v < 20 ? v + 1 : v < 100 ? v + 5 : v + 10), fmt: (v) => String(v) }).querySelector('.stepper');
       return h('div', { class: `tr-sp-t${a.missing ? ' missing' : ''}${a.tree ? ' living' : ''}`, role: 'listitem' },
-        h('span', { class: 'tr-sp-th' }, a.tree ? h('img', { src: a.url, alt: '', draggable: 'false' }) : Thumbs.img(a.path, 'image'), a.tree ? h('span', { class: 'tr-sp-lv', 'data-tip': 'Living' }, iconEl('leaf')) : null),
-        h('span', { class: 'tr-sp-nm ellipsis', 'data-tip': a.name || '' }, a.name || 'Asset'), st, h('span', { class: 'tr-sp-u' }, 'a min'),
+        h('button', { class: 'tr-sp-th', 'aria-label': 'Look of ' + a.name, onclick: () => trSpawnPick(card, a.path) }, a.tree ? h('img', { src: a.url, alt: '', draggable: 'false' }) : Thumbs.img(a.path, 'image'), a.tree ? h('span', { class: 'tr-sp-lv', 'data-tip': 'Living' }, iconEl('leaf')) : null),
+        h('button', { class: 'tr-sp-nm ellipsis', 'data-tip': 'Edit look · ' + a.name, onclick: () => trSpawnPick(card, a.path) }, a.name || 'Asset'), st, h('span', { class: 'tr-sp-u' }, sp.every ? ' / 100' : 'a min'),
         h('button', { class: 'tr-sp-x', 'aria-label': `Remove ${a.name || 'it'}`, 'data-tip': 'Remove', onclick: () => spSet({ remove: a.path }) }, iconEl('x')));
     };
     const lib = h('button', { class: 'btn small tr-sp-add', disabled: full, onclick: () => Drawer.open({ cat: 'assets', purpose: 'spawn' }) }, iconEl('photo'), 'Library');
@@ -4388,22 +4939,35 @@ const Play = (() => {
         onclick: () => (got ? spSet({ remove: got.path }) : spSet({ on: true, add: { path: Trees.relOf(id, size), w: Trees.squares(id, size) } })) }, h('img', { src: Trees.stillUrl(id, size), alt: '', draggable: 'false' }));
     })) : null;
     const paint = (mode) => { trPaint = trPaint === mode ? null : mode; els.stage.classList.toggle('tr-painting', !!trPaint); card.refresh(); };
-    const brush = (mode, icon, label) => { const b = h('button', { class: 'chip', dataset: { m: mode }, onclick: () => paint(mode) }, iconEl(icon), label); bindF(() => { const on = trPaint === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
-    const tools = h('div', { class: 'chips tr-spawn-tools' }, brush('paint', 'brush', 'Paint'), brush('erase', 'eraser', 'Erase'), h('button', { class: 'chip', onclick: () => spSet({ mask: null }) }, 'Clear'));
+    const brush = (mode, icon, label) => { const b = h('button', { class: 'chip', dataset: { m: mode }, 'data-tip': mode === 'shape' ? 'Drag around a region · Alt erases' : mode === 'box' ? 'Drag a box · Alt erases' : label, onclick: () => paint(mode) }, iconEl(icon), label); bindF(() => { const on = trPaint === mode; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
+    const tools = h('div', { class: 'tr-spawn-tools' }, brush('paint', 'brush', 'Brush'), brush('box', 'square', 'Box'), brush('shape', 'polygon', 'Shape'), brush('erase', 'eraser', 'Erase'), h('button', { class: 'chip', onclick: () => spSet({ mask: null, stepLabel: 'Clear spawn area' }), 'data-tip': 'Clear the painted area' }, iconEl('trash'), 'Clear'));
     const area = pic ? seg({ bind: bindF, label: 'Where', options: [{ value: 'all', label: 'Everywhere' }, { value: 'paint', label: 'Painted' }], get: () => spOf().area, set: (v) => { if (v !== 'paint' && trPaint) paint(trPaint); spSet({ area: v }); } }) : null;
     bindF(() => { tools.hidden = !(pic && spOf().area === 'paint'); });
     const chip = (key, label) => { const b = h('button', { class: 'chip', onclick: () => spSet({ [key]: !spOf()[key] }) }, label); bindF(() => { const on = !!spOf()[key]; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); }); return b; };
-    const look = trPart({ key: 'look', icon: 'adjustments-horizontal', name: 'Look', cls: 'tr-look-row', bind: bindF, open: !!ui.trLook, toggle: () => { ui.trLook = !ui.trLook; card.refresh(); },
-      state: () => { const s = spOf(); return [pct(s.size), s.mixed ? 'mixed' : '', s.turn ? 'turned' : '', s.shadow ? 'shadow' : ''].filter(Boolean).join(' · '); },
-      body: () => [
-        UI.slider(bindF, { label: 'Size', min: 0.3, max: 2.5, step: 0.01, def: 1, get: () => spOf().size, set: (v) => spSet({ size: v }), fmt: pct }),
-        h('div', { class: 'chips' }, chip('mixed', 'Mixed sizes'), chip('turn', 'Random turn'), chip('shadow', 'Shadow')),
-        h('button', { class: 'btn small ghost tr-sky-new tr-spawn-new', onclick: () => spSet({ seed: (spOf().seed || 0) + 1 }) }, iconEl('arrows-shuffle'), 'Shuffle')] });
+    const open = (k) => { ui.trOpen = ui.trOpen === k ? null : k; if (k === 'grade') ui.trGradePath = null; card.refresh(); };
+    const look = trStrip({ name: 'Look', lead: iconEl('palette'), open: () => open('grade') });
+    const spread = trStrip({ name: 'Distribution', lead: iconEl('adjustments-horizontal'), open: () => open('spread') });
+    const shuffle = btn('Shuffle', 'arrows-shuffle', () => spSet({ seed: (spOf().seed || 0) + 1 }), { kind: 'small ghost' });
+    const list = h('div', { class: 'tr-spawn-list', role: 'list', 'aria-label': 'What spawns in' }, ...sp.list.map(row));
     const body = h('div', { class: 'tr-pop-body tr-spawn-box' },
-      sp.list.length ? h('div', { class: 'tr-spawn-list', role: 'list', 'aria-label': 'What spawns in' }, ...sp.list.map(row)) : null,
-      h('div', { class: 'tr-sp-btns' }, lib, liv), tray, area, tools, look);
-    bindF(() => body.classList.toggle('off', !spOf().on));
-    return h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': 'Spawning' }, trPopHead(iconEl('trees'), 'Spawning', sw, shut), body);
+      h('div', { class: 'tr-sp-head' }, h('b', { class: 'grow' }, 'Spawning'), shuffle, sw),
+      list, h('div', { class: 'tr-sp-btns' }, lib, liv), tray, area, spread, look);
+    card.querySelector('.tr-spawn-tools')?.remove(); card.append(tools);
+    bindF(() => {
+      const s = spOf();
+      tools.hidden = card.dataset.page !== 'spawn' || !pic || s.area !== 'paint';
+      const who = s.list.find((o) => o.path === ui.trGradePath);
+      const all = ui.trOpen === 'grade';
+      look.set(all, true, all && who ? who.name : 'All assets');
+      spread.set(ui.trOpen === 'spread', true, pct(s.size) + ' · ' + pct(s.spread ?? 0.35) + ' variation');
+      for (const [i, r] of Array.from(list.children).entries()) {
+        const a = s.list[i]; if (!a) continue;
+        r.classList.toggle('active', all && a === who);
+        const img = r.querySelector('img'), grade = Travel.gradeOf(s, a);
+        if (img) { img.style.filter = Travel.gradeFilter(grade); img.style.opacity = grade.opacity; }
+      }
+    });
+    return body;
   }
   // A travel asset's settings: its speed; then three parts, one open at a time (ui.trPart): Motion (how it moves, when,
   // how strong, its size, its layer; its switch pauses it), what it leaves behind (a wake on water, dust on land, a
@@ -4478,7 +5042,28 @@ const Play = (() => {
     const body = h('div', { class: 'tr-pop-body' },
       seg({ bind: bindF, label: 'Speed', options: [{ value: 'map', label: 'With the map' }, { value: 'own', label: 'Own' }], get: () => (cur().own > 0 ? 'own' : 'map'), set: (v) => (v === 'own' ? setOwn(ownOf()) : cmd('travel.own', { id: sel.id, own: 0 })) }),
       sel.own > 0 ? stepper({ bind: bindF, name: 'Own speed', label: `Own speed (${U.unit} a round)`, typed: true, min: cell, max: 240 * cell, minusTip: 'Slower', plusTip: 'Faster', get: ownOf, set: setOwn, prev: (v) => v - cell, next: (v) => v + cell, fmt: (v) => String(v) }) : null,
-      motion, wake, glow);
+      part('riders', { icon: 'users', name: 'Riders', state: () => String(trAboard(map(), cur())), body: () => {
+        const tokens = map().layers.filter((t) => t.role === 'token');
+        if (!tokens.length) return [h('span', { class: 'muted' }, 'No tokens on this map')];
+        return tokens.map((t) => {
+          const aboard = t.ride === sel.id && Travel.rides(t);
+          const change = (goes, mount) => {
+            const r = view.tokenScreen(t.id); if (!r) return;
+            const at = view.toMap(r.x, r.y);
+            cmd('travel.layer', { id: t.id, mount, goes, x: at.x, y: at.y });
+          };
+          const row = h('div', { class: 'tr-row tr-passenger' }, h('span', { class: 'grow ellipsis' }, (t.name || 'Token') + (t.n ? ' ' + t.n : '')),
+            btn(aboard ? 'Leave' : 'Board', null, () => change(!aboard, aboard ? null : sel.id), { kind: 'small ghost' }),
+            btn('Auto', null, () => change(null, null), { kind: 'small ghost' }));
+          row.lastChild.classList.toggle('on', t.goes == null);
+          row.onmouseenter = () => view.trHover(t.id); row.onmouseleave = () => view.trHover(sel.id);
+          return row;
+        });
+      } }),
+      motion, wake, glow, part('grade', { icon: 'palette', name: 'Look', state: () => '', body: () => [
+        ...[['opacity', 'Opacity', 0.1, 1, 1], ['dark', 'Brightness', -1, 1, 0], ['contrast', 'Contrast', -1, 1, 0], ['saturation', 'Saturation', -1, 1, 0], ['hue', 'Hue', -180, 180, 0]].map(([key, label, min, max, def]) => UI.slider(bindF, { label, min, max, def, step: key === 'hue' ? 5 : 0.01, get: () => key === 'dark' ? -(cur().dark || 0) : cur()[key] ?? def, set: (v, k) => up({ [key]: key === 'dark' ? -v : v }, k), fmt: (v) => key === 'hue' ? v + '°' : pct(v) })),
+        btn('Reset look', 'arrow-back-up', () => up({ opacity: 1, dark: 0, contrast: 0, saturation: 0, hue: 0 }), { kind: 'small ghost' })
+      ] }));
     return h('div', { class: 'fl-card tp-side', role: 'region', 'aria-label': sel.name || 'Asset' },
       trPopHead(h('span', { class: 'tr-th' }, h('img', { src: sel.url, alt: '', draggable: 'false' })), sel.name || 'Asset', null, shut), body,
       h('div', { class: 'tr-tools' },
@@ -4527,9 +5112,137 @@ const Play = (() => {
     UI.openMenu(e.x, e.y, [{ header: `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}` }, { el: row }, { icon: 'arrows-move', label: 'Move to the edge', action: () => put(-0.5 * cell * (l.size || 1)) }]);
   }
   async function travelSend(patch) {
+    if (route && (patch.go || patch.fight)) endRoute();
     if (patch.go || patch.fight) await travelRiders(true);
     return cmd('travel.set', { ...patch, geo: view ? view.travelGeo() : null }); // (17 Dec 2026: for setting the scenery down at a Halt)
   }
+  const trSizes = { paint: 3, erase: 3 };
+  function trCursor(card, root) {
+    const ring = h('div', { class: 'tr-brush-footprint', hidden: true, 'aria-hidden': 'true' });
+    const name = h('span'), value = h('b'), size = h('input', { type: 'range', min: 1, max: 10, step: 0.5 });
+    const bar = h('label', { class: 'tr-diameter', hidden: true }, name, size, value);
+    root.append(bar); document.body.append(ring);
+    let pos, mode, scale = 0;
+    function hide() { pos = null; ring.hidden = true; }
+    function pointer(e) {
+      if (!mode || !view?.root.contains(e.target) || e.target.closest('.tp-card,.tr-side')) return hide();
+      pos = [e.clientX, e.clientY]; sync();
+    }
+    const events = new AbortController(), opt = { capture: true, signal: events.signal };
+    window.addEventListener('pointermove', pointer, opt);
+    window.addEventListener('wheel', () => { if (pos) requestAnimationFrame(sync); }, { ...opt, passive: true });
+    window.addEventListener('pointerout', (e) => { if (!e.relatedTarget) hide(); }, opt);
+    window.addEventListener('blur', hide, opt);
+    card.dropTip = () => { events.abort(); ring.remove(); };
+    size.oninput = () => { if (mode) { trSizes[mode] = +size.value; value.textContent = size.value + ' sq'; if (pos) sync(); } };
+    function sync() {
+      const next = trSizes[trPaint] ? trPaint : null;
+      if (mode !== next) {
+        mode = next; hide(); bar.hidden = !mode; root.classList.toggle('sizing', !!mode);
+        if (mode) {
+          name.textContent = mode === 'paint' ? 'Brush size' : 'Eraser size';
+          size.value = trSizes[mode]; size.oninput();
+          bar.classList.toggle('erase', mode === 'erase'); ring.classList.toggle('erase', mode === 'erase');
+        }
+      }
+      if (mode && +size.value !== trSizes[mode]) { size.value = trSizes[mode]; value.textContent = size.value + ' sq'; }
+      if (!pos || !view || !mode) return;
+      const px = trSizes[mode] * (grid().size || 1) * view.v.zoom * view.ppi * view.cam.s;
+      if (scale !== px) { scale = px; ring.style.width = ring.style.height = px + 'px'; }
+      const transform = 'translate3d(' + pos[0] + 'px,' + pos[1] + 'px,0) translate(-50%,-50%)';
+      if (pos !== ring.lastPos) { ring.style.transform = transform; ring.lastPos = pos; }
+      ring.hidden = false;
+    }
+    return sync;
+  }
+
+  // A single captured frame, repainted only when the target or its look changes.
+  function travelStill(card) {
+    const root = h('div', { class: 'tr-still-wrap' });
+    const sync = trCursor(card, root);
+    const box = h('div', { class: 'tr-still', hidden: true });
+    root.prepend(box);
+    let signature = null;
+    card.updateStill = () => {
+      sync();
+      const spawn = map().spawn || Travel.SPAWN;
+      const selected = card.dataset.page === 'assets' && ui.trOpen === 'asset' && ui.trPart === 'grade'
+        ? map().layers.find((l) => l.id === ui.trSel && l.goes) : null;
+      const items = selected ? [selected] : card.dataset.page === 'spawn' && ui.trOpen === 'grade'
+        ? spawn.list.filter((a) => !ui.trGradePath || a.path === ui.trGradePath).slice(0, 6) : [];
+      const shown = items.filter((a) => a.url);
+      box.hidden = !shown.length; root.hidden = box.hidden && !root.classList.contains('sizing');
+      const key = JSON.stringify(shown.map((a) => a.url));
+      if (signature !== key) {
+        signature = key; box.replaceChildren();
+        for (const item of shown) {
+          const c = h('canvas', { width: 256, height: 256, 'aria-label': item.name || 'Asset' });
+          const img = new Image();
+          img.onload = () => {
+            if (c.parentElement !== box) return;
+            const k = 246 / Math.max(img.naturalWidth, img.naturalHeight);
+            const w = img.naturalWidth * k, h = img.naturalHeight * k;
+            c.getContext('2d').drawImage(img, (256 - w) / 2, (256 - h) / 2, w, h);
+          };
+          box.append(c); img.src = item.url;
+        }
+      }
+      shown.forEach((a, i) => {
+        const t = selected ? { opacity: a.opacity ?? 1, brightness: -(a.dark || 0), saturation: a.saturation || 0, contrast: a.contrast || 0, hue: a.hue || 0 } : Travel.gradeOf(spawn, a);
+        const c = box.children[i]; c.style.filter = Travel.gradeFilter(t); c.style.opacity = t.opacity;
+        c.style.transform = selected ? 'rotate(' + (a.rotation || 0) + 'deg) scaleX(' + (a.flip ? -1 : 1) + ')' : '';
+      });
+    };
+    return root;
+  }
+
+  function travelGradeCard(bindF, shut, card, dist) {
+    const get = () => map().spawn || Travel.SPAWN;
+    const active = () => get().list.find((a) => a.path === ui.trGradePath);
+    const set = (patch, key) => key ? send(key, 'travel.spawn', patch) : cmd('travel.spawn', patch);
+    const row = (name, label, min, max, step, def, fmt) => UI.slider(bindF, { label, min, max, step, def, fmt,
+      get: () => dist ? get()[name] ?? def : Travel.grade((active() || get()).grade)[name],
+      set: (v, k) => set(dist ? { [name]: v } : { grade: { path: active()?.path ?? null, change: { [name]: v } } }, k) });
+    const body = h('div', { class: 'tr-tones stack' });
+    if (dist) {
+      const u = Geom.unit();
+      body.append(seg({ bind: bindF, label: 'Spawn rate', options: [{ value: 'time', label: 'Per minute' }, { value: 'distance', label: 'Per 100 ' + u.unit }],
+        get: () => get().every ? 'distance' : 'time', set: (v) => set({ every: v === 'distance' ? 100 / (u.cell || 5) : 0 }) }));
+      body.append(row('size', 'Size', 0.3, 2.5, 0.01, 1, pct), row('spread', 'Variation', 0, 1, 0.01, 0.35, pct), row('density', 'Density', 0, 3, 0.05, 1, pct));
+      const toggles = h('div', { class: 'chips' });
+      for (const [key, label] of [['turn', 'Random turn'], ['shadow', 'Shadow']]) {
+        const b = btn(label, null, () => set({ [key]: !get()[key] }), { kind: 'small' });
+        bindF(() => { b.classList.toggle('on', !!get()[key]); b.setAttribute('aria-pressed', String(!!get()[key])); }); toggles.append(b);
+      }
+      body.append(toggles);
+      return tpSide('Distribution', shut, body);
+    }
+    const target = h('div', { class: 'tr-target' });
+    const choose = (path) => { ui.trGradePath = path; card.refresh(); };
+    target.append(btn('All', 'stack-2', () => choose(null), { kind: 'small' + (!active() ? ' on' : '') }));
+    for (const a of get().list) target.append(h('button', { class: 'tr-target-pic' + (active() === a ? ' on' : ''), 'aria-label': a.name, 'data-tip': a.name, onclick: () => choose(a.path) }, h('img', { src: a.url, alt: '' })));
+    const subject = h('div', { class: 'tr-grade-focus' }, active() ? h('img', { src: active().url, alt: '' }) : iconEl('trees'), h('b', { class: 'ellipsis' }, active()?.name || 'All spawning assets'));
+    bindF(() => { const im = subject.querySelector('img'); if (im) { const t = Travel.gradeOf(get(), active()); im.style.filter = Travel.gradeFilter(t); im.style.opacity = t.opacity; } });
+    const signed = (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%';
+    body.append(target, subject, row('opacity', 'Opacity', 0.1, 1, 0.05, 1, pct), row('brightness', 'Brightness', -1, 1, 0.01, 0, signed), row('contrast', 'Contrast', -1, 1, 0.01, 0, signed), row('saturation', 'Saturation', -1, 1, 0.01, 0, signed), row('hue', 'Hue', -180, 180, 5, 0, (v) => v + '°'), btn('Reset look', 'arrow-back-up', () => set({ grade: { path: active()?.path ?? null, reset: true } }), { kind: 'small ghost', tip: 'Reset only the selected look' }));
+    return tpSide('Look', shut, body);
+  }
+  function travelSpawnPage(card, host) {
+    const s = map().spawn || Travel.SPAWN;
+    const sig = JSON.stringify([map().id, s.every, s.list.map((a) => [a.path, a.url, a.name]), !!map().bg?.path, !!ui.trTray]);
+    if (host.dataset.sig !== sig) {
+      host.dataset.sig = sig;
+      host.refs = []; const bindF = (f) => { host.refs.push(f); f(); };
+      const body = travelSpawnPop(bindF, () => {}, card);
+      host.replaceChildren(body);
+    }
+    for (const f of host.refs) f();
+  }
+  function trSpawnPick(card, path) {
+    ui.trGradePath = path; ui.trOpen = 'grade'; card.refresh();
+  }
+
+
   function travelCard() {
     if (closeTravelCard()) return;
     closeFloorCard();
@@ -4541,7 +5254,7 @@ const Play = (() => {
     const field = h('input', { type: 'text', class: 'tr-speed', inputmode: 'decimal', 'aria-label': 'Speed', spellcheck: 'false' });
     const setSpeed = (v) => { const n = clamp(Math.round(v / cell) * cell, 0, 120 * cell); travelSend({ sq: n / cell }); field.value = String(n); };
     field.addEventListener('keydown', (e) => { e.stopPropagation(); if (e.key === 'Enter') { e.preventDefault(); field.blur(); } else if (e.key === 'Escape') { e.preventDefault(); field.value = String(sqOf(travelOf()) * cell); field.blur(); } });
-    field.addEventListener('change', () => { const n = Number(String(field.value).replace(',', '.').replace(/[^0-9.]/g, '')); if (Number.isFinite(n)) setSpeed(n); else field.value = String(sqOf(travelOf()) * cell); });
+    field.addEventListener('change', () => { const raw = field.value.trim().replace(',', '.'); const n = /^(?:[0-9]+[.]?[0-9]*|[.][0-9]+)$/.test(raw) ? Number(raw) : NaN; if (Number.isFinite(n)) setSpeed(n); else field.value = String(sqOf(travelOf()) * cell); });
     const minus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': 'Slower', 'data-tip': 'Slower' }, iconEl('minus')), () => setSpeed(sqOf(travelOf()) * cell - cell));
     const plus = UI.holdRepeat(h('button', { class: 'icon-btn', 'aria-label': 'Faster', 'data-tip': 'Faster' }, iconEl('plus')), () => setSpeed(sqOf(travelOf()) * cell + cell));
     const close = h('button', { class: 'icon-btn', 'aria-label': 'Close', 'data-tip': 'Close', 'data-key': 'Esc', onclick: () => closeTravelCard() }, iconEl('x'));
@@ -4549,6 +5262,7 @@ const Play = (() => {
     const reset = h('button', { class: 'icon-btn tr-reset', 'aria-label': 'Reset', 'data-tip': 'Reset', onclick: async () => { // (audit MENU-3: one word, the restore icon)
       const m = map(); if (!m || (!m.travel && !m.travelStart)) return;
       if (!(await UI.confirm('Reset the map?', 'Back to before the first Go.', { ok: 'Reset', icon: 'restore' }))) return; // (audit MENU-17: the verb and Cancel)
+      endRoute();
       undoable('travel.reset', {});
     } }, iconEl('restore'));
     const sec = h('div'); const tiles = h('div', { class: 'tr-tiles', role: 'list', 'aria-label': 'Travel assets' });
@@ -4562,33 +5276,59 @@ const Play = (() => {
     const nameOf = (list, v) => (list.find((x) => x[0] === v) || [0, ''])[1];
     const skySw = trSwitch('tr-sky', 'Flying high', (on) => cmd('travel.sky', { on }));
     const skyStrip = trStrip({ name: 'Flying high', lead: iconEl('cloud'), sw: skySw, cls: 'tr-sky-row', open: () => openK('fly') });
-    const spSw = trSwitch('tr-spawn', 'Spawning', (on) => cmd('travel.spawn', { on }));
-    const spStrip = trStrip({ name: 'Spawning', lead: iconEl('trees'), sw: spSw, cls: 'tr-spawn-row', open: () => openK('spawn') });
-    const card = h('div', { class: 'fl-card tp-card tr-card', role: 'dialog', 'aria-label': 'Travel' },
-      tpHead('route', 'Travel', reset, close),
-      h('div', { class: 'tp-body' },
-        h('div', { class: 'tr-row' }, go, dirs),
-        h('div', { class: 'tr-row tr-speed-row' }, h('span', { class: 'ctl-label' }, 'Speed'), h('div', { class: 'stepper' }, minus, field, plus), h('span', { class: 'tr-unit' }, `${U.unit} a round`)),
-        h('div', { class: 'tr-strips' }, wideRow, skyStrip, spStrip), sec, tiles));
+    const card = h('div', { class: 'fl-card tp-card tr-card tr-lab', role: 'dialog', 'aria-label': 'Travel' });
+    const spin = h('div', { class: 'tr-row tr-speed-row' }, h('span', { class: 'ctl-label' }, 'Speed'), h('div', { class: 'stepper' }, minus, field, plus), h('span', { class: 'tr-unit' }, U.unit + ' a round'));
+    const speed = h('input', { type: 'range', min: 0, max: 120, step: 1, 'aria-label': 'Travel speed', oninput: (e) => { field.value = String(Number(e.target.value) * cell); }, onchange: (e) => setSpeed(Number(e.target.value) * cell) });
+    const edit = h('button', { class: 'btn route-open', onclick: (e) => editRoute(e.currentTarget) }, 'Edit route');
+    const ride = h('div', { class: 'tr-page' }, spin, speed, wideRow, skyStrip, edit);
+    const spawn = h('div', { class: 'tr-page' }), assets = h('div', { class: 'tr-page' }, sec, tiles, h('div', { class: 'tr-inline' }));
+    const pages = { travel: ride, spawn, assets };
+    const pickPage = (key) => {
+      if (card.dataset.page === key) return;
+      card.dataset.page = key; ui.trOpen = null; ui.trTray = false; trPick = false; ui.trPart = null;
+      if (view?.trHover) view.trHover(null);
+      card.refresh(); body.scrollTop = 0; requestAnimationFrame(placeTravelCard);
+    };
+    const tabs = h('div', { class: 'tr-rail' }, ...[['travel', 'Travel', 'route'], ['spawn', 'Spawn', 'trees'], ['assets', 'Assets', 'sailboat']].map(([key, name, icon]) =>
+      h('button', { class: 'tile', dataset: { page: key }, onclick: () => pickPage(key) }, iconEl(icon), name)));
+    const body = h('div', { class: 'tp-body' }, travelStill(card), ride, spawn, assets);
+    const head = tpHead('route', 'Travel', reset, close);
+    const bar = h('div', { class: 'tr-row tr-drive' }, go, dirs);
+    card.append(head, tabs, body, bar); card.dataset.page = 'travel';
+    function pageRefresh() {
+      const key = card.dataset.page;
+      for (const [id, p] of Object.entries(pages)) p.hidden = id !== key;
+      for (const t of tabs.children) { const on = t.dataset.page === key; t.classList.toggle('on', on); t.setAttribute('aria-pressed', String(on)); }
+      if (key === 'spawn') travelSpawnPage(card, spawn);
+      else { const tools = card.querySelector('.tr-spawn-tools'); if (tools) tools.hidden = true; }
+      card.classList.toggle('tr-expanded', ui.trOpen === 'asset' || ui.trOpen === 'fly');
+      card.classList.toggle('tr-editing', !!ui.trPart && ui.trOpen === 'asset');
+      if (document.activeElement !== speed) speed.value = sqOf(travelOf());
+      bar.classList.toggle('running', !!travelOf()?.go);
+    }
     trCard = card;
     card.refresh = () => {
       const m = map(); if (!m) { closeTravelCard(); return; }
       const tr = m.travel; const fight = travelFight(); const floor = !!editFloor();
       const on = !!(tr && (fight ? tr.fight : tr.go)); // (D6: in a fight Go / Halt says whether the rounds move it)
       reset.disabled = !(tr || m.travelStart);
+      edit.disabled = !!floor || !m.bg || !!edit.dataset.busy;
+      edit.textContent = route ? 'Done editing' : on ? 'Halt & edit' : 'Edit route';
       wide.checked = !!(tr && tr.wide); wideRow.classList.toggle('is-on', wide.checked);
       const sk = skyOf(); skySw.input.checked = !!sk.on;
       skyStrip.set(ui.trOpen === 'fly', sk.on, sk.on ? (sk.ground === 'gen' ? `${nameOf(Travel.SKY_LANDS, sk.land)} · ${nameOf(Travel.SKY_BIOMES, sk.biome)}` : 'Over the map') : '');
-      const sp = spOf(); spSw.input.checked = !!sp.on;
-      spStrip.set(ui.trOpen === 'spawn', sp.on, sp.on ? (sp.list.length ? `${sp.list.reduce((s, a) => s + (a.per ?? Travel.SPAWN_PER), 0)} a minute` : 'Nothing yet') : '');
+      const sp = spOf();
       // the painted area shows on this screen while Spawning's settings are out; its brush goes with them
-      const painted = ui.trOpen === 'spawn' && !!(m.bg && m.bg.path) && sp.area === 'paint';
+      pageRefresh();
+      const painted = card.dataset.page === 'spawn' && !!(m.bg && m.bg.path) && sp.area === 'paint';
       if (!painted && trPaint) { trPaint = null; els.stage.classList.remove('tr-painting'); }
-      if (view && !!view.spawnShow !== painted) { view.spawnShow = painted; view.redrawSoon(); }
+      card.updateStill();
+      const markZone = painted && !!trPaint;
+      if (view && !!view.spawnShow !== markZone) { view.spawnShow = markZone; view.redrawSoon(); }
       travelTiles(card, tiles, sec); // (the strips of the travel assets, and the settings of what is open: travelSide)
-      go.replaceChildren(iconEl(on ? 'hand-stop' : 'player-play'), on ? 'Halt' : 'Go');
-      go.classList.toggle('primary', !on); go.disabled = floor && !on; // (audit FLOOR-2: Halt stays at hand)
-      go.dataset.tip = floor ? 'A floor of a stack does not travel' : fight ? (on ? 'Each round moves it' : 'Each round moves it after Go') : '';
+      go.replaceChildren(iconEl(on ? 'hand-stop' : 'player-play'), fight ? (on ? 'Pause rounds' : 'Move each round') : (on ? 'Halt' : m.travelStart ? 'Resume' : 'Go'));
+      go.classList.toggle('primary', !on); go.disabled = !on && (floor || !sqOf(tr)); // (audit FLOOR-2: Halt stays at hand)
+      go.dataset.tip = floor ? 'A floor of a stack does not travel' : !sqOf(tr) ? 'Set a speed' : fight ? (on ? 'Each round moves it' : 'Each round moves it after Go') : '';
       const d = (tr && tr.dir) || 'e';
       for (const b of dirs.children) { b.classList.toggle('on', b.dataset.d === d); b.disabled = floor; }
       if (document.activeElement !== field) field.value = String(Math.round(sqOf(tr) * cell * 100) / 100);
@@ -4596,6 +5336,8 @@ const Play = (() => {
     card.refresh();
     els.stage.append(card);
     placeTravelCard();
+    const resize = new ResizeObserver(() => { if (trCard === card) placeTravelCard(); else resize.disconnect(); });
+    resize.observe(card); card.watch = resize;
     go.focus();
   }
   // Which tokens stand on something that goes with the map (on the GM screen, where they are drawn now). A token set by
@@ -4913,7 +5655,7 @@ const Play = (() => {
       const grip = h('span', { class: 'tc-grip', 'data-tip': 'Drag to make the preview bigger or smaller', 'aria-label': 'Preview size' }, iconEl('arrows-diagonal'));
       grip.addEventListener('pointerdown', previewDrag);
       c.append(
-        h('div', { class: 'tc-shot' }, img, grip, h('span', { class: 'tc-fps', 'data-tip': 'Frames per second on the TV. Low? Try a lighter Quality in Tablescape settings → Performance' })),
+        h('div', { class: 'tc-shot' }, img, grip, h('span', { class: 'tc-fps', 'data-tip': 'Scene redraws per second on the TV. Idle means no continuous scene effects' })),
         h('div', { class: 'tc-status' }, h('span', { class: 'dot' }), h('span', { class: 'tc-text ellipsis' }),
           h('button', { class: 'icon-btn small tc-title-off', 'aria-label': 'Take the title off the table', 'data-tip': 'Take the title off the table (sending a map does it too)', onclick: () => cmd('title.show', { on: false }) }, iconEl('x'))),
         h('div', { class: 'tc-btns' },
@@ -5003,7 +5745,7 @@ const Play = (() => {
       if (r0 && r0.lined) return; // (Floors: lined up with a floor of the stack, its grid with it)
       // (YC2) no grid found in the name or the picture: say so, and offer Fit (not when a walls file brought the grid)
       const g0 = S.map && S.map.id === m.id ? S.map.grid : null;
-      if (g0 && g0.show && !g0.file) toast('Grid not found', { ms: 8000, action: { label: 'Match the grid', run: fitGridNow } });
+      if (g0 && g0.show && !g0.file) toast('Grid not found', { ms: 8000, action: { label: 'Match the grid', run: () => (S.map && S.map.id === m.id ? fitGridNow() : toast('Another map is open now')) } });
       return;
     }
     // one square = one inch on the table at the map's zoom; centred, or from its top left when bigger than the table
@@ -5019,7 +5761,7 @@ const Play = (() => {
     ui.realSize = { mapId: m.id, how: found.how, cols: found.cols, rows: found.rows };
     // (YC32) one short line over the hotbar; the rest in the button's tip
     toast(`Real size: ${found.cols} × ${found.rows} squares`,
-      { ms: 8000, action: { label: 'Fit to table instead', tip: `One inch each, ${found.how === 'name' ? 'from the file name' : 'from the grid on the map'}`, run: fitTable } });
+      { ms: 8000, action: { label: 'Fit to table instead', tip: `One inch each, ${found.how === 'name' ? 'from the file name' : 'from the grid on the map'}`, run: () => (S.map && S.map.id === m.id ? fitTable() : toast('Another map is open now')) } });
   }
 
   // ---------- the table preview: three sizes here, and a big floating one ----------
@@ -5033,6 +5775,7 @@ const Play = (() => {
     if (snap) { previewW = ww; try { localStorage.setItem('previewW', String(ww)); } catch {} }
     sendPreviewSize();
     placeFpsAsk();
+    clearOfPop();
   }
   // the picture comes as wide as it is shown (sharper when bigger), and quicker while the big one is open
   function sendPreviewSize() {
@@ -5220,9 +5963,10 @@ const Play = (() => {
     e.innerHTML = '';
     if (gone) {
       e.append(h('div', { class: 'empty-card broken' },
-        h('h2', {}, iconEl('alert-triangle'), ` ${m.bg.name || 'The picture'} is missing`),
+        h('h2', {}, iconEl('alert-triangle'), ` ${m.bg.name || 'The picture'} ${m.bg.missing ? 'is missing' : 'cannot be shown'}`), // (the file is there, but damaged or of a kind the app cannot play)
+        m.bg.missing ? null : h('p', {}, m.bg.kind === 'video' ? 'The video is damaged, or its format does not play here. MP4 (H.264) and WebM do.' : 'The picture is damaged, or not a picture.'),
         h('div', { class: 'ctl-row' },
-          btn('Find missing files', 'file-search', () => openMissing(), { kind: 'primary' }),
+          m.bg.missing ? btn('Find missing files', 'file-search', () => openMissing(), { kind: 'primary' }) : null,
           btn('Pick another picture', 'photo', () => Drawer.open({ filter: 'maps', purpose: 'replace' })))));
       return;
     }
@@ -6104,7 +6848,7 @@ const Play = (() => {
   const fxPicks = () => (ui.selFxs.length ? ui.selFxs.slice() : ui.selFx ? [ui.selFx] : []);
   const toggleFxPick = (id) => { const cur = fxPicks(); setFxSelection(cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]); };
   // what a box picks (Glinn: lights and placed effects, whatever stands on a spot; painted areas only by Shift-click)
-  const fxInBox = (r) => map().fx.filter((f) => f.kind !== 'region' && !f.attachTo && f.preset !== 'party' && Number.isFinite(f.x) && f.x >= r.x && f.x <= r.x + r.w && f.y >= r.y && f.y <= r.y + r.h).map((f) => f.id);
+  const fxInBox = (r) => [...new Set(view.editEffects().filter((f) => f.kind !== 'region' && !f.attachTo && f.preset !== 'party' && Number.isFinite(f.x) && f.x >= r.x && f.x <= r.x + r.w && f.y >= r.y && f.y <= r.y + r.h).map((f) => f.id))];
   function moveFxs(d, pt, done) {
     const dx = pt.x - d.p0.x; const dy = pt.y - d.p0.y;
     const patches = d.ids.map((id) => ({ id, x: round(d.from[id].x + dx, 4), y: round(d.from[id].y + dy, 4) }));
@@ -6281,7 +7025,8 @@ const Play = (() => {
     if (old) old.remove();
     let list = [...(l.cond || [])];
     // (review 14 Dec 2026) two headings, Debuffs and Buffs, each over its own grid A to Z; a ruleset without buffs: one grid
-    const all = condsOf(); const buffs = all.filter((c) => FXDATA.condBuff(rules().id, c));
+    const known = condsOf(); const all = [...known, ...new Set(list.map((c) => FXDATA.condParts(c).name).filter((n) => !known.includes(n)))]; // (one left over from the campaign's rules before: it can be taken off here)
+    const buffs = all.filter((c) => FXDATA.condBuff(rules().id, c));
     const blocks = buffs.length ? [['Debuffs', all.filter((c) => !buffs.includes(c))], ['Buffs', buffs]] : [[null, all]];
     const grids = blocks.map(() => h('div', { class: 'cond-grid' }));
     const chipsOf = () => grids.flatMap((g) => [...g.children]);
@@ -6290,7 +7035,7 @@ const Play = (() => {
     const valueOf = (c) => { const e = list.find((q) => FXDATA.condParts(q).name === c); return e ? (valued(c) ? FXDATA.condParts(e).value || 1 : 1) : 0; };
     const paint = () => { for (const b of chipsOf()) { const v = valueOf(b.dataset.v); b.classList.toggle('on', v > 0); b.setAttribute('aria-pressed', String(v > 0)); const s = b.querySelector('.cond-val'); if (s) s.textContent = v ? String(v) : ''; } };
     blocks.forEach(([, names], i) => { for (const c of names) {
-      grids[i].append(h('button', { class: `cond-chip ${condCls(c)}`, dataset: { v: c }, 'data-tip': valued(c) ? 'Click: 1, then 2, 3, 4, then off · Shift + click: one lower' : null, onclick: (ev) => {
+      grids[i].append(h('button', { class: `cond-chip ${condCls(c)}`, dataset: { v: c }, 'data-tip': valued(c) ? 'Click: 1, then 2, 3, 4, then off · Shift + click: one lower' : c.length > 13 ? c : null, onclick: (ev) => {
         const v = valueOf(c); const rest = list.filter((q) => FXDATA.condParts(q).name !== c);
         if (ev.shiftKey && valued(c)) { if (!v) return; list = v > 1 ? [...rest, `${c} ${v - 1}`] : rest; } // (audit YJ12: it drops each turn; 1 goes off)
         else list = !v ? [...list, valued(c) ? `${c} 1` : c] : valued(c) && v < FXDATA.COND_MAX ? [...rest, `${c} ${v + 1}`] : rest;
@@ -6777,6 +7522,8 @@ const Play = (() => {
     if (target === S.table.liveMapId) { if (S.table.open && S.view && S.view.windowed) cmd('table.open'); toast('Already on the table', { ms: 1400 }); return Promise.resolve(null); } // (YV10: a table window hidden behind comes to the front)
     const before = S.table.liveMapId || null;
     const m = chapters().flatMap((c) => c.maps).find((q) => q.id === target);
+    // (YA39) T, the hotbar and a tile's menu as the button: no empty grid on the TV
+    if (m && !m.bgPath && !m.missing && !m.drawn && !m.broken) { const error = 'Give the map a picture first'; toast(error, { ms: 2200 }); return Promise.resolve({ ok: false, error }); }
     const name = (target === S.editMapId && S.map && S.map.name) || (m && m.name) || 'This map';
     return cmd('table.send', { id: target, fade: !!quick }).then((r) => {
       if (r && r.ok === false) { if (r.error) toast(r.error, { kind: 'error' }); return r; }
@@ -6806,19 +7553,11 @@ const Play = (() => {
     let v = ui[k] || null;
     Object.defineProperty(ui, k, { enumerable: true, get: () => v, set: (x) => { const was = !!v; v = x || null; if (was !== !!v) { try { renderTopbar(); } catch { /* (not built yet) */ } } } });
   }
-  // (YB12: the rail's Undo, Ctrl Z and Ctrl Y say the same: what was undone, or that there was nothing)
-  function undoStep(dir) {
-    const what = S && S.history ? S.history[`${dir}Label`] : null;
-    return cmd(`history.${dir}`).then((r) => {
-      if (r && r.ok) toast(`${dir === 'undo' ? 'Undone' : 'Redone'}: ${what || 'last change'}`, { ms: 1800 });
-      else toast(dir === 'undo' ? 'Nothing to undo' : 'Nothing to redo', { ms: 1400 });
-      return r;
-    });
-  }
   function toggleSelHidden() {
     if (ui.selected) { // (YB12: a token shown or hidden says so, with Undo)
-      const l = layer(ui.selected);
-      if (l) { const hid = !l.hidden; const name = `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`; cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) toast(`${name}: ${hid ? 'hidden' : 'shown'}`, { undo: () => cmd('history.undo', { mapId: r.mapId }) }); }); }
+      const l = layer(ui.selected); const g = l ? [l, ...groupOf(l.id)] : [];
+      if (g.length > 1) { const hid = !g.every((x) => x.hidden); cmd('layer.many', { patches: g.map((x) => ({ id: x.id, hidden: hid })) }).then((r) => { if (r && r.ok) toast(`${g.length} tokens: ${hid ? 'hidden' : 'shown'}`, { undo: () => cmd('history.undo', { mapId: r.mapId }) }); }); } // (Shift-picked together: all of them)
+      else if (l) { const hid = !l.hidden; const name = `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`; cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) toast(`${name}: ${hid ? 'hidden' : 'shown'}`, { undo: () => cmd('history.undo', { mapId: r.mapId }) }); }); }
     }
     else if (ui.selMark) Tools.toggleSelectedHidden();
     else if (ui.selSec && ui.tool === 'select' && secOf(ui.selSec)) { const m = secOf(ui.selSec); cmd('mark.update', { id: m.id, hidden: !m.hidden }); } // (8 Dec 2026)
@@ -7005,7 +7744,7 @@ const Play = (() => {
       case 'token': Tools.setTokenBrush(libItem(it)); break;
       case 'asset': setBrush(libItem(it)); break;
       case 'portrait': await TB.bringIn(libItem(it)); break; // (YK3: like a click in Conversation: never out)
-      case 'handout': { const x = await cmd('handout.show', { path: r.path }); if (x && x.ok) toast(x.undo ? x.label : x.shown ? `${it.label} is on the table` : `${it.label} put away`, x.undo ? { undo: () => cmd(x.undo.type, x.undo.payload) } : { ms: 1800 }); break; } // (YK6: what it swept away comes back with Undo)
+      case 'handout': { const x = await cmd('handout.show', { path: r.path, add: true }); if (x && x.error) toast(x.error, { kind: 'error' }); else if (x && x.ok) toast(x.undo ? x.label : x.shown ? `${it.label} is on the table${x.dark ? ' (blacked out) · B shows it' : ''}` : `${it.label} put away`, x.undo ? { undo: () => cmd(x.undo.type, x.undo.payload) } : { ms: 1800 }); break; } // (YK6: what it swept away comes back with Undo)
       case 'overlay': {
         if (!m) break;
         const l = m.layers.find((y) => y.role === 'overlay' && y.path === r.path);
@@ -7191,6 +7930,7 @@ const Play = (() => {
     state: () => S, view: () => view, popId: () => popId,
     ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib, cardSep, sideTabs, popFold, popFoot, flyCard },
     setTool: (t) => setTool(t), openPop: (id) => openPop(id), refreshPop: () => { refreshPop(); renderRail(); }, placeCard: () => placeCard(),
+    travelGo: (mapId, on, fight) => (mapId === S.editMapId ? travelSend(fight ? { fight: on } : { go: on }) : cmd('travel.set', { mapId, ...(fight ? { fight: on } : { go: on }) })), // (22 Dec 2026: the row under the preview)
     openPanel: (id) => TB.openPanel(id), renderCtl: () => { if (S) renderTableCtl(); }, // (Beta 3.15: the rows under the preview open the Handout table, and follow the spotlight)
     get Drawer() { return Drawer; }, get Radial() { return Radial; },
     dragging: () => !!drag, updateCursor: () => updateBrushCursor(),
@@ -7538,7 +8278,7 @@ const Play = (() => {
       return;
     }
     if (!pt || !m || ui.align || ui.tool !== 'fx' || ui.fxMode !== 'light' || ui.lightTab !== 'sources' || ui.fxSel || drag) return;
-    if (Fixtures.under(m, pt)) return;
+    if (routeLight(m, pt)) return;
     const d = ltDef(); if (!d) return;
     const s = cellK(); const ORANGE = '#f0b44a';
     const p0 = view.mapToPx(0, 0); const px = view.mapToPx(1, 0); const py = view.mapToPx(0, 1);
@@ -7566,6 +8306,11 @@ const Play = (() => {
       e.preventDefault();
       if (!S || !S.map) return;
       const factor = Math.exp(-e.deltaY * 0.0015);
+      if (spawnCancel || drag && ['paint', 'fxrect'].includes(drag.kind)) return;
+      if (trPaint && (e.ctrlKey || e.metaKey)) {
+        if (trSizes[trPaint]) { trSizes[trPaint] = clamp(trSizes[trPaint] + (e.deltaY < 0 ? 0.5 : -0.5), 1, 10); trCard?.refresh(); }
+        return;
+      }
       if (e.altKey && ui.tool === 'map') { zoomAround(curView().zoom * factor, view.toTable(e.clientX, e.clientY), 'wheel-scale'); return; } // (VA2: only with the Map tool; Alt is "place freely" in the others)
       if (e.ctrlKey || e.metaKey) {
         // UI audit VK3: a pinch on a touchpad arrives as Ctrl + wheel in many small steps. It zooms; only a real notch
@@ -7596,12 +8341,23 @@ const Play = (() => {
       const a = document.activeElement;
       if (a && a !== document.body && !vp.contains(a)) a.blur();
       vp.setPointerCapture(e.pointerId);
+      if (spawnCancel) return;
       const pt = view.toMap(e.clientX, e.clientY);
       if (e.button === 2) { // (UI audit VG2: what a right-click does is decided when it is let go: a right-drag only moves the view)
         drag = { kind: 'right', x: e.clientX, y: e.clientY, moved: false, target: e.target }; return;
       }
       if (e.button === 1 || (e.button === 0 && spaceDown)) { drag = { kind: 'pan', x: e.clientX, y: e.clientY }; document.body.classList.add('panning'); return; }
       if (e.button !== 0) return;
+      if (unavailable() && ['walls', 'fog'].includes(ui.tool)) { routeWarning(); return; }
+      if (view.editPaused() && (trPaint || ui.tool === 'fx' || ui.tool === 'asset')) {
+        const bounds = view.routeBounds();
+        if (bounds && [pt.x, pt.y].some((n, i) => n < bounds[i][0] || n > bounds[i][1])) {
+          refuse('Outside the route. Press F to return to the TV frame.', { ms: 1700 }); return;
+        }
+      }
+      if (view.trv && Travel.moving(view.trv.tr) && (trPaint || ['fx', 'asset'].includes(ui.tool))) {
+        refuse('Choose Halt & edit in Travel to place scenery.', { ms: 1800 }); return;
+      }
       if (Tools.rulerEnd(pt, e.altKey)) return; // (9 Dec 2026: the wheel's Ruler: this click sets its end)
       // I7: a trigger's mark goes down, or a step picks doors, tokens or an area
       if (ui.trigPlace && Trig.placeAt(pt)) return;
@@ -7613,8 +8369,8 @@ const Play = (() => {
       if (cbtn) { Tools.counterStep(cbtn.closest('.sv-mark').dataset.id, Number(cbtn.dataset.d)); return; }
       // (17 Dec 2026, Glinn: "clicking on my boat just doesn't do anything") Travel → Add: the asset under the click, by its
       // picture, in any tool and under a token too; it becomes a travel asset, stays picked and can be dragged at once
-      if (trPick) { if (!travelPickAt(e, pt)) toast('Click an asset', { ms: 1400 }); return; } // (audit TRAVEL-17: a miss does not reach the tool in hand)
-      if (trPaint) { spawnStroke(pt); return; } // (18 Dec 2026: the area where things spawn in)
+      if (trPick) { if (strayPick()) dropStrayPick(); if (!travelPickAt(e, pt)) toast('Click an asset', { ms: 1400 }); return; } // (audit TRAVEL-17: a miss does not reach the tool in hand)
+      if (trPaint) { if (trPaint === 'box' || trPaint === 'shape') trRegion(e, trPaint); else spawnStroke(pt, e.pointerId); return; } // (18 Dec 2026: the area where things spawn in)
       if (ui.momentAim) {
         const id = ui.momentAim;
         aimMoment(null);
@@ -7636,7 +8392,7 @@ const Play = (() => {
         if (doorEl) { Walls.askDoor(doorEl.dataset.id); return; }
         // Beta 3.49: a light asks the same way before it is lit or put out. Beta 3.54: every placed light, and only with
         // the Select tool (a fog stroke, a token or a spell that starts on a torch does its own job)
-        const lamp = ui.tool === 'select' && !e.target.closest('.sv-token') ? Fixtures.under(map(), pt) : null;
+        const lamp = ui.tool === 'select' && !e.target.closest('.sv-token') ? routeLight(map(), pt) : null;
         if (lamp) { const lp = view.mapToScreen(lamp.x, lamp.y); Fixtures.askLit(map(), lamp, cmd, lp.x, lp.y); return; } // (YD28: over the light, as the door's ask)
         const pEl = ui.tool !== 'select' && ui.tool !== 'party' ? e.target.closest('.sv-handle.party') : null;
         const pf = pEl && fxOf(pEl.dataset.id);
@@ -7784,7 +8540,7 @@ const Play = (() => {
       if (!drag) {
         // UI audit VK2: with Select the pointer shows what a click would take: a token (a hand), a light or a spell area
         if (ui.tool === 'select' && pt) {
-          const over = e.target.closest && e.target.closest('.sv-token, .sv-handle') ? 'token' : Fixtures.under(map(), pt) ? 'light' : view.spellAt(pt.x, pt.y) ? 'area' : '';
+          const over = e.target.closest && e.target.closest('.sv-token, .sv-handle') ? 'token' : routeLight(map(), pt) ? 'light' : view.spellAt(pt.x, pt.y) ? 'area' : '';
           if (vp.dataset.over !== over) vp.dataset.over = over;
         } else if (vp.dataset.over) vp.dataset.over = '';
         if (pt && ui.tool === 'spell' && !ui.align) updateGhost(pt, { alt: e.altKey, shift: e.shiftKey, token: ui.spell.shape === 'aura' ? tokenUnder(e.clientX, e.clientY) : null });
@@ -7942,7 +8698,8 @@ const Play = (() => {
           else cmd('fx.shape', { id: d.id, preset: d.preset, sid: d.sid, shape: d.round ? 'round' : 'rect', ...r, ...shapeLook(d.preset) }); // (second-water-works)
         }
       } else if (d.kind === 'paint') {
-        if (d.hold) cliffsLoad(d.tint); // (before it goes out: the count of living maps as it is now)
+        if (d.waitCliff) cliffsLoad(d.tint);
+        else if (d.tint) d.tint.remove();
         flushPaint(d);
         updateBrushCursor();
       } else if (d.kind === 'align') {
@@ -7982,7 +8739,7 @@ const Play = (() => {
       } else if (d.kind === 'assetbox') {
         d.rect.remove();
         const r = rectOf(d, pt);
-        const inside = map().layers.filter((l) => { if (l.role !== 'asset' || l.locked) return false; const at = shownAt(l); return at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h; }).map((l) => l.id); // (audit TRAVEL-29)
+        const inside = map().layers.filter((l) => { if (l.role !== 'asset' || l.locked) return false; const at = shownAt(l); const t = view.trv; if (t && !Travel.rides(l)) { if (!t.ax || t.cross) at.x = Travel.near(at.x, r.x + r.w / 2, t.L[0]); if (t.ax || t.cross) at.y = Travel.near(at.y, r.y + r.h / 2, t.L[1]); } return at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h; }).map((l) => l.id); // (audit TRAVEL-29)
         setAssetSelection([...d.add, ...inside]);
       } else if (d.kind === 'fxbox') { // (XA7)
         d.rect.remove();
@@ -8021,7 +8778,7 @@ const Play = (() => {
       // captured by the map, so the event's target is the map also over a (hidden) token
       const pt = view.toMap(e.clientX, e.clientY);
       if (document.elementsFromPoint(e.clientX, e.clientY).some((el) => el.closest && el.closest('.sv-token, .sv-door, .sv-handle, .sv-spell-label, .sv-mark, .sv-note, .sv-text'))) return;
-      if (Fixtures.under(map(), pt)) return;
+      if (routeLight(map(), pt)) return;
       ts.ping({ mapId: S.editMapId, ...pt });
     });
   }
@@ -8050,7 +8807,7 @@ const Play = (() => {
     if (!draw && !fxl) return false;
     const pt = view.toMap(e.clientX, e.clientY);
     const holder = (f) => (f && f.holder ? f : null);
-    const f = holder(Fixtures.under(m, pt)) || holder(fxOf(draw ? ui.os.lightSel : ui.selFx));
+    const f = holder(routeLight(m, pt)) || holder(fxOf(draw ? ui.os.lightSel : ui.selFx));
     if (f) { const a = stepTurn(f.rotation || 0, dir, step); send(`turn-${f.id}`, 'fx.update', { id: f.id, rotation: a }); showReadout(e, a); return true; }
     if (ui.fxSel) return false;
     const d = ltDef(); if (!d || d.group !== 'holder') return false;
@@ -8074,7 +8831,7 @@ const Play = (() => {
       const a = over || (ui.selAsset && layer(ui.selAsset));
       if (a) { if (ui.selAsset !== a.id) selectAsset(a.id); send(`turn-${a.id}`, 'layer.update', { id: a.id, rotation: stepTurn(a.rotation, dir, step) }); }
       else if (ui.assetTab === 'living') { const nx = livingNext(); const t = Trees.turnOf(livingPick().v); nx.a = clamp(nx.a + (dir * step * 180) / t, -180, 180); updateAssetGhost(); showReadout(e, Math.round(livingBrush().rot)); return; }
-      else { ui.assetRot = stepTurn(ui.assetRot, dir, step); updateAssetGhost(); }
+      else { ui.assetRot = stepTurn(ui.assetRot, dir, step); updateAssetGhost(); refreshPop(); }
       showReadout(e, a ? stepTurn(a.rotation, dir, step) : ui.assetRot);
       return;
     }
@@ -8180,7 +8937,7 @@ const Play = (() => {
   // it still fits). Another colour, strength, amount or speed starts a new area by itself ("Start a new area" is gone).
   // (YF4) and only one the new stroke starts in or within a square of: two pools painted apart stay two areas
   function areaFor(preset, lastId, pt) {
-    { const gs = pt && view && Travel.inBox({ kind: 'region', preset }) ? view.groundShift() : null; if (gs) pt = { x: pt.x + gs[0], y: pt.y + gs[1] }; } // (travel maps: the picture's own painted effects lie in the ground's frame)
+    const candidates = view.editEffects();
     const L = ui.look; const near = (a, b) => Math.abs((a ?? 1) - (b ?? 1)) < 0.005;
     const close = (f) => {
       if (!pt) return true;
@@ -8190,13 +8947,14 @@ const Play = (() => {
     };
     const fits = (f) => !!f && f.kind === 'region' && f.preset === preset && !f.os && !f.sign && !f.hidden && (f.color || null) === (L.color || null) && near(f.intensity, L.intensity) && near(f.density, L.density) && near(f.speed, L.speed) && (f.variant || null) === kindNext(preset) && (preset !== 'rise' || ((f.rise || 20) === riseNext().rise && (f.face || 'cliff') === riseNext().face && ((f.face || 'cliff') === 'slope' || (f.mat || 'cliff') === riseNext().mat))); // (second-water-works: and of the same kind; 10 Dec 2026: a Rise of the same look)
     const last = fxOf(lastId);
-    if (fits(last) && close(last)) return last.id;
-    const other = map().fx.slice().reverse().find((f) => fits(f) && close(f));
+    if (fits(last) && candidates.some((f) => f.id === last.id && close(f))) return last.id;
+    const other = candidates.slice().reverse().find((f) => fits(f) && close(f));
     return other ? other.id : uid('r');
   }
   // 7 Dec 2026: a Neon sign of letters. A click with Text asks for the text and lays the sign there, flat, its letters
   // one square high; then it is picked, with its four corners to pull
   async function placeSign(pt) {
+    if (view?.editPaused()) { const a = routePoint('fx.add', pt); pt = { x: a.x, y: a.y }; }
     const mapId = S.editMapId;
     const raw = (await askText('Neon sign', '', { ok: 'Place', placeholder: 'OPEN 24 HOURS' })) || '';
     const text = NeonText.clean(raw);
@@ -8239,7 +8997,7 @@ const Play = (() => {
     // Beta 3.66 (Glinn): picking is the Select tool's alone. There a click on a light's holder or flame picks it (and a
     // drag moves it), a click inside a painted area picks that (3.64), a click beside lets go; nothing is ever made
     if (ui.fxSel) {
-      const hit = Fixtures.under(map(), pt);
+      const hit = routeLight(map(), pt);
       // (XA7) Shift: one more picked (or let go), or a box on empty map; one of several picked: they move together
       if (hit && e.shiftKey) { toggleFxPick(hit.id); return; }
       if (hit && ui.selFxs.length > 1 && startFxsMove(hit.id, e, pt)) return;
@@ -8285,6 +9043,10 @@ const Play = (() => {
       }
       drag = { kind: 'paint', erase, n: 0, id: ui.regionIds[k], preset: ui.region, sid: uid(erase ? 'e' : 'w'), r: ui.paintIn / 2 / zoom(), buf: [pt.x, pt.y], last: pt, hold: holdsPaint(ui.region, erase) };
       updateBrushCursor();
+      // The player screen keeps its last picture until the brush lifts.
+      // Only cliffs need the loading indicator after release.
+      drag.waitCliff = drag.hold;
+      if (!drag.hold && (erase ? view.livingAreas().length : view.livingPreset(ui.region))) drag.hold = true;
       if (drag.hold) strokeTint(drag); else flushPaint();
     } else if (ui.fxMode === 'light' && ui.lightTab === 'sources') { // (Beta 3.54: the next light of the Light panel)
       const d = ltDef();
@@ -8376,7 +9138,7 @@ const Play = (() => {
     if (!b) return null;
     const L = nextLook();
     const cells = b.tree ? b.cells : ui.assetCells;
-    return cmd('layer.add', { path: b.path, role: 'asset', x: pt.x, y: pt.y, w: round(cells * grid().size * scale, 3), rotation: normAngle(rotation), opacity: L.opacity, dark: L.dark, shadow: L.shadow, flip: L.flip, stretch: L.stretch || 1, hue: L.hue || 0, coalesce: key });
+    return cmd('layer.add', { path: b.path, role: 'asset', x: pt.x, y: pt.y, w: round(cells * grid().size * scale, 3), rotation: normAngle(rotation), opacity: L.opacity, dark: L.dark, contrast: L.contrast || 0, saturation: L.saturation || 0, shadow: L.shadow, flip: L.flip, stretch: L.stretch || 1, hue: L.hue || 0, coalesce: key });
   }
   function scatterAt(pt, key) {
     const R = ui.scatterIn / 2 / zoom();
@@ -8466,6 +9228,7 @@ const Play = (() => {
     if (el) {
       const a = layer(el.dataset.id);
       if (!a) return;
+      view.routePick = { id: a.id, ...pt }; view.renderGizmo();
       if (e.shiftKey) { setAssetSelection(ui.selAssets.includes(a.id) ? ui.selAssets.filter((x) => x !== a.id) : [...ui.selAssets, a.id]); return; }
       if (!ui.selAssets.includes(a.id)) selectAsset(a.id);
       const ids = ui.selAssets.slice();
@@ -8546,7 +9309,7 @@ const Play = (() => {
     g.el.classList.remove('is-token');
     showGhost(g, {
       left: `${p.x * view.ppi}px`, top: `${p.y * view.ppi}px`, width: `${w}px`, height: 'auto', opacity: String(L.opacity ?? 1), // (Second Builder: as it will lie, not half see-through)
-      transform: `translate(-50%, -50%) rotate(${b.tree ? b.rot : ui.assetRot}deg) scale(${L.flip ? -1 : 1}, ${L.stretch || 1})`, filter: `${L.hue ? `hue-rotate(${L.hue}deg) ` : ''}${L.dark > 0 ? `brightness(${1 - L.dark})` : ''}`,
+      transform: `translate(-50%, -50%) rotate(${b.tree ? b.rot : ui.assetRot}deg) scale(${L.flip ? -1 : 1}, ${L.stretch || 1})`, filter: `${L.hue ? `hue-rotate(${L.hue}deg) ` : ''}${L.saturation ? `saturate(${1 + L.saturation}) ` : ''}${L.contrast ? `contrast(${1 + L.contrast}) ` : ''}${L.dark > 0 ? `brightness(${1 - L.dark})` : L.dark < 0 ? `invert(1) brightness(${1 + L.dark}) invert(1)` : ''}`,
     });
   }
   // the size a drop gives it (placeAsset: 256 pixels a square), a token on the square it snaps to (dropAsset)
@@ -8644,6 +9407,25 @@ const Play = (() => {
     ].filter(Boolean);
   }
   // the look of the selected assets, or of the next one you stamp
+  // Keep old darkening values. The slider reads positive towards white.
+  const assetBrightness = { label: 'Brightness', def: 0, min: -1, max: 1, step: 0.01, fmt: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%' };
+  const assetContrast = { ...assetBrightness, label: 'Contrast' };
+  const assetSaturation = { ...assetBrightness, label: 'Saturation' };
+  function resetAssetLook() {
+    const neutral = { opacity: 1, dark: 0, contrast: 0, saturation: 0, hue: 0 };
+    const shape = { stretch: 1, flip: false, shadow: false };
+    const selected = ui.selAssets.map(layer).filter(Boolean);
+    if (selected.length) {
+      const patches = selected.map((a) => ({ id: a.id, ...neutral, ...(!a.tree ? shape : {}), rotation: 0 }));
+      cmd('layer.many', { patches, stepLabel: 'Reset look' });
+    } else {
+      if (ui.assetTab === 'living') Object.assign(ui.livingLook, neutral);
+      else { Object.assign(ui.assetLook, neutral, shape); ui.assetRot = 0; }
+      refreshPop();
+      updateAssetGhost();
+    }
+  }
+  const resetAssetButton = () => btn('Reset look', 'rotate', resetAssetLook, { kind: 'small ghost as-reset', tip: 'Look and turn as they were; size and place stay' });
   function assetLookSection(o = {}) {
     const sel = () => ui.selAssets.map(layer).filter(Boolean);
     const head = h('div', { class: 'look-head', hidden: o.head === false });
@@ -8667,7 +9449,7 @@ const Play = (() => {
     const lockBox = h('div', {}, toggle({ label: 'Locked (clicks go through it)', get: () => false, set: (v) => { if (v) lockAssets(sel()); } }));
     const turn = slider({ label: 'Turn', def: 0, min: -180, max: 180, step: 5,
       get: () => { const list = sel(); return list.length ? (list[0].rotation || 0) : ui.assetRot; },
-      set: (v, k) => { const list = sel(); if (list.length) send(k, 'layer.many', { patches: list.map((a) => ({ id: a.id, rotation: v })) }); else { ui.assetRot = v; updateAssetGhost(); } }, fmt: (v) => `${v}°` });
+      set: (v, k) => { const list = sel(); if (list.length) send(k, 'layer.many', { patches: list.map((a) => ({ id: a.id, rotation: v })) }); else { ui.assetRot = v; updateAssetGhost(); refreshPop(); } }, fmt: (v) => `${v}°` });
     bind(() => { turn.hidden = !sel().length && ui.assetTab === 'living'; });
     bind(() => { lockBox.hidden = !sel().length; });
     // Beta 3.10: flat or long (also for several at once, and for the next one placed). The slider runs evenly from a
@@ -8685,7 +9467,9 @@ const Play = (() => {
     bind(() => { another.hidden = !sel().some((a) => a.tree); });
     return h('div', { class: `stack ${o.head === false ? 'as-look' : 'look'}` }, head, another,
       slider({ label: 'Opacity', def: 1, min: 0.1, max: 1, step: 0.05, get: () => get('opacity', 1), set: (v, k) => set('opacity', v, k), fmt: pct }),
-      slider({ label: 'Darken', def: 0, min: 0, max: 0.8, step: 0.05, get: () => get('dark', 0), set: (v, k) => set('dark', v, k), fmt: (v) => (v < 0.01 ? 'Off' : pct(v)) }),
+      slider({ ...assetBrightness, get: () => -get('dark', 0), set: (v, k) => set('dark', -v, k) }),
+      slider({ ...assetContrast, get: () => get('contrast', 0), set: (v, k) => set('contrast', v, k) }),
+      slider({ ...assetSaturation, get: () => get('saturation', 0), set: (v, k) => set('saturation', v, k) }),
       // Beta 3.10: its colours turned round the colour wheel (a red banner made blue, green leaves made autumn)
       slider({ label: 'Hue', def: 0, min: -180, max: 180, step: 5, get: () => get('hue', 0) || 0, set: (v, k) => set('hue', v, k), fmt: (v) => (v ? `${v > 0 ? '+' : ''}${v}°` : 'Off') }),
       turn,
@@ -8743,9 +9527,59 @@ const Play = (() => {
     assetLibAt = Date.now();
     ts.library('list').then((l) => { assetLib = (l || []).filter((x) => x.cat === 'assets' && !x.tree); if (popId === 'asset') refreshPop(); }).catch(() => {});
   }
+  // (22 Dec 2026, the compact panel from the Lab, Glinn's pick) the open card slides out of the panel's edge, below its tabs
+  function dockAssetCard() {
+    if (!foldNow || foldNow.taken) return;
+    foldNow.card.classList.add('docked', 'pop-dock');
+    foldNow.card.firstElementChild.classList.add('docked');
+  }
+  // the picture at the top shows the asset as it will lie on the map: turn, size, colours, shadow, Bob.
+  // `selected`: the picked ones (their card); without it the next one placed
+  function watchAssetBanner(ban, selected) {
+    ban.classList.add('as-large');
+    let lastPic; let lastSig;
+    function paint() {
+      const picked = selected && selected()[0];
+      const tree = selected ? !!(picked && picked.tree) : ui.assetTab === 'living';
+      const pic = ban.querySelector('img');
+      if (!pic || (selected && !picked)) return;
+      const look = picked || nextLook();
+      const cells = picked ? picked.w / grid().size : tree ? livingCells() : ui.assetCells;
+      const angle = (picked ? picked.rotation : tree ? (ui.livingNext?.a || 0) * Trees.turnOf(livingPick().v) / 180 : ui.assetRot) || 0;
+      const ratio = (pic.naturalHeight && pic.naturalWidth ? pic.naturalHeight / pic.naturalWidth : 1) * (look.stretch || 1);
+      const sig = [angle, cells, ratio, look.flip, look.hue, look.saturation, look.contrast, look.dark, look.opacity, look.shadow, picked?.motion, picked?.motionK].join('/');
+      if (pic === lastPic && sig === lastSig) return;
+      if (pic !== lastPic) { lastPic = pic; if (!pic.complete) pic.addEventListener('load', paint, { once: true }); }
+      lastSig = sig;
+      const rad = angle * Math.PI / 180; const c = Math.abs(Math.cos(rad)); const s = Math.abs(Math.sin(rad));
+      const fit = tree ? 146 : Math.min(238 / (c + ratio * s), 140 / (s + ratio * c)); // (turned, it still fits the banner)
+      const w = fit * clamp(0.67 + 0.11 * Math.log2(Math.max(0.25, cells)), 0.32, 1); // (bigger on the map, bigger here, gently)
+      const fx = [];
+      if (look.hue) fx.push(`hue-rotate(${look.hue}deg)`);
+      if (look.saturation) fx.push(`saturate(${1 + look.saturation})`);
+      if (look.contrast) fx.push(`contrast(${1 + look.contrast})`);
+      if (look.dark > 0) fx.push(`brightness(${1 - look.dark})`);
+      if (look.dark < 0) fx.push(`invert(1) brightness(${1 + look.dark}) invert(1)`); // (towards white)
+      if (look.shadow) fx.push('drop-shadow(5px 8px 6px #000b)');
+      Object.assign(pic.style, { width: `${w}px`, height: `${w * ratio}px`, opacity: look.opacity ?? 1, filter: fx.join(' ') || 'none',
+        transform: `translate(-50%, -50%) rotate(${angle}deg) scaleX(${look.flip ? -1 : 1})` });
+      pic.classList.toggle('as-bob', picked?.motion === 'bob');
+      pic.style.setProperty('--rock', `${(picked?.motionK ?? 0.5) * 7}deg`);
+    }
+    bind(paint);
+  }
+  // the panel with nothing picked: the banner, what to place, its size, Scatter's own sliders, and Look as a card at the side
+  function assetBody(ban, gallery, size, scatter, unlock) {
+    const look = popFold('asLook', 'Look', assetLookSection({ head: false }));
+    if (foldNow && foldNow.key === 'asLook') { const head = foldNow.card.querySelector('.os-fly-head'); head.insertBefore(resetAssetButton(), head.lastElementChild); }
+    dockAssetCard();
+    watchAssetBanner(ban);
+    return h('div', { class: 'stack asset-pop as-compact' }, ban, gallery, h('div', { class: 'stack as-size' }, ...size), scatter, look, unlock);
+  }
   function buildAssetPop(o = {}) {
     const sel = () => ui.selAssets.map(layer).filter(Boolean);
     const picked = sel().length > 0;
+    if (foldKey() && foldKey() !== (picked ? 'asFx' : 'asLook')) ui.folds.asset = null; // (the other state's card does not stand here)
     const live = ui.assetTab === 'living';
     const sq = (v) => `${v} ${v === 1 ? 'square' : 'squares'}`;
     // (picked or let go while the panel stands: made again)
@@ -8758,11 +9592,7 @@ const Play = (() => {
       { value: 'stamp', label: 'Stamp', icon: 'pointer', tip: 'One per click' },
       { value: 'scatter', label: 'Scatter', icon: 'spray', tip: 'Drag to paint many, turned and sized at random' }],
     () => ui.assetMode, (v) => { ui.assetMode = v; refreshPop(); updateBrushCursor(); updateAssetGhost(); }, { second: true, cls: 'pop-tools2 as-tools', again: o.again, label: 'How' });
-    const fly = !picked && ui.assetFly ? flyCard('Look', () => { ui.assetFly = false; openPop('asset'); }, [assetLookSection({ head: false })], true) : null;
-    assetSides = { els: [groups, tools, fly] };
-    const count = h('span', { class: 'grow hint' });
-    bind(() => { const n = map().layers.filter((l) => l.role === 'asset').length; count.textContent = n ? `${n} asset${n === 1 ? '' : 's'} on this map` : 'No assets on this map yet'; });
-    const foot = popFoot(count, btn('List', 'stack-2', () => openPop('layers'), { kind: 'small', tip: 'All assets in Layers' }));
+    assetSides = { els: [groups, tools] };
     const cap = h('div', { class: 'cap' });
     const ban = h('div', { class: 'os-prev pop-ban fit as-ban', dataset: { flash: 'brush' } });
     const unlock = h('div', { class: 'ctl-row' });
@@ -8784,17 +9614,19 @@ const Play = (() => {
         cap.replaceChildren(h('b', { class: 'ellipsis' }, list.length === 1 ? list[0].name : `${list.length} assets`), 'on the map · drag to move');
         ban.replaceChildren(Thumbs.img(list[0].path, list[0].kind), h('span', { class: 'fx-ban-tag' }, 'picked'), cap);
       });
-      return h('div', { class: 'stack asset-pop' }, ban, assetLookSection({ head: false }), assetSpecial(sel),
-        row(btn('All assets', 'arrow-left', () => setAssetSelection([]), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' })), unlock, foot);
+      watchAssetBanner(ban, sel);
+      const card = h('div', { class: 'stack asset-pop as-compact' }, ban, assetLookSection({ head: false }), assetSpecial(sel),
+        row(btn('All assets', 'arrow-left', () => setAssetSelection([]), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' }), resetAssetButton()), unlock);
+      dockAssetCard();
+      return card;
     }
     const how = () => (ui.assetMode === 'scatter' ? 'scatter' : 'a stamp');
-    const scatterBox = h('div', { class: 'stack' },
+    const scatterBox = h('div', { class: 'stack as-scatter' },
       slider({ label: 'Brush size', min: 1, max: 12, step: 0.5, get: () => ui.scatterIn, set: (v) => { ui.scatterIn = v; updateBrushCursor(); }, fmt: (v) => `${v}″` }),
       slider({ label: 'Spacing', min: 0.4, max: 3, step: 0.05, get: () => ui.scatterGap, set: (v) => { ui.scatterGap = v; }, fmt: (v) => (v < 0.8 ? 'Dense' : v > 1.8 ? 'Sparse' : 'Normal') }),
       slider({ label: 'Size varies', min: 0, max: 0.6, step: 0.05, get: () => ui.scatterVary, set: (v) => { ui.scatterVary = v; }, fmt: (v) => `±${Math.round(v * 100)}%` }),
       live ? null : toggle({ label: 'Random turn', get: () => ui.scatterTurn, set: (v) => { ui.scatterTurn = v; } })); // (living ones always turn at random)
     bind(() => { scatterBox.hidden = ui.assetMode !== 'scatter'; });
-    const lookBtn = btn('Look', 'adjustments-horizontal', () => { ui.assetFly = !ui.assetFly; openPop('asset'); }, { kind: `wide os-fxset${ui.assetFly ? ' on' : ''}`, tip: 'The look of the next one you place: opacity, darken, hue and more' });
     if (live) {
       livingPick();
       bind(() => {
@@ -8822,9 +9654,7 @@ const Play = (() => {
           : slider({ label: 'Size', min: 0.25, max: 8, step: 0.25, get: () => round(livingCells() * 4, 0) / 4,
             set: (v) => { const L = livingPick(); ui.living.scale = v / Trees.squares(L.v, L.size); updateAssetGhost(); refreshPop(); }, fmt: sq }));
       });
-      const wind = btn('', 'wind', () => { setTool('fx'); setFxGroup('scene'); }, { kind: 'small ghost living-wind', tip: 'Effects → Scene' }); // (YF24: the wind of the living trees, one click away)
-      bind(() => { const t = `Wind: ${windWord(Trees.windOf(map()).strength)} ›`; if (wind.lastChild.textContent !== t) wind.lastChild.replaceWith(t); });
-      return h('div', { class: 'stack asset-pop' }, ban, livingPicker(), sizes, fine, scatterBox, lookBtn, row(wind), unlock, foot);
+      return assetBody(ban, livingPicker(), [sizes, fine], scatterBox, unlock);
     }
     bind(() => {
       const b = ui.brush;
@@ -8852,10 +9682,8 @@ const Play = (() => {
       recent.hidden = !first && list.length < 2;
       for (const b of list) recent.append(h('button', { class: `brush-pick ${ui.brush && ui.brush.path === b.path ? 'on' : ''}`, 'data-tip': b.name, 'aria-label': b.name, onclick: () => setBrush(b) }, Thumbs.img(b.path, b.kind)));
     });
-    return h('div', { class: 'stack asset-pop' },
-      ban, recent,
-      slider({ label: 'Size', min: 0.25, max: 8, step: 0.25, get: () => ui.assetCells, set: (v) => { ui.assetCells = v; updateAssetGhost(); refreshPop(); }, fmt: sq }),
-      scatterBox, lookBtn, unlock, foot);
+    const size = slider({ label: 'Size', min: 0.25, max: 8, step: 0.25, get: () => ui.assetCells, set: (v) => { ui.assetCells = v; updateAssetGhost(); refreshPop(); }, fmt: sq });
+    return assetBody(ban, recent, [size], scatterBox, unlock);
   }
   // Beta 3.21: the kinds as picture tiles, by group (Trees, Bushes, Mushrooms); two rows show, the rest scroll
   function livingPicker() {
@@ -8893,7 +9721,7 @@ const Play = (() => {
   // the full look) while the hand was still moving. A stroke of Rise or Drop, and Erase on a map that has one, now
   // stays here as a tint (strokeTint) and goes out whole at the release; a box or a round keeps its outline. The tint
   // stays until the cliffs show (cliffsLoad), with the running maid when that takes longer than a blink. The TV
-  // keeps its picture meanwhile. Other painted effects go out piece by piece, as before.
+  // keeps its picture meanwhile. Brush strokes that rebuild the living map also go out whole.
   const isCliff = (p) => p === 'rise' || p === 'drop';
   const holdsPaint = (preset, erase) => (erase ? !!(map() && (map().fx || []).some((f) => f.kind === 'region' && isCliff(f.preset))) : isCliff(preset));
   function strokeTint(d) {
@@ -9114,7 +9942,7 @@ const Play = (() => {
     const g = alignGrid(p0, p1, n);
     await cmd('grid.update', { type: g.type, size: g.size, angle: g.angle, ox: g.ox, oy: g.oy, show: true, matched: true, coalesce: `align-${Date.now()}` });
     const phys = g.size * zoom();
-    toast(`Grid matched${Math.abs(g.angle) > 0.2 ? ` (tilted ${round(g.angle, 1)}°)` : ''}. One cell is ${round(phys, 2)}″ on the table${Math.abs(phys - 1) > 0.05 ? ': use "Squares 1 inch" for miniatures' : ''}.`, { undo: () => cmd('history.undo', { mapId: alignMap }), ms: 8000 });
+    toast(`Grid matched${Math.abs(g.angle) > 0.2 ? ` (tilted ${round(g.angle, 1)}°)` : ''}. One cell is ${round(phys, 2)}″ on the table${Math.abs(phys - 1) > 0.05 ? ': use "Scale to 1 inch" for miniatures' : ''}.`, { undo: () => cmd('history.undo', { mapId: alignMap }), ms: 8000 });
   }
 
   // =====================================================================
@@ -9169,7 +9997,15 @@ const Play = (() => {
         const p = ts.pathForFile(f);
         if (!p) continue;
         const kind = kindOfName(p);
-        if (!kind) { toast(`${f.name} is not an image, video or sound file.`, { kind: 'error' }); continue; }
+        if (/\.zip$/i.test(p)) { // (a zipped asset pack: whole into Packs, as dropped on the Library)
+          const r = await UI.withLoader('Adding to the library …', () => ts.library('import', { files: [p] }), 1500);
+          if (!r || !r.ok || r.lost) toast((r && (r.error || r.lost)) || "That didn't work", { kind: 'error' });
+          for (const k of (r && r.packs) || []) toast(`Pack: ${k.name}: ${Object.entries(k.counts).map(([c, n]) => `${n} ${n === 1 ? c.replace(/s$/, '') : c}`).join(', ') || 'nothing usable'}. It is in the Library now`, { ms: 5000 });
+          continue;
+        }
+        if (!kind) { toast(`${f.name} cannot be used: Tablescape takes PNG, JPG, WebP, GIF, AVIF, MP4, WebM and sound files.`, { kind: 'error' }); continue; }
+        const t0 = performance.now(); // (a damaged picture lay on the map as an empty token; one that is only slow to load is not damaged)
+        if (kind === 'image' && !/vtt$/i.test(p) && !(await probe(p, kind)) && performance.now() - t0 < 4000) { toast(`${f.name} is damaged, or not a picture`, { kind: 'error' }); continue; }
         const first = needBg && (kind === 'image' || kind === 'video');
         const role = first ? 'map' : await classify(p, kind, f.name, !needBg); // (audit YB2: a map that has its picture keeps it)
         if (first) needBg = false;
@@ -9183,7 +10019,7 @@ const Play = (() => {
         }
         const put = await dropAsset(lp, kind, role, pt, f.name, true);
         // (YB2, YR20) a guess can be wrong: the word names it, its chips turn it into another kind (the library copy moves along)
-        if (kind === 'image' || kind === 'video') dropSaid(f.name, lp, kind, role, put, pt, mapId, !!got.copied);
+        if (kind === 'image' || kind === 'video') { const i = role === 'map' ? null : await probe(lp, kind); dropSaid(f.name, lp, kind, role, put, pt, mapId, !!got.copied, !!i && !i.alpha && Math.max(i.w, i.h) >= 1000); }
         else if (got.copied) toast(`${f.name} copied into ${got.where}`, { ms: 3500 });
       }
     };
@@ -9221,17 +10057,26 @@ const Play = (() => {
   // YR20: a picture dropped on the map says what it became; a chip makes it another kind (the copy in the library moves to that folder)
   const DROP_AS = { token: ['a token', 'Token'], asset: ['an asset', 'Asset'], overlay: ['an overlay', 'Overlay'], map: ['the map picture', 'Map picture'] };
   const dropDir = (as, kind) => ({ token: 'Tokens', asset: 'Assets', overlay: 'Effects/Overlays', map: kind === 'video' ? 'Maps/Animated' : 'Maps/Static' })[as];
-  function dropSaid(name, path, kind, role, put, pt, mapId, ours) {
+  // big: large and without see-through parts, so it may well be a map: New map stands first
+  function dropSaid(name, path, kind, role, put, pt, mapId, ours, big) {
     if (!DROP_AS[role]) return;
+    const asMap = async () => {
+      const ch = chapterOfMap(mapId); if (!ch) return;
+      if (put && put.selected) await cmd('layer.remove', { mapId, id: put.selected }); else await cmd('history.undo', { mapId });
+      let p = path;
+      if (ours) { const r = await ts.library('move', { path, folder: dropDir('map', kind) }); if (r && r.ok) p = r.path; }
+      const r = await cmd('map.add', { chapterId: ch.id, path: p });
+      if (r && r.ok) toast(`${name} added as a new map`); else toast((r && r.error) || "That didn't work", { kind: 'error' });
+    };
     const turn = (as) => async () => {
       if (!S || S.editMapId !== mapId) return;
       if (put && put.selected) await cmd('layer.remove', { mapId, id: put.selected }); else await cmd('history.undo', { mapId });
       let p = path;
       if (ours) { const r = await ts.library('move', { path, folder: dropDir(as, kind) }); if (r && r.ok) p = r.path; }
       const again = await dropAsset(p, kind, as, pt, name, true);
-      dropSaid(name, p, kind, as, again, pt, mapId, ours);
+      dropSaid(name, p, kind, as, again, pt, mapId, ours, big);
     };
-    toast(`${name} placed as ${DROP_AS[role][0]}`, { ms: 8000, actions: Object.keys(DROP_AS).filter((k) => k !== role).map((k) => ({ label: DROP_AS[k][1], run: turn(k) })) });
+    toast(`${name} placed as ${DROP_AS[role][0]}`, { ms: 8000, actions: [...(big && role !== 'map' ? [{ label: 'New map', run: asMap }] : []), ...Object.keys(DROP_AS).filter((k) => k !== role).map((k) => ({ label: DROP_AS[k][1], run: turn(k) }))] });
   }
   // (YR45) "<name> added", with Undo of that very step
   function addedSaid(name, r) {
@@ -9256,7 +10101,7 @@ const Play = (() => {
     }
     if (role === 'sound') { const r = await cmd('layer.add', { path, role: 'audio' }); addedSaid(name || path, r); }
     if (role === 'portrait') await TB.bringIn({ path, kind, name }); // (YK3)
-    if (role === 'handout') { const r = await cmd('handout.show', { path }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); } // (YK6) // (a text too long is refused with a word)
+    if (role === 'handout') { const r = await cmd('handout.show', { path, add: true }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); } // (YK6) // (a text too long is refused with a word)
   }
   function kindOfName(p) {
     const ext = p.slice(p.lastIndexOf('.')).toLowerCase();
@@ -9369,7 +10214,7 @@ const Play = (() => {
         if (fxPolyCancel()) return; // (11 Dec 2026: a Shape of Paint effect half clicked goes)
         if (endTrigAim()) return; // (VD5) a trigger waiting for a click on the map
         if (Net.cancel()) return; // (6 Dec 2026) the Netrun panel waiting for a click on the map
-        if (trPaint) { trPaint = null; els.stage.classList.remove('tr-painting'); if (trCard) trCard.refresh(); return; } // (18 Dec 2026: the brush for where things spawn in is put down)
+        if (trPaint) { spawnCancel?.(); trPaint = null; els.stage.classList.remove('tr-painting'); if (trCard) trCard.refresh(); return; } // (18 Dec 2026: the brush for where things spawn in is put down)
         if (ui.drawer && ui.drawer.purpose === 'spawn') { if (!Drawer.closeLook()) Drawer.cancel(); return; } // (the library open beside the Travel card: it goes first)
         // VD4, YU15.3: an Esc that closes anything leaves the Spotlight on the TV on; it has its own rung below
         if (Radial.isOpen) Radial.close();
@@ -9384,15 +10229,20 @@ const Play = (() => {
         else if (Tools.routeEnd()) { /* (Beta 3.11) the route being drawn ends here */ }
         else if (strayPick()) dropStrayPick(); // (VA5: a sheet opened by right-click with another tool in hand)
         else if (Floats && mouseAt && Floats.at(mouseAt.x, mouseAt.y)) Floats.hide(Floats.at(mouseAt.x, mouseAt.y)); // (UI audit VH1, Glinn: Esc closes a Toolbox panel only while the mouse is over it)
-        else if (flCard && flSide) { ui.flSel = null; flCard.refresh(); } // (audit MENU-13: a floor's card goes first, the panel stays)
-        else if (trCard && trSide) { ui.trOpen = null; trCard.refresh(); } // (and what the Travel card has put out beside it: Esc puts it back)
+        else if (flCard && flSide) { flCard.depth = false; ui.flSel = null; flCard.refresh(); } // (audit MENU-13: a floor's card goes first, the panel stays)
+        else if (trCard && trSide) { if (ui.trOpen === 'asset' && ui.trPart) ui.trPart = null; else ui.trOpen = null; trCard.refresh(); } // (and what the Travel card has put out beside it: Esc puts it back)
         else if (closeFloorCard()) { /* (Floors) the card of the floors closes first */ }
         else if (closeTravelCard()) { /* (travel maps) and the card of travel */ }
+        else if (popId === 'spell' && els.pop.querySelector('.sp-dock:not([hidden]):not([inert])')) {
+          els.pop.querySelector('.sp-dock:not([hidden]):not([inert])')._dismiss();
+        }
+        else if (popId === 'grid' && ui.gridCard) gridShowCard(null);
         else if (popId === 'fx' && (ui.selFx || ui.selFxs.length)) selectFx(null); // (VD3: a picked effect is let go first, as its tip says; the panel stays)
         else if (popId === 'oldschool' && ui.os && ui.os.lightSel) { OS.leaveTool(); openPop('oldschool'); } // (YH18: in Draw too a picked light is let go first; the panel stays)
         else if (popId === 'fx' && (ui.fxFly || ui.wxOpen) && document.querySelector('.fx-fly')) { ui.fxFly = false; ui.wxOpen = null; openPop('fx'); } // (YF15: an open settings card goes first)
         else if (popId && foldNow && els.pop.querySelector('.fold-fly:not(.out)')) foldShut(); // (review 14 Dec, point 8: a fold's card goes first)
         else if (popId) closePop();
+        else if (route && !ui.drawer && !ui.selAsset && !ui.selected) endRoute(); // (as its Done)
         else if (ui.drawer && Drawer.closeLook()) { /* (YR1) the big look at a file closes first */ }
         else if (ui.drawer) Drawer.cancel();
         else if (ui.selected) { ui.selected = null; view.setSelected(null); placeCard(); }
@@ -9534,10 +10384,11 @@ const Play = (() => {
       if (!S.map) return;
       // the party walks one square with the arrow keys
       if (ui.tool === 'party' && /^Arrow/.test(e.key)) { if (Party.key(e)) e.preventDefault(); return; }
+      if (e.altKey && !bracket) return; // (Alt + a letter is no shortcut of the map: Alt + T sent it, Alt + B blacked out the TV)
       switch (k) {
         case 'v': setTool('select'); closePop(); break;
         case 'u': setTool('party'); if (popId !== 'party') openPop('party'); break;
-        case 'm': setTool('map'); if (popId !== 'map') openPop('map'); break;
+        case 'm': if (popId !== 'map') openPop('map'); break; // (YC6; Glinn, 22 Dec 2026: only the map's look opens. The Map tool comes from the rail: with it in hand the next drag moved the TV's picture)
         case 'r': ui.fogMode = 'reveal'; setTool('fog'); if (popId !== 'fog') openPop('fog'); break;
         case 'c': ui.fogMode = 'cover'; setTool('fog'); if (popId !== 'fog') openPop('fog'); break;
         case 'e': // (YF22: E again, with Effects open, switches between Select and the effect in hand)
@@ -9585,10 +10436,10 @@ const Play = (() => {
         case 'l': if (e.shiftKey) Drawer.setFull(!(Drawer.isOpen && Drawer.full)); else Drawer.toggle(); break; // (YR47: Shift L toggles full screen)
         case 'k': togglePop('layers'); break;
         case 'g': // (YC37) Shift + G opens Grid as the other Build panels open on a letter; G shows or hides the grid, and says so
-          if (e.shiftKey) { setTool('grid'); if (popId !== 'grid') openPop('grid'); break; }
+          if (e.shiftKey) { if (ui.tool !== 'grid') pickGrid(); if (popId !== 'grid') openPop('grid'); break; }
           cmd('grid.update', { show: !S.map.grid.show }); toast(S.map.grid.show ? 'Grid off' : 'Grid on', { ms: 1200 });
           break;
-        case 'f': if (e.shiftKey) fitAll(); else view.fit(); break;
+        case 'f': if (e.shiftKey && route) routeFit(); else if (e.shiftKey) fitAll(); else view.fit(); break;
         case 't': sendByKey(e.shiftKey); break; // (audit YO19: Shift+T with a quick fade)
         case 'b': if (S.table.open) cmd(e.shiftKey ? 'sound.quiet' : 'table.blackout'); else toast('The table is closed', { ms: 1600 }); break; // (VB10: a word instead of nothing; YL38: Shift + B mutes, beside Blackout's B)
         case '+': case '=': case '-': case '_': {
@@ -9622,7 +10473,8 @@ const Play = (() => {
           if (Walls.key(k)) break;
           if (areaBack()) break;
           if (fxPolyBack()) break; // (11 Dec 2026)
-          if (ui.selected) removeToken(ui.selected); // (YD24)
+          if (ui.selected && groupOf(ui.selected).length) { const ids = [ui.selected, ...groupOf(ui.selected).map((l) => l.id)]; undoable('layer.removeMany', { ids }); }
+          else if (ui.selected) removeToken(ui.selected); // (YD24)
           else if (ui.selMark) Tools.removeSelected();
           else if (ui.selSec && ui.tool === 'select' && secOf(ui.selSec)) { const id = ui.selSec; selectSec(null); undoable('mark.remove', { id }); } // (8 Dec 2026)
           else if (ui.selAssets.length > 1) { undoable('layer.removeMany', { ids: ui.selAssets.slice() }); setAssetSelection([]); }
@@ -9665,7 +10517,7 @@ const Play = (() => {
     askCloseTable, // (YT20.1: Options → TV asks the same question)
     openMissing: () => openMissing(), // (YQ5: Tablescape settings → Table check → Find them)
     _classify: (path, kind, name, hasBg) => classify(path, kind, name, hasBg), // (self-test, YB2: the guess for a file dropped from Explorer)
-    _dropAs: async (path, kind, role, name, ours) => { const pt = viewCenter(); const put = await dropAsset(path, kind, role, pt, name, true); dropSaid(name, path, kind, role, put, pt, S.editMapId, ours); }, // (self-test, YR20: as a file dropped from Explorer)
+    _dropAs: async (path, kind, role, name, ours, big) => { const pt = viewCenter(); const put = await dropAsset(path, kind, role, pt, name, true); dropSaid(name, path, kind, role, put, pt, S.editMapId, ours, big); }, // (self-test, YR20: as a file dropped from Explorer)
     helpSections, showToolHint, mount, update, patch, patchStats, setActive, setTool, openPop, closePop, Drawer, view: () => view, ui, state: () => S,
     cliffs: (now) => { if (now != null) cliffPillNow = !!now; return { waiting: cliffWait ? cliffWait.els.length : 0, pill: cliffPill.shown, text: cliffPill.text, tints: document.querySelectorAll('.stroke-tint').length }; }, // (10 Dec 2026, the self-test: a painted cliff being drawn)
     openMissing: () => openMissing(), // (YT11.1: Campaign settings has a Missing files row)

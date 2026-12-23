@@ -81,9 +81,17 @@ const GridDetect = (() => {
     }
     return at;
   }
+  // (thin lines blur when a big picture is shrunk, and two or three squares were taken for one: 40 x 30 for a map of
+  // 80 x 60. A second look at twice the size may only split what the first one found)
   function fromImage(el, nw, nh) {
+    const a = look(el, nw, nh, 1400);
+    if (!a || Math.max(nw, nh) <= 1400) return a;
+    const b = look(el, nw, nh, 2800); const k = b ? a.cell / b.cell : 0;
+    return Math.abs(k - 2) < 0.06 || Math.abs(k - 3) < 0.09 ? b : a;
+  }
+  function look(el, nw, nh, most) {
     if (!el || !nw || !nh) return null;
-    const f = Math.min(1, 1400 / Math.max(nw, nh));
+    const f = Math.min(1, most / Math.max(nw, nh));
     const w = Math.max(16, Math.round(nw * f)); const hgt = Math.max(16, Math.round(nh * f));
     let data;
     try {

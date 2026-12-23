@@ -267,7 +267,7 @@ const Home = (() => {
       return;
     }
     el.labelText.textContent = 'Campaign';
-    if (el.name.textContent !== v.name) { nameText(v.name); fitName(); }
+    if (el.name.textContent !== v.name) { nameText(v.name); el.name.dataset.tip = v.name; fitName(); }
     if (v.broken) {
       el.meta.textContent = 'This campaign\'s file is damaged';
       el.party.replaceChildren();
@@ -313,7 +313,7 @@ const Home = (() => {
   const openSettings = () => { closeDrawer(true); App.openOptions(problems().length ? 'check' : undefined); };
   function menuItems(v) {
     const settingsLine = { id: 'options', label: 'Tablescape settings', run: openSettings, gap: true };
-    if (!v) return [{ id: 'new', label: 'New campaign', run: create, main: true }, { id: 'import', label: 'Import', run: () => TransferUI.importPick(), tip: 'A .tablescape file from another GM or another PC' }, { id: 'demo', label: 'Demo campaign', run: () => TransferUI.importDemo() }, settingsLine]; // (YA34: the demo right here)
+    if (!v) return [{ id: 'new', label: 'New campaign', run: create, main: true }, { id: 'import', label: 'Import', run: () => TransferUI.importPick(), tip: 'A .tablescape file from another GM or another PC' }, { id: 'demo', label: 'Demo campaigns', run: () => TransferUI.importDemo() }, settingsLine]; // (YA34: the demo right here)
     if (v.broken) { // (audit YA18: with no backups it was a dead end; now it can be looked at or deleted too)
       const none = !v.item.backups;
       return [{ id: 'backups', label: 'Backups', run: () => earlier(v.item), main: !none, tip: 'This campaign\'s file is damaged: bring back a backup' },
@@ -1112,7 +1112,7 @@ const Home = (() => {
   let look = null; // 'cpred' or 'dnd'
   let introId; // the campaign (id and name) whose arrival (ink or connecting) has played
   let hsNow = 1; // the stage's scale (fit)
-  const still = () => !shown || minimised || document.hidden || reduce.matches || !!(S && S.settings && S.settings.gmAnim === 'still');
+  const still = () => !shown || minimised || document.hidden || reduce.matches || !!(S && S.settings && S.settings.gmAnim === 'still' && (S.settings.followAssets === false || S.settings.dmDetail === 0)); // (22 Dec 2026: Balanced holds the map's preview still, not the home screen; set by hand, or at 0 %, it rests)
   let wasStill = null;
   function motion() {
     if (!root) return;

@@ -89,11 +89,15 @@ function restore(dir, id) {
   if (!okId(id) || !readInfo(dir, id)) return { ok: false, error: 'That backup is gone.' };
   const from = path.join(backupsDir(dir), id);
   const before = snapshot(dir, { force: true, label: 'Before restoring', keep: false }); // pruned afterwards, so the one restored stays
-  for (const rel of filesOf(dir)) { try { fs.unlinkSync(path.join(dir, rel)); } catch {} }
-  for (const rel of filesOf(from)) {
-    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true });
-    fs.copyFileSync(path.join(from, rel), path.join(dir, rel));
+  // (each file is put in place whole, the campaign file last, and only then what the backup does not have goes: a stop in the middle leaves a campaign that opens)
+  const want = filesOf(from);
+  for (const rel of [...want.filter((r) => r !== 'campaign.json'), ...want.filter((r) => r === 'campaign.json')]) {
+    const to = path.join(dir, rel);
+    fs.mkdirSync(path.dirname(to), { recursive: true });
+    fs.copyFileSync(path.join(from, rel), `${to}.tmp`);
+    fs.renameSync(`${to}.tmp`, to);
   }
+  for (const rel of filesOf(dir)) if (!want.includes(rel)) { try { fs.unlinkSync(path.join(dir, rel)); } catch {} }
   prune(dir);
   return { ok: true, before: before && before.id };
 }

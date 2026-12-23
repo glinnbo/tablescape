@@ -40,7 +40,9 @@ const PAGE = path.join(__dirname, 'renderer', 'index.html');
 const SOUND_PAGE = path.join(__dirname, 'renderer', 'sound.html');
 const DEMO_DIR = app.isPackaged ? path.join(process.resourcesPath, 'demo') : path.join(__dirname, '..', 'demo');
 // Beta 3.1: the demo a new user finds: Glinn's campaign, made with scripts/make_demo_package.py from his export
-const DEMO_PKG = path.join(DEMO_DIR, 'Demo.tablescape');
+// 4.0 (Glinn, 23 Dec 2026): and a small one for Cyberpunk RED, the milk alley and the towers (scripts/make_demo_extras.py).
+// The cottage comes last: the newest campaign stands first on the home screen
+const DEMO_PKGS = ['Demo Cyberpunk.tablescape', 'Demo.tablescape'].map((f) => path.join(DEMO_DIR, f)).filter((f) => fs.existsSync(f));
 const MEM_GB = Math.round((require('os').totalmem() / 2 ** 30) * 10) / 10;
 const CARD_W_IN = 3.370; // ISO/IEC 7810 ID-1 card (bank card), used for calibration
 
@@ -74,12 +76,13 @@ let settings = {
   players: {}, // Prototype 1: moving tokens by phone (players.js DEFAULTS fill the rest)
   hudScale: 1, // size of text and panels on the TV (round, countdowns, turn order, markers) — not of the map
   uiScale: 1, // 4.0.1: size of everything in the GM window (small laptop screens); the TV is not touched
+  icons: 'own', // (22 Dec 2026) the icons on every screen and phone: 'own' (two-tone; the default) | 'plain' (the thin lines from before)
   corners: 'sharp', // Beta 3.68 (Glinn): the GM window's corners: 'sharp' (square, the big pieces with cut corners; the default) | 'round'
   roundPos: { x: 0.07, y: 0.07 }, roundSize: 1.4, roundBanner: true, // the round on the TV: where (near copy), how big, announced
   mapTransition: 'ink', // a new map on the table: 'ink' (an ink brush sweeps over), 'fade'; 4.4: 'smoke', 'parchment', 'embers'
   quality: 'high', // effects quality: 'high' | 'medium' | 'low' (fewer particles, lighter layers, still videos on the GM screen)
-  gmAnim: 'light', // 2.3: animated assets on the GM screen: 'smooth' | 'light' (about 12 frames a second) | 'still'
-  gmFx: 'light', // Prototype 19: effects, weather and flickering light on the GM screen: the same three
+  gmAnim: 'still', // 2.3: animated assets on the GM screen: 'smooth' | 'light' (about 12 frames a second) | 'still'
+  gmFx: 'still', // Prototype 19: effects, weather and flickering light on the GM screen: the same three
   animDraw: 'cpu', // 2.5: baked animations drawn by the graphics card ('gpu') or the processor ('cpu'). Beta 1: the processor, which stayed smooth with many animations where the graphics card stuttered
   tips: {}, tipsHidden: false, // first steps on the start screen: { tv, calib, sent } done
   soundOut: '', soundOutLabel: '', // where the ambience and music play ('' = the system's default output)
@@ -249,9 +252,17 @@ const state = {
 };
 
 const userFile = (name) => path.join(app.getPath('userData'), name);
+// only where the library is, in a small file of its own: for the day the settings file is damaged (see startApp)
+let rootKept;
+function keepRoot() {
+  if (rootKept === (settings.libraryRoot || null)) return;
+  rootKept = settings.libraryRoot || null;
+  try { fs.writeFileSync(userFile('library.json'), JSON.stringify({ root: rootKept })); } catch {}
+}
 function saveSettings() {
   try { campTableKeep(); } catch (err) { console.error('campaign settings', err); } // (Beta 3.18)
   writeJson(userFile('settings.json'), settings);
+  keepRoot();
 }
 missing.useSettings(() => settings, () => saveSettings()); // (YR11: spell and screen effect sounds are uses too)
 let sizeSaveT = null; // (Prototype 12: Talk sizes, saved once the slider rests)
@@ -412,6 +423,19 @@ function hoToss() {
   const j = (by) => (Math.random() * 2 - 1) * by;
   return { v: 2, x: unit(0.5 + j(0.06), 0.5), y: unit(0.5 + j(0.07), 0.5), size: HO_SIZE_NEW, rot: hoRot(j(7)) };
 }
+// (22 Dec 2026, Glinn: "so multiple ones are quick and easy to show") a click adds a sheet to those that lie there: it gets
+// the place farthest from them, not the middle once more. kept: one that remembers its place moves only when it would
+// cover another of about its size (a small note laid on a map stays on it)
+function hoFree(lay, kept = false) {
+  const W = 16 / 9; const others = (state.handouts || []).map((h) => hoLayout(h.path));
+  const gap = (x, y) => others.reduce((m, o) => Math.min(m, Math.hypot((o.x - x) * W, o.y - y)), Infinity);
+  if (!others.length) return lay;
+  if (kept && !others.some((o) => { const k = o.size / lay.size; return k > 0.6 && k < 1.6 && Math.hypot((o.x - lay.x) * W, o.y - lay.y) < 0.2; })) return lay;
+  let best = null;
+  for (const x of [0.5, 0.2, 0.8, 0.35, 0.65]) for (const y of [0.5, 0.36, 0.64]) { const g = gap(x, y); if (!best || g > best.g + 0.02) best = { x, y, g }; }
+  const j = () => (Math.random() * 2 - 1) * 0.02;
+  return { ...lay, x: best.x + j(), y: best.y + j() };
+}
 function hoLayout(p) {
   const L = hoStored(p) || { x: 0.5, y: 0.5, size: HO_SIZE_NEW, rot: 0 };
   return { x: hoPos(L.x, 0.5), y: hoPos(L.y, 0.5), size: hoSize(L.size, HO_SIZE_NEW), rot: hoRot(L.rot) };
@@ -431,7 +455,7 @@ function hoKeep(p, lay, save = true) {
   settings.handoutLayout = all;
   if (save) saveSettings();
 }
-const handoutsInfo = () => (state.handouts || []).map((h) => ({ ...h, ...hoLayout(h.path), ...(hoIsText(h.path) ? { kind: 'text', look: hoLook(h.path), page: h.page || 0, text: (({ html, title }) => ({ html: html || '', title: title || '' }))(hoText(h.path)) } : {}) }));
+const handoutsInfo = () => (state.handouts || []).map((h) => ({ ...h, ...hoLayout(h.path), ...(hoIsText(h.path) ? { kind: 'text', look: hoLook(h.path), zoom: hoZoom(h.path), page: h.page || 0, text: (({ html, title }) => ({ html: html || '', title: title || '' }))(hoText(h.path)) } : {}) }));
 // saved arrangements of several handouts (meta.handoutSpreads: [{ id, name, items: [{ key, x, y, size, rot }] }])
 const hoSpreads = () => (store.cur ? (store.cur.meta.handoutSpreads || []) : []);
 const hoPathOf = (key) => (path.isAbsolute(key) ? key : path.join(library.root, ...String(key).split('/')));
@@ -447,6 +471,7 @@ const hoShown = (p) => (state.handouts || []).some((h) => h.path === p);
 const HO_LOOKS = ['holo', 'up', 'wide', 'nomad'];
 const hoIsText = (p) => library.kindOf(p) === 'text';
 const hoLook = (p) => { const v = (settings.handoutLook || {})[hoKey(p)]; return HO_LOOKS.includes(v) ? v : 'holo'; };
+const hoZoom = (p) => { const v = Number((settings.handoutZoom || {})[hoKey(p)]); return v > 0 ? v : null; }; // (22 Dec 2026) the text's size: none, by itself (md-handout.js)
 const hoTextMemo = new Map(); // path → { sig, size, html, title }
 function hoText(p) {
   let st = null;
@@ -468,7 +493,7 @@ const hoTv = (p) => (hoIsText(p) ? `t${createHash('sha1').update(`tv|${p}`).dige
 function hoForTv(h) {
   if (!hoIsText(h.path)) return h;
   const T = hoText(h.path);
-  return { key: hoTv(h.path), text: { html: T.html || '', title: T.title || '' }, look: hoLook(h.path), page: h.page || 0, t: h.t, x: h.x, y: h.y, size: h.size, rot: h.rot };
+  return { key: hoTv(h.path), text: { html: T.html || '', title: T.title || '' }, look: hoLook(h.path), zoom: hoZoom(h.path), page: h.page || 0, t: h.t, x: h.x, y: h.y, size: h.size, rot: h.rot };
 }
 const handoutsTv = () => handoutsInfo().map(hoForTv);
 function handoutInfoTv() { const l = handoutsTv(); return l.length ? { ...handoutPrefs(), ...l[l.length - 1] } : null; }
@@ -828,7 +853,7 @@ function portraitIndex() {
 // languages, notes; live: insp, exh (0–6), ds { s, f }. AC and max HP stay in meta.pcStats (the turn order keeps them).
 const charOf = (name) => ((store.cur && store.cur.meta.characters) || {})[name] || null;
 const CHAR_TEXT = { player: 40, senses: 200, languages: 200, notes: 4000 };
-const CHAR_NUM = { init: [-10, 20], pp: [0, 40], ins: [0, 40], inv: [0, 40], dark: [0, FXDATA.DARK_FAR], exh: [0, 6], hero: [0, 3], speed: [5, 120], move: [1, 20] }; // (5 Dec 2026: hero, the Hero Points of Pathfinder 2e; move, the MOVE stat under Cyberpunk RED, squares a turn)
+const CHAR_NUM = { init: [-10, 20], pp: [0, 60], ins: [0, 60], inv: [0, 60], dark: [0, FXDATA.DARK_FAR], exh: [0, 6], hero: [0, 3], speed: [5, 120], move: [1, 20] }; // (5 Dec 2026: hero, the Hero Points of Pathfinder 2e; move, the MOVE stat under Cyberpunk RED, squares a turn)
 let charFileCache = { at: 0, map: new Map() };
 function charFile(ref) { // a picture of a character, if it is (still) there; looked up at most every few seconds
   if (!ref) return null;
@@ -1171,7 +1196,7 @@ function charSet(name, patch, liveOnly = false) {
     // AC and max HP: what the turn order remembers (and the player's line in it now)
     if ('ac' in patch || 'hp' in patch) {
       const s2 = { ...((c.meta.pcStats || {})[name] || {}) };
-      if ('ac' in patch) s2.ac = num(patch.ac, [0, 40]);
+      if ('ac' in patch) s2.ac = num(patch.ac, [0, 60]);
       if ('hp' in patch) s2.hp = num(patch.hp, [1, 999]);
       c.meta.pcStats = { ...(c.meta.pcStats || {}), [name]: s2 };
       const e = state.init && state.init.entries.find((x) => x.pc && x.name === name);
@@ -1249,7 +1274,7 @@ function remoteTurn() {
 // the player screen: the party; in a fight the turn order from whose turn it is, enemies as "??" until shown
 function remotePlayers() {
   const c = store.cur;
-  if (!c) return { role: 'player', campaign: null, party: [], fight: null, rules: null };
+  if (!c) return { role: 'player', campaign: null, party: [], fight: null, rules: null, icons: iconLook() };
   const away = new Set(c.meta.away || []);
   const colorOf = (n) => (charOf(n) || {}).color || null;
   const party = (c.meta.party || []).filter((x) => !away.has(x)).map((x) => ({ name: x, color: colorOf(x), face: Remote.faceUrl(faceFor({ name: x, pc: true, tokens: [] }, state.liveMapId)) }));
@@ -1261,7 +1286,7 @@ function remotePlayers() {
     const rot = [...I.units.slice(I.cur), ...I.units.slice(0, I.cur)];
     const cards = [];
     rot.forEach((u, i) => {
-      const seen = u.ids.map((id) => by.get(id)).filter((e) => e && !e.hidden && !(e.down && !e.pc));
+      const seen = u.ids.map((id) => by.get(id)).filter((e) => e && !e.hidden && !e.unseen && !(e.down && !e.pc));
       if (!seen.length) return;
       const pc = seen.some((e) => e.pc);
       // YI11: one rule with the TV (Campaign settings → Enemy names): shown, or hidden until the GM reveals them; the picture only once revealed
@@ -1274,7 +1299,7 @@ function remotePlayers() {
     fight = { round: (combatInfo() || {}).n ?? null, cards };
   }
   // (7 Dec 2026) rules: the game's id only ('cpred' …), for the phone's colours (app.css body[data-rules]); never its words
-  return { role: 'player', campaign: c.meta.name, party, fight, rules: FXDATA.rulesOf(settings.rules).id }; // (Prototype 2: no map name here, it could be a spoiler)
+  return { role: 'player', campaign: c.meta.name, party, fight, rules: FXDATA.rulesOf(settings.rules).id, icons: iconLook() }; // (Prototype 2: no map name here, it could be a spoiler)
 }
 // what every device sees alike, made once per change (and once a second at most otherwise: moments end on their own)
 let remoteGen = 0; let remoteMemo = null; let gmToasts = []; // (YV16)
@@ -1295,7 +1320,7 @@ function remoteBase() {
   const { decks, items, info } = H;
   const L = RoomLights ? RoomLights.view() : null;
   const live = [...new Set(items.filter((it) => remoteLive(it, L)).map(hotKey))];
-  const common = { role: 'dm', screen: state.screen, at: state.screen === 'play' && !!c, campaign: c ? c.meta.name : null, live, turn: H.turn, table: remoteTableLine(), picked: H.picked, toasts: gmToasts.filter((x) => now - x.at < 10000), rules: c ? FXDATA.rulesOf(settings.rules).id : null, // (YV15, YV16: the table's line, the GM's toasts) (7 Dec 2026: the game's id, for the deck's colours)
+  const common = { role: 'dm', screen: state.screen, at: state.screen === 'play' && !!c, campaign: c ? c.meta.name : null, live, turn: H.turn, table: remoteTableLine(), picked: H.picked, toasts: gmToasts.filter((x) => now - x.at < 10000), rules: c ? FXDATA.rulesOf(settings.rules).id : null, icons: iconLook(), // (YV15, YV16: the table's line, the GM's toasts) (7 Dec 2026: the game's id, for the deck's colours)
     lightsPct: L && L.started ? (['off', 'release'].includes(L.mode) ? (L.mode === 'off' ? 'Off' : 'Let go') : `${Math.round((L.brightness ?? 1) * 100)}%`) : null, // 4.5: on the −20 % / +20 % keys
     vol: { sfx: settings.boardVolume ?? 0.8, spotify: remoteSpotifyVol(), spotifyOff: !Spotify || !Spotify.linked() } }; // 4.11.4: the volume sliders (YN31.4: Spotify not linked: the slider rests)
   const v = {
@@ -1372,7 +1397,8 @@ async function remoteRun(op, a, dev) {
       const col = initCols().find((x) => x.kind === 'hp');
       const r = ({
         prepare: () => handle('init.prepare', {}), roll: () => handle('init.roll', {}), start: () => handle('init.start', a.roll == null ? { ask: true } : { roll: !!a.roll }), end: () => handle('init.end', {}), // (YN3: enemies without a number: the phone asks, as the PC does)
-        next: () => handle('init.next', {}), prev: () => handle('init.prev', {}), restore: () => handle('init.restore', {}), // (YN5: Undo on the phone) turn: () => handle('init.update', { turn: String(a.id || '') }),
+        next: () => handle('init.next', {}), prev: () => handle('init.prev', {}), restore: () => handle('init.restore', {}), // (YN5: Undo on the phone)
+        turn: () => handle('init.update', { turn: String(a.id || '') }),
         hp: () => (col ? handle('init.set', { id: String(a.id || ''), vals: { [col.id]: { delta: Math.max(-999, Math.min(999, Math.round(Number(a.delta) || 0))) } } }) : { ok: false, error: 'The turn order has no HP column (add it on the PC)' }),
       }[a.do] || (() => ({ ok: false })))();
       if (r && (r.ask || (r.pcs && r.pcs.length))) return { ok: false, ask: r.ask || 0, pcs: r.pcs || [] }; // (YN3; YI3: players without a number are asked about too, as on the PC)
@@ -1660,6 +1686,26 @@ const PIC_RANGE = { brightness: [0.5, 1.6], contrast: [0.5, 1.6], gamma: [0.5, 2
 const pictureFor = (key) => ({ ...PIC_DEF, ...((settings.picture || {})[key] || {}) });
 const QL = ['low', 'medium', 'high'];
 // a map can need lighter effects than the rest (it made the TV stutter): the lower of the two counts
+const perfOptions = {
+  tvFps: [0, 20, 30, 40, 60], fxRes: [0, 50, 75, 100], particles: [0, 25, 50, 75, 100],
+  treeShade: ['auto', 'off', 'ground', 'full'], travelRate: ['auto', 'light', '20', '30', 'smooth'],
+  preloadMap: ['auto', 'off', 'edit'], mapCache: ['normal', 'minimal', 'extended'], backgroundPrep: [true, false],
+  autoLower: [false, true], autoDraw: [false, true], dmDetail: [25, 0, 50, 75, 100], tvDetail: [100, 0, 25, 50, 75], basePreset: ['Balanced', 'Best', 'Light', 'Low', 'Custom'], followAssets: [true, false]
+};
+function perfState() {
+  const p = {};
+  for (const [k, choices] of Object.entries(perfOptions)) p[k] = choices.includes(settings[k]) ? settings[k] : choices[0];
+  if (!settings.basePreset) p.basePreset = settings.quality === 'low' ? 'Low' : settings.quality === 'medium' ? 'Light' : settings.gmFx === 'smooth' ? 'Best' : 'Balanced';
+  if (settings.tvDetail == null) p.tvDetail = settings.quality === 'low' ? 25 : settings.quality === 'medium' ? 50 : 100;
+  if (settings.dmDetail == null) p.dmDetail = settings.gmFx === 'smooth' ? 100 : settings.gmFx === 'still' ? 25 : 50;
+  if (settings.followAssets == null) p.followAssets = settings.gmAnim === settings.gmFx;
+  return p;
+}
+function drawChoice() {
+  return (settings.autoDraw && !testingDraw ? settings.benchDraw : settings.animDraw) === 'gpu' ? 'gpu' : 'cpu';
+}
+let testingDraw = false;
+function detailQuality(n) { return n >= 75 ? 'high' : n === 50 ? 'medium' : 'low'; }
 function qualityFor(mapId) {
   const base = QL.includes(settings.quality) ? settings.quality : 'high';
   const m = mapId && settings.mapQuality ? settings.mapQuality[mapId] : null;
@@ -1918,6 +1964,7 @@ function lookFor(which) { // → { id, base, variant }
 }
 const stylesNow = () => Object.fromEntries(LOOK_PARTS.map((k) => [k, lookFor(k)]));
 const transitionOf = () => lookFor('map').base;
+const iconLook = () => (settings.icons === 'plain' ? 'plain' : 'own');
 const snapCheck = new Map(); // mapId -> { key, changed }
 function snapChanged(m, s) {
   const key = `${s.id}|${s.t}|${mapRev.get(m.id) || 0}`;
@@ -2065,13 +2112,13 @@ function gmState() {
     settings: {
       sfxOn: settings.sfxOn, sfxVolume: settings.sfxVolume, burstSeconds: settings.burstSeconds, sfxMap: sfxNames(),
       seats: settings.seats, handout: handoutPrefs(), talk: { ...settings.talk, look: lookFor('talk').base }, tableStyle: TABLE_STYLES[settings.tableStyle] ? settings.tableStyle : 'ink', looks: Object.fromEntries(LOOK_PARTS.map((k) => [k, (settings.looks || {})[k] || 'style'])), initAuto: settings.initAutoSort !== false, portraitMirror: settings.portraitMirror, portraitSize: settings.portraitSize || {}, portraitOffset: settings.portraitOffset || {}, portraitFx: settings.portraitFx || {}, boardVolume: settings.boardVolume, weatherPresets: settings.weatherPresets, wetLooks: settings.wetLooks || [],
-      hudScale: settings.hudScale || 1, uiScale: settings.uiScale || 1, corners: settings.corners === 'round' ? 'round' : 'sharp', askNotes: settings.askNotes !== false, joinMsg: joinMsg(),
+      hudScale: settings.hudScale || 1, uiScale: settings.uiScale || 1, corners: settings.corners === 'round' ? 'round' : 'sharp', icons: iconLook(), askNotes: settings.askNotes !== false, joinMsg: joinMsg(),
       round: roundLook(), mapTransition: transitionOf(), initShow: settings.initShow !== false, initFoes: settings.initFoes === 'enemy' ? 'enemy' : 'names', initCount: Number(settings.initCount) || 0, rules: FXDATA.rulesOf(settings.rules).id,
-      quality: settings.quality || 'high', gmAnim: ['smooth', 'light', 'still'].includes(settings.gmAnim) ? settings.gmAnim : 'light', gmFx: ['smooth', 'light', 'still'].includes(settings.gmFx) ? settings.gmFx : 'light', animDraw: settings.animDraw === 'gpu' ? 'gpu' : 'cpu',
+      measuringPerformance: !!bench, ...perfState(), quality: settings.quality || 'high', gmAnim: ['smooth', 'light', 'still', '20', '30'].includes(settings.gmAnim) ? settings.gmAnim : 'light', gmFx: ['smooth', 'light', 'still', '20', '30'].includes(settings.gmFx) ? settings.gmFx : 'light', animDraw: drawChoice(),
       soundOut: settings.soundOut || '', soundOutLabel: settings.soundOutLabel || '', fxOut: settings.fxOut ?? null, fxOutLabel: settings.fxOutLabel || '',
       duck: settings.duck !== false, fightAuto: settings.fightAuto !== false,
       picture: pictureFor(v.tvKey), fpsWatch: settings.fpsWatch !== false, spellGpu: settings.spellGpu !== false, buildWide: settings.buildWide !== false, mapQuality: settings.mapQuality || {},
-      liveQuality: qualityFor(state.liveMapId), editQuality: qualityFor(state.editMapId),
+      liveQuality: qualityFor(state.liveMapId), editQuality: detailQuality(perfState().dmDetail),
       momentStars: settings.momentStars || [], momentSounds: momentSoundNames(), boardVolumeNow: settings.boardVolume ?? 0.8, momentLook: settings.momentLook || {}, soundPads: settings.soundPads || {}, padStarsKept: !!settings.padStarsKept,
       tokens: tokenLook(),
       tokCols: tokColsOf(edit),
@@ -2080,9 +2127,10 @@ function gmState() {
     spotify: spotifyState(),
     testPicture: state.testPicture || false,
     moments: state.moments,
+    onTv: tableRuns(), // (22 Dec 2026: the rows under the preview: areas and travel)
     board: state.board, // (I8: the Soundboard's pads show what plays)
     dice: state.dice, diceLog: state.diceLog,
-    sound: { quiet: !!state.quiet, fightNow: !!state.fightNow, chMuted: Object.keys(state.chMuted), fighting: !!(player && (fightTrack() || fightMood()) && fighting()), now: tableSoundNow(), table: tableSounds(), lost: state.speakerLost && (state.speakerLost.music || state.speakerLost.fx) ? { ...state.speakerLost } : null },
+    sound: { quiet: !!state.quiet, fightNow: !!state.fightNow, chMuted: Object.keys(state.chMuted), fighting: !!(player && (fightTrack() || fightMood()) && fighting()), now: tableSoundNow(), mix: tableMix(), table: tableSounds(), lost: state.speakerLost && (state.speakerLost.music || state.speakerLost.fx) ? { ...state.speakerLost } : null },
   };
 }
 
@@ -2101,6 +2149,44 @@ function tableSoundNow() {
   const amb = ambienceFor(live);
   if (amb) { const ch = store.chapterOf(live.id); return { kind: 'chapter', name: (ch && ch.ambience && ch.ambience.name) || 'Ambience', volume: amb.volume, chapterId: ch && ch.id }; }
   return null;
+}
+
+// (22 Dec 2026, Glinn: "the crowd noises and other effect noises should go to the display below the map along with a
+// small volume slider") every sound of the table that goes on, for the rows under the preview: the fight's music alone,
+// else the live map's own sounds, its video's, the chapter's ambience, its crowds' and its traffic's murmur. One muted
+// stays in the list: its row brings it back
+const vidHush = new Map(); // map id → the volume of its video before it was muted there
+function tableMix() {
+  const live = player ? store.map(state.liveMapId) : null;
+  if (!live) return [];
+  const f = fightTrack(); const fm = fightMood(); const out = [];
+  const ch = store.chapterOf(live.id);
+  if (fighting() && (f || fm)) {
+    const fc = store.chapterOf((state.init && state.init.running && state.init.mapId) || live.id);
+    out.push({ k: 'fight', kind: 'fight', name: f ? f.name : (fm && fm.name) || 'Fight music', volume: f ? f.volume ?? 0.6 : null, chapterId: fc && fc.id, byHand: !!state.fightNow && !(state.init && state.init.running) });
+    if (f) return out; // (under a file of the chapter the rest waits)
+  }
+  const own = live.layers.filter((l) => l.role === 'audio' && !l.hidden && !l.missing && l.url);
+  for (const l of own) out.push({ k: `m:${l.id}`, kind: 'map', id: l.id, name: l.name, volume: l.volume ?? 0.6, muted: !!l.muted });
+  if (live.bg && live.bg.kind === 'video') {
+    const v = live.bg.volume || 0; if (v > 0) vidHush.delete(live.id);
+    if (v > 0 || vidHush.has(live.id)) out.push({ k: 'video', kind: 'video', name: 'Video sound', volume: v > 0 ? v : vidHush.get(live.id), muted: !(v > 0) });
+  }
+  if (ch && ch.ambience && !ch.ambience.missing && !own.some((l) => !l.muted)) out.push({ k: 'chapter', kind: 'chapter', name: ch.ambience.name || 'Ambience', volume: ch.ambience.volume ?? 0.5, muted: !!state.chMuted[ch.id], chapterId: ch.id });
+  if (settings.sfxOn !== false) {
+    for (const [k, name, heard] of [['crowd', 'Crowd', crowdSound], ['traffic', 'Traffic', trafficSound]]) if (heard(live) > 0) { const o = (live.murmur || {})[k] || {}; out.push({ k, kind: k, name, volume: o.vol ?? 1, muted: !!o.muted }); }
+  }
+  return out;
+}
+// the areas that count rounds on the table's map (the one that ends first on top), and its travelling
+function tableRuns() {
+  const live = player ? store.map(state.liveMapId) : null;
+  if (!live) return null;
+  const left = (sp) => (sp.duration ? Math.max(1, sp.duration - sp.rounds + 1) : null);
+  const areas = live.spells.filter((sp) => sp.rounds != null).map((sp) => ({ id: sp.id, name: sp.name, left: left(sp), round: sp.rounds, hidden: !!sp.hidden }))
+    .sort((a, b) => (a.left ?? 1e6) - (b.left ?? 1e6));
+  const tr = live.travel; const fight = !!(state.init && state.init.running && state.init.mapId === live.id);
+  return { mapId: live.id, areas, travel: tr && (tr.sq || tr.go) && !floorsOf(live.id) ? { on: !!(fight ? tr.fight : tr.go), fight } : null };
 }
 
 // YL4: the sounds of the map on the table, for the Ambience panel while the GM has another map open
@@ -2338,7 +2424,11 @@ function netrunInfo() {
 function tableState() {
   const live = store.map(state.liveMapId);
   const edit = store.map(state.editMapId);
-  const prep = edit && (!live || edit.id !== live.id) && !store.isAtlas(edit.id) ? edit : null; // (an atlas map is never a battlemap in waiting)
+  const perf = perfState();
+  // Only prepare the editor map. Never hide the loading screen early.
+  const allowPrep = perf.preloadMap !== 'off' && (perf.preloadMap === 'edit' || MEM_GB >= 12)
+    && (perf.backgroundPrep || !live || state.blackout || !!state.title);
+  const prep = allowPrep && edit && (!live || edit.id !== live.id) && !store.isAtlas(edit.id) ? edit : null; // (an atlas map is never a battlemap in waiting)
   const v = view();
   return {
     view: v,
@@ -2353,7 +2443,7 @@ function tableState() {
     live: live ? forWindow(player, live) : null,
     floorMove: state.floorMove && live && state.floorGlide === live.id && state.floorMove.to === live.id && Date.now() - state.floorMove.at < 3000 ? state.floorMove : null, // (Floors; batch 3, M19: the GM's time limit)
     below: belowFor(player, live), // (Floors; batch 3: only when it changed)
-    prep: prepFor(player, prep, v),
+    prep: prepFor(player, prep, v), prepQuality: prep ? qualityFor(prep.id) : null,
     ambience: ambienceFor(live),
     timer: state.timer,
     seats: settings.seats,
@@ -2364,10 +2454,11 @@ function tableState() {
     roundLook: roundLook(),
     transition: state.quickSend && state.quickSend === state.liveMapId ? (state.floorGlide === state.liveMapId ? 'glide' : 'fade') : transitionOf(),
     styles: stylesNow(), // Prototype 7: the look and variant of a new map, Talk, the turn order, the round's banner
-    quality: qualityFor(state.liveMapId),
+    perf, quality: qualityFor(state.liveMapId),
     spellGpu: settings.spellGpu !== false, // Second Builder (second-spell-warmup)
+    icons: iconLook(),
     rules: FXDATA.rulesOf(settings.rules).id, // (5 Dec 2026: the campaign's ruleset: 5 ft or 2 m a square)
-    animDraw: settings.animDraw === 'gpu' ? 'gpu' : 'cpu',
+    animDraw: drawChoice(),
     soundOut: settings.soundOut || '', // background videos with sound play there too
     talk: talkInfo(),
     show: state.show, // Beta 3.2
@@ -2721,7 +2812,8 @@ function keepTurn(I, before) {
 }
 // highest first; a tie goes to the higher bonus, then to the players; otherwise the order stays as it is
 const initK = (e) => (e.init == null ? -1e9 : e.init);
-const initCmp = (a, b) => initK(b.list[0]) - initK(a.list[0]) || (b.list[0].bonus || 0) - (a.list[0].bonus || 0) || (b.list[0].pc ? 1 : 0) - (a.list[0].pc ? 1 : 0);
+const initTie = (a, b) => (FXDATA.rulesOf(settings.rules).turn.tie === 'foe' && !!a.list[0].pc !== !!b.list[0].pc ? (a.list[0].pc ? 1 : -1) : 0); // (Pathfinder: an enemy goes before a player on a tie)
+const initCmp = (a, b) => initK(b.list[0]) - initK(a.list[0]) || initTie(a, b) || (b.list[0].bonus || 0) - (a.list[0].bonus || 0) || (b.list[0].pc ? 1 : 0) - (a.list[0].pc ? 1 : 0);
 function sortInit(I) {
   const units = initUnits(I);
   units.sort(initCmp);
@@ -2761,6 +2853,7 @@ function fightMap(m) {
   if (!f) return m;
   return { ...m, layers: f.flatMap((id) => (store.map(id) || {}).layers || []) };
 }
+const tokMapOf = (mapId, id) => [mapId, ...(floorsOf(mapId) || [])].map((x) => store.map(x)).find((m) => m && m.layers.some((l) => l.id === id)) || null; // the floor of the fight's stack a token stands on
 const onFightStack = (mapId) => !!mapId && (mapId === state.liveMapId || (floorsOf(mapId) || []).includes(state.liveMapId));
 function entryConds(e, m) {
   const toks = m && e.tokens.length ? e.tokens.map((id) => m.layers.find((l) => l.id === id)).filter(Boolean) : [];
@@ -2831,6 +2924,17 @@ function snapInit(kind = 'all') {
   if (initUndo.length > 20) initUndo.shift();
   return { type: 'init.restore', payload: { snap: s.id } };
 }
+// an enemy's token under the fog of its map: the players do not see it, so the turn order does not name it to them
+const initSeen = new Map(); // map id -> { sig, seen }
+function tokFogged(t, mapId) {
+  const m = [mapId, ...(floorsOf(mapId) || [])].map((x) => store.map(x)).find((x) => x && x.layers.some((l) => l.id === t.id));
+  if (!m || !m.fog || !m.fog.enabled || m.travel) return false;
+  const sig = `${fogRev.get(m.id) || 0}|${m.fog.base}|${m.fog.ops.length}`;
+  let S = initSeen.get(m.id);
+  if (!S || S.sig !== sig || S.fog !== m.fog) initSeen.set(m.id, S = { sig, fog: m.fog, seen: require('./fogpoint').make(m, fogMask) });
+  const r = (Number(t.size) || 1) * m.grid.size * 0.4;
+  return ![[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([x, y]) => S.seen(t.x + x, t.y + y));
+}
 // the turn order; for the table only during a fight the players may see: names only, hidden ones left out
 function initInfo(forGm) {
   const I = state.init;
@@ -2842,7 +2946,7 @@ function initInfo(forGm) {
     const name = !e.custom && !e.pc && toks.length === 1 ? tokName(toks[0]) : e.name;
     const tokHidden = !e.pc && toks.length > 0 && toks.every((t) => t.hidden);
     const gone = e.tokens.length > 0 && !toks.length;
-    return [e.id, { name, toks, tokHidden, hidden: !e.pc && (e.hidden || tokHidden), down: isDown(e) || (gone && !e.pc), gone, vals: withConds(e, m) }]; // (YU3: an enemy whose token is gone counts as defeated: greyed, skipped, off the TV)
+    return [e.id, { name, toks, tokHidden, hidden: !e.pc && (e.hidden || tokHidden), unseen: !e.pc && !!I.running && toks.length > 0 && toks.every((t) => t.hidden || tokFogged(t, I.mapId)), down: isDown(e) || (gone && !e.pc), gone, vals: withConds(e, m) }]; // (YU3: an enemy whose token is gone counts as defeated: greyed, skipped, off the TV)
   }));
   const L = (e) => ({ ...e, ...look.get(e.id) });
   const units = initUnits(I).map((u) => ({ ...u, list: u.list.map(L) }));
@@ -2863,7 +2967,7 @@ function initInfo(forGm) {
   const foes = settings.initFoes === 'enemy'; // 4.6.3: "Enemy" instead of their names (YI11: until the GM reveals them, as on the phones)
   let wrapAt = cur > 0 ? units.length - cur : -1; // (audit YO20: the first name of the next round gets a divider before it on the TV)
   rot.forEach((u, i) => {
-    const seen = u.list.filter((e) => !e.hidden && !(e.down && !e.pc));
+    const seen = u.list.filter((e) => !e.hidden && !e.unseen && !(e.down && !e.pc));
     if (!seen.length) { if (i === 0) list.push({ name: '…', cur: true, pc: false }); return; } // (YI5: a hidden one's turn: a nameless mark, not the next one's)
     const pc = seen.some((e) => e.pc);
     const shown = seen.filter((e) => e.shown);
@@ -2944,7 +3048,9 @@ function broadcastGm() {
   });
 }
 
+let fogInitT = null;
 function sendFogDelta(mapId, delta) {
+  if (state.init && state.init.running) { clearTimeout(fogInitT); fogInitT = setTimeout(broadcast, 200); } // (an enemy uncovered is named in the turn order now, one covered no more)
   const rev = fogRev.get(mapId) || 0;
   const msg = { mapId, ...delta };
   for (const w of [gm, player]) {
@@ -2973,6 +3079,12 @@ const webPreferences = {
   spellcheck: false,
 };
 
+// (4.0) no window leaves its own page or opens another: a link goes to the browser through link.open
+app.on('web-contents-created', (_e, wc) => {
+  wc.setWindowOpenHandler(() => ({ action: 'deny' }));
+  wc.on('will-navigate', (e, url) => { const at = (u) => String(u || '').split('#')[0]; if (at(e.url || url) !== at(wc.getURL())) e.preventDefault(); }); // (a page loading itself again is no leaving)
+});
+
 // errors and warnings of a window go into the log file
 function logWindow(win, name) {
   win.webContents.on('console-message', (e) => {
@@ -2984,7 +3096,7 @@ function logWindow(win, name) {
   // lives in this process, so it comes back as it was. A note on the GM screen says so.
   win.webContents.on('render-process-gone', (e, d) => {
     applog.log.error(`[${name}] window stopped: ${d.reason} (exit code ${d.exitCode})`);
-    if (d.reason === 'clean-exit' || d.reason === 'killed') return;
+    if (d.reason === 'clean-exit') return; // (4.0: killed too: Windows short of memory, the Task Manager)
     recoverWindow(win, name, d.reason);
   });
   win.on('unresponsive', () => {
@@ -2995,13 +3107,15 @@ function logWindow(win, name) {
       type: 'warning', buttons: ['Wait', 'Load it again'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
       message: `The ${name === 'gm' ? 'GM' : 'table'} window is not responding`,
       detail: 'A huge map or a very big animation can take a moment. Loading it again brings back what it showed.',
-    }).then((r) => { if (r.response === 1 && !win.isDestroyed()) recoverWindow(win, name, 'not responding'); }).catch(() => {});
+    }).then((r) => { if (r.response === 1 && !win.isDestroyed()) win.webContents.forcefullyCrashRenderer(); }).catch(() => {}); // (a reload never reaches a page that hangs; 'render-process-gone' loads it again)
   });
   win.on('responsive', () => applog.log.info(`[${name}] window responding again`));
 }
-const WHY = { crashed: 'crashed', oom: 'ran out of memory', 'launch-failed': 'could not start', 'integrity-failure': 'failed a check', abnormal: 'stopped' };
+const WHY = { crashed: 'crashed', killed: 'was stopped by Windows', oom: 'ran out of memory', 'launch-failed': 'could not start', 'integrity-failure': 'failed a check', abnormal: 'stopped' };
 function recoverWindow(win, name, reason) {
   if (!win || win.isDestroyed()) return;
+  if (Date.now() - (win.restartAt || 0) > 10 * 60e3) win.restarts = 0; // (4.0: three in a row, not three in an evening)
+  win.restartAt = Date.now();
   const n = (win.restarts = (win.restarts || 0) + 1);
   if (n > 3) {
     applog.log.error(`[${name}] window stopped ${n} times: giving up`);
@@ -3110,7 +3224,13 @@ function openPlayer() {
   player.loadFile(PAGE, { query: { role: 'table' } });
   player.once('ready-to-show', () => {
     if (windowed) player.showInactive();
-    else { player.setBounds(d.bounds); player.setFullScreen(true); player.showInactive(); }
+    else {
+      player.setBounds(d.bounds); player.setFullScreen(true); player.showInactive();
+      // (L3, 22 Dec 2026, found by Astra) Windows: with the TV's window above the GM's, though on another screen, each
+      // picture of the GM screen held the TV's next one back (about 11 late pictures a second). Only when the GM screen
+      // has the keyboard: another program in front stays in front
+      if (process.platform === 'win32' && gm && !gm.isDestroyed() && gm.isFocused()) gm.moveTop();
+    }
     broadcast();
   });
   player.webContents.on('before-input-event', (e, input) => {
@@ -3306,7 +3426,7 @@ function goHome({ force = false } = {}) {
 // (Floors, first try 14 Dec 2026) maps of one campaign linked into a stack, bottom to top: map.floor = { stack, n, look }.
 // The stack is every map in the chapters with the same stack id, ordered by n; a map deleted simply leaves it, and a
 // stack of one is a plain map again. look: how the floor below shows from this stack (the same on every floor).
-const FLOOR_LOOK = { small: 0.07, dim: 0.35, blur: 1.5, move: 3 }; // (move: the seconds of the zoom between floors; 0 is at once)
+const FLOOR_LOOK = { desat: 0.16, tint: 0.06, air: "#648397", dim: 0.24, blur: 1, move: 2, style: "ascend", shadow: 0.55, lift: 0.4 }; // (move: the seconds of the zoom between floors; 0 is at once)
 // YV11: with moving by phone on, a map with none of the party's tokens on it (the phones then say "Your token is not on
 // this map"); for a map sent to the table and, audit FLOOR-18, a floor the table goes to
 function noPartyOn(id) {
@@ -3337,7 +3457,7 @@ function floorNudge(id) {
 // between floors) goes with it; who sets them sets them after this
 function liveSet(id) {
   state.liveMapId = id;
-  state.quickSend = null; state.floorGlide = null; state.floorMove = null;
+  cancelFloorClock(); state.quickSend = null; state.floorGlide = null; state.floorMove = null;
 }
 function floorView(map, before, p) { // (Floors) where the map lies on the table belongs to the whole stack
   const f = map && map.floor ? floorsOf(map.id) : null;
@@ -3364,10 +3484,58 @@ function floorsTogether(id) { // (Floors) every floor of id's stack into id's ch
   store.touch();
 }
 // (batch 2) a move between floors runs about 3 s on both screens (FloorBelow.MOVE_MS) and a little after: ms left of it
-const FLOOR_MOVE_MS = 3500; // (with the stack's own length of the move: that and half a second)
-const floorMoveMs = () => { const L = state.floorMove && state.floorMove.look; return L && Number.isFinite(Number(L.move)) ? Math.max(0, Math.min(6000, Number(L.move) * 1000)) + 500 : FLOOR_MOVE_MS; };
-let floorPendT = null; let floorEndT = null;
-function floorMoving() { return state.floorMove ? Math.max(0, floorMoveMs() - (Date.now() - state.floorMove.at)) : 0; }
+// One start time for participating screens. Keep the last request until both finish.
+let floorClock = null, floorSerial = 0;
+function floorMoving() { return floorClock ? 1 : 0; }
+function cancelFloorClock() {
+  const c = floorClock;
+  if (!c) return;
+  clearTimeout(c.timer); floorClock = null; state.floorPending = null;
+  for (const resolve of c.waiters) resolve({ cancelled: true });
+}
+function releaseFloorClock(c) {
+  if (c !== floorClock) return;
+  const next = state.floorPending;
+  cancelFloorClock();
+  if (state.floorMove?.clock === c.id) state.floorMove = null;
+  if (next && state.editMapId === next.at) { const r = handle('floor.go', next); if (r.ok) return; }
+  broadcast();
+}
+function startFloorClock(c) {
+  if (c !== floorClock || c.start) return;
+  c.start = Date.now() + (c.ms ? 36 : 0);
+  clearTimeout(c.timer);
+  c.timer = setTimeout(() => releaseFloorClock(c), c.ms + 3500);
+  for (const resolve of c.waiters) resolve({ start: c.start });
+  c.waiters = [];
+}
+function beginFloorClock(mv, onTable) {
+  cancelFloorClock();
+  const both = onTable && player && !player.isDestroyed() && !state.blackout;
+  const c = floorClock = { id: ++floorSerial, to: mv.to, ms: mv.look.style === 'instant' ? 0 : mv.look.move * 1000,
+    screens: new Set(both ? ['gm', 'tv'] : ['gm']), ready: new Set(), waiters: [] };
+  mv.clock = c.id;
+  c.timer = setTimeout(() => startFloorClock(c), 4000);
+}
+function readyFloorClock(p) {
+  const c = floorClock;
+  if (!c || c.id !== p.clock || !c.screens.has(p.screen)) return {};
+  if (c.start) return { start: c.start };
+  return new Promise((resolve) => {
+    c.waiters.push(resolve); c.ready.add(p.screen);
+    if (c.ready.size === c.screens.size) startFloorClock(c);
+  });
+}
+function finishFloorClock(p) {
+  const c = floorClock;
+  if (c && c.id === p.clock && c.screens.delete(p.screen)) {
+    c.ready.delete(p.screen);
+    if (!c.screens.size) releaseFloorClock(c);
+    else if (!c.start && c.ready.size === c.screens.size) startFloorClock(c); // (the other screen waits no longer)
+  }
+  return { ok: true };
+}
+
 function floorLook(id) { const m = store.map(id); return { ...FLOOR_LOOK, ...((m && m.floor && m.floor.look) || {}) }; }
 function floorsDeeper(id) { const f = floorsOf(id); const i = f ? f.indexOf(id) : -1; return i > 1 ? f.slice(0, i - 1).reverse().map((x) => store.map(x)).filter(Boolean) : []; } // (the floors under the floor below, nearest first)
 function floorBelow(id) { const f = floorsOf(id); const i = f ? f.indexOf(id) : -1; return i > 0 ? store.map(f[i - 1]) : null; }
@@ -3379,6 +3547,7 @@ function setEdit(id) {
   store.cur.meta.lastMapId = id;
   pushRecent(id);
   store.touch();
+  if (floorClock && floorClock.to !== id) finishFloorClock({ clock: floorClock.id, screen: 'gm' }); // (another map opened during a move between floors: this screen is done with it)
 }
 
 // Beta 3.17: the home screen. A campaign's latest maps (opened or sent, newest first) and the one that was on the table
@@ -3632,7 +3801,7 @@ function osKept(mapId) {
 }
 
 let lastDelete = null; // (YT7) { camp, at, undo, label }: the newest map or chapter deleted, for Ctrl Z
-let lastFloorSend = null; // (Glinn, 17 Dec 2026) { camp, at, maps, undo, label }: tokens sent to another floor, for Ctrl Z on either floor
+let floorSends = []; // (newest last, 20 at most; one alone was kept, and the Undo after it doubled or lost a token) // (Glinn, 17 Dec 2026) { camp, at, maps, undo, label }: tokens sent to another floor, for Ctrl Z on either floor
 const phoneMoves = new Map(); // Prototype 14: mapId → Map(tokenId → when a phone last moved it)
 // J5 (open point): the turn order is kept in the campaign (meta.init), so a crash, Update → Restart or a switch to
 // another campaign mid-fight loses nothing: after every init.* command what changed is written with the campaign
@@ -3675,7 +3844,7 @@ function handleCmd(type, p = {}) {
     const v0 = map.view ? `${map.view.x},${map.view.y},${map.view.zoom}` : ''; // (YT5)
     const vBefore = map.view ? { ...map.view } : null; // (Floors: a drag moves the whole stack, floorView)
     const pan = type === 'view.update' && !!p.pan; // (YT5: dragging the map is no undo step and keeps Redo; Fit to table and the Map tool's scaling still are)
-    const pushed = p.noHistory || pan || type === 'live.set' || (/^travel\./.test(type) && type !== 'travel.reset') ? false : h.before(map, p.coalesce, type, p.stepLabel, !!p.held); // (UI audit VA6: `held` = a drag still in the hand: one step however long it rested) // (Prototype 14: the phones' moves are no undo steps; Beta 3.46: nor are the living effects' sliders, which Undo does not turn back)
+    const pushed = p.noHistory || pan || type === 'live.set' || (/^travel\./.test(type) && !['travel.reset', 'travel.spawn'].includes(type)) ? false : h.before(map, p.coalesce, type, p.stepLabel, !!p.held); // (UI audit VA6: `held` = a drag still in the hand: one step however long it rested) // (Prototype 14: the phones' moves are no undo steps; Beta 3.46: nor are the living effects' sliders, which Undo does not turn back)
     if (type === 'spell.add' || type === 'spell.burst' || (type === 'spell.update' && 'mode' in p)) p.hold = settings.burstSeconds * 1000;
     if (type === 'spell.add' && state.init && state.init.running && state.init.mapId === mapId && state.init.turn) p.turnOf = state.init.turn; // (YI12: whose turn it was)
     const fogWasOn = !!(map.fog && map.fog.enabled);
@@ -3683,7 +3852,7 @@ function handleCmd(type, p = {}) {
     const exhIds = !p.exhSync && exhLinked() ? (type === 'layer.update' && Array.isArray(p.cond) ? [p.id] : type === 'layer.many' && Array.isArray(p.patches) ? p.patches.filter((x) => x && Array.isArray(x.cond)).map((x) => x.id) : []) : [];
     const exhBefore = new Map(exhIds.map((id) => { const l = map.layers.find((x) => x.id === id); return [id, l ? exhOf(l.cond) : 0]; }));
     if (type === 'travel.set') p = { ...p, stacked: !!floorsOf(mapId) }; // (audit FLOOR-1: the field alone stays after its mates are gone)
-    if (type === 'travel.set' && 'go' in p && state.init && state.init.running && state.init.mapId === mapId) p = { ...p, go: false, fight: !!p.go }; // (D6: in a fight Go / Halt is whether the rounds move it)
+    if (type === 'travel.set' && 'go' in p && state.init && state.init.running && state.init.mapId === mapId) p = { ...p, go: false, fight: !!(p.fight ?? p.go) }; // (D6: in a fight Go / Halt is whether the rounds move it; 22 Dec 2026: `fight` said outright wins, as the start of a fight says it: it was lost, and the rounds moved nothing)
     const res = mapstate.apply(map, type, p, library.media);
     if (lined && res.changed) { map.grid = { ...lined.grid }; map.view = { ...lined.view }; }
     if (map.floor && map.view && `${map.view.x},${map.view.y},${map.view.zoom}` !== v0) floorView(map, vBefore, type === 'view.update' ? p : null); // (Floors: one place on the table for the stack)
@@ -3693,7 +3862,7 @@ function handleCmd(type, p = {}) {
     if (pushed && !p.stepLabel && /^mark\./.test(type)) h.name(mapstate.markStep(map, type, p, res));
     if (pushed && !p.stepLabel && /^layer\.(update|remove)$/.test(type)) h.name(mapstate.layerStep(map, type, p, res)); // (YT16: "Goblin moved", not "Token or asset change") // (audit YJ29: the undo arrow says "Turret added", not "Marker")
     if (res.changed === 'fog' && !fogWasOn && map.fog && map.fog.enabled) res.changed = 'all'; // (UI audit VF4: the fog was switched on by this: the whole state goes out, so the panel's switch follows)
-    if (RoomLights && (type === 'spell.add' || type === 'spell.burst') && !(type === 'spell.add' && p.hidden) && mapId === state.liveMapId) { // a spell on the table: its colour flashes (YI26: not one placed hidden)
+    if (RoomLights && (type === 'spell.add' || type === 'spell.burst') && !(type === 'spell.add' ? p.hidden : ((map.spells || []).find((x) => x.id === p.id) || {}).hidden) && mapId === state.liveMapId) { // a spell on the table: its colour flashes (YI26: not one placed hidden)
       const sk = FXDATA.SKINS[p.skin || ((map.spells || []).find((x) => x.id === (res.selected || p.id)) || {}).skin];
       if (sk) RoomLights.event('spell', sk.c);
     }
@@ -3722,10 +3891,13 @@ function handleCmd(type, p = {}) {
     case 'history.undo':
     case 'history.redo': {
       // (Glinn, 17 Dec 2026) Ctrl Z on the floor tokens were sent to (or a hero came to) sends them back, when nothing newer was done there
-      if (type === 'history.undo' && !p.step && lastFloorSend && store.cur && lastFloorSend.camp === store.cur.meta.id && lastFloorSend.maps.includes(p.mapId || state.editMapId) && !(lastDelete && lastDelete.at > lastFloorSend.at)) {
+      const sent = type === 'history.undo' && !p.step && store.cur ? floorSends.filter((x) => x.camp === store.cur.meta.id && x.maps.includes(p.mapId || state.editMapId)).pop() : null;
+      if (sent && !(lastDelete && lastDelete.at > sent.at)) {
         const h1 = store.history(p.mapId || state.editMapId); const top1 = h1 && h1.undo.length ? h1.ut[h1.ut.length - 1] || 0 : 0;
-        const d = lastFloorSend; lastFloorSend = null;
-        if (d.at > top1) { const r = handleCmd(d.undo.type, { ...d.undo.payload, back: true }); if (r && r.ok) return { ok: true, label: 'Undone', what: d.label }; }
+        const d = sent;
+        if (d.at > top1) {
+          floorSends = floorSends.filter((x) => x !== d);
+          const r = handleCmd(d.undo.type, { ...d.undo.payload, back: true }); if (r && r.ok) return { ok: true, label: 'Undone', what: d.label }; }
       }
       // (YT7) Ctrl Z or the rail's Undo: a map or chapter deleted after the map's newest step comes back first
       if (type === 'history.undo' && !p.step && lastDelete && store.cur && lastDelete.camp === store.cur.meta.id) {
@@ -3751,7 +3923,9 @@ function handleCmd(type, p = {}) {
       const eyes = (map.fx || []).filter((f) => f.eye);
       const eyeIds = new Set(eyes.map((f) => f.id));
       const seen = ((map.fog && map.fog.ops) || []).filter((o) => o.shape === 'sight' && o.eye && eyeIds.has(o.eye));
+      const fightRound = state.init && state.init.running && state.init.mapId === map.id && map.round ? map.round.n : null; // (in a fight the round belongs to the turn order: Undo of a map step leaves it)
       const ok = store.history(map.id).step(map, type === 'history.redo' ? 'redo' : 'undo');
+      if (ok && fightRound != null && map.round) map.round = { ...map.round, n: fightRound };
       if (ok && cancel) store.history(map.id).forget();
       if (ok && keep.size) for (const l of map.layers) { const k = keep.get(l.id); if (k && k.t > ok) { l.x = k.x; l.y = k.y; } }
       if (ok && eyes.length) {
@@ -3788,6 +3962,7 @@ function handleCmd(type, p = {}) {
       const nearOf = (f) => { const i = f.indexOf(p.id); for (let d = 1; d < f.length; d++) for (const j of [i - d, i + d]) if (f[j] && pics(f[j])) return f[j]; return f[i - 1] || f[i + 1] || null; };
       const near = fl ? nearOf(fl) : null;
       const next = near && p.id === state.editMapId ? near : sib ? sib.maps[sib.maps.indexOf(p.id) + 1] || sib.maps[sib.maps.indexOf(p.id) - 1] || null : null;
+      if (type === 'map.add' && p.path && WallsImport.isVtt(p.path) && !library.vttImagePath(p.path)) return { ok: false, error: `${path.basename(p.path)} has no map picture in it, or it is damaged` }; // (it became a map without a picture, and nothing was said)
       const res = store.structure(type, p);
       if (!res.ok) return res;
       if (type === 'map.move') floorsTogether(p.id); // (Floors: a stack's tile moves every floor of it, kept next to each other)
@@ -3935,6 +4110,8 @@ function handleCmd(type, p = {}) {
       broadcast();
       return { ok: true, label: 'Floor taken back' };
     }
+    case 'floor.ready': return readyFloorClock(p);
+    case 'floor.done': return finishFloorClock(p);
     case 'floor.go': { // up or down: the open map and the map on the table change without the cover, with a short glide
       const cur = store.map(state.editMapId); const f = cur && floorsOf(cur.id);
       if (!f) return { ok: false };
@@ -3942,19 +4119,14 @@ function handleCmd(type, p = {}) {
       // when the move has ended; none is lost, none starts mid-move
       const left = floorMoving();
       if (left > 0 && (p.dir || p.to)) {
-        state.floorPending = p.to ? { to: p.to, gmOnly: p.gmOnly } : { dir: p.dir }; // (audit FLOOR-4: a jump waits too)
-        clearTimeout(floorPendT);
-        floorPendT = setTimeout(() => { const q = state.floorPending; state.floorPending = null; if (q) handle('floor.go', q); else broadcast(); }, left);
+        state.floorPending = p.to ? { to: p.to, gmOnly: p.gmOnly, at: cur.id } : { dir: p.dir, at: cur.id }; // (audit FLOOR-4: a jump waits too)
         broadcast();
         return { ok: true, queued: true };
       }
-      let to = p.to || f[f.indexOf(cur.id) + (p.dir === 'down' ? -1 : 1)];
-      if (!to || !f.includes(to)) return { ok: false };
-      // (audit FLOOR-4) more than one floor away: one floor now, the rest after it, as the stack moves a floor at a time
-      const far = p.to && Math.abs(f.indexOf(p.to) - f.indexOf(cur.id)) > 1 ? p.to : null;
-      if (far) to = f[f.indexOf(cur.id) + Math.sign(f.indexOf(far) - f.indexOf(cur.id))];
+      const to = p.to || f[f.indexOf(cur.id) + (p.dir === 'down' ? -1 : 1)];
+      if (!to || !f.includes(to) || to === cur.id) return { ok: false };
       const onTable = !p.gmOnly && cur.id === state.liveMapId; // (Glinn: the TV comes along only when the GM is on the floor it shows; gmOnly: never)
-      state.floorMove = { from: cur.id, to, dir: f.indexOf(to) > f.indexOf(cur.id) ? 'up' : 'down', look: floorLook(to), at: Date.now() }; // (the zoom between the floors, on both screens)
+      state.floorMove = { from: cur.id, to, distance: Math.abs(f.indexOf(to) - f.indexOf(cur.id)), dir: f.indexOf(to) > f.indexOf(cur.id) ? 'up' : 'down', look: floorLook(to), at: Date.now() }; // (the zoom between the floors, on both screens)
       setEdit(to);
       if (!onTable) state.floorMove = { ...state.floorMove, gmOnly: true };
       if (onTable) {
@@ -3963,10 +4135,9 @@ function handleCmd(type, p = {}) {
         if (state.show && state.show.mapId !== to) showDrop();
         const mv = state.floorMove; liveSet(to); state.floorMove = mv; state.quickSend = to; state.floorGlide = to; pushRecent(to, true);
       }
-      broadcast();
-      clearTimeout(floorEndT); floorEndT = setTimeout(() => broadcast(), floorMoveMs() + 20); // (the arrows are free again)
-      if (far) { state.floorPending = { to: far, gmOnly: p.gmOnly }; clearTimeout(floorPendT); floorPendT = setTimeout(() => { const q = state.floorPending; state.floorPending = null; if (q) handle('floor.go', q); else broadcast(); }, floorMoveMs() + 30); }
-      const last = far || to; const noParty = onTable && noPartyOn(last); const lm = store.map(last);
+      beginFloorClock(state.floorMove, onTable);
+      broadcast(); // (the arrows are free again)
+      const last = to; const noParty = onTable && noPartyOn(last); const lm = store.map(last);
       return { ok: true, id: last, noParty, label: p.label || (noParty && lm ? `${lm.name} is on the table · no party tokens here` : null) }; // (audit FLOOR-18)
     }
     case 'token.floor': { // (D5, Glinn 17 Dec 2026) tokens to the floor above or below, on the same spot of the table; the floor is not left
@@ -3984,7 +4155,8 @@ function handleCmd(type, p = {}) {
       const k = (vf.zoom || 1) / (vt.zoom || 1);
       for (const l of ls) {
         const copy = JSON.parse(JSON.stringify(l)); delete copy.at; delete copy.ride; delete copy.oref;
-        const q = p.at && ls.length === 1 && Number.isFinite(p.at.x) && Number.isFinite(p.at.y) ? p.at : sp(l.x, l.y); copy.x = q.x; copy.y = q.y; // (at: placing a hero who stands on another floor: where the click was) copy.size = Math.max(0.25, (Number(l.size) || 1) * k);
+        const q = p.at && ls.length === 1 && Number.isFinite(p.at.x) && Number.isFinite(p.at.y) ? p.at : sp(l.x, l.y); copy.x = q.x; copy.y = q.y; // (at: placing a hero who stands on another floor: where the click was)
+        copy.size = Math.max(0.25, (Number(l.size) || 1) * k);
         if (to.layers.some((x) => x.id === copy.id)) copy.id = `${copy.id}f${Date.now().toString(36)}`;
         handle('layer.adopt', { mapId: to.id, layer: copy, noHistory: true });
       }
@@ -3992,7 +4164,8 @@ function handleCmd(type, p = {}) {
       const name = ls.length > 1 ? `${ls.length} tokens` : `${ls[0].name}${ls[0].n ? ` ${ls[0].n}` : ''}`;
       const ids = ls.map((l) => (to.layers.some((x) => x.id === l.id) ? l.id : null)).filter(Boolean);
       const undo = { type: 'token.floor', payload: { ids, to: from.id, from: to.id, back: true } }; // (back: an Undo, not itself undone by Ctrl Z) // (back to the floor they came from, also after a jump of several)
-      lastFloorSend = p.back ? null : { camp: store.cur.meta.id, at: Date.now(), maps: [from.id, to.id], undo, label: `${name} on ${to.name}` };
+      if (p.back) floorSends = floorSends.filter((x) => !(x.undo.payload.from === from.id && x.undo.payload.ids.some((id) => (p.ids || []).includes(id)))); // (sent back: that step is done with)
+      else floorSends = [...floorSends, { camp: store.cur.meta.id, at: Date.now(), maps: [from.id, to.id], undo, label: `${name} on ${to.name}` }].slice(-20);
       return { ok: true, label: `${name} on ${to.name}`, undo };
     }
     case 'hero.here': { // (Glinn, 17 Dec 2026) one token a hero on a stack: placing one who stands on another floor brings that one here, to the click
@@ -4029,7 +4202,12 @@ function handleCmd(type, p = {}) {
       const f = floorsOf(state.editMapId);
       if (!f) return { ok: false };
       const look = p.reset ? { ...FLOOR_LOOK } : { ...floorLook(state.editMapId) };
-      if (!p.reset) for (const k of ['small', 'dim', 'blur', 'move']) if (Number.isFinite(Number(p[k]))) look[k] = Math.max(0, Math.min(k === 'blur' ? 8 : k === 'move' ? 6 : 0.6, Number(p[k])));
+      if (!p.reset) {
+        if (['ascend', 'fade', 'instant'].includes(p.style)) look.style = p.style;
+        if (/^#[a-f0-9]{6}$/i.test(p.air)) look.air = p.air;
+        for (const k of ['shadow', 'lift', 'desat', 'tint']) if (Number.isFinite(p[k])) look[k] = Math.min(1, Math.max(0, p[k]));
+      }
+      if (!p.reset) for (const k of ['dim', 'blur', 'move']) if (Number.isFinite(Number(p[k]))) look[k] = Math.max(0, Math.min(k === 'blur' ? 8 : k === 'move' ? 6 : 0.6, Number(p[k])));
       if (p.live) { // (a slider in the hand: the TV shows it at once, a light message; the command itself comes once, on change)
         if (player && !player.isDestroyed() && f.includes(state.liveMapId)) player.webContents.send('event', { kind: 'floorLook', look });
         return { ok: true, live: true };
@@ -4063,7 +4241,7 @@ function handleCmd(type, p = {}) {
       state.atlas = null; // (a battlemap sent to the table takes the world map off it)
       const flFrom = state.liveMapId;
       liveSet(id);
-      if (flTo) { const f = floorsOf(id); state.floorMove = { from: flFrom, to: id, dir: f.indexOf(id) > f.indexOf(flFrom) ? 'up' : 'down', look: floorLook(id), at: Date.now() }; }
+      if (flTo) { const f = floorsOf(id); state.floorMove = { from: flFrom, to: id, distance: Math.abs(f.indexOf(id) - f.indexOf(flFrom)), dir: f.indexOf(id) > f.indexOf(flFrom) ? 'up' : 'down', look: floorLook(id), at: Date.now() }; }
       state.quickSend = p.fade || flTo ? id : null;
       state.floorGlide = flTo ? id : null;
       pushRecent(id, true); store.touch(); // (Beta 3.17: Continue on the home screen)
@@ -4808,7 +4986,7 @@ function handleCmd(type, p = {}) {
       if (!p.path) return { ok: false };
       settings.portraitOffset = { ...(settings.portraitOffset || {}) };
       const cl = (v, m, lo = -m) => Math.round(Math.min(m, Math.max(lo, Number(v) || 0)) * 100) / 100;
-      const o = { x: cl(p.x, 1), y: cl(p.y, 0.8) }; // (Glinn: down too, below its band, as far as up) // (Second Builder (second-conversation-rework): sideways up to its own width, up to 80 %, never down below its band)
+      const o = { x: cl(p.x, 4), y: cl(p.y, 0.8) }; // (22 Dec 2026: sideways across the TV: dragging one moves only that one) // (Glinn: down too, below its band, as far as up) // (Second Builder (second-conversation-rework): sideways up to its own width, up to 80 %, never down below its band)
       if (!o.x && !o.y) delete settings.portraitOffset[p.path]; else settings.portraitOffset[p.path] = o;
       clearTimeout(sizeSaveT); sizeSaveT = setTimeout(saveSettings, 600);
       broadcast();
@@ -4840,8 +5018,13 @@ function handleCmd(type, p = {}) {
     }
 
     // ----- handouts, break screen -----
-    case 'handout.show': { // a click shows it alone (or puts it away); add: with what lies there; at: { x, y } dropped there
+    case 'handout.show': { // add: with what lies there (a click, 22 Dec 2026); without: alone; one that lies there goes away (only: it stays, the others go); at: { x, y } dropped there
       if (!p.path) return { ok: false };
+      if (p.only && hoShown(p.path)) {
+        const swept = hoSnap(p.path); state.handouts = state.handouts.filter((h) => h.path === p.path); broadcast();
+        const name = state.handouts[0].name;
+        return swept ? { ok: true, shown: true, label: `${name} alone on the table`, undo: { type: 'handout.restore', payload: {} } } : { ok: true, shown: true };
+      }
       if (hoShown(p.path)) { state.handouts = state.handouts.filter((h) => h.path !== p.path); broadcast(); return { ok: true, shown: false }; }
       if (p.add && state.handouts.length >= HO_MAX) return { ok: false, error: `${HO_MAX} handouts lie on the table: put one away first` };
       if (hoIsText(p.path)) { const T = hoText(p.path); if (T.error) return { ok: false, error: T.error }; } // (6 Dec 2026: a text; too long or gone: refused)
@@ -4849,14 +5032,16 @@ function handleCmd(type, p = {}) {
       const it = { path: m.path, url: hoIsText(m.path) ? null : m.url, name: m.name, t: Date.now(), ...(hoIsText(m.path) ? { page: 0 } : {}) };
       // (Beta 3.6) the first time, or dropped at a place: it gets its place now and remembers it
       if (p.at && Number.isFinite(Number(p.at.x))) hoKeep(m.path, { ...(hoStored(m.path) || hoToss()), x: p.at.x, y: p.at.y });
-      else if (!hoStored(m.path)) hoKeep(m.path, hoToss());
+      else if (!hoStored(m.path)) hoKeep(m.path, p.add ? hoFree(hoToss()) : hoToss());
+      else if (p.add) { const s = hoStored(m.path); const f = hoFree(s, true); if (f !== s) hoKeep(m.path, f); }
       const swept = !p.add && hoSnap(m.path);
       state.handouts = p.add ? [...state.handouts, it] : [it];
       handoutShown(m);
       if (!player) openPlayer();
       broadcast();
-      if (swept) return { ok: true, shown: true, label: `${m.name} alone on the table`, undo: { type: 'handout.restore', payload: {} } };
-      return { ok: true, shown: true, label: `${m.name} is on the table` };
+      const dark = !!state.blackout; const under = dark ? ' (blacked out) · B shows it' : ''; // (a black TV shows it only after B)
+      if (swept) return { ok: true, shown: true, dark, label: `${m.name} alone on the table${under}`, undo: { type: 'handout.restore', payload: {} } };
+      return { ok: true, shown: true, dark, label: `${m.name} is on the table${under}` };
     }
     case 'handout.hide': { // one of them, or everything
       const all = !(p && p.path) && hoSnap();
@@ -4899,6 +5084,18 @@ function handleCmd(type, p = {}) {
       saveSettings();
       broadcast();
       return { ok: true, look: hoLook(p.path) };
+    }
+    // (22 Dec 2026) a text's size, kept for it like its look; none: by itself
+    case 'handout.textSize': {
+      if (!p.path || !hoIsText(p.path)) return { ok: false };
+      const all = settings.handoutZoom || {}; const v = Number(p.size);
+      if (v > 0) all[hoKey(p.path)] = Math.round(Math.min(2, Math.max(0.5, v)) * 100) / 100; else delete all[hoKey(p.path)];
+      const keys = Object.keys(all);
+      if (keys.length > 400) for (const old of keys.slice(0, keys.length - 400)) delete all[old];
+      settings.handoutZoom = all;
+      saveSettings();
+      broadcast();
+      return { ok: true, size: hoZoom(p.path) };
     }
     // a long text's page on the TV (from 0). pages: how many the GM's screen counted (the TV lays it out alike)
     case 'handout.page': {
@@ -5057,6 +5254,15 @@ function handleCmd(type, p = {}) {
       }
       return { ok: true };
     }
+    // (22 Dec 2026) the video's sound of a map from its row under the preview: muted, back as it was, or louder. A volume of 0
+    // keeps the row: vidHush holds what it was
+    case 'sound.video': {
+      const m = store.map(p.mapId); if (!m || !m.bg || m.bg.kind !== 'video') return { ok: false };
+      const was = m.bg.volume || 0;
+      const v = 'muted' in p ? (p.muted ? 0 : vidHush.get(m.id) || 0.6) : Math.min(1, Math.max(0, Number(p.volume) || 0));
+      if (!v && was) vidHush.set(m.id, was);
+      return handle('bg.update', { mapId: m.id, volume: v, coalesce: 'tbg-vol' });
+    }
     case 'sound.vol': { // YL9: a pad's own volume moved while it plays: the playing sound follows
       if (!p.key) return { ok: false };
       const vol = Number.isFinite(Number(p.vol)) ? Math.min(1, Math.max(0, Number(p.vol))) : 1;
@@ -5203,8 +5409,8 @@ function handleCmd(type, p = {}) {
       const t = m && m.layers.find((l) => l.id === p.id && l.role === 'token');
       if (!I || !t) return { ok: false };
       if (I.entries.some((e) => e.tokens.includes(t.id))) return { ok: true, label: `${tokName(t)} is in the turn order` };
-      if (I.mapId && I.mapId !== m.id) return { ok: false, error: 'The turn order is for another map' };
-      I.mapId = m.id;
+      if (I.mapId && I.mapId !== m.id && !(floorsOf(I.mapId) || []).includes(m.id)) return { ok: false, error: 'The turn order is for another map' };
+      I.mapId = I.mapId || m.id;
       I.dropped = I.dropped.filter((k) => k !== t.id);
       const owner = charTokOwner(t, true);
       if (owner && (store.cur.meta.party || []).includes(owner)) {
@@ -5271,8 +5477,7 @@ function handleCmd(type, p = {}) {
             } else if (col.kind === 'ac' || col.kind === 'num') { const n = initNum(v); if (n == null) { delete e.vals[cid]; forgetPcVal(e, cid); } else e.vals[cid] = n; }
             else if (col.kind === 'cond') {
               e.vals[cid] = [...new Set((Array.isArray(v) ? v : []).map((x) => String(x).slice(0, 24)))].slice(0, 12);
-              const m = store.map(I.mapId); // (D3: the tokens keep them; one undo step on their map)
-              for (const id of e.tokens) if (m && m.layers.some((l) => l.id === id)) condPatches.push({ id, cond: e.vals[cid] });
+              for (const id of e.tokens) { const m = tokMapOf(I.mapId, id); if (m) condPatches.push({ mapId: m.id, id, cond: e.vals[cid] }); } // (D3: the tokens keep them; one undo step on their map)
             }
             else { const t = String(v ?? '').slice(0, 200); if (t) e.vals[cid] = t; else delete e.vals[cid]; }
           }
@@ -5287,19 +5492,21 @@ function handleCmd(type, p = {}) {
       }
       if ('bonus' in p && !list[0].pc) rememberFoe({ name: list[0].name, bonus: p.bonus });
       const sorted = 'init' in p && autoSort(I, missing, new Set(all.map((e) => e.id))); // (YI31)
-      if (condPatches.length) handle('layer.many', { mapId: I.mapId, patches: condPatches, stepLabel: 'Conditions' });
+      const perMap = (list, o) => { for (const mapId of new Set(list.map((x) => x.mapId))) handle('layer.many', { mapId, patches: list.filter((x) => x.mapId === mapId).map(({ mapId: _, ...q }) => q), ...o }); };
+      perMap(condPatches, { stepLabel: 'Conditions' });
       // Beta 3.68: an NPC's HP and AC from the turn order are kept on its token too (its sheet shows them after the fight)
       if (p.vals) {
-        const hc = initCols().find((x) => x.kind === 'hp'); const acc = initCols().find((x) => x.kind === 'ac'); const m = store.map(I.mapId);
+        const hc = initCols().find((x) => x.kind === 'hp'); const acc = initCols().find((x) => x.kind === 'ac');
         const vp = [];
         for (const e of list) {
-          if (e.pc || e.tokens.length !== 1 || !m || !m.layers.some((l) => l.id === e.tokens[0])) continue;
-          const q = { id: e.tokens[0] };
+          const m = !e.pc && e.tokens.length === 1 ? tokMapOf(I.mapId, e.tokens[0]) : null;
+          if (!m) continue;
+          const q = { mapId: m.id, id: e.tokens[0] };
           if (hc && hc.id in p.vals) q.hp = e.vals[hc.id] ? { cur: e.vals[hc.id].cur, max: e.vals[hc.id].max } : null;
           if (acc && acc.id in p.vals) q.ac = e.vals[acc.id] ?? null;
-          if (Object.keys(q).length > 1) vp.push(q);
+          if (Object.keys(q).length > 2) vp.push(q);
         }
-        if (vp.length) handle('layer.many', { mapId: I.mapId, patches: vp, noHistory: true });
+        perMap(vp, { noHistory: true });
       }
       if (p.vals || 'bonus' in p) store.touch();
       broadcast();
@@ -5403,7 +5610,14 @@ function handleCmd(type, p = {}) {
       // preparing: what was taken out by hand doesn't come back by itself
       for (const e of gone) { if (e.pc) I.dropped.push(`pc:${e.name}`); else I.dropped.push(...e.tokens); }
       tidyInit(I);
-      keepTurn(I, before);
+      // the one whose turn it is goes: Next from the one before, so the round counts on and the defeated are skipped
+      const ti = I.running ? before.findIndex((e) => e.id === I.turn) : -1; const its = ti >= 0 ? before[ti] : null;
+      if (its && gone.includes(its) && I.entries.length) {
+        const mate = its.group && I.entries.find((e) => e.group === its.group); const prev = before.slice(0, ti).reverse().find((e) => I.entries.includes(e));
+        if (mate) I.turn = mate.id;
+        else if (prev) { I.turn = prev.id; handle('init.next', {}); }
+        else { I.turn = I.entries[0].id; if (unitOut(initUnits(I)[0])) handle('init.next', {}); }
+      } else keepTurn(I, before);
       snap.turnAfter = I.turn;
       broadcast();
       return { ok: true, label: gone.length > 1 ? `${gone.length} taken out of the turn order` : `${gone[0].name} taken out of the turn order`, undo };
@@ -5436,7 +5650,10 @@ function handleCmd(type, p = {}) {
               for (const e of I.entries) if (old.has(e.id) && old.get(e.id).group === g.group) e.group = g.group;
             }
           }
-          if (I.turn === u.turnAfter && u.gone.includes(u.init.turn)) I.turn = u.init.turn;
+          if (I.turn === u.turnAfter && u.gone.includes(u.init.turn)) {
+            I.turn = u.init.turn; const rm = store.map(I.mapId);
+            if (rm && rm.round && u.round != null && rm.round.n === u.round + 1) handle('round.back', { mapId: I.mapId, turns: true, alive: I.entries.map((e) => e.id), noHistory: true });
+          }
         } else { // 'order': the order, the numbers and the groups as they were; HP and the rest stay as they are now
           const now = new Map(I.entries.map((e) => [e.id, e]));
           I.entries = [...oldIds.filter((id) => now.has(id)).map((id) => now.get(id)), ...I.entries.filter((e) => !old.has(e.id))];
@@ -5494,8 +5711,8 @@ function handleCmd(type, p = {}) {
       if ('show' in p) I.show = p.show !== false;
       const first = initUnits(I).find((u) => !unitOut(u)) || initUnits(I)[0];
       I.turn = first.list[0].id;
-      handle('round.set', { mapId: m.id, n: 1 }); // a new fight starts in round 1
-      if (m.travel) { const going = !!m.travel.go; m.travel.fight = going; if (going) handle('travel.set', { mapId: m.id, go: false }); } // (travel maps: in a fight the rounds move the ground, only if it was on the way: Glinn 17 Dec)
+      handle('round.set', { mapId: m.id, n: 1, noHistory: true }); // a new fight starts in round 1
+      if (m.travel) { if (m.travel.go) handle('travel.set', { mapId: m.id, go: false, fight: true }); else m.travel.fight = false; } // (travel maps: in a fight the rounds move the ground, only if it was on the way: Glinn 17 Dec)
       broadcast();
       return { ok: true, label: 'Initiative: the fight begins' };
     }
@@ -5523,8 +5740,8 @@ function handleCmd(type, p = {}) {
       const age = (u, backward) => { const r = handle('spell.turn', { mapId: I.mapId, ids: ids(u), back: backward }); if (r && r.ended) ended.push(...r.ended); };
       // NPCs at 0 HP are skipped (unless that's everyone)
       for (let n = 0; n < units.length; n++) {
-        if (type === 'init.prev') { age(units[i], true); i -= 1; if (i < 0) { i = units.length - 1; const r = handle('round.back', { mapId: I.mapId, turns: true, alive: I.entries.map((e) => e.id) }); if (r && r.ok !== false && r.label) back = r.label; } } // (bug hunt MA8: back across the start of the round: the round goes back too)
-        else { i += 1; if (i >= units.length) { i = 0; const r = handle('round.next', { mapId: I.mapId, turns: true, alive: I.entries.map((e) => e.id) }); label = r.label; } age(units[i], false); }
+        if (type === 'init.prev') { age(units[i], true); i -= 1; if (i < 0) { i = units.length - 1; const r = handle('round.back', { mapId: I.mapId, noHistory: true, turns: true, alive: I.entries.map((e) => e.id) }); if (r && r.ok !== false && r.label) back = r.label; } } // (bug hunt MA8: back across the start of the round: the round goes back too)
+        else { i += 1; if (i >= units.length) { i = 0; const r = handle('round.next', { mapId: I.mapId, noHistory: true, turns: true, alive: I.entries.map((e) => e.id) }); label = r.label; } age(units[i], false); }
         if (!unitOut(units[i])) break;
       }
       const tail = ended.length ? ` · ${ended.join(', ')} ended` : '';
@@ -5922,9 +6139,15 @@ ipcMain.handle('transfer', async (e, action, p = {}) => {
       }
       case 'inspect': return await Transfer.inspect(String(p.file || ''));
       case 'demo': // (Beta 3.17: Options → Library → Add the demo campaign, for anyone who wants the newest demo or deleted theirs)
-        if (!fs.existsSync(DEMO_PKG)) return { ok: false, error: 'The demo campaign is not part of this install.' };
-        p = { file: DEMO_PKG };
-      // falls through
+        if (!DEMO_PKGS.length) return { ok: false, error: 'The demo campaign is not part of this install.' };
+        if (transferJob) return { ok: false, error: 'Another export or import is running.' };
+        transferJob = { cancel: false, what: 'import' };
+        try {
+          const job = transferJob;
+          const out = await importDemos({ progress: transferProgress('import'), cancelled: () => job.cancel });
+          if (out.ok) broadcastGm();
+          return out;
+        } finally { transferJob = null; }
       case 'import': {
         if (transferJob) return { ok: false, error: 'Another export or import is running.' };
         transferJob = { cancel: false, what: 'import' };
@@ -5960,10 +6183,16 @@ ipcMain.on('preview:size', (e, o = {}) => {
   if (bigger) previewChanged('size'); // a sharper one soon
 });
 ipcMain.on('app:error', (e, msg) => applog.log.error(String(msg).slice(0, 2000)));
+let soundBad = { name: '', at: 0 };
 // sounds the table asks for (thunder after a lightning flash, countdown pulses and chimes)
 ipcMain.on('sound:event', (e, ev) => {
   if (ev && (ev.kind === 'thunder' || ev.kind === 'synth')) soundEvent(ev);
   if (ev && ev.kind === 'thunder' && RoomLights && player && e.sender === player.webContents) RoomLights.event('lightning'); // a flash of the weather on the TV
+  if (ev && ev.kind === 'bad' && soundWin && !soundWin.isDestroyed() && e.sender === soundWin.webContents) { // (a damaged sound file: said once a minute at most)
+    const now = Date.now(); const name = String(ev.name || '').slice(0, 120);
+    if (ev.key && state.board.some((b) => b.key === ev.key)) { state.board = state.board.filter((b) => b.key !== ev.key); broadcastGm(); }
+    if (soundBad.name !== name || now - soundBad.at > 60000) { soundBad = { name, at: now }; sendEvent({ kind: 'toast', text: `${name} can't be played: the file is damaged or not a sound`, level: 'error', ms: 7000 }); }
+  }
   if (ev && ev.kind === 'device' && soundWin && !soundWin.isDestroyed() && e.sender === soundWin.webContents && ev.lost) { // (YL5: a chosen speaker is not connected)
     state.speakerLost = { music: !!ev.lost.music, fx: !!ev.lost.fx }; broadcastGm();
   }
@@ -6017,7 +6246,7 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
     }
     case 'about': return { version: PKG.version, label: LABEL, electron: process.versions.electron, log: applog.file, update: state.update, test: !!TEST_DIR, libraryLost };
     case 'library.retry': { // (YT15) the usual library back: Tablescape starts again with it; still away: it says so
-      if (!libraryLost || library.chosenLost(app, libraryLost)) return { ok: false };
+      if (!libraryLost || !fs.existsSync(libraryLost)) return { ok: false };
       saveSettings(); if (!TEST_DIR) { app.relaunch(); setTimeout(() => app.quit(), 100); }
       return { ok: true };
     }
@@ -6060,7 +6289,7 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
       store.flush();
       if (transferJob && !(await transferMayClose())) return { ok: false }; // (YT18: an export or import still running asks first)
       closing.updating = true; // (YT3: no question in the middle of Restart now)
-      setImmediate(() => Updater.quitAndInstall(false, true)); // (Prototype 21: the Windows installer shows its progress, then Tablescape starts again)
+      setImmediate(() => Updater.quitAndInstall(false, true)); // (4.0: the installer runs without a window, build/installer.nsh, then Tablescape starts again)
       return { ok: true };
     }
     case 'log.copy': {
@@ -6090,7 +6319,8 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
       const dir = store.findDir(arg.id);
       if (!dir) return { ok: false, error: 'Campaign not found.' };
       if (store.cur && store.cur.meta.id === arg.id) goHome({ force: true }); // (a backup is brought back: what is open is given up)
-      const r = backups.restore(dir, arg.backup);
+      let r;
+      try { r = backups.restore(dir, arg.backup); } catch (err) { r = fileBusy(err, 'restore'); }
       applog.log.info(`restored ${arg.backup} of ${arg.id}`, r);
       broadcast();
       return r;
@@ -6195,8 +6425,12 @@ function areasKeepSquares(from, to) {
   const k = b.cell / a.cell; const r = (v) => Math.max(1, Math.round(v * k * 100) / 100);
   for (const mid of store.allMapIds()) {
     const m = store.map(mid);
-    if (!m || m.broken || !Array.isArray(m.spells) || !m.spells.length) continue;
-    for (const sp of m.spells) { if (Number(sp.size) > 0) sp.size = r(sp.size); if (Number(sp.width) > 0) sp.width = r(sp.width); }
+    if (!m || m.broken) continue;
+    const scale = (list) => { for (const sp of Array.isArray(list) ? list : []) { if (Number(sp.size) > 0) sp.size = r(sp.size); if (Number(sp.width) > 0) sp.width = r(sp.width); } };
+    const H = store.cur.history && store.cur.history.get(mid); // (and in its undo steps: Ctrl Z after the change brought a 20 ft area back as 20 m)
+    if (H) for (const s of [...H.undo, ...H.redo]) scale(s.spells);
+    if (!Array.isArray(m.spells) || !m.spells.length) continue;
+    scale(m.spells);
     store.touch(mid);
   }
 }
@@ -6244,14 +6478,24 @@ ipcMain.handle('settings', (e, patch) => {
     for (const k of LOOK_PARTS) if (k in patch.looks) { const v = patch.looks[k]; settings.looks[k] = TABLE_STYLES[v] || (k === 'map' && v === 'fade') ? v : 'style'; }
   }
   if ('initAutoSort' in patch) settings.initAutoSort = !!patch.initAutoSort;
+  for (const [key, choices] of Object.entries(perfOptions)) {
+    if (Object.hasOwn(patch, key) && choices.includes(patch[key])) settings[key] = patch[key];
+  }
+  if (Object.hasOwn(patch, 'dmDetail') && perfOptions.dmDetail.includes(patch.dmDetail)) {
+    settings.gmFx = patch.dmDetail === 100 ? 'smooth' : patch.dmDetail === 75 ? '30' : patch.dmDetail === 50 ? 'light' : 'still';
+    if (settings.followAssets !== false) settings.gmAnim = settings.gmFx;
+  }
+  if (Object.hasOwn(patch, 'tvDetail') && perfOptions.tvDetail.includes(patch.tvDetail)) settings.quality = detailQuality(patch.tvDetail);
+  if (patch.quality && !Object.hasOwn(patch, 'tvDetail')) settings.tvDetail = patch.quality === 'low' ? 25 : patch.quality === 'medium' ? 50 : 100;
   if (patch.quality) settings.quality = ['high', 'medium', 'low'].includes(patch.quality) ? patch.quality : 'high';
-  if (patch.gmAnim) settings.gmAnim = ['smooth', 'light', 'still'].includes(patch.gmAnim) ? patch.gmAnim : 'light';
-  if (patch.gmFx) settings.gmFx = ['smooth', 'light', 'still'].includes(patch.gmFx) ? patch.gmFx : 'light'; // Prototype 19
+  if (patch.gmAnim) settings.gmAnim = ['smooth', 'light', 'still', '20', '30'].includes(patch.gmAnim) ? patch.gmAnim : 'light';
+  if (patch.gmFx) settings.gmFx = ['smooth', 'light', 'still', '20', '30'].includes(patch.gmFx) ? patch.gmFx : 'light'; // Prototype 19
   if (patch.animDraw) settings.animDraw = patch.animDraw === 'gpu' ? 'gpu' : 'cpu';
   if ('soundOut' in patch) { settings.soundOut = String(patch.soundOut || '').slice(0, 300); settings.soundOutLabel = String(patch.soundOutLabel || '').slice(0, 120); }
   if ('fxOut' in patch) { settings.fxOut = patch.fxOut == null ? null : String(patch.fxOut).slice(0, 300); settings.fxOutLabel = String(patch.fxOutLabel || '').slice(0, 120); }
   if ('duck' in patch) settings.duck = !!patch.duck;
   if ('fightAuto' in patch) settings.fightAuto = !!patch.fightAuto;
+  if ('icons' in patch) settings.icons = patch.icons === 'plain' ? 'plain' : 'own';
   if ('corners' in patch) settings.corners = patch.corners === 'round' ? 'round' : 'sharp';
   if ('uiScale' in patch) { settings.uiScale = Math.round(Math.min(1.3, Math.max(0.7, Number(patch.uiScale) || 1)) * 20) / 20; applyUiScale(); }
   if ('hudScale' in patch || patch.roundPos || 'roundSize' in patch) { // (audit YO15: moving or sizing the round badge shows the sample too)
@@ -6366,6 +6610,7 @@ async function importPack(src) {
     else await fs.promises.cp(src, dest, { recursive: true, force: false, errorOnExist: false });
   } catch (err) {
     applog.log.warn(`library: pack ${base}: ${(err && err.message) || err}`);
+    await fs.promises.rm(dest, { recursive: true, force: true }).catch(() => {}); // (half a pack stayed, and the next try became "… (2)")
     return { ok: false, error: `${base} could not be added: ${(err && err.message) || err}` };
   }
   library.listDirty();
@@ -6931,6 +7176,7 @@ function benchRun(mode, secs) {
   const steps = mode === 'compare' ? [['videos', each], ['baked', each]] : mode === 'draw' ? [['gpu', each], ['cpu', each]] : [['normal', each]];
   const seconds = steps.reduce((n, [, ms]) => n + ms / 1000, 0) + (twice ? 8 : 1);
   bench = { mode, started: Date.now(), seconds };
+  if (mode !== 'draw') broadcast();
   const pair = twice ? mapstate.newId('bp') : null;
   const drawBefore = settings.animDraw;
   (async () => {
@@ -6938,7 +7184,7 @@ function benchRun(mode, secs) {
     try {
       for (const [label, ms] of steps) {
         if (mode === 'compare') { animToAll({ op: 'videos', on: label === 'videos' }); benchProgress({ op: 'progress', label, phase: 'settle', seconds }); await benchSleep(label === 'videos' ? 4500 : 3500); }
-        else if (mode === 'draw') { settings.animDraw = label; broadcast(); benchProgress({ op: 'progress', label, phase: 'settle', seconds }); await benchSleep(3500); }
+        else if (mode === 'draw') { testingDraw = true; settings.animDraw = label; broadcast(); benchProgress({ op: 'progress', label, phase: 'settle', seconds }); await benchSleep(3500); }
         else await benchSleep(800);
         benchProgress({ op: 'progress', label, phase: 'measure', seconds, ms, step: results.length + 1, of: steps.length });
         const r = await benchMeasure(ms);
@@ -6947,7 +7193,7 @@ function benchRun(mode, secs) {
         const res = {
           id: mapstate.newId('b'), t: Date.now(), version: PKG.version, label, pair, seconds: ms / 1000,
           map: m.name, mapId: m.id, campaign: store.cur ? store.cur.meta.name : null,
-          quality: qualityFor(m.id), gmAnim: settings.gmAnim || 'light', gmFx: settings.gmFx || 'light', animDraw: settings.animDraw === 'gpu' ? 'gpu' : 'cpu', hz: view().hz,
+          quality: qualityFor(m.id), tvFps: settings.tvFps || (qualityFor(m.id) === 'low' ? 30 : 60), fxRes: settings.fxRes || 0, particles: settings.particles || 0, gmAnim: settings.gmAnim || 'light', gmFx: settings.gmFx || 'light', animDraw: drawChoice(), hz: view().hz,
           motion: { tv: r.tv && r.tv.info ? r.tv.info.motion || null : null, gm: r.gm && r.gm.info ? r.gm.info.motion || null : null },
           tv: r.tv ? { fps: r.tv.fps, low: r.tv.low, worst: r.tv.worst, stutters: r.tv.stutters } : null,
           gm: r.gm ? { fps: r.gm.fps, low: r.gm.low, worst: r.gm.worst, stutters: r.gm.stutters } : null,
@@ -6968,7 +7214,7 @@ function benchRun(mode, secs) {
       let picked = null;
       if (mode === 'draw' && results.length === 2) {
         picked = benchBetter(results[0], results[1]) ? 'gpu' : 'cpu';
-        settings.animDraw = picked;
+        testingDraw = false; settings.benchDraw = picked; settings.animDraw = picked;
         saveSettings();
         applog.log.info(`benchmark: the ${picked === 'cpu' ? 'processor' : 'graphics card'} draws the animations from now on`);
       }
@@ -6976,12 +7222,12 @@ function benchRun(mode, secs) {
       benchProgress({ op: 'done', results, picked });
     } catch (err) {
       applog.log.warn(`benchmark stopped: ${err.message}`);
-      if (mode === 'draw') settings.animDraw = drawBefore;
+      if (mode === 'draw') { testingDraw = false; settings.animDraw = drawBefore; }
       benchProgress({ op: 'error', error: `The benchmark stopped: ${err.message}` });
     } finally {
       if (mode === 'compare') animToAll({ op: 'videos', on: false });
-      if (mode === 'draw') broadcast();
       bench = null;
+      broadcast();
     }
   })();
   return { ok: true, seconds };
@@ -7020,12 +7266,29 @@ ipcMain.handle('thumb', (e, action, arg) => {
 });
 
 // =====================================================================
+// A new installation on a PC with 8 GB or less starts at Light (Glinn, 22 Dec 2026; before, always at Balanced: it stuttered
+// first and asked then). Windows says 7.7 to 7.9 for 8
+function firstPreset(gb) { return gb <= 8.5 ? 'Light' : 'Balanced'; }
 // First start: demo campaign, and import of the 0.1 autosave
 // =====================================================================
 // Beta 3.1: the demo campaign comes in like any imported campaign; the start screen shows it once it is there
+// one after the other, as one import: the last one's id and name, the counts of all. Stopped or broken after the first:
+// what came in stays, and the result says so
+async function importDemos({ progress = () => {}, cancelled = () => false } = {}) {
+  const sizes = DEMO_PKGS.map((f) => fs.statSync(f).size); const all = sizes.reduce((a, b) => a + b, 0);
+  let sum = null; let before = 0;
+  for (let i = 0; i < DEMO_PKGS.length; i++) {
+    const at = before; before += sizes[i];
+    let out;
+    try { out = await Transfer.importFrom(DEMO_PKGS[i], store.dir, { cancelled, progress: (s) => progress({ ...s, bytes: at + Math.min(sizes[i], s.bytes || 0), totalBytes: all }) }); } catch (err) { if (!sum) throw err; applog.log.error(`demo: ${err.message || err}`); break; }
+    if (!out.ok) { if (!sum) return out; break; }
+    applog.log.info(`demo: ${out.name}, ${out.maps} maps, ${out.files} files`);
+    sum = sum ? { ...out, name: `${out.name}, ${sum.name}`, maps: sum.maps + out.maps, files: sum.files + out.files, reused: sum.reused + out.reused, renamed: sum.renamed + out.renamed } : out;
+  }
+  return sum;
+}
 function importDemo() {
-  Transfer.importFrom(DEMO_PKG, store.dir).then((out) => {
-    applog.log.info(`demo: ${out && out.ok ? `${out.name}, ${out.maps} maps, ${out.files} files` : 'not imported'}`);
+  importDemos().then((out) => {
     if (out && out.ok) { broadcastGm(); if (gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'campaigns' }); } // (YA29: the start screen lists it without a restart)
   }).catch((err) => applog.log.error(`demo: ${err.message || err}`));
 }
@@ -7124,6 +7387,8 @@ async function moveLibrary() {
   const to = libraryRootIn(picked[0]);
   if (path.resolve(to) === path.resolve(from)) return { ok: false, error: 'That is where it is already.' };
   if (path.resolve(to).startsWith(path.resolve(from) + path.sep)) return { ok: false, error: 'The new place cannot be inside the library itself.' };
+  // (a library that is there already: its files of the same names were written over without a word)
+  try { if (fs.readdirSync(to).some((f) => !f.startsWith('.'))) return { ok: false, error: `There are files in ${to} already. Choose an empty folder.` }; } catch (err) { if (err.code !== 'ENOENT') return { ok: false, error: `${to} cannot be read: ${err.message}` }; }
   let bytes = 0; let said = 0;
   const files = []; const dirs = [];
   moveStop = false;
@@ -7131,11 +7396,12 @@ async function moveLibrary() {
   const walk = async (d) => {
     for (const e of await fs.promises.readdir(d, { withFileTypes: true })) {
       const f = path.join(d, e.name);
-      if (e.isDirectory()) { dirs.push(f); await walk(f); } else { try { const st = await fs.promises.stat(f); if (st.isFile()) { bytes += st.size; files.push([f, st.size]); } } catch {} }
+      if (e.isDirectory()) { dirs.push(f); await walk(f); } else { try { const st = await fs.promises.stat(f); if (st.isFile()) { bytes += st.size; files.push([f, st.size]); } } catch (err) { if (err.code !== 'ENOENT') throw err; } }
       if (Date.now() - said > 250) { said = Date.now(); moveSay({ phase: 'count', files: files.length, bytes }); }
     }
   };
-  try { await walk(from); } catch {}
+  // (a folder that cannot be read: nothing is moved. What was not counted was not copied either, and the old library was removed all the same)
+  try { await walk(from); } catch (err) { applog.log.error('library move failed (count)', err); moveSay({ phase: 'end' }); return { ok: false, error: `A folder of the library could not be read: ${err.message}. Nothing was moved.` }; }
   let free = null;
   try { const st = fs.statfsSync(path.dirname(to)); free = st.bavail * st.bsize; } catch {}
   if (free != null && free < bytes * 1.05 + 100e6) return moveSay({ phase: 'end' }), { ok: false, error: `Not enough room there: the library is ${(bytes / 2 ** 30).toFixed(1)} GB, ${(free / 2 ** 30).toFixed(1)} GB free.` };
@@ -7174,6 +7440,14 @@ async function moveLibrary() {
   }
   if (moveStop) { undoCopy(); moveSay({ phase: 'end' }); applog.log.info('library move stopped: the library stays where it was'); return { ok: false, stopped: true }; }
   moveSay({ phase: 'copy', done: bytes, total: bytes });
+  // sounds of cues, snapshots, spells and screen effects are kept as plain paths: they follow to the new place
+  const esc = (p) => JSON.stringify(p + path.sep).slice(1, -1); const follow = (text) => text.split(esc(from)).join(esc(to));
+  for (const [f] of files) {
+    const r = path.relative(from, f).split(path.sep);
+    if (r[0] !== 'Campaigns' || !(r.length === 3 && r[2] === 'campaign.json') && !(r.length === 4 && r[2] === 'maps' && r[3].endsWith('.json'))) continue;
+    try { const t = path.join(to, ...r); const was = fs.readFileSync(t, 'utf8'); const now = follow(was); if (now !== was) { fs.writeFileSync(`${t}.tmp`, now); fs.renameSync(`${t}.tmp`, t); } } catch (err) { applog.log.warn(`library move: ${r.join('/')}: ${err.message}`); }
+  }
+  Object.assign(settings, JSON.parse(follow(JSON.stringify(settings))));
   settings.libraryRoot = to;
   saveSettings();
   applog.log.info(`library moved: ${from} -> ${to} (${Math.round(bytes / 2 ** 20)} MB)`);
@@ -7329,19 +7603,26 @@ function startApp() {
     try { fs.renameSync(userFile('settings.json'), userFile(`settings.json.damaged-${Date.now()}`)); } catch {}
     applog.log.error('settings.json could not be read: starting with defaults (the file is kept beside it)');
     settings = { ...settings, demoCreated: true, migrated01: true };
+    // where the library is, is kept in a small file of its own: without it the GM would start in an empty library
+    const at = readJson(userFile('library.json'));
+    if (at && typeof at.root === 'string') settings.libraryRoot = at.root;
     setTimeout(() => sendEvent({ kind: 'toast', text: 'Your settings file could not be read, so the settings are back to their defaults (TV, size, sound outputs). The damaged file is kept next to it.', level: 'error', ms: 15000 }), 4000);
-  } else settings = { ...settings, ...(saved === BAD ? {} : saved || {}) };
+  } else {
+    settings = { ...settings, ...(saved === BAD ? {} : saved || {}) };
+    keepRoot();
+  }
   FXDATA.setRules(settings.rules); // (5 Dec 2026, the review: mapstate's words follow the game)
   if (!TEST_DIR && !settings.demoCreated && !settings.libraryRoot && !library.isPortable(app)) askLibraryRoot();
   // (bug hunt MA4, 30 Nov 2026) the chosen library cannot be reached: ask, instead of silently starting an empty one in Documents
-  if (!TEST_DIR && library.chosenLost(app, settings.libraryRoot)) {
+  // (also when only the library's own folder is gone: renamed or moved in the Explorer)
+  if (!TEST_DIR && (library.chosenLost(app, settings.libraryRoot) || (settings.demoCreated && settings.libraryRoot && !library.isPortable(app) && !fs.existsSync(settings.libraryRoot)))) {
     applog.log.warn(`the library at ${settings.libraryRoot} cannot be reached`);
     const r = dialog.showMessageBoxSync({ type: 'warning', buttons: ['Quit', 'Use Documents for now'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape',
       message: "Your library can't be reached", detail: `${settings.libraryRoot}\n\nIs its drive connected? Quit, connect it and start Tablescape again.\n\nOr go on with the library in Documents for now. Your own library is used again at the next start with it connected.` }); // (YT15: it is not picked up while running)
     if (r === 0) return false;
     libraryLost = settings.libraryRoot; // (YT15: the home says so, with Try again)
   }
-  const root = TEST_DIR ? path.join(TEST_DIR, 'library') : library.resolveLibraryRoot(app, settings.libraryRoot);
+  const root = TEST_DIR ? path.join(TEST_DIR, 'library') : libraryLost ? library.defaultLibraryRoot(app) : library.resolveLibraryRoot(app, settings.libraryRoot);
   try { library.ensureLibrary(root, DEMO_DIR); } catch (err) {
     throw new Error(`The library folder could not be set up at ${root}: ${err.message}. Windows "Controlled folder access" may be blocking it; allow Tablescape there, or move the library.`);
   }
@@ -7350,7 +7631,8 @@ function startApp() {
 
   if (!settings.demoCreated) {
     firstRun = true; // (Beta 3.1: a brand-new install, so no "Update successful" maid)
-    if (!TEST_DIR && fs.existsSync(DEMO_PKG)) importDemo(); // (Beta 3.1: the maid's cottage; the self-test keeps the drawn goblin caves)
+    if (!TEST_DIR && !settings.basePreset && firstPreset(MEM_GB) === 'Light') Object.assign(settings, { basePreset: 'Light', dmDetail: 0, tvDetail: 75, quality: detailQuality(75), gmFx: 'still', gmAnim: 'still' });
+    if (!TEST_DIR && DEMO_PKGS.length) importDemo(); // (Beta 3.1: the maid's cottage; the self-test keeps the drawn goblin caves)
     else { try { createDemoCampaign(); } catch (err) { console.error('demo campaign failed', err); } }
     settings.demoCreated = true;
   }
@@ -7375,7 +7657,8 @@ function startApp() {
   settings.roomLights = { used: false, on: true, strength: 0.8, scene: 'auto', goveeKey: '', tradfri: null, roles: {}, manual: null, ...(settings.roomLights || {}) };
   RoomLights = createRoomLights({
     cfg: () => settings.roomLights, save: saveSettings, onChange: () => broadcastGm(), log: (m) => applog.log.warn(m),
-    ports: process.env.TS_LIGHTS_TEST || (TEST_DIR && !process.env.TS_LIGHTS_NET) ? { scanHost: '127.0.0.1' } : undefined, // (YL37: the self-test looks only at its own pretend lamps, unless a run asks for the network) cloudUrl: process.env.TS_LIGHTS_CLOUD || undefined,
+    ports: process.env.TS_LIGHTS_TEST || (TEST_DIR && !process.env.TS_LIGHTS_NET) ? { scanHost: '127.0.0.1' } : undefined, // (YL37: the self-test looks only at its own pretend lamps, unless a run asks for the network)
+    cloudUrl: process.env.TS_LIGHTS_CLOUD || undefined,
     game: () => {
       const m = store.cur ? store.map(state.liveMapId) || store.map(state.editMapId) : null;
       const now = Date.now();
@@ -7475,8 +7758,14 @@ function startApp() {
     }
     broadcast();
   };
+  // (4.0) the GM's own screen went away (a laptop closed, a monitor off): Windows puts the GM window on the TV, over the
+  // table. The table comes to the front there; when a screen is back the GM window goes to it
+  let gmLost = false;
+  const gmOnTv = () => gm && !gm.isDestroyed() && player && !player.isDestroyed() && !playerWindowed && gmDisplay().id === playerOnDisplay;
+  const onDisplayRemoved = () => { const cover = () => { if (gmOnTv()) { gmLost = true; player.moveTop(); } }; cover(); setTimeout(cover, 400); setTimeout(cover, 1500); };
   const onDisplayAdded = (e, d) => {
     broadcast();
+    if (gmLost) { setTimeout(() => { if (gmOnTv() && d.id !== playerOnDisplay) { gm.unmaximize(); gm.setBounds(d.workArea); gm.maximize(); } gmLost = false; broadcast(); }, 1000); return; }
     if (TEST_DIR) return;
     const back = tvLost && Date.now() - tvLost < 2 * 3600e3; // a screen that comes back within two hours
     const windowedHere = player && !player.isDestroyed() && isWindowed(screen.getDisplayMatching(player.getBounds()));
@@ -7492,6 +7781,7 @@ function startApp() {
   };
   screen.on('display-added', onDisplayAdded);
   screen.on('display-removed', onDisplaysChanged);
+  screen.on('display-removed', onDisplayRemoved);
   screen.on('display-metrics-changed', onDisplaysChanged);
 
   // Burst spells fade on their own after a few seconds. A finished countdown leaves the TV after a while.
@@ -7545,7 +7835,22 @@ function offerImport(file) {
 }
 app.on('second-instance', (e, argv) => { if (gm) { if (gm.isMinimized()) gm.restore(); gm.focus(); } offerImport(tablescapeArg(argv)); });
 app.on('open-file', (e, file) => { e.preventDefault(); if (/\.tablescape$/i.test(file)) offerImport(file); }); // (macOS)
-app.on('child-process-gone', (e, d) => { if (d.reason !== 'clean-exit') applog.log.error(`${d.type} process gone: ${d.reason} (${d.name || ''} exit code ${d.exitCode})`); });
+app.on('child-process-gone', (e, d) => { if (d.reason !== 'clean-exit') applog.log.error(`${d.type} process gone: ${d.reason} (${d.name || ''} exit code ${d.exitCode})`); if (d.type === 'GPU') graphicsReset(); });
+// (4.0) the graphics process stopped (a driver reset, waking from sleep): Chromium starts another one, but everything
+// the pages had drawn on canvases is gone, the fog too: the TV showed what it hides. Both pages are loaded again, the
+// TV dark until then; all they show lives in this process
+let resets = [];
+function graphicsReset() {
+  resets = resets.filter((t) => Date.now() - t < 60e3); if (resets.length >= 3) return; // (a card that fails again and again: no endless loading)
+  resets.push(Date.now());
+  const open = [player, gm].filter((w) => w && !w.isDestroyed());
+  if (!open.length) return;
+  for (const w of open) {
+    if (w === player) w.webContents.executeJavaScript("document.documentElement.style.visibility = 'hidden'").catch(() => {});
+    try { w.webContents.reload(); } catch (err) { applog.log.error('reload after the graphics reset failed', err); }
+  }
+  if (gm && !gm.isDestroyed()) gm.webContents.once('did-finish-load', () => setTimeout(() => sendEvent({ kind: 'toast', text: 'The graphics card was reset, so both screens were loaded again.', ms: 9000 }), 600));
+}
 app.on('browser-window-focus', () => library.thereForget()); // (Speed 4, WD5: the GM comes back from the Explorer: ask the disk anew)
 app.on('window-all-closed', () => app.quit());
 // J4 (open point): what waits to be saved (the campaign, settings held back while a slider moves) goes to the disk now:

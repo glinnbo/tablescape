@@ -193,6 +193,31 @@ module.exports = (area) => {
 
   // (review 14 Dec 2026, point 12, Glinn: "we don't need to have this setting") a map's own One square is gone: a map
   // that set one (grid.real in an older file, kept there) draws its people at the game's square, as any map
+  // (23 Dec 2026, Glinn: "the people are twitching") a hand's line is full of small kinks; walkers snapped round and jumped at each
+  area.quick('Walking people go smoothly along a wobbly painted line: no jump, no snap, nobody off the paint', async (t) => {
+    const r = await t.g(`(() => {
+      const pts = []; for (let i = 0; i <= 60; i++) pts.push(4 + i * 0.35, 8 + 3 * Math.sin(i / 9) + (i % 3 - 1) * 0.09);
+      const fx = { id: 'sm-a', kind: 'region', preset: 'crowd', variant: 'walking', way: 'both', intensity: 1, density: 1, speed: 1, cv: 2, strokes: [{ sid: 's', r: 1.5, pts }] };
+      const ctx = document.createElement('canvas').getContext('2d'); const T = Date.now() / 1000 - 1.7e9; let prev = new Map(); let n = 0; let jump = 0; let turn = 0; let off = 0; let still = 0;
+      const far = (x, y) => { let d = Infinity; for (let i = 2; i < pts.length; i += 2) { const ax = pts[i - 2]; const ay = pts[i - 1]; const bx = pts[i] - ax; const by = pts[i + 1] - ay; const k = Math.max(0, Math.min(1, ((x - ax) * bx + (y - ay) * by) / (bx * bx + by * by))); d = Math.min(d, Math.hypot(x - ax - k * bx, y - ay - k * by)); } return d; };
+      for (let i = 0; i < 900; i++) {
+        Crowd.draw(ctx, fx, T + i / 60, { I: 1 }); const now = new Map();
+        for (const P of Crowd.stats.walk) {
+          const key = JSON.stringify(P.V) + P.k; now.set(key, P); off = Math.max(off, far(P.x, P.y)); const q = prev.get(key); if (!q) continue;
+          const d = Math.hypot(P.x - q.x, P.y - q.y); if (d > 1.2) continue; // (come again somewhere else)
+          n++; if (d < 1e-6) still++; jump = Math.max(jump, d); turn = Math.max(turn, Math.abs(Math.atan2(Math.sin(P.ang - q.ang), Math.cos(P.ang - q.ang))));
+        }
+        prev = now;
+      }
+      return { n, still, jump, turn, off };
+    })()`);
+    t.ok(r.n > 1000, 'people walk', r);
+    t.ok(r.jump < 0.06, 'none jumps aside', r);
+    t.ok(r.turn < 0.07, 'none snaps round', r);
+    t.ok(r.still < r.n * 0.02, 'each picture moves them on', r);
+    t.ok(r.off < 1.5, 'all on the paint', r);
+  });
+
   area.quick('A map with an old One square (3 m) draws the crowd at the game\'s 5 ft, with no step by the GM', async (t) => {
     await clean(t);
     M(t).grid.real = 3; await t.send(own); await t.settle();

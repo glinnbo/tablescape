@@ -56,10 +56,11 @@ float fbm(vec2 p) { float a = 0.5, s = 0.0; for (int i = 0; i < 4; i++) { s += a
   // ---- the picture where water or lava lies (a quad over the map picture; map units → canvas dots by uMat)
   const PVS = `#version 300 es
 layout(location = 0) in vec2 aPos;
+uniform vec4 uTileSpan;
 uniform vec4 uRect; uniform mat3 uMat; uniform vec2 uView; uniform float uG;
 out vec2 vUV; out vec2 vQ;
 void main() {
-  vec2 p = uRect.xy + aPos * uRect.zw; vUV = aPos; vQ = p / uG;
+  vUV = aPos + mix(uTileSpan.xy, uTileSpan.zw, aPos); vec2 p = uRect.xy + vUV * uRect.zw; vQ = p / uG;
   vec2 c = (uMat * vec3(p, 1.0)).xy;
   gl_Position = vec4(c.x / uView.x * 2.0 - 1.0, 1.0 - c.y / uView.y * 2.0, 0.0, 1.0);
 }`;
@@ -72,6 +73,7 @@ uniform float uP, uPm;   // dots a square: of the picture, of the living map
 uniform float uT, uRipMax;
 uniform vec2 uWind;      // where the wind blows to, times its strength
 // (Beta 3.46) each kind of effect has its own settings (the cards in Draw)
+uniform int uWaterDetail;
 uniform vec2 uWater;     // how clear (0 dyed … 1 almost clear), its own time
 uniform vec2 uWet;       // (6 Dec 2026) Wet floor: how far its water line is raised (Amount), its own time
 uniform vec4 uWetLook;   // (7 Dec 2026) Wet floor: reflection, transparency, ripples (0 … 1), what it mirrors (0 the map, 1 the lights, 2 a colour)
@@ -426,7 +428,15 @@ void main() {
   if (m.r > 0.003) { // water: the bed drawn again, moving
     float t = uWater.y;
     float depth = smoothstep(0.5, 1.0, textureLod(uA, vUV, log2(max(1.0, 0.6 * uPm))).r); // (far from the bank)
-    vec2 wob = vec2(fbm(q * 2.2 + vec2(t * 0.33, t * 0.26)) - 0.5, fbm(q * 2.2 + vec2(-t * 0.29, t * 0.38) + 7.3) - 0.5);
+    vec2 wob;
+    if (uWaterDetail == 2) wob = vec2(fbm(q * 2.2 + vec2(t * 0.33, t * 0.26)) - 0.5, fbm(q * 2.2 + vec2(-t * 0.29, t * 0.38) + 7.3) - 0.5);
+    else {
+      vec2 a = q * 2.2 + vec2(t * 0.33, t * 0.26);
+      vec2 b = q * 2.2 + vec2(-t * 0.29, t * 0.38) + 7.3;
+      wob = vec2(vn(a), vn(b));
+      if (uWaterDetail == 1) wob = mix(wob, vec2(vn(a * 2.03 + 17.1), vn(b * 2.03 + 17.1)), 0.33333);
+      wob = (wob - 0.5) * (uWaterDetail == 1 ? 0.84 : 0.63);
+    }
     vec2 off = wob * (0.05 + 0.08 * depth) * uP;
     float there = texture(uA, (px + off) / uPicSize).r;
     vec3 bedPic = texture(uPic, (px + off) / uPicSize).rgb;
@@ -452,8 +462,8 @@ void main() {
     float c1 = 1.0 - abs(2.0 * vn(q * 3.0 + wob * 0.9 + vec2(t * 0.21, t * 0.14)) - 1.0);
     float c2 = 1.0 - abs(2.0 * vn(q * 4.1 - wob * 0.7 - vec2(t * 0.16, -t * 0.2) + 11.0) - 1.0);
     w *= 1.0 + pow(c1 * c2, 2.6) * 1.5 * (1.0 - 0.45 * depth);
-    w += vec3(0.07, 0.10, 0.11) * smoothstep(0.52, 0.8, fbm(q * 0.8 + vec2(t * 0.07, -t * 0.05))) * (0.25 + lum(bed));
-    float shore = smoothstep(0.2, 0.02, depth) * (0.55 + 0.45 * sin(depth * 46.0 - t * 1.7 + fbm(q * 2.6) * 7.0));
+    if (uWaterDetail != 0) w += vec3(0.07, 0.10, 0.11) * smoothstep(0.52, 0.8, fbm(q * 0.8 + vec2(t * 0.07, -t * 0.05))) * (0.25 + lum(bed));
+    float shore = smoothstep(0.2, 0.02, depth) * (0.55 + 0.45 * sin(depth * 46.0 - t * 1.7 + (uWaterDetail == 2 ? fbm(q * 2.6) : vn(q * 2.6)) * 7.0));
     w += vec3(0.16, 0.18, 0.17) * shore * (0.3 + lum(bed));
     col = w; cover = m.r;
   } else if (wv > 0.004) { // (6 Dec 2026) Wet floor: shallow water. The floor is not moved, only darkened
@@ -737,7 +747,7 @@ void fogOf(vec2 p, float hitT, vec3 avg, float lo, float hi, out float T, out ve
     if (k >= uFogN) break;
     float tL = uFogL[k]; if (hitT <= tL || tL <= lo || tL > hi) continue;
     float i = float(k);
-    vec2 Fq = (uVP + (p - uVP) * (1.0 + tL * uD)) / uG;
+    vec2 Fq = (uVP + (p - uVP) * (1.0 + tL * uD)) / uG + uStone;
     float an = i * 2.4; vec2 dr = vec2(cos(an) * 0.9 - sin(an) * 0.35, sin(an) * 0.9 + cos(an) * 0.35) * uFogT * (1.0 + 0.35 * i);
     float nf = ff3(vec3(Fq / 6.5 + dr * 0.08 + i * 7.3, uFogT * 0.015 + i * 11.0)) * 0.72 + ff3(vec3(Fq / 2.4 - dr * 0.12 + i * 3.1, uFogT * 0.03 + i * 5.0)) * 0.28;
     float fa = smoothstep(mix(0.62, 0.3, A), mix(0.9, 0.68, A), nf) * mix(0.45, 0.85, A);
@@ -753,9 +763,15 @@ void fogOf(vec2 p, float hitT, vec3 avg, float lo, float hi, out float T, out ve
   // of 8 x 8 tiles from uShO; uShT: the grid's origin in tiles, a tile's squares, how many there are), and a top takes
   // its picture from them; where one is not there (yet), from the picture as before. uS: the place in the picture;
   // sx, sy: how fast it runs across the screen (a tile's seam has no jump in them)
+  const PERIODIC = `
+uniform vec2 uStone; // whole-tile shift in squares, never applied to the eye or masks
+uniform vec2 uRepeat;
+vec2 tileUV(vec2 uv) { return mix(uv, fract(uv), uRepeat); }
+`;
   const SHARP = `
 uniform mediump sampler2DArray uSh; uniform vec4 uShT; uniform ivec2 uShO; uniform int uShL[64];
 vec3 picAt(vec2 uS, vec2 sx, vec2 sy) {
+  uS = tileUV(uS);
   if (uShT.w > 0.5) {
     vec2 k = uRect.zw / (uG * uShT.z); vec2 tq = (uS * uRect.zw + uRect.xy) / (uG * uShT.z) - uShT.xy;
     ivec2 ti = ivec2(floor(tq)) - uShO;
@@ -788,6 +804,7 @@ uniform int uSteps;
 uniform mat3 uLook; uniform vec3 uLookOff;
 in vec2 vUV; in vec2 vQ; out vec4 o;
 ${NOISE}
+${PERIODIC}
 ${SHARP}
 vec2 uvOf(vec2 p) { return (p - uRect.xy) / uRect.zw; }
 // (9 Dec 2026) a cliff's face at al along it (the map's own x or y, squares) and z down: its picture, its layers
@@ -803,14 +820,14 @@ vec3 cliffFace(float al, float z, float wS, int wk, bool pic, vec3 ec) {
   return col;
 }
 // how open the ground is at a point (1: it falls away; 0: a roof). Beyond the picture: open
-float openAt(vec2 p) { vec2 u = uvOf(p); if (u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0) return 1.0; return textureLod(uB, u, 0.0).g; }
+float openAt(vec2 p) { vec2 u = tileUV(uvOf(p)); if (u.x < 0.0 || u.y < 0.0 || u.x > 1.0 || u.y > 1.0) return 1.0; return textureLod(uB, u, 0.0).g; }
 // (10 Dec 2026, Glinn: "the top floats") Rise: how high the ground stands at p (squares): a rise's place's height, and
 // a slope's bank round it (its crest as high as the rise, round at its crest and its foot)
 float riseH(vec2 p) {
   float h = 0.0;
-  if (openAt(p) < 0.5) { int k = int(floor(textureLod(uB, uvOf(p), 0.0).b * 255.0 / 32.0 + 0.5)); if (k < 0 || k >= uSlotN) k = 0; h = uSlot2[k].y; }
+  if (openAt(p) < 0.5) { int k = int(floor(textureLod(uB, tileUV(uvOf(p)), 0.0).b * 255.0 / 32.0 + 0.5)); if (k < 0 || k >= uSlotN) k = 0; h = uSlot2[k].y; }
   if (uSlpOn == 1) {
-    vec2 u = uvOf(p); ivec2 sz = textureSize(uSlp, 0);
+    vec2 u = tileUV(uvOf(p)); ivec2 sz = textureSize(uSlp, 0);
     float r = textureLod(uSlp, u, 0.0).r; int k = int(texelFetch(uSlp, clamp(ivec2(floor(u * vec2(sz))), ivec2(0), sz - ivec2(1)), 0).g + 0.5);
     if (k > 0 && k < uSlotN) { float hs = uSlot2[k].y; float bw = clamp(hs * 0.9, 0.8, 6.0); if (r < bw) h = max(h, r <= 0.0 ? hs : hs * (1.0 - smoothstep(0.0, 1.0, r / bw))); }
   }
@@ -819,16 +836,16 @@ float riseH(vec2 p) {
 // solid at p, t of the way down: a roof. (10 Dec 2026) Rise: t of the way from the highest rise's top down to the ground,
 // where the ground stands that high
 bool solidAt(vec2 p, float t) {
-  if (uRise == 1) return riseH(p) >= uZ * (1.0 - t);
+  if (uRise == 1) { float h = riseH(p); return h > 0.0 && h >= uZ * (1.0 - t); } // (22 Dec 2026: height 0 is no roof: at the end of the way the quick look laid ground over everything)
   return openAt(p) < 0.5;
 }
 ${DFOG}
 void main() {
   vec2 p = uRect.xy + vUV * uRect.zw;
   if (uRise == 1) p = uVP + (p - uVP) / (1.0 + uD); // (10 Dec 2026: Rise: from the highest top's plane; the line of sight reaches the ground where this dot is)
-  float m0 = texture(uB, vUV).g;
+  float m0 = textureGrad(uB, tileUV(vUV), dFdx(vUV), dFdy(vUV)).g;
   vec2 uG0 = uvOf(uVP + (p - uVP) * (1.0 + uD)); vec2 gx = dFdx(uG0), gy = dFdy(uG0); // (the ground's picture: how fast it runs, for its sharpness)
-  vec2 gq = (uVP + (p - uVP) * (1.0 + uD) - uGr.xy) / uGr.zw; vec2 qx = dFdx(gq), qy = dFdy(gq); // (the same for the Ground)
+  vec2 gq = (uVP + (p - uVP) * (1.0 + uD) + uStone * uG - uGr.xy) / uGr.zw; vec2 qx = dFdx(gq), qy = dFdy(gq); // (the same for the Ground)
   if (m0 < 0.02 && uRise == 0) discard;
   float g = uG;
   // down the line of sight to the first roof
@@ -863,11 +880,11 @@ void main() {
     vec2 n = vec2(openAt(H + vec2(e, 0.0)) - openAt(H - vec2(e, 0.0)), openAt(H + vec2(0.0, e)) - openAt(H - vec2(0.0, e)));
     n = length(n) > 0.001 ? normalize(n) : normalize(p - uVP + vec2(1e-4));
     if (abs(n.x) > 0.92) n = vec2(sign(n.x), 0.0); else if (abs(n.y) > 0.92) n = vec2(0.0, sign(n.y));
-    float al = dot(H, vec2(-n.y, n.x)) / g; float z = hitT * uZ;
-    vec3 ec = textureLod(uPic, uvOf(H - n * 0.45 * g), 3.0).rgb; // (the roof's own colour at its edge: walls whose picture has not come yet)
+    float al = dot(H / g + uStone, vec2(-n.y, n.x)); float z = hitT * uZ;
+    vec3 ec = textureLod(uPic, tileUV(uvOf(H - n * 0.45 * g)), 3.0).rgb; // (the roof's own colour at its edge: walls whose picture has not come yet)
     // (9 Dec 2026, Glinn: "use tile textures (floors) as walls/edges too") which place's walls: their picture, laid at
     // the tile's own size along the wall and down it; then their Edge
-    float sb = textureLod(uB, uvOf(H - n * 0.3 * g), 0.0).b;
+    float sb = textureLod(uB, tileUV(uvOf(H - n * 0.3 * g)), 0.0).b;
     int wk = int(floor(sb * 255.0 / 32.0 + 0.5)); if (wk < 0 || wk >= uSlotN) wk = 0;
     vec4 ws = uSlot[0]; for (int i = 1; i < 8; i++) if (i == wk) ws = uSlot[i];
     // (10 Dec 2026) how far down its own top: a rise's wall from its top; under Drop a rise's wall going on down into a pit
@@ -879,7 +896,7 @@ void main() {
     col = ws.w > 0.5 ? texture(uWallT, vec3(wuv, float(wk))).rgb : mix(vec3(0.4, 0.39, 0.38), ec, 0.5) * (0.82 + 0.3 * fbm(vec2(al * 1.3, z * 0.6)));
     if (wf == 2 && wq == 0) { // (9 Dec 2026: a cliff laid along the map's x and y, not the wall's own way: no grain where it winds)
       vec2 bw = pow(abs(n) + 1e-3, vec2(4.0)); bw /= bw.x + bw.y;
-      col = bw.x * cliffFace(H.y / g, z, wS, wk, ws.w > 0.5, ec) + bw.y * cliffFace(H.x / g, z, wS, wk, ws.w > 0.5, ec);
+      col = bw.x * cliffFace(H.y / g + uStone.y, z, wS, wk, ws.w > 0.5, ec) + bw.y * cliffFace(H.x / g + uStone.x, z, wS, wk, ws.w > 0.5, ec);
     }
     if (wq == 1) { // water: white where it breaks, most at the lip
       float fo = fbm(vec2(al * 1.6, z * 0.25 - uT * 1.2));
@@ -912,6 +929,7 @@ void main() {
     // the bottom
     vec2 G = uVP + (p - uVP) * (1.0 + uD);
     if (uBelow == 0 || uBelow == 3) {
+      uG0 = tileUV(uG0);
       vec2 m2 = mod(uG0, 2.0); vec2 um = 1.0 - abs(m2 - 1.0); // (beyond the picture: the picture mirrored; with a Ground: the Ground)
       float out_ = clamp(max(max(-uG0.x, uG0.x - 1.0), max(-uG0.y, uG0.y - 1.0)) * 8.0, 0.0, 1.0);
       vec4 pc = textureGrad(uPic, um, gx, gy);
@@ -921,7 +939,7 @@ void main() {
       col = mix(col, hz, 0.2 + 0.35 * smoothstep(0.0, 1.5, uD) + 0.4 * out_);
     } else if (uBelow == 1) col = hz;
     else {
-      float c1 = fbm(G / (9.0 * g) + vec2(uT * 0.004, uT * 0.0025)); float c2 = fbm(G / (3.5 * g) - vec2(uT * 0.006, 0.0));
+      float c1 = fbm((G / g + uStone) / 9.0 + vec2(uT * 0.004, uT * 0.0025)); float c2 = fbm((G / g + uStone) / 3.5 - vec2(uT * 0.006, 0.0));
       col = mix(vec3(0.5, 0.58, 0.72), vec3(0.96, 0.97, 1.0), smoothstep(0.38, 0.72, c1 * 0.7 + c2 * 0.3));
       col = mix(col, hz, 0.25);
     }
@@ -959,10 +977,11 @@ uniform float uShade; // (10 Dec 2026) how strong the shade is where a wall meet
 uniform int uRise; // (10 Dec 2026) 1: Rise: the floors stand up out of the ground, each place as high as its uSlot2's y (squares); the ground at their foot stays on its squares
 in vec2 vUV; in vec2 vQ;
 ${NOISE}
+${PERIODIC}
 vec2 uvOf(vec2 p) { return (p - uRect.xy) / uRect.zw; }
 vec2 uvQ(vec2 Q) { return (Q * uG - uRect.xy) / uRect.zw; } // (Q: squares on the map)
 vec4 fieldAt(vec2 Q) { return textureLod(uSdf, uvQ(Q), 0.0); }
-vec2 idAt(vec2 Q) { ivec2 sz = textureSize(uSdf, 0); return texelFetch(uSdf, clamp(ivec2(floor(uvQ(Q) * vec2(sz))), ivec2(0), sz - ivec2(1)), 0).ba; }
+vec2 idAt(vec2 Q) { ivec2 sz = textureSize(uSdf, 0); return texelFetch(uSdf, clamp(ivec2(floor(tileUV(uvQ(Q)) * vec2(sz))), ivec2(0), sz - ivec2(1)), 0).ba; }
 int slotK(float v) { int k = int(v + 0.5); return k < 0 || k >= uSlotN ? 0 : k; }
 // (10 Dec 2026) Rise: a place whose Edge is Slope (a bank of its own ground, all round it), and how wide its bank is
 bool slopeK(int k) { return uRise == 1 && int(uSlot[k].y + 0.5) == 4; }
@@ -981,11 +1000,18 @@ uniform int uSteps;
 uniform int uOne;
 uniform mediump sampler3D uN3; // (noise, 64 a side, repeating: one look-up where it took eight sums)
 uniform sampler2D uSlp; uniform int uSlpOn; // (10 Dec 2026) Rise: squares to the nearest rise whose Edge is Slope (r), its place (g)
-layout(location = 0) out vec4 o0; layout(location = 1) out vec4 o1;
+// One target avoids a second shader build on the first MRT draw on Windows.
+// Keep both former RGBA8 values per pixel, one in each byte of each channel.
+layout(location = 0) out highp uvec4 baked;
+void storeBake(vec4 color, vec4 detail) {
+  highp uvec4 hi = uvec4(roundEven(clamp(color, 0.0, 1.0) * 255.0));
+  highp uvec4 lo = uvec4(roundEven(clamp(detail, 0.0, 1.0) * 255.0));
+  baked = (hi << 8u) | lo;
+}
 vec2 slopeAt(vec2 Q) {
   if (uSlpOn == 0) return vec2(99.0, 0.0);
   ivec2 sz = textureSize(uSlp, 0);
-  return vec2(textureLod(uSlp, uvQ(Q), 0.0).r, texelFetch(uSlp, clamp(ivec2(floor(uvQ(Q) * vec2(sz))), ivec2(0), sz - ivec2(1)), 0).g);
+  return vec2(textureLod(uSlp, uvQ(Q), 0.0).r, texelFetch(uSlp, clamp(ivec2(floor(tileUV(uvQ(Q)) * vec2(sz))), ivec2(0), sz - ivec2(1)), 0).g);
 }
 // (10 Dec 2026) Rise: how high a slope's bank stands at Q (squares; 0 off it)
 float bankAt(vec2 Q) { vec2 sp = slopeAt(Q); if (sp.y < 0.5) return 0.0; float hs = uSlot2[slotK(sp.y)].y; float bw = bankW(hs); return sp.x <= 0.0 ? hs : sp.x < bw ? hs * bankY(sp.x / bw) : 0.0; }
@@ -1041,6 +1067,9 @@ vec3 cliffAlb(float al, float z, vec2 gA, vec2 gB, vec4 ws, int wk, vec3 ec, flo
   alb = mix(alb, vec3(0.74, 0.74, 0.62), smoothstep(0.66, 0.8, tfbm(vec2(al * 2.2, z * 2.2) + 5.0)) * 0.35);
   alb *= 1.0 - 0.32 * smoothstep(0.5, 0.75, tfbm(vec2(al * 1.4, z * 0.1) + 11.0)) * smoothstep(1.0, 4.0, z);
   alb *= 1.0 - 0.45 * (1.0 - smoothstep(0.0, 0.05, abs(tvn(vec2(al * 1.4, z * 0.35)) - 0.5))) * step(0.42, tfbm(vec2(al * 0.5, z * 0.25)));
+  float detail = 1.0 - smoothstep(0.055, 0.22, gm);
+  float vein = tvn(vec2(al * 2.8, z * 7.0 + band * 3.0));
+  alb *= 1.0 + detail * (vein - 0.5) * 0.26;
   return alb;
 }
 // (10 Dec 2026, Glinn: "the top floats") Rise: what is solid (below zero, squares), z down from the highest top (uZ above
@@ -1057,7 +1086,7 @@ float FzR(vec2 Q, float z, float fn) {
   if (y > h) return min(d, f.r > 0.0 ? f.r : min(y - h, 0.5));
   // (its foot on its outline, on its squares: a building only its cornice, a cliff leaning back)
   float g = 0.0; vec4 sl = uSlot[k];
-  if (sl.z < 0.5) { int wf = int(sl.y + 0.5); float zs = h - y; if (wf == 0) g = min(growB(zs, id.x), 0.17); else if (wf == 2) g = growR(Q, zs, h, fn); }
+  if (sl.z < 0.5) { int wf = int(sl.y + 0.5); float zs = h - y; if (wf == 0) g = min(growB(zs, id.x), 0.17); else if (wf == 2) g = growR(Q + uStone, zs, h, fn); }
   if (g > 0.0) g = min(g, max(f.g - 0.6, 0.0) * 0.6);
   return min(d, f.r - g);
 }
@@ -1069,7 +1098,7 @@ float Fz(vec2 Q, float z, float fn) {
   if (f.r > 4.0) return f.r - 3.0; // (far from every wall: nothing grows out that far)
   vec2 id = idAt(Q); vec4 sl = uSlot[slotK(id.y)];
   float g = 0.0;
-  if (sl.z < 0.5) { int wf = int(sl.y + 0.5); float zs = max(z, 0.0); if (wf == 0) g = growB(zs, id.x); else if (wf == 2) g = growC(Q, zs, fn); }
+  if (sl.z < 0.5) { int wf = int(sl.y + 0.5); float zs = max(z, 0.0); if (wf == 0) g = growB(zs, id.x); else if (wf == 2) g = growC(Q + uStone, zs, fn); }
   if (g > 0.0) g = min(g, max(f.g - 0.6, 0.0) * 0.6);
   return f.r - g;
 }
@@ -1197,7 +1226,7 @@ void facC(Fa g, vec2 c, vec4 st, float bs, int sty, inout vec3 alb, inout vec3 e
 void main() {
   vec2 p = uRect.xy + vUV * uRect.zw;
   if (uRise == 1) p = uVP + (p - uVP) / (1.0 + uD); // (10 Dec 2026: Rise: from the highest top's plane; the line of sight reaches the ground where this dot is)
-  float m0 = texture(uB, vUV).g;
+  float m0 = textureGrad(uB, tileUV(vUV), dFdx(vUV), dFdy(vUV)).g;
   vec2 P2 = p / uG; vec2 vp = uVP / uG; vec2 dir = (P2 - vp) * uD; float rd = length(dir);
   // (10 Dec 2026) one walk, one look at the walls' shape a turn. Every place in this program the shape was looked at
   // from was a copy of all of it for the graphics card's builder: six copies, and the first drawing after an update
@@ -1273,7 +1302,7 @@ void main() {
     float sf = dot(normalize(gR + vec2(1e-5)), normalize(uSun.xy + vec2(1e-5))); float line = exp(-dr / 0.1);
     float e = 0.22 * soft * (1.0 - 0.6 * max(sf, 0.0)) + line * (0.17 * (1.0 - abs(sf)) + 0.51 * max(-sf, 0.0) - 0.2 * max(sf, 0.0) * (1.0 - uNight));
     e *= smoothstep(0.0, 0.07, dr) * (1.0 - smoothstep(0.05, 0.3, m0)); // (none at the very edge, and fading out to where the walls begin to show: nothing ends in a step)
-    o0 = vec4(vec3((1.0 - uShade * e) * 0.5), 0.0); o1 = vec4(0.0, 1.0, 0.0, 1.0); return; // (its depth 0: by that the next program knows the roof from the bottom)
+    storeBake(vec4(vec3((1.0 - uShade * e) * 0.5), 0.0), vec4(0.0, 1.0, 0.0, 1.0)); return; // (its depth 0: by that the next program knows the roof from the bottom)
   }
   vec3 avg = uBelow == 3 && uHasG == 1 ? textureLod(uGround, vec2(0.5), 14.0).rgb : textureLod(uPic, vec2(0.5), 14.0).rgb;
   vec3 hz = hazeOf(avg);
@@ -1281,6 +1310,7 @@ void main() {
   vec3 Nb = N; float up = 0.0;
   vec3 alb = vec3(1.0); vec3 emi = vec3(0.0); float fsh = 1.0;
   float hL = hitT; float zw = z; // (10 Dec 2026: zw, how far down its own top: a rise's wall from its top; under Drop a rise's wall going on down into a pit from the ground, its courses running on)
+  bool rockFace = false;
   if (wall) {
     vec2 nh = nh0;
     vec4 F0 = fieldAt(H); vec2 id = idAt(H); int wk = slotK(id.y); vec4 ws = uSlot[wk]; int sty = int(uSlot2[wk].x + 0.5);
@@ -1288,15 +1318,15 @@ void main() {
     int wf = int(ws.y + 0.5); int wq = int(ws.z + 0.5); float wS = max(0.25, ws.x);
     vec2 Hr = H - nh0 * max(F0.r, 0.0); // (the roof's edge nearest)
     up = smoothstep(0.35, 0.75, -N.z); // (facing up: a terrace, a ledge)
-    vec3 topC = textureLod(uPic, uvQ(Hr * 2.0 - H - nh0 * 0.3), 0.5).rgb; // (the roof's own floor, as if it went on)
-    vec3 ec = textureLod(uPic, uvQ(Hr - nh0 * 0.45), 3.0).rgb; // (its colour: walls whose picture has not come yet)
+    vec3 topC = textureLod(uPic, tileUV(uvQ(Hr * 2.0 - H - nh0 * 0.3)), 0.5).rgb; // (the roof's own floor, as if it went on)
+    vec3 ec = textureLod(uPic, tileUV(uvQ(Hr - nh0 * 0.45)), 3.0).rgb; // (its colour: walls whose picture has not come yet)
     if (wf != 2) { if (abs(nh.x) > 0.8) nh = vec2(sign(nh.x), 0.0); else if (abs(nh.y) > 0.8) nh = vec2(0.0, sign(nh.y)); }
-    vec2 tg = vec2(-nh.y, nh.x); float al0 = dot(H, tg);
+    vec2 tg = vec2(-nh.y, nh.x); float al0 = dot(H + uStone, tg);
     vec2 gA = vec2(dot(Hx, tg), zx), gB = vec2(dot(Hy, tg), zy); float gm = max(length(gA), length(gB)); if (gm > 6.0) { gA *= 6.0 / gm; gB *= 6.0 / gm; } // (where the wall turns from dot to dot: not a smear)
     if (wq > 0) kind = 0.5; // (water or lava falling: its picture moves, drawn each frame; here only the light)
     else if (wf == 0) { // a building: each block's cells their own building
       float cl = 6.0 + 6.0 * hb(id.x, 4.4);
-      float bs = hash(floor((Hr + hb(id.x, 5.5) * 9.0) / cl) + id.x * 0.37);
+      float bs = hash(floor((Hr + uStone + hb(id.x, 5.5) * 9.0) / cl) + id.x * 0.37);
       float al = al0 + hb(bs, 8.8) * 11.0;
       vec3 tint = mix(vec3(1.0), 0.78 + 0.44 * vec3(hb(bs, 1.1), hb(bs, 2.2), hb(bs, 3.3)), sty == 3 ? 0.7 : 0.45);
       vec4 st = styleOf(bs, sty);
@@ -1338,9 +1368,10 @@ void main() {
     } else if (wf == 2) { // a cliff: the stone's bands, lichen, damp streaks, cracks; the floor above on its ledges
       // (9 Dec 2026) not along the wall's own way: on a winding rim that turns with the wall, so the picture raced past
       // from dot to dot (grain). Laid along the map's y where the wall faces x, along x where it faces y, blended between
+      rockFace = true;
       vec2 bw = pow(abs(nh0) + 1e-3, vec2(4.0)); bw /= bw.x + bw.y;
       vec3 ca = vec3(0.0); // (10 Dec 2026: in a loop: one copy of the stone for the card's builder)
-      for (int c = 0; c < 2 * uOne; c++) ca += (c == 0 ? bw.x : bw.y) * cliffAlb(c == 0 ? H.y : H.x, zw, vec2(c == 0 ? Hx.y : Hx.x, zx), vec2(c == 0 ? Hy.y : Hy.x, zy), ws, wk, ec, id.x);
+      for (int c = 0; c < 2 * uOne; c++) ca += (c == 0 ? bw.x : bw.y) * cliffAlb(c == 0 ? H.y + uStone.y : H.x + uStone.x, zw, vec2(c == 0 ? Hx.y : Hx.x, zx), vec2(c == 0 ? Hy.y : Hy.x, zy), ws, wk, ec, id.x);
       alb = ca;
       alb = mix(alb, topC * 0.9, up);
     } else { // a wall (string courses, arrow slits), or the tile alone
@@ -1370,6 +1401,7 @@ void main() {
     vec3 light = uSunC * max(dot(Nb, L), 0.0) * sv * fsh + uSkyC * (0.42 + 0.85 * sky) * (0.8 + 0.2 * max(-Nb.z, 0.0)) * ao * mix(1.0, 0.56, uShade * (1.0 - up))
       + uSunC * 0.22 * away * (1.0 - up) * (1.0 - 0.6 * hL) * (1.0 - uNight)
       + vec3(1.0, 0.62, 0.35) * 0.5 * uNight * smoothstep(0.1, 1.0, hL) * float(1 - uRise);
+    if (rockFace) light += uSkyC * (0.105 * ao * (1.0 - up) * (1.0 - uNight));
     if (kind > 0.25) col = light * wsh * 0.5;
     else {
       vec3 upl = alb * uUp * smoothstep(0.05, 1.0, hL) * (1.0 - up * 0.4); // (9 Dec 2026: light from below: lava, the street's lamps)
@@ -1385,7 +1417,7 @@ void main() {
     // eye, drawn each frame; here only its light: in the sun or the shadow of a higher rise, a bank as it faces
     kind = 0.8;
     vec2 e = vec2(0.12, 0.0); vec2 sl = vec2(bankAt(H + e.xy) - bankAt(H - e.xy), bankAt(H + e.yx) - bankAt(H - e.yx)) / 0.24;
-    vec3 Nk = normalize(vec3(-sl * (1.0 + 0.4 * (tfbm(H * 1.3) - 0.5)) * mix(1.0, 3.2, uShade), -1.0)); // (a bank: out and up, in lumps; 10 Dec 2026: steeper for the light, so its sides shade)
+    vec3 Nk = normalize(vec3(-sl * (1.0 + 0.4 * (tfbm((H + uStone) * 1.3) - 0.5)) * mix(1.0, 3.2, uShade), -1.0)); // (a bank: out and up, in lumps; 10 Dec 2026: steeper for the light, so its sides shade)
     vec3 full = uSunC * max(-L.z, 0.0) + uSkyC * 1.2 + uSunC * 0.15 * (1.0 - uNight); // (open ground in the sun: as the map looks)
     vec3 light = uSunC * max(dot(Nk, L), 0.0) * s2 + uSkyC * (1.0 + 0.2 * -Nk.z) + uSunC * 0.15 * (1.0 - uNight);
     // (10 Dec 2026) a bank darker toward its foot, where it meets the ground
@@ -1396,7 +1428,7 @@ void main() {
     float bev = 0.0;
     if (fS.r <= 0.0 && fS.r > -1.3 && !slopeK(kS)) {
       vec4 sT = uSlot[kS]; // (a cliff's top stands back from its foot by as much as it leans: growR)
-      float eD = max(-(fS.r + (sT.z < 0.5 && int(sT.y + 0.5) == 2 ? min(0.6, 0.15 * uSlot2[kS].y) * (0.45 + 1.1 * fbm3(vec3(H * 0.7, 3.0))) : 0.0)), 0.0);
+      float eD = max(-(fS.r + (sT.z < 0.5 && int(sT.y + 0.5) == 2 ? min(0.6, 0.15 * uSlot2[kS].y) * (0.45 + 1.1 * fbm3(vec3((H + uStone) * 0.7, 3.0))) : 0.0)), 0.0);
       if (eD < 0.2) {
         vec2 gT = vec2(fieldAt(H + vec2(0.15, 0.0)).r - fS.r, fieldAt(H + vec2(0.0, 0.15)).r - fS.r);
         float sf = dot(normalize(gT + vec2(1e-5)), normalize(L.xy + vec2(1e-5)));
@@ -1432,7 +1464,7 @@ void main() {
     col = min(0.5 + 0.5 * light / max(full, vec3(0.05)), vec3(1.2)) * 0.5; // (in the walls' shadow still half as bright: a battlemap down there)
   }
   float h16 = floor(clamp(hitT, 0.0, 1.0) * 65535.0 + 0.5); float hi = floor(h16 / 256.0);
-  o0 = vec4(clamp(col, 0.0, 1.0), hi / 255.0); o1 = vec4((h16 - hi * 256.0) / 255.0, kind, glow, cov);
+  storeBake(vec4(col, hi / 255.0), vec4((h16 - hi * 256.0) / 255.0, kind, glow, cov));
 }`;
   // (9 Dec 2026, Glinn: "premade Grounds (moving traffic in neon city would be one of my most wanted)") what moves far
   // below (uScene: 1 the streets, 2 the sea, 3 lava, 4 clouds, 5 the void), drawn each frame in the light the drawing
@@ -1442,6 +1474,7 @@ void main() {
   // uCarG.z squares (uCarB: two dots each, where and heading; kind, length, width, braking), their pictures (uCars, four
   // by three, the front down, the AV last; uCarW: each one's width of its cell). The AVs (uFly: where, heading; uFlyA: how far down, how long)
   const DSCN = `
+uniform vec4 uStreetRect;
 uniform int uScene; uniform float uBusy, uWindT; uniform int uNeon;
 uniform sampler2D uPlan, uLamp; uniform vec4 uPlanR, uLampR;
 uniform highp sampler2D uCarB; uniform vec4 uCarG; uniform ivec2 uCarN;
@@ -1618,7 +1651,7 @@ vec3 seaAt(vec2 q0, float ds0, vec3 Lb, float sv, inout vec3 em) {
   vec2 qf = q + d1 * (0.22 * W * a1) * sin(ph1) + vec2(uT * 0.02, -uT * 0.012);
   float dens = 0.0; float expo = 1.0;
   if (ds < 8.0) {
-    vec2 n = outN(q0);
+    vec2 n = outN(q0 - uStone);
     expo = mix(1.0, 0.5 + 0.65 * smoothstep(-0.5, 0.8, -dot(n, d1)), exp(-ds * 0.5));
     float surge = 0.5 + 0.5 * sin(ph1 + 1.1);
     dens = exp(-dsr / ((0.3 + 0.8 * surge * W) * expo)) * (1.3 - 0.55 * uAtGround); // (the Ground: lace along the map's edge, no white line)
@@ -1689,7 +1722,8 @@ vec3 voidAt(vec2 q, inout vec3 em) {
 vec4 flyerAt(vec2 p, int j, inout vec3 em, vec3 Lb) {
   vec4 f = uFly[j]; float tA = uFlyA[j].x; float L = uFlyA[j].y; float W = L * uCarW[8];
   vec2 Q = (uVP + (p - uVP) * (1.0 + tA * uD)) / uG;
-  vec2 d = Q - f.xy; float u = dot(d, f.zw); float v = dot(d, vec2(-f.w, f.z));
+  vec2 span = uStreetRect.zw / uG;
+  vec2 d = Q - f.xy; d -= uRepeat * span * floor(d / max(span, vec2(0.0001)) + 0.5); float u = dot(d, f.zw); float v = dot(d, vec2(-f.w, f.z));
   vec4 o = vec4(0.0);
   if (abs(u) < L * 0.5 && abs(v) < W * 0.5) { o = textureLod(uCars, vec2((0.5 - (v / W) * uCarW[8]) / 4.0, (2.5 + u / L) / 3.0), uAvLod); o.rgb *= Lb; }
   float bl = step(fract(uT * 0.8 + float(j) * 0.37), 0.07);
@@ -1704,7 +1738,10 @@ vec4 flyerAt(vec2 p, int j, inout vec3 em, vec3 Lb) {
   const DCS = `#version 300 es
 precision highp float;
 ${DROP_COMMON}
-uniform sampler2D uC0, uC1; uniform vec2 uBakeK; // the drawing's dots a canvas dot
+uniform highp usampler2D uBake;
+vec4 bakeColor(highp uvec4 v) { return vec4(v >> 8u) / 255.0; }
+vec4 bakeDetail(highp uvec4 v) { return vec4(v & 255u) / 255.0; }
+ uniform vec2 uBakeK; // the drawing's dots a canvas dot
 uniform int uStale; uniform mat3 uOldM; uniform vec3 uOld; // (10 Dec 2026) the drawing is of another view: map units to its dots; its eye and its D
 uniform mat3 uLook; uniform vec3 uLookOff; uniform int uGlowOnly;
 uniform sampler2D uLit; uniform vec4 uAlive; // (11 Dec 2026) Below Map, alive: the picture's lights (makeLights); x: Life (0: not alive), y: how soft it is down there, z: Glow, w: Haze
@@ -1796,6 +1833,7 @@ vec3 airAt(vec2 p, float hitT, float pw) {
     vec2 g = abs(vec2(fieldAt(Q + vec2(0.5, 0.0)).r - fieldAt(Q - vec2(0.5, 0.0)).r, fieldAt(Q + vec2(0.0, 0.5)).r - fieldAt(Q - vec2(0.0, 0.5)).r));
     float ry = (g.x + 0.02) / (g.x + g.y + 0.04); float wy = smoothstep(0.15, 0.45, ry); float wx = smoothstep(0.15, 0.45, 1.0 - ry);
     float pq = pw * sc / uG; vec3 c = vec3(0.0);
+    Q += uStone; // traffic lanes use route coordinates after sampling the local wall gradient
     if (wy > 0.0) c += laneAt(Q, fl, 0.0, tr, tt.y, pq) * wy;
     if (wx > 0.0) c += laneAt(Q.yx, fl, 1.0, tr, tt.y, pq) * wx;
     e += c * I * (0.75 + 0.125 * fl);
@@ -1806,12 +1844,12 @@ vec3 airAt(vec2 p, float hitT, float pw) {
 // at its own pace, rising to a third of the way up, fading up the beam. uAlive2.z: Beams (how many, how bright)
 vec3 beamsAt(vec2 p, float hitT) {
   float bm = uAlive2.z * smoothstep(0.3, 0.8, uNight); if (bm <= 0.0) return vec3(0.0);
-  float sum = 0.0; vec2 c0 = floor(uVP / uG / 16.0); float w0 = 0.18 * uG / (1.0 + uD);
+  float sum = 0.0; vec2 c0 = floor((uVP / uG + uStone) / 16.0); float w0 = 0.18 * uG / (1.0 + uD);
   for (int j = -2; j <= 2; j++) for (int i = -2; i <= 2; i++) {
     vec2 cc = c0 + vec2(float(i), float(j)); float h1 = hA(cc.x * 12.9 + cc.y * 78.2 + 5.0);
     if (h1 > 0.25 + 0.45 * uAlive2.z) continue;
     float h2 = hA(h1 * 37.0 + 1.0); float h3 = hA(h2 * 53.0 + 2.0); float h4 = hA(h3 * 71.0 + 3.0);
-    vec2 O = (cc + 0.15 + 0.7 * vec2(h2, h3)) * 16.0; // (squares, on the bottom)
+    vec2 O = (cc + 0.15 + 0.7 * vec2(h2, h3)) * 16.0 - uStone; // (squares, on the bottom)
     float an = h4 * 6.2832 + 0.9 * sin(uT * (0.12 + 0.2 * h2) + h3 * 6.2832);
     float Lh = 9.0 + 4.0 * sin(uT * (0.07 + 0.1 * h3) + h4 * 6.2832);
     vec2 A = uVP + (O * uG - uVP) / (1.0 + uD); vec2 B = uVP + ((O + vec2(cos(an), sin(an)) * Lh) * uG - uVP) / (1.0 + 0.3 * uD);
@@ -1825,11 +1863,11 @@ vec3 beamsAt(vec2 p, float hitT) {
 void main() {
   vec2 p = uRect.xy + vUV * uRect.zw;
   if (uRise == 1) p = uVP + (p - uVP) / (1.0 + uD); // (10 Dec 2026: Rise: from the highest top's plane, as the drawing)
-  float m0 = texture(uB, vUV).g;
+  float m0 = textureGrad(uB, tileUV(vUV), dFdx(vUV), dFdy(vUV)).g;
   vec2 uG0 = uvOf(uVP + (p - uVP) * (1.0 + uD)); vec2 gx = dFdx(uG0), gy = dFdy(uG0);
-  vec2 gq = (uVP + (p - uVP) * (1.0 + uD) - uGr.xy) / uGr.zw; vec2 qx = dFdx(gq), qy = dFdy(gq);
+  vec2 gq = (uVP + (p - uVP) * (1.0 + uD) + uStone * uG - uGr.xy) / uGr.zw; vec2 qx = dFdx(gq), qy = dFdy(gq);
   float pw = max(length(dFdx(p)), length(dFdy(p))); // (11 Dec 2026: map units a screen dot, at the top)
-  ivec2 bsz = textureSize(uC0, 0); vec2 bc = gl_FragCoord.xy * uBakeK;
+  ivec2 bsz = textureSize(uBake, 0); vec2 bc = gl_FragCoord.xy * uBakeK;
   if (uStale == 1) {
     // (10 Dec 2026, Glinn: "Jittery when moving") the drawing kept from the view before, while the one of this view is
     // drawn: where what this dot shows was in it. That hangs on how deep it lies, which the drawing itself says: from a
@@ -1841,12 +1879,12 @@ void main() {
       if (uRise == 1) pO = uOld.xy + (pO - uOld.xy) * (1.0 + uOld.z);
       bc = (uOldM * vec3(pO, 1.0)).xy;
       if (i == 2) break;
-      ivec2 q = clamp(ivec2(floor(bc)), ivec2(0), bsz - ivec2(1)); vec4 q1 = texelFetch(uC1, q, 0); float qa = texelFetch(uC0, q, 0).a;
+      ivec2 q = clamp(ivec2(floor(bc)), ivec2(0), bsz - ivec2(1)); highp uvec4 pixel = texelFetch(uBake, q, 0); vec4 q1 = bakeDetail(pixel); float qa = bakeColor(pixel).a;
       ts = q1.g > 0.9 && (uRise == 1 || qa > 0.5) ? 1.0 : min(1.0, (floor(qa * 255.0 + 0.5) * 256.0 + floor(q1.r * 255.0 + 0.5)) / 65535.0); // (10 Dec 2026: the roof beside a rim is at the top: its depth is 0)
     }
   }
   ivec2 bn = clamp(ivec2(floor(bc)), ivec2(0), bsz - ivec2(1));
-  vec4 c0 = texelFetch(uC0, bn, 0); vec4 c1 = texelFetch(uC1, bn, 0);
+  highp uvec4 pixel = texelFetch(uBake, bn, 0); vec4 c0 = bakeColor(pixel); vec4 c1 = bakeDetail(pixel);
   float kind = c1.g;
   bool roofT = uRise == 0 && kind > 0.9 && c0.a < 0.5; // (10 Dec 2026: the roof beside a Drop's rim: its shade)
   float hitT = kind > 0.9 ? 2.0 : (floor(c0.a * 255.0 + 0.5) * 256.0 + floor(c1.r * 255.0 + 0.5)) / 65535.0;
@@ -1860,8 +1898,8 @@ void main() {
     vec2 b = bc - 0.5; ivec2 b0 = ivec2(floor(b)); vec2 bf = b - vec2(b0); float ls = 0.0; float wsum = 0.0;
     for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
       ivec2 c = clamp(b0 + ivec2(i, j), ivec2(0), bsz - ivec2(1));
-      vec4 t0 = texelFetch(uC0, c, 0);
-      if (texelFetch(uC1, c, 0).g > 0.9 && (uRise == 1 || t0.a < 0.5)) { float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4; ls += dot(t0.rgb, vec3(0.3, 0.59, 0.11)) * 2.0 * w; wsum += w; }
+      highp uvec4 pixel = texelFetch(uBake, c, 0); vec4 t0 = bakeColor(pixel);
+      if (bakeDetail(pixel).g > 0.9 && (uRise == 1 || t0.a < 0.5)) { float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4; ls += dot(t0.rgb, vec3(0.3, 0.59, 0.11)) * 2.0 * w; wsum += w; }
     }
     float lr = wsum > 0.0 ? ls / wsum : 1.0; float sa = clamp(1.0 - lr, 0.0, 0.85);
     o = vec4(max(uLook * (vec3(0.012, 0.02, 0.04) * sa + vec3(1.0, 0.95, 0.85) * max(lr - 1.0, 0.0) * 0.55), 0.0), sa); return; // (10 Dec 2026: more than the map's own light: a rim's edge in the sun, laid on as light)
@@ -1870,8 +1908,8 @@ void main() {
     if (uGlowOnly == 1) { o = vec4(0.0); return; }
     vec2 b = bc - 0.5; ivec2 b0 = ivec2(floor(b)); vec2 bf = b - vec2(b0); vec3 ls = vec3(0.0); float wsum = 0.0;
     for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-      ivec2 c = clamp(b0 + ivec2(i, j), ivec2(0), bsz - ivec2(1)); float kc = texelFetch(uC1, c, 0).g;
-      if (kc > 0.7 && kc < 0.9) { float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4; ls += texelFetch(uC0, c, 0).rgb * w; wsum += w; }
+      ivec2 c = clamp(b0 + ivec2(i, j), ivec2(0), bsz - ivec2(1)); highp uvec4 pixel = texelFetch(uBake, c, 0); float kc = bakeDetail(pixel).g;
+      if (kc > 0.7 && kc < 0.9) { float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4; ls += bakeColor(pixel).rgb * w; wsum += w; }
     }
     vec3 lt = (wsum > 0.0 ? ls / wsum : c0.rgb) * 2.0;
     vec3 tc = picAt(uS, sx, sy) * lt; // (10 Dec 2026: from the drawing's sharp tiles where they are)
@@ -1884,8 +1922,15 @@ void main() {
   if (kind < 0.25) {
     vec2 b = bc - 0.5; ivec2 b0 = ivec2(floor(b)); vec2 bf = b - vec2(b0); vec3 acc = vec3(0.0); float ga = 0.0; float cv = 0.0; float wsum = 0.0;
     for (int j = 0; j < 2; j++) for (int i = 0; i < 2; i++) {
-      ivec2 c = clamp(b0 + ivec2(i, j), ivec2(0), bsz - ivec2(1)); vec4 a1 = texelFetch(uC1, c, 0);
-      if (a1.g < 0.25) { float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4; acc += texelFetch(uC0, c, 0).rgb * w; ga += a1.b * w; cv += a1.a * w; wsum += w; }
+      ivec2 c = clamp(b0 + ivec2(i, j), ivec2(0), bsz - ivec2(1)); highp uvec4 pixel = texelFetch(uBake, c, 0); vec4 a1 = bakeDetail(pixel);
+      if (a1.g < 0.25) {
+        vec4 sample0 = bakeColor(pixel);
+        float w = (i == 1 ? bf.x : 1.0 - bf.x) * (j == 1 ? bf.y : 1.0 - bf.y) + 1e-4;
+        // Suppress bleeding between overlapping ledges while retaining smooth sloping faces.
+        float dz = abs((sample0.a - c0.a) * 256.0 + a1.r - c1.r) * (uZ / 257.0);
+        w *= 1.0 - 0.92 * smoothstep(0.32, 1.25, dz);
+        acc += sample0.rgb * w; ga += a1.b * w; cv += a1.a * w; wsum += w;
+      }
     }
     col = wsum > 0.0 ? acc / wsum : c0.rgb; glow = wsum > 0.0 ? ga / wsum : c1.b; cov = wsum > 0.0 ? cv / wsum : c1.a;
   } else if (kind < 0.75) {
@@ -1894,7 +1939,7 @@ void main() {
     vec2 n = vec2(fieldAt(H + e.xy).r - fieldAt(H - e.xy).r, fieldAt(H + e.yx).r - fieldAt(H - e.yx).r);
     n = length(n) > 0.001 ? normalize(n) : normalize(P2 - vp + vec2(1e-4));
     if (abs(n.x) > 0.92) n = vec2(sign(n.x), 0.0); else if (abs(n.y) > 0.92) n = vec2(0.0, sign(n.y));
-    vec2 tg = vec2(-n.y, n.x); float al = dot(H, tg);
+    vec2 tg = vec2(-n.y, n.x); float al = dot(H + uStone, tg);
     int wk = slotK(idAt(H).y); vec4 ws = uSlot[wk]; int wq = int(ws.z + 0.5); float wS = max(0.25, ws.x);
     vec2 wuv = vec2(al / wS, z / (wS * 3.0) - fract(uT * (wq == 1 ? 0.35 : 0.08)));
     col = ws.w > 0.5 ? textureGrad(uWallT, vec3(wuv, float(wk)), vec2(dot(Hx, tg), zx / 3.0) / wS, vec2(dot(Hy, tg), zy / 3.0) / wS).rgb : vec3(0.3, 0.45, 0.55);
@@ -1907,11 +1952,11 @@ void main() {
     vec2 G = uVP + (p - uVP) * (1.0 + uD); vec3 lt = c0.rgb * 2.0;
     if (uScene > 0) {
       vec2 q = G / uG; vec3 Lb = lt * 1.55; float sv = clamp((dot(lt, vec3(0.3, 0.59, 0.11)) - 0.62) / 0.33, 0.0, 1.0); float ds = max(fieldAt(q).r, 0.0);
-      if (uScene == 1) col = streetsAt(q, Lb, sv, ds, emi);
-      else if (uScene == 2) col = seaAt(q, ds, Lb, sv, emi);
-      else if (uScene == 3) col = lavaAt(q, ds, Lb, emi);
-      else if (uScene == 4) col = cloudsAt(q, sv);
-      else col = voidAt(q, emi);
+      if (uScene == 1) col = streetsAt((uRect.xy + tileUV(uvQ(q)) * uRect.zw) / uG, Lb, sv, ds, emi);
+      else if (uScene == 2) col = seaAt(q + uStone, ds, Lb, sv, emi);
+      else if (uScene == 3) col = lavaAt(q + uStone, ds, Lb, emi);
+      else if (uScene == 4) col = cloudsAt(q + uStone, sv);
+      else col = voidAt(q + uStone, emi);
       float hk = uScene == 4 ? 0.0 : 0.08 + 0.22 * smoothstep(0.0, 1.5, uD);
       col = mix(col, hz, hk); emi *= 1.0 - hk * 0.6; col += emi;
     } else if (uBelow == 0 || uBelow == 3) {
@@ -1919,12 +1964,13 @@ void main() {
       // deeper it lies, and its lights live (aliveAt), each copy round the map its own way and a little tinted
       bool alive = uAlive.x > 0.0 && !gOnly; vec2 uw = uG0; float sf = 1.0;
       if (alive) {
-        vec2 q = G / uG; float tA = uT * 0.35;
-        float heat = dot(textureGrad(uLit, 1.0 - abs(mod(uG0, 2.0) - 1.0), gx * 8.0, gy * 8.0).rgb, vec3(0.33));
+        vec2 q = G / uG + uStone; float tA = uT * 0.35;
+        float heat = dot(textureGrad(uLit, 1.0 - abs(mod(tileUV(uG0), 2.0) - 1.0), gx * 8.0, gy * 8.0).rgb, vec3(0.33));
         vec2 wv = vec2(fn3(vec3(q * 1.3, tA)), fn3(vec3(q * 1.3 + 23.7, tA + 11.3))) - 0.5;
         uw = uvOf(G + wv * uG * uAlive.x * uAlive.w * (0.05 + 0.12 * heat)); sf = uAlive.y; // (Haze: how much the air bends it)
       }
-      vec2 m2 = mod(uw, 2.0); vec2 um = 1.0 - abs(m2 - 1.0); // (beyond the picture: the picture mirrored; with a Ground: the Ground)
+      uG0 = tileUV(uG0);
+      vec2 m2 = mod(tileUV(uw), 2.0); vec2 um = 1.0 - abs(m2 - 1.0); // (beyond the picture: the picture mirrored; with a Ground: the Ground)
       float out_ = clamp(max(max(-uG0.x, uG0.x - 1.0), max(-uG0.y, uG0.y - 1.0)) * 8.0, 0.0, 1.0);
       vec4 pc = textureGrad(uPic, um, gx * sf, gy * sf);
       if (alive) {
@@ -1941,7 +1987,7 @@ void main() {
         if (kb > 45.5 && kb < 90.5 && uAlive2.y > 0.0) { // (a lit street: cars along it; the way it runs mirrored with the copy)
           float an = (kb - 46.0) / 44.0 * 3.14159265; vec2 mg = mod(uG0, 2.0);
           vec2 dir = vec2(cos(an) * (mg.x < 1.0 ? 1.0 : -1.0), sin(an) * (mg.y < 1.0 ? 1.0 : -1.0));
-          emi += streetCars(G / uG, dir, pw * (1.0 + uD) / uG, uAlive2.w, uAlive2.y) * smoothstep(0.04, 0.25, lk) * (0.5 + 0.5 * gw) * (0.3 + 0.7 * uNight);
+          emi += streetCars(G / uG + uStone, dir, pw * (1.0 + uD) / uG, uAlive2.w, uAlive2.y) * smoothstep(0.04, 0.25, lk) * (0.5 + 0.5 * gw) * (0.3 + 0.7 * uNight);
         }
       }
       if (uHasG == 1) { vec3 gc = textureGrad(uGround, gq, qx, qy).rgb; col = gOnly ? gc : mix(gc, pc.rgb, pc.a * (1.0 - out_)); out_ = 0.0; }
@@ -1951,7 +1997,7 @@ void main() {
       col = mix(col, hz, hk); emi *= 1.0 - hk * 0.6; col += emi;
     } else if (uBelow == 1) col = hz;
     else {
-      float k1 = fbm(G / (9.0 * uG) + vec2(uT * 0.004, uT * 0.0025)); float k2 = fbm(G / (3.5 * uG) - vec2(uT * 0.006, 0.0));
+      float k1 = fbm((G / uG + uStone) / 9.0 + vec2(uT * 0.004, uT * 0.0025)); float k2 = fbm((G / uG + uStone) / 3.5 - vec2(uT * 0.006, 0.0));
       col = mix(vec3(0.5, 0.58, 0.72), vec3(0.96, 0.97, 1.0), smoothstep(0.38, 0.72, k1 * 0.7 + k2 * 0.3));
       col *= mix(vec3(1.0), lt, 0.6);
       col = mix(col, hz, 0.25);
@@ -1986,26 +2032,27 @@ uniform mat3 uLook; uniform vec3 uLookOff; uniform int uGlowOnly; uniform float 
 uniform vec4 uPicR; uniform sampler2D uGF; uniform vec4 uGFR;
 out vec4 o;
 ${DFOG}
-float sceneField(vec2 q) { return texture(uGF, (q - uGFR.xy) * uGFR.zw).r; }
+float sceneField(vec2 q) { q = mix(q, (uPicR.xy + tileUV((q*uG-uPicR.xy)/uPicR.zw)*uPicR.zw)/uG, uRepeat); return texture(uGF, (q - uGFR.xy) * uGFR.zw).r; }
 ${DSCN}
 void main() {
   vec2 p = uRect.xy + vUV * uRect.zw; vec2 q = p / uG;
-  vec2 puv = (p - uPicR.xy) / uPicR.zw;
-  float pa = puv.x >= 0.0 && puv.y >= 0.0 && puv.x <= 1.0 && puv.y <= 1.0 ? texture(uPic, puv).a : 0.0;
+  vec2 puv = tileUV((p - uPicR.xy) / uPicR.zw);
+  float pa = puv.x >= 0.0 && puv.y >= 0.0 && puv.x <= 1.0 && puv.y <= 1.0 ? textureGrad(uPic, puv, dFdx(p)/uPicR.zw, dFdy(p)/uPicR.zw).a : 0.0;
   float a = 1.0 - smoothstep(0.45, 0.95, pa);
   if (a < 0.004) discard;
+  q = mix(q, (uPicR.xy + puv * uPicR.zw) / uG, uRepeat);
   vec4 gf = texture(uGF, (q - uGFR.xy) * uGFR.zw); float ds = max(gf.r, 0.0);
   vec3 lt = (uSunC * max(-uSun.z, 0.0) + uSkyC * 0.5) * 0.62; vec3 Lb = lt * 1.55;
   vec3 em = vec3(0.0); vec3 col;
   if (uScene == 1) col = gf.g > 0.5 ? roofAt(q, Lb, -gf.r, em) : streetsAt(q, Lb, 1.0, ds, em);
-  else if (uScene == 2) col = seaAt(q, ds, Lb, 1.0, em);
-  else if (uScene == 3) col = lavaAt(q, ds, Lb, em);
+  else if (uScene == 2) col = seaAt(p / uG + uStone, ds, Lb, 1.0, em);
+  else if (uScene == 3) col = lavaAt(p / uG + uStone, ds, Lb, em);
   else if (uScene == 4) { // (the map's shadow on the clouds below it)
-    col = cloudsAt(q, 1.0) * 0.9;
+    col = cloudsAt(p / uG + uStone, 1.0) * 0.9;
     float sh = 1.0 - smoothstep(-0.6, 2.2, sceneField(q + uSun.xy / max(-uSun.z, 0.35) * 2.5)); // (soft: from how far the map is)
     col *= 1.0 - 0.4 * sh * (1.0 - uNight);
   }
-  else col = voidAt(q, em);
+  else col = voidAt(p / uG + uStone, em);
   if (uScene == 1) { // (past the city's edge it goes on in the haze)
     vec2 lo = uGFR.xy; vec2 hi = uGFR.xy + 1.0 / uGFR.zw; vec2 dd = min(q - lo, hi - q); float inG = smoothstep(0.0, 8.0, min(dd.x, dd.y));
     vec3 hz = uNight > 0.5 ? (uNeon == 1 ? vec3(0.045, 0.025, 0.07) : vec3(0.04, 0.035, 0.03)) : uSkyC * 0.45 + uSunC * max(-uSun.z, 0.0) * 0.15;
@@ -2073,6 +2120,16 @@ void main() {
   vec3 c = max(uLook * (vCol * mix(0.68, 1.0, vUV.x) * (1.0 + 0.38 * vLean * vUV.x)) + uLookOff, 0.0);
   o = vec4(c * a, a);
 }`;
+  function sameGrass(was, md, td) {
+    for (let i = 0; i < md.length; i += 4) {
+      if (was.md[i + 2] !== md[i + 2]) return false;
+      if (md[i + 2] < 40) continue;
+      // Water and lava can cover grass. A tint can also change its colour.
+      if (was.md[i] !== md[i] || was.md[i + 1] !== md[i + 1]
+          || was.td[i] !== td[i] || was.td[i + 1] !== td[i + 1] || was.td[i + 2] !== td[i + 2]) return false;
+    }
+    return true;
+  }
   // (WC2) is the floor under the grass (md: blue) the same in both pictures? A picture made again differs a little
   // everywhere (it is packed anew), so a dot counts only when it is clearly another colour, and a few may
   function sameFloor(a, b, md) {
@@ -2085,7 +2142,6 @@ void main() {
     }
     return off <= Math.max(4, grass * 0.002);
   }
-  let dropSeen = false; const dropWasUsed = () => { try { return dropSeen || localStorage.getItem('ts.dropUsed') === '1'; } catch { return dropSeen; } }; // (10 Dec 2026: Drop or Rise was shown on this PC before: their programs are built ahead)
   const stats = { made: 0, kept: 0, grown: 0, bladesKept: 0, lost: 0, ms: {} }; // (for the self-test: living maps read anew or kept, grass grown or kept, contexts lost)
   const GONE_MS = 4000; // a lost context not given back in this time: the layer is made anew
   const SEG = 6; // (a blade: six pieces along it)
@@ -2537,7 +2593,10 @@ void main() {
       const n = Math.max(-1, Math.min(1, rag(((i + X0 + 0.5) / k + o.x) / o.g, ((j + Y0 + 0.5) / k + o.y) / o.g)));
       if (R[c] ? n >= 0 : n <= 0) continue; // (pushed the way it lies already: as painted)
       const a = Math.min(A, 0.6 * (R[c] ? roomAt(c, i, j, dIn, ei.f) : roomAt(c, i, j, dOut, eo.f)));
-      M[c] = sd + n * a > 0 ? 1 : 0;
+      const rimX = o.repeat?.[0] ? Math.min(i + X0, W0 - 1 - i - X0) : S;
+      const rimY = o.repeat?.[1] ? Math.min(j + Y0, H0 - 1 - j - Y0) : S;
+      const fade = Math.min(1, Math.min(rimX, rimY) / Math.max(1, S));
+      M[c] = sd + n * a * fade > 0 ? 1 : 0;
     }
     // where two Drops' rims would meet beyond the painting: floor, 0.4 squares each side of the line between them
     const whose = (c) => { const f = eo.f[c]; return f >= 0 ? own[f] : -1; };
@@ -2563,6 +2622,11 @@ void main() {
     stats.ragFar = Math.round((far / S) * 100) / 100;
     // (its alpha too: a dot pushed out beyond the painting was see-through, so the rim only ever bit in and the painted
     // box stayed a box)
+    if (o.repeat?.some(Boolean)) {
+      for (let j = 0; j < H; j++) for (let i = 0; i < W; i++) {
+        if ((o.repeat[0] && (i + X0 === 0 || i + X0 === W0 - 1)) || (o.repeat[1] && (j + Y0 === 0 || j + Y0 === H0 - 1))) M[j * W + i] = R[j * W + i];
+      }
+    }
     for (let j = 0; j < H; j++) { const row = ((j + Y0) * W0 + X0) * 4; for (let i = 0; i < W; i++) { const v = M[j * W + i] ? 255 : 0; px[row + i * 4 + 1] = v; px[row + i * 4 + 3] = v; } }
     one.g.putImageData(img, 0, 0, X0, Y0, W, H);
     return { x: X0, y: Y0, w: W, h: H };
@@ -2583,7 +2647,7 @@ void main() {
   };
   // one area in green with its ragged rim on `one`: from memory, or drawn (draw) and worked out
   function cliffRim(one, W, H, k, o, f, draw) {
-    const key = `${sigOf(f.strokes || [])}|${W}|${H}|${[o.x, o.y, o.w, o.h, o.g, o.turn || 0].join(',')}`;
+    const key = `${o.repeat || 0}|${sigOf(f.strokes || [])}|${W}|${H}|${[o.x, o.y, o.w, o.h, o.g, o.turn || 0].join(',')}`;
     const e = ragMem.get(key);
     if (e) {
       ragMem.delete(key); ragMem.set(key, e); stats.ragKept = (stats.ragKept || 0) + 1;
@@ -2598,6 +2662,16 @@ void main() {
     ragMem.set(key, box ? { x: box.x, y: box.y, img: one.g.getImageData(box.x, box.y, box.w, box.h), n } : { img: null, n: 0 }); ragDots += n;
     for (const [k0, v] of ragMem) { if (ragDots <= 6e7 && ragMem.size <= 64) break; if (k0 === key) continue; ragMem.delete(k0); ragDots -= v.n; }
   }
+  // Keep the expensive blurred strokes from the last paint in this window.
+  // The canvas stores just one region before mixing it with the others.
+  let softMasks = [];
+  // A scheduler yield can resume before the compositor gets a frame.
+  const paintFrame = () => new Promise((resolve) => {
+    const timer = setTimeout(resolve, 50);
+    requestAnimationFrame(() => { clearTimeout(timer); setTimeout(resolve, 0); });
+  });
+  const paintTurn = () => typeof scheduler !== 'undefined' && scheduler.yield
+    ? scheduler.yield() : new Promise((resolve) => setTimeout(resolve, 0));
   async function paint(o) {
     if (!(typeof FX === 'object' && FX.drawStrokes)) throw new Error('no painted strokes');
     const tP = performance.now();
@@ -2628,15 +2702,61 @@ void main() {
     if (base) M.g.drawImage(base, 0, 0);
     const k = W / o.w; const soft = 0.35 * o.g; const one = plane(W, H);
     // one area in one colour: blur: with a soft edge; grow: how far beyond its strokes (map units)
+    const previous = softMasks;
+    const nextMasks = [];
+    softMasks = nextMasks;
+    const limit = Math.min(16, Math.floor(4194304 / (W * H))); // at most 16 MiB per window
     const draw = (f, col, blur, grow = blur ? -soft * 0.5 : 0) => {
       const g = one.g;
       g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.filter = 'none'; g.clearRect(0, 0, W, H);
+      let strokes = f.strokes || [];
+      let save = null;
+      if (blur && nextMasks.length < limit && strokes.length) {
+        const key = JSON.stringify([W, H, o.x, o.y, o.w, o.h, o.g, o.turn, col, grow]);
+        const old = previous[nextMasks.length];
+        // Compare actual coordinates, including cuts and repeated copies. Undo,
+        // reorder and edits inside an old stroke must never reuse a changed prefix.
+        const same = old && old.key === key && strokes.length >= old.n && strokes.length <= old.n + 16
+          && JSON.stringify(strokes.slice(0, old.n)) === old.points;
+        if (same) {
+          nextMasks.push(old);
+          g.drawImage(old.canvas, 0, 0);
+          if (strokes.length === old.n) return;
+          strokes = strokes.slice(old.n);
+        } else {
+          save = { key, n: strokes.length, points: JSON.stringify(strokes) };
+        }
+      }
       g.filter = blur ? `blur(${Math.max(0.5, soft * k).toFixed(1)}px)` : 'none';
       g.setTransform(k, 0, 0, k, -o.x * k, -o.y * k);
       if (o.turn) { const cx = o.x + o.w / 2; const cy = o.y + o.h / 2; g.translate(cx, cy); g.rotate((-o.turn * Math.PI) / 180); g.translate(-cx, -cy); }
       g.fillStyle = col; g.strokeStyle = col; g.lineCap = 'round'; g.lineJoin = 'round';
-      FX.drawStrokes(g, f.strokes || [], grow);
-      g.filter = 'none'; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over';
+      const finish = () => {
+        if (save) {
+          const copy = plane(W, H);
+          copy.g.drawImage(one.c, 0, 0);
+          nextMasks.push({ ...save, canvas: copy.c });
+        }
+        g.filter = 'none'; g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over';
+      };
+      if (!blur || strokes.length <= 16) {
+        FX.drawStrokes(g, strokes, grow);
+        finish();
+        return;
+      }
+      // A canvas can queue every blur until the next drawImage. Finish a small
+      // batch at a time so a long history does not hold up the next frame.
+      const batch = async () => {
+        const list = structuredClone(strokes);
+        for (let i = 0; i < list.length; i += 16) {
+          FX.drawStrokes(g, list.slice(i, i + 16), grow);
+          g.getImageData(0, 0, 1, 1);
+          await paintTurn();
+          if (o.wanted && !o.wanted()) throw new Error('a newer one is wanted'); // (fast edits: the old ones do not hold up the last)
+        }
+        finish();
+      };
+      return batch();
     };
     const tint = (f) => (/^#[0-9a-f]{6}$/i.test(String(f.color || '')) ? f.color : '#000000');
     const put = (x, y, op) => { M.g.globalCompositeOperation = op; M.g.drawImage(one.c, x, y); };
@@ -2646,12 +2766,12 @@ void main() {
     for (const f of o.regions || []) {
       const fx = f.fx || 'grass';
       if (fx === 'wet') wets.push(f);
-      else if (fx === 'grass') { draw(f, '#0000ff', true); put(0, 0, 'lighter'); draw(f, tint(f), false); put(W, H, 'source-over'); }
-      else if (fx === 'water') { draw(f, '#ff0000', true); put(0, 0, 'lighter'); draw(f, tint(f), false, soft * 0.5); put(W, H, 'source-over'); }
-      else if (fx === 'lava') { draw(f, '#00ff00', true); put(0, 0, 'lighter'); }
+      else if (fx === 'grass') { await draw(f, '#0000ff', true); put(0, 0, 'lighter'); draw(f, tint(f), false); put(W, H, 'source-over'); }
+      else if (fx === 'water') { await draw(f, '#ff0000', true); put(0, 0, 'lighter'); draw(f, tint(f), false, soft * 0.5); put(W, H, 'source-over'); }
+      else if (fx === 'lava') { await draw(f, '#00ff00', true); put(0, 0, 'lighter'); }
       else if (fx === 'drop') { if (f.cliff) cliffRim(one, W, H, k, o, f, () => draw(f, '#00ff00', false)); else draw(f, '#00ff00', false); put(W, 0, 'lighter'); } // (9 Dec 2026: Drop, in b's green; its Edge a cliff: a ragged rim)
       else if (fx === 'shimmer' || fx === 'pulse' || fx === 'ripple') {
-        draw(f, '#ff0000', true); put(W, 0, 'lighter');
+        await draw(f, '#ff0000', true); put(W, 0, 'lighter');
         let style = fx === 'pulse' ? 'rgb(0,170,0)' : 'rgb(0,85,0)';
         if (fx === 'ripple') { // rings from the middle of what was painted
           let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
@@ -2661,11 +2781,11 @@ void main() {
         }
         draw(f, style, false, soft * 0.5); put(0, H, 'source-over');
       } else if (NEW_FX[fx] != null) { // (15 Dec 2026) the six new ones: b's red as the glows', c's blue full and its green 36 × which (green over blue tells which, also at a soft edge)
-        draw(f, '#ff0000', true); put(W, 0, 'lighter');
+        await draw(f, '#ff0000', true); put(W, 0, 'lighter');
         draw(f, `rgb(0,${36 * NEW_FX[fx]},255)`, false, soft * 0.5); put(0, H, 'source-over');
       }
     }
-    if (wets.length) puddles(wets, o, W, H, k, draw, one, M);
+    if (wets.length) await puddles(wets, o, W, H, k, draw, one, M);
     // (10 Dec 2026, Glinn: the Rise tile) painted Rises: the ground stands up there. As Draw's (oldschool.js dropPaint):
     // b's green open everywhere but on the rises, b's blue each rise's place (32 × place). Its Edge a cliff: a ragged rim
     // (10 Dec 2026, Glinn: "I cannot use rise and drop together") with a Drop painted too, the ground stays where it is
@@ -2695,6 +2815,7 @@ void main() {
     M.g.globalCompositeOperation = 'source-over';
     one.c.width = one.c.height = 0;
     stats.ms.paint = Math.round((performance.now() - tP) * 10) / 10; stats.paints = (stats.paints || 0) + 1;
+    if (performance.now() - tP > 12) await paintFrame();
     return { pic, mask: M.c, P };
   }
 
@@ -2713,10 +2834,10 @@ void main() {
   // none: the puddles of before.
   const wetStats = { made: 0, ms: 0, dots: 0, grid: false, line: 0, mid: 0 }; // (the self-test: how long it took; whether along the grid; how deep on the grid's lines and in the squares' middles, 0 … 255)
   const h2w = (x, y) => { const v = Math.sin(x * 127.1 + y * 311.7) * 43758.5453; return v - Math.floor(v); };
-  function puddles(list, o, W, H, k, draw, one, M) {
+  async function puddles(list, o, W, H, k, draw, one, M) {
     const t0 = performance.now();
     const S = plane(W, H); const Pm = k * o.g; // (the living map's dots a square)
-    for (const f of list) { draw(f, '#ffffff', true); S.g.globalCompositeOperation = 'lighten'; S.g.drawImage(one.c, 0, 0); }
+    for (const f of list) { await draw(f, '#ffffff', true); S.g.globalCompositeOperation = 'lighten'; S.g.drawImage(one.c, 0, 0); }
     const B = plane(W, H); B.g.filter = `blur(${Math.max(0.5, 0.6 * Pm).toFixed(1)}px)`; B.g.drawImage(S.c, 0, 0); B.g.filter = 'none'; // (how deep inside what was painted)
     const sd = S.g.getImageData(0, 0, W, H).data; const bd = B.g.getImageData(0, 0, W, H).data;
     // a dot of the living map → the grid's squares: the picture's own place, turned as the picture is, then into the grid
@@ -2782,9 +2903,9 @@ void main() {
 
   // (9 Dec 2026) the squared distance from each cell to the nearest source cell (src 1), and which one it is (its index):
   // Felzenszwalb and Huttenlocher, down the columns, then along the rows
-  function edt2(src, w, h) {
+  function edt2(src, w, h, rx = false, ry = false) {
     const INF = 1e12; const N = w * h; const g = new Float64Array(N); const fy = new Int32Array(N);
-    const n = Math.max(w, h); const f = new Float64Array(n); const d = new Float64Array(n); const v = new Int32Array(n); const z = new Float64Array(n + 1); const at = new Int32Array(n);
+    const n = Math.max(rx ? 3 * w : w, ry ? 3 * h : h); const f = new Float64Array(n); const d = new Float64Array(n); const v = new Int32Array(n); const z = new Float64Array(n + 1); const at = new Int32Array(n);
     const run = (len) => {
       let k = 0; v[0] = 0; z[0] = -Infinity; z[1] = Infinity;
       for (let q = 1; q < len; q++) {
@@ -2795,26 +2916,34 @@ void main() {
       k = 0;
       for (let q = 0; q < len; q++) { while (z[k + 1] < q) k++; const r = q - v[k]; d[q] = r * r + f[v[k]]; at[q] = v[k]; }
     };
-    for (let x = 0; x < w; x++) { for (let y = 0; y < h; y++) f[y] = src[y * w + x] ? 0 : INF; run(h); for (let y = 0; y < h; y++) { g[y * w + x] = d[y]; fy[y * w + x] = at[y]; } }
+    function sweep(len, repeat) {
+      if (!repeat) { run(len); return; }
+      f.copyWithin(len, 0, len); f.copyWithin(2 * len, 0, len);
+      run(3 * len);
+      for (let i = 0; i < len; i++) { d[i] = d[len + i]; at[i] = at[len + i] % len; }
+    }
+    for (let x = 0; x < w; x++) { for (let y = 0; y < h; y++) f[y] = src[y * w + x] ? 0 : INF; sweep(h, ry); for (let y = 0; y < h; y++) { g[y * w + x] = d[y]; fy[y * w + x] = at[y]; } }
     const out = new Float32Array(N); const ft = new Int32Array(N);
-    for (let y = 0; y < h; y++) { for (let x = 0; x < w; x++) f[x] = g[y * w + x]; run(w); for (let x = 0; x < w; x++) { out[y * w + x] = d[x]; const xs = at[x]; ft[y * w + x] = fy[y * w + xs] * w + xs; } }
+    for (let y = 0; y < h; y++) { for (let x = 0; x < w; x++) f[x] = g[y * w + x]; sweep(w, rx); for (let x = 0; x < w; x++) { out[y * w + x] = d[x]; const xs = at[x]; ft[y * w + x] = fy[y * w + xs] * w + xs; } }
     return { d: out, f: ft };
   }
   // (9 Dec 2026) the largest value within r cells (a square round each cell): along the rows, then down the columns
-  function maxFilter(a, w, h, r) {
-    const tmp = new Float32Array(w * h); const out = new Float32Array(w * h); const dq = new Int32Array(Math.max(w, h)); const val = new Float32Array(Math.max(w, h));
-    const line = (len, read, write) => {
-      for (let i = 0; i < len; i++) val[i] = read(i);
+  function maxFilter(a, w, h, r, rx = false, ry = false) {
+    const tmp = new Float32Array(w * h); const out = new Float32Array(w * h); const dq = new Int32Array(Math.max(w, h) + 2 * r); const val = new Float32Array(Math.max(w, h) + 2 * r);
+    const line = (size, read, write, periodic) => {
+      const pad = periodic ? Math.min(size, r) : 0;
+      const len = size + 2 * pad;
+      for (let i = 0; i < len; i++) val[i] = read(pad ? (i + size - pad) % size : i);
       let hd = 0; let tl = 0;
       for (let i = 0; i < len + r; i++) {
         if (i < len) { while (tl > hd && val[dq[tl - 1]] <= val[i]) tl--; dq[tl++] = i; }
         const c = i - r; if (c < 0) continue;
         while (dq[hd] < c - r) hd++;
-        write(c, val[dq[hd]]);
+        if (c >= pad && c < pad + size) write(c - pad, val[dq[hd]]);
       }
     };
-    for (let y = 0; y < h; y++) line(w, (i) => a[y * w + i], (i, v) => { tmp[y * w + i] = v; });
-    for (let x = 0; x < w; x++) line(h, (i) => tmp[i * w + x], (i, v) => { out[i * w + x] = v; });
+    for (let y = 0; y < h; y++) line(w, (i) => a[y * w + i], (i, v) => { tmp[y * w + i] = v; }, rx);
+    for (let x = 0; x < w; x++) line(h, (i) => tmp[i * w + x], (i, v) => { out[i * w + x] = v; }, ry);
     return out;
   }
   // (9 Dec 2026) the drop's light: toward the sun (Draw's Sun: degrees, 135 the top left; z down), its colour and the
@@ -2856,6 +2985,32 @@ void main() {
     else if (neonSt && !out.neon && out.g < 0.9) { out.g = 0.9; out.neon = true; }
     return out;
   }
+  let dropSeen = false; const dropWasUsed = () => { try { return dropSeen || localStorage.getItem('ts.dropUsed') === '1'; } catch { return dropSeen; } }; // (10 Dec 2026: Drop or Rise was shown on this PC before)
+  // Losing a context can wait for its shaders to finish linking. Keep at most one
+  // retired context here, and only while its main programs are still being built.
+  let retired = null;
+  function releaseLayer(gl, ext, programs) {
+    const x = gl.getExtension('WEBGL_lose_context');
+    if (!x) return;
+    let timer;
+    const end = performance.now() + 8000;
+    const release = () => {
+      clearTimeout(timer);
+      if (retired === release) retired = null;
+      try { x.loseContext(); } catch { /* already lost */ }
+    };
+    const check = () => {
+      if (!ext || gl.isContextLost() || performance.now() >= end ||
+          programs.every((p) => gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR))) {
+        release();
+        return;
+      }
+      if (retired && retired !== release) retired();
+      retired = release;
+      timer = setTimeout(check, 50);
+    };
+    check();
+  }
   class Layer {
     // onGone: the context was lost and not given back within a few seconds (the view then makes a new layer)
     constructor(el, onChange, onGone) {
@@ -2876,6 +3031,8 @@ void main() {
       this.ground = null; this.walls = null; this.fronts = null; // (a new start: the Ground's texture and the walls' pictures are loaded again)
       this.litT = null; this.litOf = -1; // (11 Dec 2026: and an alive map's lights)
       this.sharp = null; this.shNone = null; this.shU = null; // (10 Dec 2026: and a drawing's sharp tiles under the rises)
+      if (this.gbuild) clearTimeout(this.gbuild.poll);
+      this.gsp = null; this.gbuild = null; this.cAtlas = null; this.pAtlas = null; this.gField = null; this.stNet = null; this.gNet = null; // (and the Ground's scene: its program, its cars and people, its streets)
       // (audit YB1) the three programs are built in the graphics process's own time, as Drop's are: asked for at once,
       // the first living map of the evening held the GM screen still for about one and a half seconds. Until they are
       // ready (mainProgs) the layer draws nothing and the map shows at once
@@ -2887,11 +3044,11 @@ void main() {
       // (9 Dec 2026) Drop's full look: drawn once (bkp), then each frame (dcp). Built only once a Drop shows, and in the
       // graphics process's own time (dropProgs): built at once it held the screen still for seconds. Until then, or
       // should it not build, the simple look shows
-      this.bkp = null; this.dcp = null; this.dbuild = null; this.dnoise = null;
+      this.bakeZero = new Uint32Array(4); this.bkp = null; this.dcp = null; this.dbuild = null; this.dnoise = null;
       this.sdf = null; this.dcache = null; this.dbake = null; this.glowWant = false; this.glowDraw = null;
       this.fences = new Set(); this.bkUsed = false; this.still = false; this.sig = ''; this.tqx = undefined; this.tqUsed = false; this.layT = null; this.layT2 = null;
       // (10 Dec 2026) where Drop or Rise was used before: its programs built ahead, in the graphics process's own time,
-      // so the first one shown has its full look at once (they take seconds, and until then the simple look shows)
+      // so the first one shown has its full look at once (a map that has one starts them sooner, SceneView.drawLiving)
       clearTimeout(this.warmT); this.warmT = dropWasUsed() ? setTimeout(() => { if (!this.dead && this.ok && !this.lost) try { this.dropProgs(true); } catch (err) { console.error(err); } }, 1500) : 0;
       this.quad = gl.createVertexArray(); gl.bindVertexArray(this.quad);
       const qb = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, qb); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 1, 1]), gl.STATIC_DRAW);
@@ -2910,7 +3067,7 @@ void main() {
       if (s.key === this.want) { if (this.src && !s.make) Object.assign(this.src, { x: s.x, y: s.y, w: s.w, h: s.h, g: s.g, P: s.P }); return; }
       this.want = s.key; this.state = 'loading';
       const keeps = !s.make && !!s.maskKey && s.maskKey === this.maskKey && !!this.kept && !!this.tex[1]; // (WC2: the same living map: no need to read its picture again)
-      const got = s.make ? s.make() : Promise.all([bitmap(s.pic), keeps ? null : bitmap(s.mask)]).then(([pic, mask]) => ({ pic, mask, P: s.P }));
+      const got = s.make ? s.make(() => !this.dead && this.want === s.key) : Promise.all([bitmap(s.pic), keeps ? null : bitmap(s.mask)]).then(([pic, mask]) => ({ pic, mask, P: s.P }));
       got.then(({ pic, mask, P }) => {
         const letGo = () => { if (s.make) return; for (const b of [pic, mask]) if (b && typeof b.close === 'function') { if (this.picOf === b) this.picOf = null; b.close(); } }; // (ours alone: what they hold is freed now)
         if (this.dead || this.want !== s.key || !this.ok) { letGo(); return; }
@@ -2918,7 +3075,7 @@ void main() {
         letGo();
         this.onChange();
       }, (err) => {
-        if (this.want !== s.key) return; // (MP7: an older request that failed late says nothing about the one that is wanted now)
+        if (this.dead || this.want !== s.key) return; // (MP7: an older request that failed late says nothing about the one that is wanted now)
         console.error(err); this.state = `failed: ${err && err.message}`;
         if (s.make) setTimeout(() => { if (this.want === s.key) this.want = ''; }, 3000); // (a video not playing yet: try again)
       });
@@ -2939,11 +3096,13 @@ void main() {
     }
     load(s, pic, mask) {
       const gl = this.gl;
+      const most = gl.getParameter(gl.MAX_TEXTURE_SIZE); // (a map picture larger than the graphics card takes goes to it smaller; it stayed black)
+      const fit = (img) => { const [w, h] = sizeOf(img); const k = most / Math.max(w, h); if (!(k < 1)) return img; const c = document.createElement('canvas'); c.width = Math.max(1, Math.floor(w * k)); c.height = Math.max(1, Math.floor(h * k)); const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(img, 0, 0, c.width, c.height); return c; };
       const up = (unit, img, old, mips) => {
         if (old) gl.deleteTexture(old);
         const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + unit); gl.bindTexture(gl.TEXTURE_2D, t);
         gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, fit(img));
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
         if (mips) { gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR); } else gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
@@ -3030,9 +3189,18 @@ void main() {
       if (kinds.wet && pic.tagName !== 'VIDEO') {
         if (!same || !this.glowTex) { const t0 = performance.now(); const c = makeGlow(pic, pw, ph, s.P); this.glowTex = up(5, c, this.glowTex, false); this.glowCv = c; stats.ms.glow = Math.round(performance.now() - t0); stats.glows = (stats.glows || 0) + 1; }
       } else if (this.glowTex) { gl.deleteTexture(this.glowTex); this.glowTex = null; this.glowCv = null; }
+      const prior = this.src;
       this.src = { ...s, pw, ph, Pm };
       this.maskKey = s.maskKey || null; this.kept = { W, H, kinds };
       if (!kinds.grass) { this.data = null; this.growKey = ''; this.grow(this.lastGrass || {}); return; }
+      // A stroke elsewhere leaves these blades and their floor picture in place.
+      const last = this.data;
+      if (same && s.make && prior && prior.make && last && last.W === W && last.H === H && last.Pm === Pm
+          && prior.x === s.x && prior.y === s.y && prior.w === s.w && prior.h === s.h && this.blades && sameGrass(last, md, td)) {
+        this.data = { ...last, md, td };
+        stats.bladesKept++;
+        return;
+      }
       // the floor's colours at the living map's size: what the blades take theirs from
       const t1 = performance.now(); const F = canvasOf(W, H); F.g.drawImage(pic, 0, 0, W, H); const pd = F.g.getImageData(0, 0, W, H).data; F.c.width = F.c.height = 0; stats.ms.read = Math.round(performance.now() - t1); stats.ms.size = [W, H, pw, ph];
       const was = this.data;
@@ -3231,7 +3399,7 @@ void main() {
       // of the new ones' areas reads as Shimmer's)
       if (['gsmoke', 'wisps', 'firelight', 'flicker', 'zap', 'void'].some((x) => kd[x])) gl.uniform3f(P.u('uGPow'), kd.shim ? num(S.shimmer, 'power', 1, 0, 2) : 0, kd.pulse ? num(S.pulse, 'power', 1, 0, 2) : 0, kd.rip ? num(S.ripple, 'power', 1, 0, 2) : 0);
     }
-    frame({ dt, wind, matrix, copies, set, few, whirls, look, grainOn, drop, force, sharp, dark }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
+    frame({ dt, wind, matrix, copies, set, quality = 'high', few, whirls, look, grainOn, drop, force, sharp, dark }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
       this.windNow = wind; // (the smoke's plume reads its strength, newLights)
       if (stats.freeze) dt = 0; // (15 Dec 2026, the self-test: every clock stands, so two frames can be compared. 16 Dec: its own name; stats.still counts the frames not drawn, and the first of those stopped every clock)
       const gl = this.gl; const s = this.src;
@@ -3240,7 +3408,7 @@ void main() {
       // (10 Dec 2026, Glinn: "run effortlessly on low end systems") nothing in the last frame moved (a Rise; a Drop
       // without fog, a scene below or falling water) and nothing else is asked for than it showed: the picture on the
       // screen stays, nothing is drawn. force: the self-test reads the layer's dots right after its frame
-      const sig = this.drawn && !force && !stats.timing ? JSON.stringify([matrix, copies || 0, set, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0]) : '';
+      const sig = this.drawn && !force && !stats.timing ? JSON.stringify([matrix, copies || 0, set, quality, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0]) : '';
       if (sig && this.still && !this.dirty && sig === this.sig) { stats.still = (stats.still || 0) + 1; return true; }
       this.sig = sig; this.dirty = false; this.still = false;
       const tf = stats.timing ? performance.now() : 0; // (7 Dec 2026, the self-test: how long a frame takes, the graphics card's part too)
@@ -3299,6 +3467,7 @@ void main() {
         gl.uniform1f(P.u('uG'), s.g); gl.uniform1i(P.u('uPic'), 0); gl.uniform1i(P.u('uA'), 1); gl.uniform1i(P.u('uB'), 2); gl.uniform1i(P.u('uC'), 3); gl.uniform1i(P.u('uD'), 4); gl.uniform2f(P.u('uPicSize'), s.pw, s.ph);
         gl.uniform1f(P.u('uP'), s.P); gl.uniform1f(P.u('uPm'), s.Pm); gl.uniform1f(P.u('uT'), this.time); gl.uniform1f(P.u('uRipMax'), s.ripMax || 16);
         const ws = Math.min(1.6, (wind.strength || 0) * 0.6); gl.uniform2f(P.u('uWind'), Math.cos(a) * ws, Math.sin(a) * ws);
+        gl.uniform1i(P.u('uWaterDetail'), quality === 'low' ? 0 : quality === 'medium' ? 1 : 2);
         gl.uniform2f(P.u('uWater'), num(Wt, 'clear', 0.25, 0, 1), this.clock.water);
         gl.uniform2f(P.u('uWet'), wetLift(S), this.clock.wet);
         const Wf = S.wet || {}; gl.uniform4f(P.u('uWetLook'), num(Wf, 'refl', 0.4, 0, 1), num(Wf, 'clear', 0.55, 0, 1), num(Wf, 'ripple', 0, 0, 1), { lights: 1, colour: 2 }[Wf.sees] || 0); // (7 Dec 2026)
@@ -3335,15 +3504,15 @@ void main() {
         setMain(0); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4));
       }
       this.shU = this.sharpOf(this.kinds.drop && drop && (drop.rise || drop.both) ? sharp : null); // (10 Dec 2026: a drawing's sharp tiles, for a rise's top)
-      if (this.kinds.drop && drop) this.dropPass(s, S.drop || {}, drop, m3, few, lookM, lookOff, num); // (9 Dec 2026)
+      if (this.kinds.drop && drop) this.dropPass(s, S.drop || {}, { ...drop, quality }, m3, few, lookM, lookOff, num); // (9 Dec 2026)
       else if (!this.groundOn) this.glowGone();
       let shown = 0;
       if (this.kinds.grass && this.blades && this.blades.n) {
         const B = this.bp; gl.useProgram(B.p); gl.bindVertexArray(this.blades.vao);
-        shown = Math.round(this.blades.n * (num(G, 'amount', 1, 0, 1.5) / 1.5) * (few ? 0.5 : 1));
+        shown = Math.round(this.blades.n * (num(G, 'amount', 1, 0, 1.5) / 1.5) * (few ? 0.38 : quality === 'medium' ? 0.72 : 1));
         gl.uniformMatrix3fv(B.u('uMat'), false, m3); gl.uniform2f(B.u('uView'), this.el.width, this.el.height); gl.uniform2f(B.u('uWind'), Math.cos(a), Math.sin(a));
         gl.uniform1f(B.u('uG'), s.g); gl.uniform1f(B.u('uT'), this.time); gl.uniform1f(B.u('uGustT'), this.gustT); gl.uniform1f(B.u('uWindS'), wind.strength || 0);
-        gl.uniform1f(B.u('uLen'), 0.3 * s.g * num(G, 'length', 1, 0.2, 5)); gl.uniform1f(B.u('uWide'), 0.013 * s.g * num(G, 'thick', 1, 0.5, 6)); // (Beta 3.58: Thickness)
+        gl.uniform1f(B.u('uLen'), 0.3 * s.g * num(G, 'length', 1, 0.2, 5)); gl.uniform1f(B.u('uWide'), 0.013 * (few ? 1.32 : quality === 'medium' ? 1.12 : 1) * s.g * num(G, 'thick', 1, 0.5, 6)); // (Beta 3.58: Thickness)
         gl.uniform1f(B.u('uCalm'), num(G, 'calm', 0.35, 0, 1)); gl.uniform1f(B.u('uVary'), num(G, 'vary', 0.3, 0, 2)); gl.uniform1f(B.u('uMaxA'), 0.8); gl.uniform1f(B.u('uDot'), 1 / k);
         gl.uniformMatrix3fv(B.u('uLook'), false, lookM); gl.uniform3fv(B.u('uLookOff'), lookOff);
         if (shown) each(B.u('uMat'), () => gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (SEG + 1) * 2, shown));
@@ -3362,6 +3531,20 @@ void main() {
     // like any other, its walls going on down into a pit at its foot), then Rise's over it (sub 2): the rises stand up
     // over the ground and the pits alike. Rise's pass has a mask of its own (riseState), and its own field, pictures and
     // drawing, swapped in for it
+    drawDepth(P, V, old = null) {
+      const gl = this.gl;
+      if (!V.offsets) { gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); return; }
+      const translate = (m, x, y) => [...m.slice(0, 6), m[6] + m[0] * x + m[3] * y, m[7] + m[1] * x + m[4] * y, 1];
+      for (const [x, y] of V.offsets) {
+        gl.uniformMatrix3fv(P.u('uMat'), false, translate(V.m3, x, y));
+        gl.uniform2f(P.u('uVP'), V.x - x, V.y - y);
+        if (old?.stale) {
+          gl.uniformMatrix3fv(P.u('uOldM'), false, translate(old.oldM, x, y));
+          gl.uniform3f(P.u('uOld'), old.old.x - x, old.old.y - y, old.old.D);
+        }
+        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+      }
+    }
     dropPass(s, Dr, drop, m3, few, lookM, lookOff, num, sub = 0) {
       const gl = this.gl;
       if (!sub && drop.both) {
@@ -3402,10 +3585,14 @@ void main() {
           : scn === 4 ? [[0.8, 0.76, 0.8], [0.22 * dayK, 0.2 * dayK, 0.2 * dayK]] : scn === 5 ? [[0.04, 0.012, 0.07], [0.18, 0.08, 0.25]] : [[0, 0, 0], [0, 0, 0]];
       // (10 Dec 2026) the view: where the map lies on the canvas, the eye and D. A drawing spread over several frames
       // keeps the one it began with (V)
-      const view = { m3: Array.from(m3), vw: this.el.width, vh: this.el.height, x: drop.x, y: drop.y, D, rect: [s.x, s.y, s.w, s.h] };
+      const view = { quality: drop.quality, stone: drop.stone || [0, 0], offsets: drop.offsets, span: drop.tiles || [0, 0, 0, 0], repeat: drop.repeat || [0, 0], m3: Array.from(m3), vw: this.el.width, vh: this.el.height, x: drop.x, y: drop.y, D, rect: [s.x, s.y, s.w, s.h] };
       if (!dropSeen) { dropSeen = true; try { localStorage.setItem('ts.dropUsed', '1'); } catch { /* (no store: built when first shown) */ } }
       const common = (P, V = view) => {
         gl.uniform4f(P.u('uRect'), V.rect[0], V.rect[1], V.rect[2], V.rect[3]); gl.uniformMatrix3fv(P.u('uMat'), false, V.m3); gl.uniform2f(P.u('uView'), V.vw, V.vh); gl.uniform1f(P.u('uG'), s.g);
+        gl.uniform4fv(P.u('uTileSpan'), V.span);
+        gl.uniform4fv(P.u('uStreetRect'), V.rect);
+        gl.uniform2fv(P.u('uStone'), V.stone);
+        gl.uniform2fv(P.u('uRepeat'), V.repeat);
         gl.uniform1i(P.u('uPic'), 0); gl.uniform1i(P.u('uB'), 2); gl.uniform2f(P.u('uVP'), V.x, V.y); gl.uniform1f(P.u('uD'), V.D); gl.uniform1f(P.u('uZ'), Z);
         gl.uniform1i(P.u('uBelow'), below); gl.uniform1i(P.u('uRise'), rise ? 1 : 0); gl.uniform1i(P.u('uWallT'), 7); gl.uniform4fv(P.u('uSlot'), W.u); gl.uniform4fv(P.u('uSlot2'), W.u2); gl.uniform1i(P.u('uSlotN'), W.n);
         gl.uniform1i(P.u('uFrontT'), 14); gl.uniform4fv(P.u('uFront'), W.fronts.u); gl.uniform4fv(P.u('uFront2'), W.fronts.u2); gl.uniform1i(P.u('uFrontN'), W.fronts.n);
@@ -3453,10 +3640,10 @@ void main() {
       const draw = (glowOnly, k = 1) => {
         const P = rich ? this.dcp : this.dp; gl.useProgram(P.p); gl.bindVertexArray(this.quad); common(P);
         if (rich) {
-          const C = this.dcache; gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, show.buf.t0); gl.activeTexture(gl.TEXTURE0 + 10); gl.bindTexture(gl.TEXTURE_2D, show.buf.t1);
+          const C = this.dcache; gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, show.buf.t0);
           gl.uniform1i(P.u('uStale'), show.stale ? 1 : 0);
           if (show.stale) { gl.uniformMatrix3fv(P.u('uOldM'), false, show.oldM); gl.uniform3f(P.u('uOld'), show.old.x, show.old.y, show.old.D); }
-          gl.uniform1i(P.u('uC0'), 9); gl.uniform1i(P.u('uC1'), 10); gl.uniform2f(P.u('uBakeK'), (show.w || C.w) / (this.el.width * k), (show.h || C.h) / (this.el.height * k)); gl.uniform1i(P.u('uGlowOnly'), glowOnly ? 1 : 0); // (10 Dec 2026: the small drawing of a move has its own size. 11 Dec 2026: the glow's switch had slipped into this comment)
+          gl.uniform1i(P.u('uBake'), 9); gl.uniform2f(P.u('uBakeK'), (show.w || C.w) / (this.el.width * k), (show.h || C.h) / (this.el.height * k)); gl.uniform1i(P.u('uGlowOnly'), glowOnly ? 1 : 0); // (10 Dec 2026: the small drawing of a move has its own size. 11 Dec 2026: the glow's switch had slipped into this comment)
           gl.activeTexture(gl.TEXTURE0 + 17); gl.bindTexture(gl.TEXTURE_2D, AL ? AL.t : this.tex[0]); gl.uniform1i(P.u('uLit'), 17);
           gl.uniform4f(P.u('uAlive'), AL ? life : 0, 1 + life * (0.4 + 0.9 * Math.min(1, D / 1.5)) * num(Dr, 'blur', 1, 0, 2), num(Dr, 'glow', 1, 0, 2), num(Dr, 'haze', 1, 0, 2));
           gl.uniform4f(P.u('uAlive2'), num(Dr, 'flicker', 0.5, 0, 1) * 2, aT, AL ? num(Dr, 'beams', 0.5, 0, 1) : 0, this.clock.traffic || 0);
@@ -3478,7 +3665,7 @@ void main() {
         gl.uniform1i(P.u('uFogAuto'), FC.auto ? 1 : 0); gl.uniform3fv(P.u('uFogC'), FC.c); gl.uniform1f(P.u('uFogG'), FC.g); gl.uniform3fv(P.u('uFogGC'), FC.gc); gl.uniform1i(P.u('uFogNeon'), FC.neon ? 1 : 0);
         gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_3D, this.dropNoise()); gl.uniform1i(P.u('uN3'), 11);
         gl.uniformMatrix3fv(P.u('uLook'), false, lookM); gl.uniform3fv(P.u('uLookOff'), lookOff);
-        gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+        this.drawDepth(P, view, show);
       };
       // (10 Dec 2026, night) what the lay-out takes the card, by the card's clock: taken off the room a move's drawing has (dropRich)
       const lk = sub === 2 ? 'layT2' : 'layT'; const LT = this[lk] || (this[lk] = { tq: [], costs: [], cost: 0 });
@@ -3592,7 +3779,7 @@ void main() {
       const X = []; const Y = [];
       for (const [px, py] of [[0, 0], [this.el.width, 0], [0, this.el.height], [this.el.width, this.el.height]]) { X.push((d * (px - e) - c * (py - f)) / det); Y.push((-b * (px - e) + a * (py - f)) / det); }
       const vx = Math.min(...X); const vy = Math.min(...Y); const vw = Math.max(...X) - vx; const vh = Math.max(...Y) - vy;
-      const need = Math.max(s.x - vx, vx + vw - s.x - s.w, s.y - vy, vy + vh - s.y - s.h) / s.g; // (squares the view reaches past the map)
+      const need = Math.max(drop.repeat?.[0] ? 0 : Math.max(s.x - vx, vx + vw - s.x - s.w), drop.repeat?.[1] ? 0 : Math.max(s.y - vy, vy + vh - s.y - s.h)) / s.g; // (squares the view reaches past the map)
       const F = this.groundField(s, scn === 1, need); if (!F) return false;
       // (10 Dec 2026, Glinn: "if I have a night map, the floor is too bright") Time: the scene's light (auto), or day,
       // dusk or night whatever it is. Night: neon or a town's warm lamps (none set: neon in a Cyberpunk RED game)
@@ -3610,6 +3797,9 @@ void main() {
       const draw = (glowOnly) => {
         gl.useProgram(P.p); gl.bindVertexArray(this.quad);
         gl.uniform4f(P.u('uRect'), vx, vy, vw, vh); gl.uniformMatrix3fv(P.u('uMat'), false, m3); gl.uniform2f(P.u('uView'), this.el.width, this.el.height); gl.uniform1f(P.u('uG'), s.g);
+        gl.uniform2fv(P.u('uRepeat'), drop.repeat || [0, 0]);
+        gl.uniform2fv(P.u('uStone'), drop.stone || [0, 0]);
+        gl.uniform4f(P.u('uStreetRect'), s.x, s.y, s.w, s.h);
         gl.uniform1i(P.u('uPic'), 0); gl.uniform4f(P.u('uPicR'), s.x, s.y, s.w, s.h); gl.uniform2f(P.u('uVP'), 0, 0); gl.uniform1f(P.u('uD'), 0);
         gl.activeTexture(gl.TEXTURE0 + 8); gl.bindTexture(gl.TEXTURE_2D, F.t); gl.uniform1i(P.u('uGF'), 8); gl.uniform1i(P.u('uSdf'), 8); gl.uniform4f(P.u('uGFR'), F.ox, F.oy, 1 / (F.w * F.cs), 1 / (F.h * F.cs));
         gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_3D, this.dropNoise()); gl.uniform1i(P.u('uN3'), 11);
@@ -3830,21 +4020,21 @@ void main() {
     dropRich(s, few, W, Z, below, Lt, common, view, walls, xk) {
       const gl = this.gl;
       if (this.richOff || !this.dropProgs()) return null;
-      const F = this.dropField(s, walls); if (!F) return null;
+      const F = this.dropField(s, walls, view.repeat); if (!F) return null;
       gl.activeTexture(gl.TEXTURE0 + 8); gl.bindTexture(gl.TEXTURE_2D, F.t);
-      const cw = this.el.width; const ch = this.el.height; const sc = Math.min(1, Math.sqrt((few ? 1.2e6 : 4.2e6) / Math.max(1, cw * ch)));
+      const cw = this.el.width; const ch = this.el.height; const sc = Math.min(1, Math.sqrt((few ? 1.2e6 : view.quality === 'medium' ? 2.4e6 : 4.2e6) / Math.max(1, cw * ch)));
       const C = this.dropCache(Math.max(1, Math.round(cw * sc)), Math.max(1, Math.round(ch * sc)));
       if (!C || !C.ok) { this.richOff = true; return null; }
       const r4 = (x) => Math.round(x * 1e4) / 1e4;
       // what a drawing is of: the map, its walls and its light (ck); the view (vk)
-      const ck = JSON.stringify([C.w, C.h, cw, ch, view.rect.map(r4), r4(s.g), Z, below, W.key, Array.from(W.u2), Lt, few, F.n, this.picN, xk]);
-      const vk = JSON.stringify([view.m3.map(r4), r4(view.x), r4(view.y), r4(view.D)]);
+      const ck = JSON.stringify([view.repeat, C.w, C.h, cw, ch, view.rect.map(r4), r4(s.g), Z, below, W.key, Array.from(W.u2), Lt, few, F.n, this.picN, xk]);
+      const vk = JSON.stringify([view.stone, view.offsets, view.span, view.m3.map(r4), r4(view.x), r4(view.y), r4(view.D)]);
       const B = this.dbake || (this.dbake = { n: 8, count: 0, calls: 0, rate: 0, avg: 0, front: null, fck: '', fvk: '', fview: null, to: null, ck: '', vk: '', par: null, row: 0, sync: null, cur: false, fast: false, glowKey: '', soft: false, sKey: '', sW: 0, sN: 0, sSync: null, notch: HALF, cap: 0, capT: 0, slow: 0, ep: false, moveT: 0, restT: 0, tq: [], costs: [], cost: 0, sizeT: 0, lateN: 0 });
       B.h = C.h; B.goal = few ? 6 : 10;
       if (B.sync) this.fenceCheck(B);
       this.paceAsk(); this.gpuRead(B, 0.04 * C.w * C.h);
       // (a look kept from Rise cannot stand in for Drop's, nor Drop's for Rise's: one map turning into the other)
-      if (B.front && B.frise !== !!xk[2]) { B.front = null; B.fck = ''; B.sKey = ''; }
+      if (B.front && (B.frise !== !!xk[2] || String(B.fview?.repeat) !== String(view.repeat))) { B.front = null; B.fck = ''; B.sKey = ''; }
       const fresh = () => !!B.front && B.fck === ck && B.fvk === vk;
       const now = performance.now();
       // the drawing itself: rows y0 to y1 of a picture of w by h dots, of the view V
@@ -3854,10 +4044,10 @@ void main() {
         gl.uniform1i(P.u('uOne'), 1); gl.activeTexture(gl.TEXTURE0 + 11); gl.bindTexture(gl.TEXTURE_3D, this.dropNoise()); gl.uniform1i(P.u('uN3'), 11);
         gl.activeTexture(gl.TEXTURE0 + 13); gl.bindTexture(gl.TEXTURE_2D, F.t2 || this.tex[0]); gl.uniform1i(P.u('uSlp'), 13); gl.uniform1i(P.u('uSlpOn'), F.t2 ? 1 : 0); // (10 Dec 2026: a rise's slope)
         gl.bindFramebuffer(gl.FRAMEBUFFER, to.fb); gl.viewport(0, 0, w, h); gl.disable(gl.BLEND);
-        if (y0 === 0) { gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); } // (what the last drawing left: gone)
+        if (y0 === 0) { gl.clearBufferuiv(gl.COLOR, 0, this.bakeZero); } // (what the last drawing left: gone)
         gl.enable(gl.SCISSOR_TEST); gl.scissor(0, y0, w, y1 - y0);
         const times = Math.max(1, Math.min(12, Math.round(stats.bakeTimes || 1))); // (stats.bakeTimes, the self-test: a card so many times slower)
-        this.gpuTimed(B, w * (y1 - y0), () => { for (let i = 0; i < times; i++) gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4); });
+        this.gpuTimed(B, w * (y1 - y0), () => { for (let i = 0; i < times; i++) this.drawDepth(P, V); });
         gl.disable(gl.SCISSOR_TEST); gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, cw, ch); gl.enable(gl.BLEND);
       };
       // all of the full one is sent: the card draws it before what is sent after it, so it shows from this frame on
@@ -3960,9 +4150,9 @@ void main() {
       const gl = this.gl; const w = Math.max(1, Math.round(C.w * q)); const h = Math.max(1, Math.round(C.h * q));
       const S = C.soft;
       if (S && S.w === w && S.h === h) return S;
-      if (S) { gl.deleteFramebuffer(S.buf.fb); gl.deleteTexture(S.buf.t0); gl.deleteTexture(S.buf.t1); C.soft = null; }
+      if (S) { gl.deleteFramebuffer(S.buf.fb); gl.deleteTexture(S.buf.t0); C.soft = null; }
       const b = this.dropBuf(w, h);
-      if (!b.ok) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); gl.deleteTexture(b.t1); return null; }
+      if (!b.ok) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); return null; }
       return (C.soft = { w, h, buf: b });
     }
     // (10 Dec 2026, night, Glinn: "slightly blurry during movement") what a drawing takes the card, by the card's own
@@ -4053,22 +4243,21 @@ void main() {
       };
       this.fenceT = setTimeout(tick, 0);
     }
-    // the pictures Drop's full look is drawn into (two each, RGBA, as big as the canvas or smaller: at most about
+    // the pictures Drop's full look is drawn into (one RGBA16UI each, as big as the canvas or smaller: at most about
     // 4 million dots). One to begin with; the second (dropOther) only where a drawing takes more than a frame
     dropBuf(w, h) {
       const gl = this.gl;
-      const mk = () => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
-      const t0 = mk(); const t1 = mk(); const fb = gl.createFramebuffer();
+      const mk = () => { const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA16UI, w, h); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.NEAREST); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE); return t; };
+      const t0 = mk(); const fb = gl.createFramebuffer();
       gl.bindFramebuffer(gl.FRAMEBUFFER, fb);
-      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t0, 0); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT1, gl.TEXTURE_2D, t1, 0);
-      gl.drawBuffers([gl.COLOR_ATTACHMENT0, gl.COLOR_ATTACHMENT1]);
+      gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, t0, 0);
       const ok = gl.checkFramebufferStatus(gl.FRAMEBUFFER) === gl.FRAMEBUFFER_COMPLETE;
       gl.bindFramebuffer(gl.FRAMEBUFFER, null);
-      return { t0, t1, fb, ok };
+      return { t0, fb, ok };
     }
     dropBufFree(C, B) {
       const gl = this.gl; if (!gl) return;
-      if (C) for (const b of C.soft ? [...C.bufs, C.soft.buf] : C.bufs) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); gl.deleteTexture(b.t1); }
+      if (C) for (const b of C.soft ? [...C.bufs, C.soft.buf] : C.bufs) { gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); }
       if (C) C.soft = null;
       if (B) { for (const k of ['sync', 'sSync']) { if (B[k]) try { gl.deleteSync(B[k]); } catch { /* (the context went) */ } B[k] = null; } clearTimeout(B.restT); B.restT = 0; if (B.tq) { for (const o of B.tq) try { gl.deleteQuery(o.q); } catch { /* (the context went) */ } B.tq = []; } B.front = null; B.to = null; B.fck = ''; B.ck = ''; B.cur = false; B.soft = false; B.sKey = ''; if (this.fences) this.fences.delete(B); }
     }
@@ -4081,7 +4270,7 @@ void main() {
       return C;
     }
     dropOther(C, cur) {
-      if (C.bufs.length < 2) { const b = this.dropBuf(C.w, C.h); if (!b.ok) { const gl = this.gl; gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); gl.deleteTexture(b.t1); return null; } C.bufs.push(b); }
+      if (C.bufs.length < 2) { const b = this.dropBuf(C.w, C.h); if (!b.ok) { const gl = this.gl; gl.deleteFramebuffer(b.fb); gl.deleteTexture(b.t0); return null; } C.bufs.push(b); }
       return C.bufs[0] === cur ? C.bufs[1] : C.bufs[0];
     }
     dropFree() {
@@ -4136,14 +4325,14 @@ void main() {
     // (10 Dec 2026) how far each dot of the living map is from the nearest roof's rim (dots; below zero: inside a roof),
     // in the box of the cliffs' rims and mg dots round it: { x, y, w, h, d } (null: no cliff's rim). One pass: the
     // distance to the roofs' outermost dots, half a dot off for the rim between the dots
-    fineCliff(pot, sl, W, H, cl, mg) {
+    fineCliff(pot, sl, W, H, cl, mg, rx, ry) {
       const t0 = performance.now(); const isC = (q) => cl[sl ? Math.min(7, Math.floor(sl[q] / 32 + 0.5)) : 0] === '1';
       const edge = new Uint8Array(W * H); let x0 = W; let y0 = H; let x1 = -1; let y1 = -1;
       for (let j = 0; j < H; j++) {
         const row = j * W;
         for (let i = 0; i < W; i++) {
           const q = row + i; if (pot[q] > 127) continue;
-          if ((i > 0 && pot[q - 1] > 127) || (i < W - 1 && pot[q + 1] > 127) || (j > 0 && pot[q - W] > 127) || (j < H - 1 && pot[q + W] > 127)) {
+          if ((rx && ((i === 0 && pot[q + W - 1] > 127) || (i === W - 1 && pot[q - W + 1] > 127))) || (ry && ((j === 0 && pot[q + W * (H - 1)] > 127) || (j === H - 1 && pot[i] > 127))) || (i > 0 && pot[q - 1] > 127) || (i < W - 1 && pot[q + 1] > 127) || (j > 0 && pot[q - W] > 127) || (j < H - 1 && pot[q + W] > 127)) {
             edge[q] = 1;
             if (isC(q)) { if (i < x0) x0 = i; if (i > x1) x1 = i; if (j < y0) y0 = j; if (j > y1) y1 = j; }
           }
@@ -4153,7 +4342,7 @@ void main() {
       x0 = Math.max(0, x0 - mg); y0 = Math.max(0, y0 - mg); x1 = Math.min(W - 1, x1 + mg); y1 = Math.min(H - 1, y1 + mg);
       const w = x1 - x0 + 1; const h = y1 - y0 + 1; const src = new Uint8Array(w * h);
       for (let j = 0; j < h; j++) { const a = (j + y0) * W + x0; src.set(edge.subarray(a, a + w), j * w); }
-      const e = edt2(src, w, h).d; const d = new Float32Array(w * h);
+      const e = edt2(src, w, h, rx && w === W, ry && h === H).d; const d = new Float32Array(w * h);
       for (let j = 0; j < h; j++) { const a = (j + y0) * W + x0; for (let i = 0; i < w; i++) { const v = Math.sqrt(e[j * w + i]); d[j * w + i] = pot[a + i] > 127 ? v - 0.5 : -(v + 0.5); } }
       stats.ms.fineCliff = Math.round((performance.now() - t0) * 10) / 10; stats.fineCliff = [w, h];
       return { x: x0, y: y0, w, h, d };
@@ -4162,11 +4351,12 @@ void main() {
     // square (up to 8); in each, how far the nearest roof is (squares; below zero: how far inside one), how much room the
     // open place has round it (the largest distance within three squares: walls grow out only where there is room), the
     // nearest roof's number (each block of roofs its own buildings) and its place (b's blue: a drawn floor's walls)
-    dropField(s, walls) {
+    dropField(s, walls, repeat = [0, 0]) {
       const F = this.sdf;
       // (9 Dec 2026) which places' walls are cliffs: their distance is smoothed (below)
       const cl = (walls || []).slice(0, 8).map((w) => (w && w.face === 'cliff' ? 1 : w && w.face === 'slope' && w.h > 0 ? 2 : 0)).join(''); // (10 Dec 2026: 2, a rise's slope)
-      if (F && F.of === this.dropPot && F.cl === cl) return F;
+      const [rx, ry] = repeat; const wrap = rx + 2 * ry;
+      if (F && F.of === this.dropPot && F.cl === cl && F.wrap === wrap) return F;
       if (F && F.t) this.gl.deleteTexture(F.t);
       if (F && F.t2) this.gl.deleteTexture(F.t2);
       this.sdf = null;
@@ -4193,6 +4383,15 @@ void main() {
         let sp = 0; st[sp++] = c0; lab[c0] = L;
         while (sp) {
           const c = st[--sp]; const x = c % w;
+          // Connected walls share a material and lighting identity across a tile boundary.
+          if (rx && (x === 0 || x === w - 1)) {
+            const q = c + (x === 0 ? w - 1 : 1 - w);
+            if (!open[q] && lab[q] < 0) { lab[q] = L; st[sp++] = q; }
+          }
+          if (ry && (c < w || c >= N - w)) {
+            const q = c + (c < w ? N - w : w - N);
+            if (!open[q] && lab[q] < 0) { lab[q] = L; st[sp++] = q; }
+          }
           if (x > 0 && !open[c - 1] && lab[c - 1] < 0) { lab[c - 1] = L; st[sp++] = c - 1; }
           if (x < w - 1 && !open[c + 1] && lab[c + 1] < 0) { lab[c + 1] = L; st[sp++] = c + 1; }
           if (c >= w && !open[c - w] && lab[c - w] < 0) { lab[c - w] = L; st[sp++] = c - w; }
@@ -4200,7 +4399,7 @@ void main() {
         }
         L++;
       }
-      const out = edt2(roof, w, h); const inn = edt2(open, w, h);
+      const out = edt2(roof, w, h, rx, ry); const inn = edt2(open, w, h, rx, ry);
       const sd = new Float32Array(N);
       for (let c = 0; c < N; c++) sd[c] = open[c] ? Math.sqrt(out.d[c]) - 0.5 : -(Math.sqrt(inn.d[c]) - 0.5);
       // (9 Dec 2026, Glinn: "the cliff edges are extremely grainy") the distance comes in steps of a cell, so along a
@@ -4211,7 +4410,7 @@ void main() {
       // (1.5 a cell and more: 3 on all but huge maps), a cliff's distance comes from those dots instead (fineCliff):
       // smooth along a wall without a blur, and a corner stays a corner
       const isCl = (c) => { const f = open[c] ? out.f[c] : c; return f >= 0 && f < N && !open[f] && cl[slot[f]] === '1'; };
-      const fine = cl.includes('1') && W / w >= 1.5 ? this.fineCliff(pot, sl, W, H, cl, Math.ceil(2.5 * s.Pm)) : null;
+      const fine = cl.includes('1') && W / w >= 1.5 ? this.fineCliff(pot, sl, W, H, cl, Math.ceil(2.5 * s.Pm), rx, ry) : null;
       if (fine) {
         const n = Math.min(4, Math.max(1, Math.round(W / w))); const kk = w / W; const far = 2 * k;
         for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) {
@@ -4230,13 +4429,13 @@ void main() {
         let a = sd; const b = new Float32Array(N);
         for (let pass = 0; pass < 2; pass++) {
           const nx = new Float32Array(N);
-          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let t = 0; for (let di = -1; di <= 1; di++) t += a[j * w + Math.min(w - 1, Math.max(0, i + di))]; b[j * w + i] = t / 3; }
-          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let t = 0; for (let dj = -1; dj <= 1; dj++) t += b[Math.min(h - 1, Math.max(0, j + dj)) * w + i]; nx[j * w + i] = t / 3; }
+          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let t = 0; for (let di = -1; di <= 1; di++) t += a[j * w + (rx ? (i + di + w) % w : Math.min(w - 1, Math.max(0, i + di)))]; b[j * w + i] = t / 3; }
+          for (let j = 0; j < h; j++) for (let i = 0; i < w; i++) { let t = 0; for (let dj = -1; dj <= 1; dj++) t += b[(ry ? (j + dj + h) % h : Math.min(h - 1, Math.max(0, j + dj))) * w + i]; nx[j * w + i] = t / 3; }
           a = nx;
         }
         for (let c = 0; c < N; c++) if (isCl(c) && Math.abs(sd[c]) < 6) sd[c] = a[c];
       }
-      const room = maxFilter(sd.map((v) => Math.max(0, v)), w, h, Math.max(1, Math.round(3 * k)));
+      const room = maxFilter(sd.map((v) => Math.max(0, v)), w, h, Math.max(1, Math.round(3 * k)), rx, ry);
       const data = new Float32Array(N * 4);
       for (let c = 0; c < N; c++) {
         const f = open[c] ? out.f[c] : c; const ok = f >= 0 && f < N && !open[f];
@@ -4247,21 +4446,21 @@ void main() {
       gl.pixelStorei(gl.UNPACK_FLIP_Y_WEBGL, false); gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
       gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, data);
       gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, rx ? gl.REPEAT : gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, ry ? gl.REPEAT : gl.CLAMP_TO_EDGE);
       // (10 Dec 2026) Rise: squares to the nearest rise whose Edge is Slope, and its place: its bank lies all round it, also
       // where another rise is nearer (unit 13, in the drawing of the full look)
       let t2 = null;
       if (cl.includes('2')) {
         const sr = new Uint8Array(N); for (let c = 0; c < N; c++) sr[c] = !open[c] && cl[slot[c]] === '2' ? 1 : 0;
-        const so = edt2(sr, w, h); const d2 = new Float32Array(N * 4);
+        const so = edt2(sr, w, h, rx, ry); const d2 = new Float32Array(N * 4);
         for (let c = 0; c < N; c++) { const f = so.f[c]; const ok = f >= 0 && f < N && sr[f]; d2[c * 4] = ok ? (sr[c] ? -0.5 : Math.sqrt(so.d[c]) - 0.5) / k : 60; d2[c * 4 + 1] = ok ? slot[f] : 0; }
         t2 = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 13); gl.bindTexture(gl.TEXTURE_2D, t2);
         gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA16F, w, h, 0, gl.RGBA, gl.FLOAT, d2);
         gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, rx ? gl.REPEAT : gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, ry ? gl.REPEAT : gl.CLAMP_TO_EDGE);
       }
       this.sdfN = (this.sdfN || 0) + 1;
-      this.sdf = { of: pot, cl, t, t2, w, h, k, n: this.sdfN, ms: Math.round(performance.now() - t0), blocks: L };
+      this.sdf = { wrap, of: pot, cl, t, t2, w, h, k, n: this.sdfN, ms: Math.round(performance.now() - t0), blocks: L };
       return this.sdf;
     }
     // (10 Dec 2026, Glinn: "The top Textures are blurry") a drawn map's sharp tiles under the rises, on unit 16: a layer
@@ -4504,7 +4703,17 @@ void main() {
     }
     // the colour at a canvas dot, right after frame() (the self-test)
     read(x, y) { const px = new Uint8Array(4); try { this.gl.readPixels(Math.round(x), Math.round(this.el.height - 1 - y), 1, 1, this.gl.RGBA, this.gl.UNSIGNED_BYTE, px); } catch { return null; } return [...px]; }
-    destroy() { this.dead = true; clearTimeout(this.goneT); clearTimeout(this.warmT); clearTimeout(this.fenceT); this.el.removeEventListener('webglcontextlost', this.onLost); this.el.removeEventListener('webglcontextrestored', this.back); const x = this.gl.getExtension('WEBGL_lose_context'); if (x) try { x.loseContext(); } catch { /* */ } }
+    destroy() {
+      if (this.dead) return;
+      this.dead = true;
+      clearTimeout(this.goneT); clearTimeout(this.fenceT);
+      if (this.mbuild) clearTimeout(this.mbuild.poll);
+      this.el.removeEventListener('webglcontextlost', this.onLost);
+      this.el.removeEventListener('webglcontextrestored', this.back);
+      const Bd = this.dbuild; const cliffs = Bd && !Bd.failed && !this.bkp ? [Bd.b.p, Bd.c.p] : []; // (still being built)
+      if (Bd) clearTimeout(Bd.poll); clearTimeout(this.warmT);
+      releaseLayer(this.gl, (this.mbuild && this.mbuild.ext) || (cliffs.length ? Bd.ext : null), [...(this.mbuild ? [this.pp.p, this.bp.p, this.dp.p] : []), ...cliffs]);
+    }
   }
   // null where it cannot be drawn (the map then shows as it is)
   function layer(el, onChange, onGone) { if (!supported()) return null; try { return new Layer(el, onChange, onGone); } catch (err) { console.error(err); return null; } }

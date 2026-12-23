@@ -257,23 +257,21 @@ void main() {
   const NO_SKY = { h: 0, cover: 0, ground: 'map', land: 0, biome: 0, seed: 0, haze: false, shadow: false, wisps: false, storm: false };
 
   class Layer {
-    constructor(el, onGone) {
+    constructor(el, onGone, onReady) {
       this.el = el; this.dead = false;
       const gl = el.getContext('webgl2', { premultipliedAlpha: true, alpha: true, antialias: false, depth: false, stencil: false, preserveDrawingBuffer: false });
       if (!gl) throw new Error('SkyGL: no WebGL 2');
       this.gl = gl;
       this.onLost = (e) => { e.preventDefault(); this.dead = true; if (onGone) onGone(); };
       el.addEventListener('webglcontextlost', this.onLost);
+      const ext = gl.getExtension('KHR_parallel_shader_compile');
       const p = gl.createProgram();
       for (const [t, src] of [[gl.VERTEX_SHADER, VS], [gl.FRAGMENT_SHADER, FS]]) {
         const sh = gl.createShader(t); gl.shaderSource(sh, src); gl.compileShader(sh);
-        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+        if (!ext && !gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
         gl.attachShader(p, sh);
       }
       gl.bindAttribLocation(p, 0, 'aP'); gl.linkProgram(p);
-      if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
-      this.p = p; this.U = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
-      for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); this.U[a.name] = gl.getUniformLocation(p, a.name); }
       const buf = gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), gl.STATIC_DRAW);
       gl.enableVertexAttribArray(0); gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
@@ -285,6 +283,24 @@ void main() {
       // the glows: each hull's outline field and picture, its pulse's and rings' clocks; the map's own picture
       this.hulls = new Map(); this.gPh = new Map(); this.gT = null; this.tick = 0; this.pics = new Map();
       this.tNone = gl.createTexture(); gl.bindTexture(gl.TEXTURE_2D, this.tNone); gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, 1, 1, 0, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4));
+      // Looking up uniforms while the program is linking can stop both windows.
+      const finish = () => {
+        if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
+        this.p = p; this.U = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
+        for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); this.U[a.name] = gl.getUniformLocation(p, a.name); }
+        this.pending = false;
+      };
+      if (!ext) { finish(); return; }
+      this.pending = true;
+      const poll = () => {
+        if (this.dead) return;
+        if (!gl.getProgramParameter(p, ext.COMPLETION_STATUS_KHR)) { this.poll = setTimeout(poll, 32); return; }
+        try { finish(); } catch (err) {
+          console.error(err); this.destroy(); if (onGone) onGone(); return;
+        }
+        if (onReady) onReady();
+      };
+      this.poll = setTimeout(poll, 0);
     }
     // a glowing thing's outline field (how far from its hull, in its own units; under 0 inside) and its picture, made
     // once for a picture and its shape (g: { img, src, w, h }). A picture that is not ours to read: an oval
@@ -368,7 +384,7 @@ void main() {
     // The far shadow runs off as far as what flies is long (the mock-up's ship was 8.4 squares: a hull twice as long
     // would else hide its own shadow)
     frame(o) {
-      if (this.dead) return;
+      if (this.dead || this.pending) return;
       const gl = this.gl; const U = this.U; const s = o.sky || NO_SKY; const el = this.el;
       const k = Math.min(1, (o.long || 1600) / Math.max(1, o.W, o.H));
       const w = Math.max(2, Math.round(o.W * k)); const h = Math.max(2, Math.round(o.H * k));
@@ -445,7 +461,7 @@ void main() {
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT); this.drawn = false;
       if (this.wisped) { this.wispEl.getContext('2d').clearRect(0, 0, this.wispEl.width, this.wispEl.height); this.wisped = false; }
     }
-    destroy() { this.clear(); for (const e of this.hulls.values()) { this.gl.deleteTexture(e.tS); this.gl.deleteTexture(e.tH); } this.hulls.clear(); this.dead = true; this.el.removeEventListener('webglcontextlost', this.onLost); const x = this.gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); }
+    destroy() { clearTimeout(this.poll); this.clear(); for (const e of this.hulls.values()) { this.gl.deleteTexture(e.tS); this.gl.deleteTexture(e.tH); } this.hulls.clear(); this.dead = true; this.el.removeEventListener('webglcontextlost', this.onLost); const x = this.gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); }
   }
   let can = null;
   function supported() {
@@ -453,7 +469,7 @@ void main() {
     try { const c = document.createElement('canvas'); const gl = c.getContext('webgl2'); can = !!gl; const x = gl && gl.getExtension('WEBGL_lose_context'); if (x) x.loseContext(); } catch { can = false; }
     return can;
   }
-  function layer(el, onGone) { if (!supported()) return null; try { return new Layer(el, onGone); } catch (err) { console.error(err); return null; } }
+  function layer(el, onGone, onReady) { if (!supported()) return null; try { return new Layer(el, onGone, onReady); } catch (err) { console.error(err); return null; } }
   return { supported, layer, lookAt, T, CAM };
 })();
 if (typeof window !== 'undefined') window.SkyGL = SkyGL;

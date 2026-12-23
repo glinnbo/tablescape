@@ -1071,8 +1071,10 @@ const LibraryDrawer = (() => {
       return null;
     }
     // (YR40) the nearest square around a point that no token stands on (rings outwards, nearest first)
+    let justPut = []; // (clicked a moment ago and not on this screen yet: on a busy PC the next click put its token on the same square)
     function freeNear(m, at) {
-      const g = m.grid; const toks = (m.layers || []).filter((l) => l.role === 'token');
+      justPut = justPut.filter((x) => Date.now() - x.t < 1500);
+      const g = m.grid; const toks = [...(m.layers || []).filter((l) => l.role === 'token'), ...justPut.filter((x) => x.map === m.id)];
       if (!g || !g.size || !toks.length) return at;
       const c = Geom.snap(g, at.x, at.y, 1); const o = Geom.toLocal(g, c.x, c.y);
       const taken = (p) => toks.some((l) => { const r = g.size * Math.max(1, Number(l.size) || 1) / 2; return Math.abs(l.x - p.x) < r && Math.abs(l.y - p.y) < r; });
@@ -1132,6 +1134,7 @@ const LibraryDrawer = (() => {
           const placeAt = d.purpose === 'place' && d.at;
           const same = (s.map.layers || []).filter((l) => l.role === 'token' && l.path === it.path).length;
           const at = placeAt || freeNear(s.map, ctx.viewCenter()); // (YR40: a second one goes beside the first, not on it)
+          if (!placeAt && at) justPut.push({ map: s.map.id, x: at.x, y: at.y, t: Date.now() });
           const r = await ctx.placeToken(it.path, at);
           if (r && r.ok && !placeAt) toast(`${it.name}${same ? ` ${same + 1}` : ''} placed`, { ms: 2600, undo: r.step != null ? () => cmd('history.undo', { mapId: r.mapId, step: r.step }) : undefined });
           if (d.purpose === 'place' || back) done(null);
@@ -1156,7 +1159,7 @@ const LibraryDrawer = (() => {
           done('ground');
           break;
         case 'tile': // (Beta 3.22) a floor tile for the Draw tool of an Oldschool map
-          if (!s.map || !s.map.os) { toast('Tiles are floors for Oldschool maps: Add map → Oldschool map', { ms: 3200 }); break; }
+          if (!s.map || !s.map.os) { toast('Tiles are floors for drawn maps: Add map → Drawn map', { ms: 3200 }); break; }
           done(null);
           ctx.useTile(it);
           break;
@@ -1169,8 +1172,8 @@ const LibraryDrawer = (() => {
           if (back) done(it.path);
           break;
         case 'handout': {
-          const r = await cmd('handout.show', { path: it.path });
-          if (r && r.ok) toast(r.undo ? r.label : r.shown ? `${it.name} is on the table (click it again to put it away)` : `${it.name} put away`, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : undefined); // (YK6)
+          const r = await cmd('handout.show', { path: it.path, add: true });
+          if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.ok) toast(r.undo ? r.label : r.shown ? (r.dark ? `${it.name} is on the table (blacked out) · B shows it` : `${it.name} is on the table (click it again to put it away)`) : `${it.name} put away`, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : undefined); // (YK6)
           break;
         }
         case 'overlay': {
@@ -1323,7 +1326,7 @@ const LibraryDrawer = (() => {
       if (t.cat === 'overlays') { const r = await cmd('layer.add', { path: t.path, role: 'overlay', anchor: ctx.anchorFor(t.name) }); if (r && r.ok) toast(`${t.name} added`, { undo: r.step != null ? () => cmd('history.undo', { mapId: r.mapId, step: r.step }) : undefined }); return r; } // (YR45)
       if (t.cat === 'sounds') { await cmd('layer.add', { path: t.path, role: 'audio' }); toast(`${t.name} plays while this map is on the table`); }
       if (t.cat === 'portraits') return ctx.talkToggle(it);
-      if (t.cat === 'handouts') return cmd('handout.show', { path: t.path }).then((r) => { if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); return r; }); // (YK6)
+      if (t.cat === 'handouts') return cmd('handout.show', { path: t.path, add: true }).then((r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); return r; }); // (YK6)
       return null;
     }
 

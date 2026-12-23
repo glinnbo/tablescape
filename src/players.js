@@ -234,11 +234,14 @@ function create(o) {
   function tokenAt(map, g, tok, b) {
     const s = g.size;
     const hb = (tok.size || 1) * s / 2 - 0.1 * s;
+    // (a GM's token wholly under the fog is not there either: a red arrow or "Someone is in the way" gave it away)
+    const seen = seenOf(map);
+    const covered = (l, r) => !!seen && !(o.ownerOf ? o.ownerOf(l) : o.charTokOwner(l, true)) && ![[0, 0], [-r, -r], [r, -r], [r, r], [-r, r]].some(([x, y]) => seen(l.x + x, l.y + y));
     for (const l of map.layers) {
       if (l.role !== 'token' || l.id === tok.id || l.hidden) continue;
       const p = Geom.toLocal(g, l.x, l.y);
       const hl = (l.size || 1) * s / 2 - 0.1 * s;
-      if (Math.abs(p.u - b.u) < hb + hl && Math.abs(p.v - b.v) < hb + hl) return l;
+      if (Math.abs(p.u - b.u) < hb + hl && Math.abs(p.v - b.v) < hb + hl && !covered(l, hl)) return l;
     }
     return null;
   }
@@ -507,8 +510,8 @@ function create(o) {
   // at most every ROUTE_MS while the thumb moves; now: at once (the thumb lifted, a pin)
   function curSoon(dev, now) {
     const m = M(dev); const t = Date.now();
-    if (now || t - (m.rAt || 0) >= ROUTE_MS) { clearTimeout(m.rT); m.rT = null; m.rAt = t; curWork(dev); return; }
-    if (!m.rT) m.rT = setTimeout(() => { m.rT = null; m.rAt = Date.now(); curWork(dev); }, ROUTE_MS - (t - m.rAt));
+    if (now || t - (m.rAt || 0) >= ROUTE_MS) { clearTimeout(m.rT); m.rT = null; curWork(dev); m.rAt = Date.now(); return; } // (the pause counts from when the way was found: a long search never follows on the last)
+    if (!m.rT) m.rT = setTimeout(() => { m.rT = null; curWork(dev); m.rAt = Date.now(); }, ROUTE_MS - (t - m.rAt));
   }
   // where the cursor may go: the map's picture (or, without one, a good way round the token)
   function curClamp(map, tok, p) {
@@ -609,7 +612,7 @@ function create(o) {
         // (bug hunt, 30 Nov 2026; Glinn: a word on the GM screen. The phone that takes a character over also sees what the Party bag holds for that character alone)
         if (o.say) o.say(`${dev.name || 'A phone'} is ${name} now. ${other.name || 'Another phone'} held ${name} before: Player phones can change it back.`);
       }
-      if (dev.char && dev.char !== name) unhand(dev);
+      if (dev.char !== name) unhand(dev); // (also a phone that left and came back: it still moved the token handed to it before)
       dev.char = name;
       o.save();
       return { ok: true };
@@ -750,37 +753,39 @@ function create(o) {
       changed();
       return { ok: true, ghost: true, x: t.to.x, y: t.to.y };
     }
-    ping({ kind: 'slide', mapId: map.id, id: tok.id }); // (the TV slides it there instead of jumping)
+    ping({ kind: 'slide', mapId: map.id, id: tok.id, path: [{ x: tok.x, y: tok.y }, { x: t.to.x, y: t.to.y }], ms: 300, ease: 'out' }); // (the screens slide it there instead of jumping)
     o.handle('layer.update', { mapId: map.id, id: tok.id, x: t.to.x, y: t.to.y, final: true, noHistory: true, byPhone: true });
     return { ok: true, x: t.to.x, y: t.to.y };
   }
 
-  // Move: the token walks the ghost's path, a square every WALK ms (the TV glides it along; its sight opens the fog on the
-  // way). Every square counts: one cell, or two for every second diagonal of the turn under 5-10-5 (fx-data.js RULES.move.diag,
+  // Move: the token walks the ghost's path, a square every WALK ms (its sight opens the fog on the way). (Glinn, 23 Dec
+  // 2026: "the token jumps") The screens get the whole path at the start and glide the token along it in one motion; sent
+  // square by square it stood still at each one until the next came. A walk that ends early says stop. Every square counts: one cell, or two for every second diagonal of the turn under 5-10-5 (fx-data.js RULES.move.diag,
   // or Settings → Tokens on the table → Diagonals; the ruler on the GM screen keeps RULES.diag). The squares walked are the
   // turn's trace. The GM dragging the token meanwhile, another map or the next turn: the walk stops where it is.
   const WALK = 170;
   function walk(dev, map, tok, F, tn, P) {
     tn.plan = null; tn.walking = true;
-    const pts = P.pts.slice(); let i = 0; let last = { x: tok.x, y: tok.y };
+    const pts = P.pts.slice(); let i = 0; let last = { x: tok.x, y: tok.y }; const t0 = Date.now();
+    const stop = () => { if (i) ping({ kind: 'slide', mapId: map.id, id: tok.id, stop: true }); tn.walking = false; changed(); };
     if (!tn.trail || tn.trail.mapId !== map.id || tn.trail.id !== tok.id) tn.trail = { mapId: map.id, id: tok.id, pts: [{ x: P.hx, y: P.hy, ft: tn.used }] };
     const step = () => {
       const cur = live(); const l = cur && cur.id === map.id ? cur.layers.find((q) => q.id === tok.id) : null;
       const F2 = fight();
-      if (!l || !same(l, last) || !F2 || F2.key !== F.key) { tn.walking = false; changed(); return; }
+      if (!l || !same(l, last) || !F2 || F2.key !== F.key) { stop(); return; }
       // (audit PHONE-2) paused, a blackout or a break, or the next square closed meanwhile: it stops where it stands
       const can = allowed(dev, cur, l);
       const nx = pts[i]; const t = can.ok && nx ? legOf(cur, l, last, nx, F2) : null;
-      if (!can.ok || (t && !t.ok)) { if (t && t.to) ping({ kind: 'bump', mapId: map.id, id: tok.id, to: { x: t.to.x, y: t.to.y } }); tn.walking = false; changed(); return; }
+      if (!can.ok || (t && !t.ok)) { if (t && t.to) ping({ kind: 'bump', mapId: map.id, id: tok.id, to: { x: t.to.x, y: t.to.y } }); stop(); return; }
+      if (!i) ping({ kind: 'slide', mapId: map.id, id: tok.id, path: [last, ...pts].map((q) => ({ x: q.x, y: q.y })), ms: Math.max(300, pts.length * WALK) });
       const p = pts[i++];
       tn.used += stepCost(p.d, tn.diag);
       if (p.d) tn.diag += 1;
       tn.trail.pts.push({ x: p.x, y: p.y, ft: tn.used });
       if (i >= pts.length) { tn.walking = false; const C = M(dev).cur; if (C && C.mode === 'cursor') setTimeout(() => curSoon(dev, true), 0); } // (the cursor goes on from where the token stands now)
-      ping({ kind: 'slide', mapId: map.id, id: tok.id, walk: WALK });
       o.handle('layer.update', { mapId: map.id, id: tok.id, x: p.x, y: p.y, final: true, noHistory: true, byPhone: true });
       last = { x: p.x, y: p.y };
-      if (i < pts.length) setTimeout(step, WALK); else changed();
+      if (i < pts.length) setTimeout(step, Math.max(0, t0 + i * WALK - Date.now())); else changed(); // (by the clock: a slow square is caught up)
     };
     step();
   }

@@ -27,12 +27,15 @@ function hexColor(c, fallback = '#ffd9a0') {
 function polySegs(points, tol) {
   const p = points.filter((q) => q && Number.isFinite(num(q.x, NaN)) && Number.isFinite(num(q.y, NaN))).map((q) => [num(q.x), num(q.y)]);
   if (p.length < 2) return [];
-  const keep = [p[0]];
+  const keep = [p[0]]; let from = 0;
   for (let i = 1; i < p.length - 1; i++) {
-    const a = keep[keep.length - 1]; const b = p[i]; const c = p[i + 1];
+    const a = keep[keep.length - 1]; const c = p[i + 1];
     const len = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1;
-    const off = Math.abs((b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])) / len;
-    if (off > tol) keep.push(b);
+    // (every point since the last kept one counts: a finely drawn curve became a few long straight pieces)
+    for (let j = from + 1; j <= i; j++) {
+      const off = Math.abs((p[j][0] - a[0]) * (c[1] - a[1]) - (p[j][1] - a[1]) * (c[0] - a[0])) / len;
+      if (off > tol) { keep.push(p[i]); from = i; break; }
+    }
   }
   keep.push(p[p.length - 1]);
   const out = [];

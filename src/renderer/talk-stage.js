@@ -2,10 +2,12 @@
 // at the top of the Conversation window (toolbox.js builds the window around it). It draws what matters of the TV and
 // nothing else: the map on the TV (blurred), the bands in their look and the portraits with their looks (Bloodied,
 // Shaded, Hidden), still, without the animations, the weather or the effects. talk-layout.js lays them out exactly as
-// the TV does. A frame on each portrait of the near side:
+// the TV does. A frame on each portrait of the near side. (22 Dec 2026, Glinn: "the square makes it kinda hard, I keep
+// grabbing multiple ones") the figure itself is what the pointer takes, not its empty square; the picked one first where
+// two overlap, else the one in front:
 //   click a portrait            it is picked (YK27: one behind no longer speaks; double-click or Speaks in the bar does)
-//   drag the speaker sideways   where they all stand (settings.talk.pos; partly off the TV is fine)
-//   drag one up or down         its own nudge (talk.offset; below its band too); a portrait behind: sideways too
+//   drag one                    its own nudge, any way (talk.offset; below its band too); only this one moves
+//   Shift + drag one            where they all stand (settings.talk.pos; partly off the TV is fine)
 //   pull a top corner           its own size (talk.size, 30 to 500 %; past the top of the TV is fine)
 //   ✕ on it, or Delete          it leaves (a click on a portrait never takes anyone out; a party token clicked again does)
 // While dragging only this small TV changes, at once; on letting go one change goes to the TV, which glides there.
@@ -221,6 +223,42 @@ window.TalkStage = (() => {
       }
     }
     const nodes = new Map(); // path → frame
+    // where a portrait's figure is: its picture's own see-through part, small (a square one, no see-through: all of it)
+    const masks = new Map(); // path → { key, w, h, a }
+    function maskOf(path) {
+      const p = pics.get(path); if (!p || !p.out) return null;
+      let m = masks.get(path);
+      if (!m || m.key !== p.outKey) {
+        const k = Math.min(1, 160 / Math.max(1, p.out.height)); const w = Math.max(1, Math.round(p.out.width * k)); const hh = Math.max(1, Math.round(p.out.height * k));
+        const c = document.createElement('canvas'); c.width = w; c.height = hh; const g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(p.out, 0, 0, w, hh);
+        let a = null; try { a = g.getImageData(0, 0, w, hh).data; } catch {}
+        m = { key: p.outKey, w, h: hh, a }; masks.set(path, m);
+        for (const q of [...masks.keys()]) if (!pics.has(q)) masks.delete(q);
+      }
+      return m;
+    }
+    function onFigure(c, f, x, y) {
+      const r = f.getBoundingClientRect(); if (x < r.left || x > r.right || y < r.top || y > r.bottom || !r.width || !r.height) return false;
+      const m = c.alpha ? maskOf(c.path) : null; if (!m || !m.a) return true;
+      const R = 3; // (a little beside a thin arm or a staff still takes it)
+      for (const [dx, dy] of [[0, 0], [-R, 0], [R, 0], [0, -R], [0, R]]) {
+        let u = (x + dx - r.left) / r.width; const v = (y + dy - r.top) / r.height; if (u < 0 || u >= 1 || v < 0 || v >= 1) continue;
+        if (c.mirror) u = 1 - u;
+        if (m.a[(Math.floor(v * m.h) * m.w + Math.min(m.w - 1, Math.floor(u * m.w))) * 4 + 3] > 40) return true;
+      }
+      return false;
+    }
+    // whose figure lies under the pointer
+    function figureAt(e) {
+      const own = e.target.closest && e.target.closest('.cs-frame'); if (own) return own.dataset.path; // (one of its handles)
+      if (e.target.closest && e.target.closest('button')) return null;
+      const list = cast(); const cur = picked || (list.length ? list[list.length - 1].path : null);
+      const order = [...list].reverse().sort((a, b) => (b.path === cur) - (a.path === cur));
+      const c = order.find((x) => nodes.has(x.path) && onFigure(x, nodes.get(x.path), e.clientX, e.clientY));
+      return c ? c.path : null;
+    }
+    let hot = null;
+    const setHot = (path) => { if (hot === path) return; hot = path; for (const [p, f] of nodes) f.classList.toggle('hot', p === path); stage.classList.toggle('on-figure', !!path); };
     function redraw() {
       if (!stage.isConnected) return;
       const { W, H, list, L } = geometry();
@@ -290,14 +328,12 @@ window.TalkStage = (() => {
             h('span', { class: 'cs-h tl', dataset: { h: 'tl' } }), h('span', { class: 'cs-h tr', dataset: { h: 'tr' } }),
             h('button', { class: 'cs-x', 'aria-label': `Take ${c.name} out`, 'data-tip': 'Take out (Delete)', onpointerdown: (e) => e.stopPropagation(), onclick: (e) => { e.stopPropagation(); takeOut(c.path); } }, iconEl('x')),
             h('span', { class: 'cs-tag' }), h('span', { class: 'cs-size' }));
-          f.addEventListener('pointerdown', (e) => down(e, c.path));
-          f.addEventListener('dblclick', (e) => { if (e.target.closest('.cs-x')) return; speak(c.path); }); // (YK27)
           nodes.set(c.path, f); frames.append(f);
         }
         const b = L.items[i];
         Object.assign(f.style, { left: `${b.left + b.dx}px`, bottom: `${H * 0.01 - b.dy}px`, width: `${b.width}px`, height: `${b.height}px`, zIndex: String(10 + i) });
         f.classList.toggle('front', b.front);
-        f.classList.toggle('picked', c.path === pick);
+        f.classList.toggle('picked', c.path === pick); f.classList.toggle('hot', c.path === hot);
         const tag = f.querySelector('.cs-tag');
         const tt = b.front ? `${c.name} · speaking` : c.name;
         if (tag.textContent !== tt) tag.textContent = tt;
@@ -327,7 +363,7 @@ window.TalkStage = (() => {
       if (!d) return;
       e.preventDefault(); e.stopPropagation();
       const k = e.shiftKey ? 0.2 : 0.05; const o0 = offOf(path) || { x: 0, y: 0 };
-      const v = { x: Math.round(clamp(o0.x + d[0] * k, -1, 1) * 100) / 100, y: Math.round(clamp(o0.y + d[1] * k, -0.8, 0.8) * 100) / 100 };
+      const v = { x: Math.round(clamp(o0.x + d[0] * k, -4, 4) * 100) / 100, y: Math.round(clamp(o0.y + d[1] * k, -0.8, 0.8) * 100) / 100 };
       picked = path;
       local = { off: { path, v }, t: Date.now() };
       o.cmd('talk.offset', { path, x: v.x, y: v.y });
@@ -358,8 +394,8 @@ window.TalkStage = (() => {
       const { W, list, L } = geometry();
       const i = list.findIndex((c) => c.path === path); if (i < 0) return;
       const b = L.items[i]; const hnd = e.target.dataset && e.target.dataset.h;
-      act = { path, x0: e.clientX, y0: e.clientY, moved: false, axis: null, hnd, front: b.front, b, W, scale0: sizeOf(path), off0: offOf(path) || { x: 0, y: 0 }, ghost: h('div', { class: 'cs-ghost' }) };
-      e.currentTarget.setPointerCapture(e.pointerId);
+      act = { path, x0: e.clientX, y0: e.clientY, moved: false, hnd, b, fb: L.items[list.length - 1], W, scale0: sizeOf(path), off0: offOf(path) || { x: 0, y: 0 }, ghost: h('div', { class: 'cs-ghost' }) };
+      try { stage.setPointerCapture(e.pointerId); } catch {}
       const move = (ev) => {
         const dx = ev.clientX - act.x0; const dy = ev.clientY - act.y0;
         if (!act.moved && Math.hypot(dx, dy) < 5) return;
@@ -368,10 +404,9 @@ window.TalkStage = (() => {
           const v = clamp(Math.round(act.scale0 * ((act.b.height - dy) / act.b.height) * 20) / 20, 0.3, 5);
           local = { scale: { path, v }, t: Date.now() };
         } else {
-          if (!act.axis) act.axis = Math.abs(dx) >= Math.abs(dy) ? 'x' : 'y';
-          if (act.axis === 'x' && act.front) local = { pos: TalkLayout.posFor(act.W, act.b.left + dx, act.b.width), t: Date.now() }; // the speaker sideways: where they all stand
-          else { // its own nudge (up, or down behind its band)
-            const v = { x: act.axis === 'x' ? clamp(act.off0.x + dx / act.b.width, -1, 1) : act.off0.x, y: act.axis === 'y' ? clamp(act.off0.y - dy / act.b.height, -0.8, 0.8) : act.off0.y };
+          if (ev.shiftKey) local = { pos: TalkLayout.posFor(act.W, act.fb.left + dx, act.fb.width), t: Date.now() }; // Shift: where they all stand
+          else { // its own nudge, any way (up, or down behind its band)
+            const v = { x: clamp(act.off0.x + dx / act.b.width, -4, 4), y: clamp(act.off0.y - dy / act.b.height, -0.8, 0.8) };
             v.x = Math.round(v.x * 100) / 100; v.y = Math.round(v.y * 100) / 100;
             local = { off: { path, v }, t: Date.now() };
           }
@@ -379,7 +414,7 @@ window.TalkStage = (() => {
         redraw();
       };
       const up = () => {
-        const f = nodes.get(path); if (f) { f.removeEventListener('pointermove', move); f.removeEventListener('pointerup', up); f.removeEventListener('pointercancel', up); }
+        window.removeEventListener('pointermove', move); window.removeEventListener('pointerup', up); window.removeEventListener('pointercancel', up);
         const a = act; act = null;
         if (a && a.ghost) a.ghost.remove();
         if (a && !a.moved) { // a click picks it (YK27: one behind does not speak; a double-click or Speaks in the bar brings it forward)
@@ -393,9 +428,12 @@ window.TalkStage = (() => {
         }
         redraw();
       };
-      const f = nodes.get(path);
-      f.addEventListener('pointermove', move); f.addEventListener('pointerup', up); f.addEventListener('pointercancel', up);
+      window.addEventListener('pointermove', move); window.addEventListener('pointerup', up); window.addEventListener('pointercancel', up);
     }
+    stage.addEventListener('pointerdown', (e) => { const p = figureAt(e); if (p) down(e, p); });
+    stage.addEventListener('dblclick', (e) => { if (e.target.closest('button')) return; const p = figureAt(e); if (p) speak(p); }); // (YK27)
+    stage.addEventListener('pointermove', (e) => { if (!act) setHot(figureAt(e)); });
+    stage.addEventListener('pointerleave', () => { if (!act) setHot(null); });
     stage.addEventListener('keydown', (e) => {
       if (e.key !== 'Delete' && e.key !== 'Backspace') return;
       const list = cast(); const p = picked || (list.length ? list[list.length - 1].path : null);

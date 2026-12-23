@@ -60,8 +60,9 @@ module.exports = (area) => {
     await t.cmd('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: 9.2 * k, y: 18 * k, size: 1 });
     const q = await t.until(async () => { const s = await tv(t); return s && s.waiting >= 2 ? s : null; }, 12000, 'cars wait behind the token');
     t.ok(q.waiting >= 2, 'a queue behind the token', q);
-    const held = await t.t(`Traffic.stats.drawn.filter((c) => c.brake && c.x < 10).map((c) => c.y)`);
-    t.ok(held.filter((y) => y < 18 - 0.5).length >= 2, 'the waiting cars stand before the token', held);
+    // (one may stand half under the token: it was there when the token came down; the next ones stand before it)
+    const held = () => t.t(`Traffic.stats.drawn.filter((c) => c.brake && c.x < 10).map((c) => c.y)`);
+    await t.until(async () => (await held()).filter((y) => y < 18 - 0.5).length >= 2, 12000, 'the waiting cars stand before the token');
     t.handle('light.update', { mapId: own, darkness: 0.85 }); await t.settle();
     const n = await t.until(async () => { const s = await tv(t); return s && s.lights > 0 ? s : null; }, 6000, 'lights at night');
     t.ok(n.lights >= 2, 'head and tail lights in the dark', n);
@@ -75,8 +76,9 @@ module.exports = (area) => {
     t.ok(!se.errors.includes('traffic_hum.ogg'), 'its sound file is there and plays', se.errors);
     // Stop for tokens: No: they drive on under it
     t.handle('fx.update', { mapId: own, id: 'tr-b', stop: false }); await t.settle();
-    await t.until(async () => { const s = await tv(t); return s && s.waiting === 0 ? s : null; }, 15000, 'Stop: No, the queue drives on with the token still there');
-    await t.sleep(1500); t.eq((await tv(t)).waiting, 0, 'nobody waits for the token');
+    // ("waiting" counts a car that catches up or pulls away too; that the queue passes under the token is what counts)
+    await t.until(() => t.t(`Traffic.stats.drawn.some((c) => c.x < 10 && c.y > 17 && c.y < 18.6 && !c.brake)`), 15000, 'Stop: No, the queue drives on under the token');
+    await t.until(() => t.t(`Traffic.stats.drawn.some((c) => c.x < 10 && c.y > 19 && c.y < 24)`), 8000, 'and comes out behind it');
     t.handle('fx.update', { mapId: own, id: 'tr-b', stop: true }); await t.settle();
     for (const l of M(t).layers.filter((x) => x.role === 'token')) t.handle('layer.remove', { mapId: own, id: l.id });
     await t.settle();

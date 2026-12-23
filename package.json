@@ -1,8 +1,8 @@
 {
   "name": "tablescape",
   "productName": "Tablescape",
-  "version": "3.77.0",
-  "releaseLabel": "Beta 3.77",
+  "version": "4.0.0",
+  "releaseLabel": "4.0",
   "description": "Local tabletop player for TV and projector tables",
   "main": "src/main.js",
   "author": "glinnbo",
@@ -29,7 +29,8 @@
       "NOTICE.txt",
       "package.json",
       "!**/node_modules/node-aead-crypto*/**",
-      "!src/tests/**"
+      "!src/tests/**",
+      "!**/node_modules/qrcode-generator/experiment/**"
     ],
     "extraResources": [
       {
@@ -37,6 +38,7 @@
         "to": "demo",
         "filter": [
           "Demo.tablescape",
+          "Demo Cyberpunk.tablescape",
           "*.ogg",
           "*-alpha.webm"
         ]
@@ -92,7 +94,7 @@
   "devDependencies": {
     "@fontsource/alegreya": "^5.3.0",
     "@tabler/icons": "^3.49.0",
-    "electron": "^44.12.1",
+    "electron": "^44.13.3",
     "electron-builder": "^26.0.0",
     "resedit": "^3.1.0",
     "simple-icons": "^16.37.0"

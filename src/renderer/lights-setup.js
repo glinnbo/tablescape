@@ -229,7 +229,7 @@ const LightsSetup = (() => {
                 h('div', { class: 'ctl-row' }, host, c().btn('Find', 'search', async () => { const r = await window.ts.lights('ikea.find'); if (r && r.ok) host.value = r.host; else toast((r && r.error) || 'No gateway found', { ms: 4000 }); }, { kind: 'small' })),
                 h('div', { class: 'ctl-row' }, code, c().btn('Pair', 'link', async () => { if (!host.value.trim() || !code.value.trim()) { toast('The address and the security code, please'); return; } const r = await act('ikea.pair', { host: host.value, code: code.value }); if (r && r.ok) toast('Gateway paired'); }, { kind: 'small primary' })),
                 v.ikea.msg ? hint(v.ikea.msg) : null])),
-          h('p', { class: 'hint ls-soon-line' }, 'In a later beta: Philips Hue, IKEA DIRIGERA, WiZ, LIFX, Nanoleaf.'), // (YL12: one line, not five cards)
+          h('p', { class: 'hint ls-soon-line' }, 'Not yet: Philips Hue, IKEA DIRIGERA, WiZ, LIFX, Nanoleaf.'), // (YL12: one line, not five cards)
         ];
       }
       // ---- 3 Room

@@ -277,14 +277,16 @@ module.exports = (area) => {
       const camps = path.join(tmp, 'library', 'Campaigns');
       const out = await Transfer.importFrom(pkg, camps);
       t.ok(out && out.ok, 'imported', out);
-      t.eq(out.maps, 7, 'its maps');
+      t.eq(out.maps, 8, 'its maps');
       const dir = fs.readdirSync(camps).map((d) => path.join(camps, d)).find((d) => fs.existsSync(path.join(d, 'campaign.json')));
       const meta = JSON.parse(fs.readFileSync(path.join(dir, 'campaign.json'), 'utf8'));
       t.ok(/^Demo:/.test(meta.name), 'the home screen knows it as the demo', meta.name);
       t.ok(!meta.lastSession, 'not played yet');
       t.ok(meta.characters && meta.characters['The Little Maid'], 'the Little Maid is in the party', Object.keys(meta.characters || {}));
       const maps = fs.readdirSync(path.join(dir, 'maps')).map((f) => JSON.parse(fs.readFileSync(path.join(dir, 'maps', f), 'utf8')));
-      t.eq(maps.map((m) => m.name).sort(), ['Calm Cottage', 'Calm Cottage Nighttime', 'Drawn map', 'Fort Haspin', 'Stresstest', 'The River Crossing', 'Worldmap'], 'the maps (the demo of 25 Nov 2026)');
+      t.eq(maps.map((m) => m.name).sort(), ['Calm Cottage', 'Calm Cottage Nighttime', 'Drawn map', 'Flying', 'Fort Haspin', 'Stresstest', 'The River Crossing', 'Worldmap'], 'the maps (the demo of 25 Nov 2026, the flying map of 4.0)');
+      const fly = maps.find((m) => m.name === 'Flying');
+      t.ok(fly.travel && fly.travel.on && fly.travel.go && fly.sky && fly.sky.on, 'the flying map flies', fly.travel);
       for (const m of maps) if (!m.os) t.ok(m.bg && m.bg.path && fs.existsSync(m.bg.path), `${m.name}: its picture is in the library`, m.bg);
       for (const m of maps) if (m.os) t.ok(m.os && (m.os.pieces || m.os.cells || Object.keys(m.os).length), `${m.name}: a drawn map, drawn anew from its drawing (its picture does not travel)`, Object.keys(m.os || {}));
       for (const m of maps) for (const l of m.layers || []) if (l.rel) t.ok(l.path && fs.existsSync(l.path), `${m.name}: ${l.name} is in the library`, l);
@@ -302,6 +304,79 @@ module.exports = (area) => {
       try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
     }
     t.eq(library.root, keep, 'the test library is back');
+  });
+
+  // 4.0: the second demo (demo/Demo Cyberpunk.tablescape, scripts/make_demo_extras.py)
+  area.quick('the Cyberpunk demo imports: the milk alley and the towers with their effects, nothing of the maker\'s PC', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os');
+    const library = require('../../library'); const Transfer = require('../../transfer');
+    const root = path.join(__dirname, '..', '..', '..'); const pkg = path.join(root, 'demo', 'Demo Cyberpunk.tablescape');
+    for (const f of ['Demo.tablescape', 'Demo Cyberpunk.tablescape']) {
+      t.ok(require('../../../package.json').build.extraResources[0].filter.includes(f), `the installer brings ${f}`);
+      const Z = await Transfer.openZip(path.join(root, 'demo', f));
+      try { for (const e of Z.entries.filter((x) => /\.json$/.test(x.name))) t.ok(!/"path"|[\\/]Users[\\/]/.test((await Transfer.readEntry(Z, e)).toString('utf8')), `${f}, ${e.name}: no place on a PC`); } finally { await Z.close(); }
+    }
+    const keep = library.root;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-demo-'));
+    try {
+      library.ensureLibrary(path.join(tmp, 'library'));
+      const camps = path.join(tmp, 'library', 'Campaigns');
+      const out = await Transfer.importFrom(pkg, camps);
+      t.ok(out && out.ok && out.maps === 2, 'imported', out);
+      const dir = fs.readdirSync(camps).map((d) => path.join(camps, d)).find((d) => fs.existsSync(path.join(d, 'campaign.json')));
+      const meta = JSON.parse(fs.readFileSync(path.join(dir, 'campaign.json'), 'utf8'));
+      t.eq(meta.name, 'Demo: the milk alley', 'its name');
+      t.eq(meta.table.rules, 'cpred', 'it plays by Cyberpunk RED');
+      const maps = meta.chapters[0].maps.map((id) => JSON.parse(fs.readFileSync(path.join(dir, 'maps', `${id}.json`), 'utf8')));
+      t.eq(maps.map((m) => m.name), ['Milk Alley', 'The Towers'], 'the alley first');
+      for (const [i, list] of [['wet', 'neon', 'phone', 'wire', 'steam', 'crowd', 'glow'], ['drop', 'glow']].entries()) for (const p of list) t.ok(maps[i].fx.some((x) => x.preset === p), `${maps[i].name}: ${p}`);
+      t.ok(maps[0].marks.some((m) => m.kind === 'jack') && maps[0].marks.filter((m) => m.kind === 'sec').length === 3, 'a jack-in point, two cameras and a sensor', maps[0].marks);
+      for (const m of maps) {
+        t.ok(fs.existsSync(m.bg.path) && m.bg.nw <= 3840, `${m.name}: its picture`, m.bg);
+        for (const l of m.layers) t.ok(l.path && fs.existsSync(l.path), `${m.name}: ${l.name}`, l);
+      }
+      for (const [n, c] of Object.entries(meta.characters)) for (const k of ['portrait', 'sprite', 'token']) t.ok(fs.existsSync(c[k].path), `${n}: ${k}`, c[k]);
+    } finally {
+      library.ensureLibrary(keep);
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    }
+    t.eq(library.root, keep, 'the test library is back');
+  });
+
+  // (22 Dec 2026, Astra's review) an import gives every map a new id: every reference to it follows, also after a long
+  // text or a Windows path (the search went out of step there, and the atlas maps were lost)
+  area.quick('an imported campaign keeps its map links after long texts and Windows paths', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os');
+    const library = require('../../library'); const Transfer = require('../../transfer'); const { zip } = require('../../zip');
+    const text = `${'long '.repeat(40)}C:\\maps\\m1 stays`; // (no quotes in it: a pair of them put the old search back in step)
+    const map = (id, name, to) => ({ id, name, grid: { size: 70 }, layers: [], fx: [], walls: [], note: text, link: to });
+    const camp = { id: 'clinks', name: 'Links', chapters: [{ id: 'c1', name: 'One', maps: [{ id: 'm1', name: 'Coast' }, { id: 'm2', name: 'World' }] }], notes: { text }, atlas: { world: 'm2', maps: [{ id: 'm1' }, { id: 'm2' }] } };
+    const keep = library.root;
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-links-'));
+    try {
+      const pkg = path.join(tmp, 'Links.tablescape');
+      fs.writeFileSync(pkg, zip([
+        { name: 'tablescape.json', data: JSON.stringify({ format: 1, app: 'tablescape', version: 'x', kind: 'full', name: 'Links', chapter: null, maps: 2, files: 0, bytes: 0, created: 1 }) },
+        { name: 'campaign/campaign.json', data: JSON.stringify(camp) },
+        { name: 'campaign/maps/m1.json', data: JSON.stringify(map('m1', 'Coast', 'm2')) },
+        { name: 'campaign/maps/m2.json', data: JSON.stringify(map('m2', 'World', 'm1')) },
+      ]));
+      library.ensureLibrary(path.join(tmp, 'in', 'library'));
+      const camps = path.join(tmp, 'in', 'library', 'Campaigns');
+      const out = await Transfer.importFrom(pkg, camps);
+      t.ok(out && out.ok, 'imported', out);
+      const dir = fs.readdirSync(camps).map((d) => path.join(camps, d)).find((d) => fs.existsSync(path.join(d, 'campaign.json')));
+      const read = (f) => JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
+      const maps = fs.readdirSync(path.join(dir, 'maps')).map((f) => read(path.join('maps', f)));
+      const id = Object.fromEntries(maps.map((m) => [m.name, m.id])); const meta = read('campaign.json');
+      t.ok(id.Coast && id.World && id.Coast !== 'm1' && id.World !== 'm2', 'both maps have new ids', id);
+      t.eq([meta.atlas.world, meta.atlas.maps.map((m) => m.id)], [id.World, [id.Coast, id.World]], 'the atlas points at the new maps');
+      t.eq(maps.map((m) => m.link).sort(), [id.Coast, id.World].sort(), 'the maps point at each other');
+      t.eq([meta.notes.text === text, maps.every((m) => m.note === text)], [true, true], 'the texts themselves are as they were');
+    } finally {
+      library.ensureLibrary(keep);
+      try { fs.rmSync(tmp, { recursive: true, force: true }); } catch {}
+    }
   });
 
   // Beta 3.5 (security): a campaign file from someone else can't write outside the library and its own folder

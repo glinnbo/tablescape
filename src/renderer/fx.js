@@ -49,7 +49,7 @@ const FX = (() => {
   // gutters and nearly goes out now and then. 1 = its full strength.
   function waveOf(f, t) {
     if (!f || !f.wave) return 1;
-    const s = seedOf(f.id || 'w');
+    const s = seedOf(f.routeSeed || f.id || 'w');
     if (f.wave === 'pulse') return 0.55 + 0.45 * Math.sin(t * 1.6 + s);
     const per = 2.6; const k = Math.floor(t / per + h(s)); const u = fract(t / per + h(s));
     const shake = 0.9 + 0.1 * Math.sin(t * 31 + s) * Math.sin(t * 17.3);
@@ -96,8 +96,10 @@ const FX = (() => {
     return `#${c.map((v) => v.toString(16).padStart(2, '0')).join('')}`;
   }
   // effects quality (Options → Performance): fewer particles on weaker computers
+  // Detail controls passes and geometry. Particle density can be set independently.
+  let detail = 2;
   let Q = 1;
-  const setQuality = (q) => { Q = q === 'low' ? 0.45 : q === 'medium' ? 0.7 : 1; };
+  const setQuality = (q, percent) => { detail = q === 'low' ? 0 : q === 'medium' ? 1 : 2; Q = percent ? percent / 100 : q === 'low' ? 0.45 : q === 'medium' ? 0.7 : 1; };
   const count = (base, fx) => Math.max(1, Math.round(base * Q * Math.min(4, Math.max(0.1, fx.density ?? 1))));
 
   // =====================================================================
@@ -105,7 +107,7 @@ const FX = (() => {
   // fx: { preset, r, color?, intensity, density, speed }
   // =====================================================================
   function emitter(ctx, fx, x, y, t, k = 1) {
-    const s = seedOf(fx.id);
+    const s = seedOf(fx.routeSeed || fx.id);
     const r = (fx.r || 1) * k;
     const I = (fx.intensity ?? 1) * (fx.wave ? waveOf(fx, t) : 1) * (fx.outK ?? 1);
     const C = fx.color || null;
@@ -467,28 +469,32 @@ const FX = (() => {
         dot(ctx, sprite(deep), x, y, r * 1.25, 0.28 * I);
         ctx.globalCompositeOperation = 'lighter';
         ctx.strokeStyle = col;
-        for (let k = 0; k < 4; k++) {
-          const ph = fract(t * 0.55 + k / 4);
+        const rings = 2 + detail;
+        for (let k = 0; k < rings; k++) {
+          const ph = fract(t * 0.55 + k / rings);
           ctx.globalAlpha = Math.min(1, (1 - ph) * 0.55 * I);
           ctx.lineWidth = r * 0.035 * (1 - ph * 0.6);
           ctx.beginPath(); ctx.arc(x, y, r * (0.25 + ph * 1.0), 0, TAU); ctx.stroke();
         }
         const fk = Math.floor(t * 10);
         const n = count(30, fx);
+        const froth = sprite('#ffffff', 0.4), spray = sprite(col, 0.4);
+        const drops = count(18, fx);
         for (let i = 0; i < n; i++) {
           const a = h(s + i * 2.1 + fk * 0.37) * TAU; const d = Math.sqrt(h(s + i * 4.3 + fk * 0.71)) * r * 0.42;
-          dot(ctx, sprite('#ffffff', 0.4), x + Math.cos(a) * d, y + Math.sin(a) * d, r * (0.03 + 0.05 * h(s + i)), 0.7 * I);
+          dot(ctx, froth, x + Math.cos(a) * d, y + Math.sin(a) * d, r * (0.03 + 0.05 * h(s + i)), 0.7 * I);
         }
-        for (let i = 0; i < count(18, fx); i++) {
+        for (let i = 0; i < drops; i++) {
           const ph = fract(t * 1.3 + h(s + i * 5));
           const a = h(s + i * 7 + Math.floor(t * 1.3 + h(s + i * 5))) * TAU;
-          dot(ctx, sprite(col, 0.4), x + Math.cos(a) * ph * r * 1.1, y + Math.sin(a) * ph * r * 1.1, r * 0.025, (1 - ph) * 0.9 * I);
+          dot(ctx, spray, x + Math.cos(a) * ph * r * 1.1, y + Math.sin(a) * ph * r * 1.1, r * 0.025, (1 - ph) * 0.9 * I);
         }
         ctx.globalCompositeOperation = 'source-over';
-        for (let i = 0; i < 6; i++) {
-          const ph = fract(t * 0.12 + i / 6);
+        const puffs = 2 + detail * 2;
+        for (let i = 0; i < puffs; i++) {
+          const ph = fract(t * 0.12 + i / puffs);
           const a = h(s + i * 9) * TAU;
-          dot(ctx, sprite('#ffffff'), x + Math.cos(a) * ph * r * 1.6, y + Math.sin(a) * ph * r * 1.6, r * (0.5 + ph * 0.8), 0.1 * Math.sin(Math.PI * ph) * I);
+          dot(ctx, sprite('#ffffff'), x + Math.cos(a) * ph * r * 1.6, y + Math.sin(a) * ph * r * 1.6, r * (0.5 + ph * 0.8), 0.1 * Math.sin(Math.PI * ph) * I * (6 / puffs));
         }
         break;
       }
@@ -513,19 +519,19 @@ const FX = (() => {
   const WIRE_PER = 3.6; const WIRE_ON = 0.32;
   const wireStart = (s, g) => (g + 0.55 * h(g * 7.3 + s)) * WIRE_PER;
   function wireLevel(fx, t) {
-    const s = seedOf(fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
+    const s = seedOf(fx.routeSeed || fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
     for (const g of [g0 - 1, g0]) { const age = tt - wireStart(s, g); if (age >= 0 && age < WIRE_ON + 0.25) v = Math.max(v, age < WIRE_ON ? 1 : 1 - (age - WIRE_ON) / 0.25); }
     return v;
   }
   // how much its sparks on the floor still glow (1 while they lie, then away): a faint warm light, so a dark map shows them
   function wireEmbers(fx, t) {
-    const s = seedOf(fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
+    const s = seedOf(fx.routeSeed || fx.id || 'w'); const tt = FXDATA.phaseT(fx, t); const g0 = Math.floor(tt / WIRE_PER); let v = 0;
     for (const g of [g0 - 1, g0]) { const age = tt - wireStart(s, g); if (age >= 0 && age < 2.5) v = Math.max(v, Math.min(1, age / 0.3) * (age < 1.5 ? 1 : 1 - (age - 1.5))); }
     return v;
   }
-  const wireStill = (fx) => wireStart(seedOf(fx.id || 'w'), 3) + WIRE_ON * 0.6;
+  const wireStill = (fx) => wireStart(seedOf(fx.routeSeed || fx.id || 'w'), 3) + WIRE_ON * 0.6;
   function ventLevel(fx, t) {
-    const cyc = FXDATA.phaseT(fx, t) / VENT_PER + h(seedOf(fx.id || 'v'));
+    const cyc = FXDATA.phaseT(fx, t) / VENT_PER + h(seedOf(fx.routeSeed || fx.id || 'v'));
     const age = (cyc - Math.floor(cyc)) * VENT_PER;
     if (age > 1.9) return 0;
     return Math.min(1, age / 0.15) * (age > 1.1 ? 1 - (age - 1.1) / 0.8 : 1);
@@ -820,9 +826,16 @@ const FX = (() => {
     const c = document.createElement('canvas'); c.width = N; c.height = N;
     const g = c.getContext('2d'); const img = g.createImageData(N, N);
     const sm = (x) => x * x * (3 - 2 * x);
+    // The same corners serve many pixels. Keep their full precision until the tile is drawn.
+    const corners = [3, 6, 12, 24, 48].map((G, i) => {
+      const grid = new Float64Array(G * G);
+      for (let y = 0; y < G; y++) for (let x = 0; x < G; x++) grid[y * G + x] = h(x * 57.31 + y * 131.7 + (i + 1) * 17.3);
+      return grid;
+    });
     const oct = (G, salt, x, y) => {
       const fx = (x / N) * G; const fy = (y / N) * G; const i = Math.floor(fx); const j = Math.floor(fy); const u = sm(fx - i); const w = sm(fy - j);
-      const v = (a, b) => h((((a % G) + G) % G) * 57.31 + (((b % G) + G) % G) * 131.7 + salt * 17.3);
+      const grid = corners[salt - 1];
+      const v = (a, b) => grid[(b % G) * G + (a % G)];
       const A = v(i, j) * (1 - u) + v(i + 1, j) * u; const B = v(i, j + 1) * (1 - u) + v(i + 1, j + 1) * u;
       return A * (1 - w) + B * w;
     };
@@ -1039,9 +1052,10 @@ const FX = (() => {
     const ang = opt.angle ?? null; const sx = opt.stretch || 1; // flowing water: the light lies stretched along the flow
     const still = ang == null ? 1 : 0.25; // a river barely drifts sideways
     g.globalCompositeOperation = 'lighter';
-    g.globalAlpha = Math.min(1, 0.42 * I * (opt.caustics ?? 1));
+    g.globalAlpha = Math.min(1, (detail ? 0.42 : 0.68) * I * (opt.caustics ?? 1));
     g.fillStyle = patternAt(g, tile, m, size, t * 0.11 * still + flow[0] * t, t * 0.05 * still + flow[1] * t, ang ?? 0, sx);
     g.fillRect(B.x, B.y, B.w, B.h);
+    if (!detail) { stamp(ctx, sc, regionMask(ctx, fx, 0.3)); return; }
     g.globalAlpha = Math.min(1, 0.32 * I * (opt.caustics ?? 1));
     g.fillStyle = patternAt(g, tile, m, size * 1.37, -t * 0.08 * still + flow[0] * t * 0.8, t * 0.1 * still + flow[1] * t * 0.8, ang == null ? 33 : ang + 7, sx * 0.9);
     g.fillRect(B.x, B.y, B.w, B.h);
@@ -1144,7 +1158,7 @@ const FX = (() => {
     g.setTransform(1, 0, 0, 1, 0, 0);
     g.clearRect(0, 0, W, H);
     g.setTransform(m);
-    const s0 = seedOf(fx.id);
+    const s0 = seedOf(fx.routeSeed || fx.id);
     const dark = mix(base, '#000000', 0.45);
     const drops = Math.min(4, Math.max(0.2, fx.density ?? 1));
     (fx.strokes || []).forEach((st, si) => {
@@ -1542,7 +1556,7 @@ const FX = (() => {
     const col = fx.color || (fx.preset === 'lava' ? '#ff6a1a' : glowing ? '#8fe3ff' : '#ff8a2a');
     for (let i = 0; i < pts.length; i += step) {
       const [x, y, r] = pts[i];
-      out.push({ x, y, B: r * (glowing ? 0.6 : 0.9), D: r * (glowing ? 1.4 : 1.9) + (glowing ? 0.6 : 1.2), color: col, sat: glowing ? 0.65 : 0.45, flicker: fx.preset === 'burning', strength: Math.min(1, (fx.intensity ?? 1) * (glowing ? 0.5 : 0.85)), s: seedOf(fx.id) + i });
+      out.push({ x, y, B: r * (glowing ? 0.6 : 0.9), D: r * (glowing ? 1.4 : 1.9) + (glowing ? 0.6 : 1.2), color: col, sat: glowing ? 0.65 : 0.45, flicker: fx.preset === 'burning', strength: Math.min(1, (fx.intensity ?? 1) * (glowing ? 0.5 : 0.85)), s: seedOf(fx.routeSeed || fx.id) + i });
     }
     return out;
   }
@@ -1563,6 +1577,20 @@ const FX = (() => {
   }
   function region(ctx, fx, t, k = 1) {
     if (fx.preset === 'neon') { if (typeof Neon === 'object') Neon.sign(ctx, fx, t, k); return; } // (6 Dec 2026: neon.js)
+    const origin = fx.routeOrigin;
+    if (origin) {
+      const { x, y, strokes } = origin;
+      ctx.save();
+      const cx = RISE.cx, cy = RISE.cy;
+      try {
+        ctx.translate(x, y);
+        if (RISE.on) { RISE.cx -= x; RISE.cy -= y; }
+        return region(ctx, { ...fx, strokes, routeOrigin: null }, t, k);
+      } finally {
+        ctx.restore();
+        if (RISE.on) { RISE.cx = cx; RISE.cy = cy; }
+      }
+    }
     const u = inSquares(fx, k);
     if (u === fx) { regionRaw(ctx, fx, t); return; }
     ctx.save();
@@ -1580,7 +1608,7 @@ const FX = (() => {
     const pts = []; const later = cutsAfter(fx.strokes || []);
     (fx.strokes || []).forEach((st, si) => { if (!st.poly && !st.cut) for (let i = 0; i < st.pts.length; i += 2) if (!inCut(later[si], st.pts[i], st.pts[i + 1])) pts.push([st.pts[i], st.pts[i + 1], st.r]); });
     if (!pts.length) return;
-    const s = seedOf(fx.id);
+    const s = seedOf(fx.routeSeed || fx.id);
     const I = fx.intensity ?? 1;
     const C = fx.color || null;
     const tIn = t; t = FXDATA.phaseT(fx, t); // (M2)
@@ -1663,13 +1691,21 @@ const FX = (() => {
             const d0 = life * f.len - len;
             // the streak bends with the river and fades in at its tail and out at its head
             const path = new Path2D(); let x0 = 0; let y0 = 0; let x1 = 0; let y1 = 0;
-            for (let j = 0; j <= 5; j++) {
-              const q = along(f, d0 + (len * j) / 5);
+            const segments = detail === 2 ? 5 : detail + 2;
+            for (let j = 0; j <= segments; j++) {
+              const q = along(f, d0 + (len * j) / segments);
               const x = q.x - q.dy * lat; const y = q.y + q.dx * lat;
               if (j) path.lineTo(x, y); else { path.moveTo(x, y); x0 = x; y0 = y; }
               x1 = x; y1 = y;
             }
             if (Math.hypot(x1 - x0, y1 - y0) < 0.02) continue;
+            if (!detail) {
+              ctx.strokeStyle = foam;
+              ctx.globalAlpha = Math.min(1, A * 0.58);
+              ctx.lineWidth = Math.max(minW, 0.02 + 0.025 * h(sd + 9));
+              ctx.stroke(path);
+              continue;
+            }
             const gr = ctx.createLinearGradient(x0, y0, x1, y1);
             gr.addColorStop(0, f0); gr.addColorStop(0.3, fm); gr.addColorStop(0.65, f1); gr.addColorStop(1, f0);
             ctx.strokeStyle = gr;
@@ -1703,7 +1739,7 @@ const FX = (() => {
             if (a <= 0.02) continue;
             // the wave front: a soft band across the stroke, bulging forward, thicker as it nears the shore
             const front = new Path2D();
-            for (let j = 0; j <= 16; j++) {
+            for (let j = 0; j <= 16; j += detail === 2 ? 1 : 2) {
               const sl = (j / 16 - 0.5) * 2.4 * r;
               const bulge = 0.3 * r * (1 - (sl / (1.2 * r)) ** 2) + 0.025 * Math.sin(j * 1.3 + k * 2.3 + t * 1.5);
               const x = q.x + nx * sl + hd.dx * bulge; const y = q.y + ny * sl + hd.dy * bulge;
@@ -1711,11 +1747,11 @@ const FX = (() => {
             }
             const w = 0.06 + 0.13 * u * u;
             const A = Math.min(1, (0.3 + 0.6 * u) * a * I);
-            for (const [lw, al] of [[3.6, 0.22], [1.7, 0.55], [0.7, 1]]) { g.globalAlpha = A * al; g.lineWidth = w * lw; g.stroke(front); }
+            for (const [lw, al] of detail === 2 ? [[3.6, 0.22], [1.7, 0.55], [0.7, 1]] : detail ? [[2.5, 0.36], [0.9, 1]] : [[1.55, 0.93]]) { g.globalAlpha = A * al; g.lineWidth = w * lw; g.stroke(front); }
             // breaking: spray along the front
             if (u > 0.72) {
               const br = (u - 0.72) / 0.28;
-              for (let j = 0; j < 10; j++) {
+              for (let j = 0; j < 4 + detail * 3; j++) {
                 const sl = (h(s + k * 31 + j) - 0.5) * 2.2 * r;
                 dot(g, sprite(foam), q.x + nx * sl + hd.dx * 0.15, q.y + ny * sl + hd.dy * 0.15, 0.12 + 0.25 * br, 0.5 * a * br * I);
               }
@@ -2637,7 +2673,8 @@ const FX = (() => {
       if (E.seen && !E.seen(x, y, z)) continue;
       fly.push({ i, c, x, y, z, zf, u: (at - start) / (land - start), q, k: (top - zL) / (land - start) / v, zg: E.at ? E.at(x, y) : 0 });
     }
-    fly.sort((a, b) => a.z - b.z);
+    // Rain already batches strokes by depth. Ordering within a stroke makes no difference.
+    if (kind !== 'rain') fly.sort((a, b) => a.z - b.z);
     return { fly, lie, pr, top, eye, F, E, wind };
   }
   // a leaf (almond, its midrib) or a petal (a rounded drop), rx long, flat: how much of its width shows (it tumbles)
@@ -2804,7 +2841,9 @@ const FX = (() => {
       const Wd = ctx.canvas.width; const Hd = ctx.canvas.height;
       ctx.globalAlpha = Math.min(1, 0.02 * k * P.A); ctx.fillStyle = P.col; ctx.fillRect(0, 0, Wd, Hd);
       for (const [sz, v, al, rot, sx, o] of [[14, 0.22, 0.14, 0, 1.7, 0], [21, 0.36, 0.1, 23, 1.5, 7.3], [32, 0.58, 0.07, -17, 1.4, 19.1]]) {
-        ctx.globalAlpha = Math.min(1, al * Math.min(1.7, 0.4 + 0.6 * k) * P.A);
+        if ((detail === 0 && sz !== 14) || (detail === 1 && sz === 32)) continue;
+        const opacity = detail === 2 ? al : detail === 1 ? al * 1.25 : 0.29;
+        ctx.globalAlpha = Math.min(1, opacity * Math.min(1.7, 0.4 + 0.6 * k) * P.A);
         ctx.fillStyle = patternAt(ctx, tile, m, sz * P.size, P.T.x * v + o * sz, P.T.y * v + o * 0.6 * sz, ang + rot, sx);
         ctx.fillRect(0, 0, Wd, Hd);
       }
@@ -3573,7 +3612,7 @@ const FX = (() => {
       e.key = video ? '' : key;
     }
     // 2. the moved copy, in strips across the wind
-    const s = seedOf(fx.id);
+    const s = seedOf(fx.routeSeed || fx.id);
     const T = FXDATA.phaseT(fx, t); // (M2)
     const [dx, dy] = flowDir(fx, s);
     const cols = Math.abs(dx) >= Math.abs(dy); // the wind blows mostly across: columns, else rows
@@ -3618,11 +3657,32 @@ const FX = (() => {
     }
   }
 
-  return { drawStrokes, strokeSig, // (Beta 3.58: painted grass's blades, living.js)
+  // What an effect looks like where it is not drawn (SceneView.flatPreview, standIn): one still tint. Its own colour
+  // where it has one, else the colour of what it is
+  const FLAT_TINT = { drop: '#0d1018', rise: '#efd3a1', water: '#397d97', grass: '#588443', ember: '#e2571f', shimmer: '#cfe0ff', pulse: '#9db4ff', ripple: '#86cdf5', wet: '#4d7f9e', gsmoke: '#b9c4cf', wisps: '#a4e6c0', firelight: '#f0993c', flicker: '#cf6bff', void: '#5a3a8a', fire: '#ff8a2a', torch: '#ffae55', smoke: '#8d9399', lava: '#e2571f', acid: '#93c83e', blood: '#8c1d1d', ice: '#a9d8ea', oil: '#2b2630' };
+  const flatTint = (fx) => FLAT_TINT[fx.preset] || (/^#[0-9a-f]{6}$/i.test(String(fx.color || '')) ? fx.color : (FXDATA.EMITTERS.find((d) => d.id === fx.preset) || {}).color || '#9aa7b4');
+  // (erase strokes stay local to their own painted area)
+  function flatPreview(ctx, fx) {
+    const tint = flatTint(fx);
+    const layer = flat(ctx, fx, `preview-${fx.preset}-${tint}`, 0.3, (g) => {
+      g.fillStyle = g.strokeStyle = tint;
+      drawStrokes(g, fx.strokes || []);
+    });
+    if (layer) putFlat(ctx, layer, 'source-over', Math.min(1, Math.max(0, (fx.intensity ?? 1) * (fx.preset === 'drop' ? 0.7 : 0.38))));
+  }
+  // the same for one with a place: a soft spot of its size
+  function flatSpot(ctx, fx, x, y) {
+    const r = Math.max(0.2, fx.r || 1); const c = flatTint(fx);
+    const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+    g.addColorStop(0, `${c}c0`); g.addColorStop(0.55, `${c}80`); g.addColorStop(1, `${c}00`);
+    ctx.save(); ctx.globalAlpha *= Math.min(1, Math.max(0, fx.intensity ?? 1)); ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.fill(); ctx.restore();
+  }
+  return { simple: () => detail === 0, flatPreview, flatSpot, drawStrokes, strokeSig, // (Beta 3.58: painted grass's blades, living.js)
     // Second Builder (second-water-works): the helpers creatures.js draws with
     samples, flowLines, along, heading, regionMask, regionBox, scratch, stamp, patternAt, noiseTile, causticTile, tinted, flowDir, h, count, dot, smoke, centreOf,
     areaOf, // (Beta 3.63: how big a painted area really is)
-    hits, edge, scratchSet, forget, _webShapes: (fx) => webShapes(fx, seedOf(fx.id)), _orbSpider: orbSpider, /* (for the self-test, XA8) */ swayOf: (id) => swaySrc.get(id) || null, // (swayOf: for the self-test, WI7) // (Beta 3.64: a click in an area picks it; its outline; the playing picture's own scratch canvases)
+    hits, edge, scratchSet, forget, _webShapes: (fx) => webShapes(fx, seedOf(fx.routeSeed || fx.id)), _orbSpider: orbSpider, /* (for the self-test, XA8) */ swayOf: (id) => swaySrc.get(id) || null, // (swayOf: for the self-test, WI7) // (Beta 3.64: a click in an area picks it; its outline; the playing picture's own scratch canvases)
     layerAlpha, gmHidden: (k) => { hidK = clamp(Number(k) || 0, 0, 1); }, // (YF8: the GM screen's faint hidden weather) (second-birds: the Birds layer fades in and out like the others)
     maxInfo: () => ({ ...maxStats, card: !!MG, forced: maxForce }), maxWay: (way) => { maxForce = way === 'cpu' ? 'cpu' : null; }, // (how overlapping lights are worked out, and the self-test's switch)
     setRise, riseEye, riseSet, riseTo, riseOn: () => RISE.on, // (review 14 Dec, point 14: what rises goes outward from the table's middle)

@@ -39,6 +39,8 @@ module.exports = (area) => {
     return { id, k };
   };
   const grips = (t) => t.g(`Object.fromEntries([...document.querySelectorAll('.sv-gizmo .sv-grip')].map((g) => { const r = g.getBoundingClientRect(); return [g.dataset.grip, { x: r.left + r.width / 2, y: r.top + r.height / 2 }]; }))`);
+  // a pull is a share of the frame, at least so many points: the bigger the window, the bigger the asset on it
+  const far = (g, least, part) => Math.max(least, Math.round(Math.abs(g.e.x - g.w.x) * part));
   const box = (t, id) => t.g(`Play.view().assetBox(${JSON.stringify(id)})`);
   const onTv = (t, id) => t.t(`(() => { const e = document.querySelector('.sv-asset[data-id="${id}"]'); return e ? { w: parseFloat(e.style.width), h: parseFloat(e.style.height) } : null; })()`);
   const pull = async (t, from, dx, dy) => { await t.drag({ x: from.x, y: from.y }, { x: from.x + dx, y: from.y + dy }, 8); await t.sleep(350); };
@@ -49,15 +51,15 @@ module.exports = (area) => {
     t.eq(Object.keys(g0).sort(), ['e', 'n', 'ne', 'nw', 's', 'se', 'sw', 'turn', 'w'], 'the dots of the frame');
     t.eq(A(t, id).stretch, undefined, 'a fresh asset has its own shape');
     // the right side, pulled out
-    await pull(t, g0.e, 90, 0);
+    const out = far(g0, 90, 0.45); await pull(t, g0.e, out, 0);
     const b1 = await box(t, id); const g1 = await grips(t);
     t.ok(b1.w > b0.w * 1.3, 'it is longer', [b0.w, b1.w]);
     t.near(b1.h, b0.h, 0.02, 'as tall as before');
     const s1 = A(t, id).stretch;
     t.ok(s1 < 0.8, 'the shape is kept with it', s1);
-    t.near(g1.w.x, g0.w.x, 2, 'the left side stays where it was'); t.near(g1.e.x, g0.e.x + 90, 3, 'the right side follows the pointer');
+    t.near(g1.w.x, g0.w.x, 2, 'the left side stays where it was'); t.near(g1.e.x, g0.e.x + out, 3, 'the right side follows the pointer');
     // the bottom side, pulled down
-    await pull(t, g1.s, 0, 70);
+    await pull(t, g1.s, 0, Math.max(70, Math.round((g1.s.y - g1.n.y) * 0.45)));
     const b2 = await box(t, id); const g2 = await grips(t);
     t.near(b2.w, b1.w, 0.01, 'as long as before'); t.ok(b2.h > b1.h * 1.3, 'it is taller', [b1.h, b2.h]);
     t.near(g2.n.y, g1.n.y, 2, 'the top side stays where it was');
@@ -74,7 +76,7 @@ module.exports = (area) => {
     const { id } = await one(t, { stretch: 0.5 });
     const g0 = await grips(t); const b0 = await box(t, id);
     t.near(b0.h, b0.own * 0.5, 0.01, 'it starts flat: half its own height');
-    await pull(t, g0.se, 60, 30);
+    const out = far(g0, 60, 0.3); await pull(t, g0.se, out, out / 2);
     const b1 = await box(t, id); const g1 = await grips(t);
     t.ok(b1.w > b0.w * 1.2, 'bigger', [b0.w, b1.w]);
     t.near(b1.h / b1.w, b0.h / b0.w, 0.01, 'the same shape'); t.eq(A(t, id).stretch, 0.5, 'its shape as stored');
@@ -86,7 +88,7 @@ module.exports = (area) => {
     const g2 = await grips(t);
     t.ok(Math.abs(g2.e.x - mid.x) < 4 && g2.e.y > mid.y + 10, 'the frame lies turned with it: its right side is below now', [g2.e, mid]);
     // pulled on that side it grows along its own length, which runs down the screen now
-    await pull(t, g2.e, 0, 50);
+    await pull(t, g2.e, 0, Math.max(50, Math.round((g2.e.y - g2.w.y) * 0.2)));
     t.ok((await box(t, id)).w > b1.w * 1.1, 'a side pulls along the asset\'s own length, however it lies', [b1.w, (await box(t, id)).w]);
     // back to its own shape
     const ok = await t.g(`(() => { const b = document.querySelector('[data-tip^="Back to its own shape"]'); if (!b) return false; b.click(); return true; })()`);
@@ -161,16 +163,16 @@ module.exports = (area) => {
     await t.click(beside.x, beside.y);
     await t.until(async () => !(await t.g(`Play.ui.selAssets.length`)), 3000, 'nothing picked');
     // (Beta 3.61: the look of the next one is the card "Look", beside the panel)
-    await t.until(() => t.count('#pop .asset-pop .os-fxset'), 3000, 'the panel is back on what is in hand, with its Look button');
-    t.eq(await t.count('#pop .pop-fly'), 0, 'the Look card is shut at first');
-    await t.g(`document.querySelector('#pop .asset-pop .os-fxset').click()`);
-    await t.until(() => t.count('#pop .pop-fly .ctl-slider'), 3000, 'the Look card with its sliders');
+    await t.until(() => t.count('#pop .asset-pop .fold-row[data-v="asLook"]'), 3000, 'the panel is back on what is in hand, with its Look row');
+    t.eq(await t.count('#pop .fold-fly'), 0, 'the Look card is shut at first');
+    await t.g(`document.querySelector('#pop .asset-pop .fold-row[data-v="asLook"]').click()`);
+    await t.until(() => t.count('#pop .fold-fly .ctl-slider'), 3000, 'the Look card with its sliders');
     const hueTo = (v) => t.g(`(() => { const l = [...document.querySelectorAll('#pop .ctl-slider')].find((x) => x.querySelector('.ctl-label').textContent === 'Hue'); const i = l.querySelector('input'); i.value = ${v}; i.dispatchEvent(new Event('input', { bubbles: true })); return Play.ui.assetLook.hue; })()`);
     t.eq(await hueTo(-60), -60, 'with nothing picked the slider sets the look of the next one');
     t.eq(A(t, id).hue, 120, 'and leaves the placed one alone');
     await hueTo(0);
-    await t.g(`document.querySelector('#pop .pop-fly .os-fly-head .icon-btn').click()`);
-    await t.until(async () => !(await t.count('#pop .pop-fly')), 3000, 'the card shuts with its ✕');
+    await t.g(`document.querySelector('#pop .fold-fly .os-fly-head').lastElementChild.click()`);
+    await t.until(async () => !(await t.count('#pop .fold-fly')), 3000, 'the card shuts with its ✕');
   });
   // (review 14 Dec 2026, point 17) Special effects → Motion: Bob, a gentle rock and drift, the same on both screens from
   // the shared clock (checked at the real time of day), each asset out of step, kept by a copy, taken back by Undo

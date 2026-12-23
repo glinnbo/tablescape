@@ -579,4 +579,17 @@ module.exports = (area) => {
     t.ok(t.L().spells.some((s) => s.name === 'Web'), 'Undo brings it back');
     t.handle('spell.clear', { mapId: m });
   });
+
+  area.deep('4.0: an enemy wholly under the fog is not named on the TV until it is uncovered; an enemy before a player on a tie in Pathfinder only', async (t) => {
+    const m = await t.newMap('Fogged fight', { tv: true });
+    t.handle('fog.enabled', { mapId: m, enabled: true }); t.handle('fog.base', { mapId: m, base: 'cover' });
+    const o = t.handle('layer.add', { mapId: m, path: t.pic('tokens', /Goblin/i), role: 'token', x: 6.5, y: 4.5, size: 1 }).selected;
+    t.handle('layer.update', { mapId: m, id: o, name: 'Vampire Lord', named: true });
+    await t.g('window.ts.cmd("init.start", { roll: true })'); await t.sleep(500);
+    const names = () => t.t('JSON.stringify(window.__table.debug().over.init || null)');
+    t.ok(!/Vampire/.test(await names()), 'under the fog: no name on the TV', await names());
+    t.handle('fog.base', { mapId: m, base: 'clear' });
+    await t.until(async () => /Vampire/.test(await names()), 4000, 'the uncovered enemy to be named');
+    t.handle('init.clear', {});
+  });
 };

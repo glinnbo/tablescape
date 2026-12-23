@@ -75,7 +75,7 @@ jobs:
         shell: bash
         run: |
           TAG="v$(node -p "require('./package.json').version")"
-          LABEL="$(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
+          LABEL="Tablescape $(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
           if gh api "repos/${{ github.repository }}/git/ref/tags/$TAG" >/dev/null 2>&1; then
             echo "$TAG is there already"
           else
@@ -93,7 +93,7 @@ jobs:
         if: steps.out.outputs.skip != 'true'
         shell: bash
         run: |
-          LABEL="$(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
+          LABEL="Tablescape $(node -p "require('./package.json').releaseLabel || require('./package.json').version")"
           if [ "$DRY" = "true" ]; then PUB=never; else PUB=always; fi
           node scripts/build-win.js --win nsis --x64 --publish "$PUB" \
             -c.releaseInfo.releaseName="$LABEL" -c.releaseInfo.releaseNotesFile=release-notes.md

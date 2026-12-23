@@ -292,7 +292,7 @@ const Creatures = (() => {
     g.lineCap = 'round'; g.lineJoin = 'round';
     const minW = 1 / Math.max(1e-6, m.a);
     const f0 = rgba(foam, 0); const fm = rgba(foam, 0.7); const f1 = rgba(foam, 1);
-    const cap = Math.max(20, Math.floor(180 / Math.max(1, lines.length)));
+    const low = F().simple(); const cap = Math.max(low ? 10 : 20, Math.floor((low ? 80 : 180) / Math.max(1, lines.length))); // (at Low: fewer streaks, one plain stroke each, no gradients)
     // 2. streaks: about twice River current's, longer and faster, shaking across the flow
     lines.forEach((f, li) => {
       const r = f.st.r;
@@ -315,6 +315,7 @@ const Creatures = (() => {
           x1 = x; y1 = y;
         }
         if (Math.hypot(x1 - x0, y1 - y0) < 0.03) continue;
+        if (low) { g.strokeStyle = f1; g.globalAlpha = Math.min(1, a * 0.5); g.lineWidth = Math.max(minW, 0.07 + 0.07 * h(sd + 9)); g.stroke(path); continue; }
         const gr = g.createLinearGradient(x0, y0, x1, y1);
         gr.addColorStop(0, f0); gr.addColorStop(0.35, fm); gr.addColorStop(0.75, f1); gr.addColorStop(1, f0);
         g.strokeStyle = gr;
@@ -350,6 +351,7 @@ const Creatures = (() => {
           const crest = new Path2D(); P.forEach(([x, y], j) => (j ? crest.lineTo(x, y) : crest.moveTo(x, y)));
           const fl = 0.7 + 0.3 * Math.sin(t * 2.7 + w * 1.3 + b * 2);
           const aa = A * fl * (0.45 + 0.4 * h(sd + b * 9));
+          if (low) { g.strokeStyle = f1; g.globalAlpha = Math.min(1, aa * 0.5); g.lineWidth = Math.max(minW, 0.09); g.stroke(crest); continue; }
           const gr = g.createLinearGradient(P[0][0], P[0][1], P[8][0], P[8][1]);
           gr.addColorStop(0, f0); gr.addColorStop(0.3, fm); gr.addColorStop(0.5, f1); gr.addColorStop(0.7, fm); gr.addColorStop(1, f0);
           g.strokeStyle = 'rgba(10,25,35,1)'; g.globalAlpha = 0.14 * aa; g.lineWidth = 0.12; // the trough in front of it

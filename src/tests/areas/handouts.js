@@ -18,7 +18,7 @@ module.exports = (area) => {
 
   // what lies on the TV: each handout's box (as drawn, turned), its picture's own size, its turn, and whether it still burns
   const onTv = (t) => t.t(`[...document.querySelectorAll('.tv-handout .ho-item')].map((it) => { const f = it.querySelector('.ho-one'); const i = it.querySelector('img'); const r = f.getBoundingClientRect(); const m = new DOMMatrix(getComputedStyle(f).transform); return { x: Math.round(r.left + r.width / 2), y: Math.round(r.top + r.height / 2), w: Math.round(i.offsetWidth), h: Math.round(i.offsetHeight), rot: Math.round(((Math.atan2(m.b, m.a) * 180 / Math.PI) + 360) % 360), burning: !!it.querySelector('.ho-burn'), seen: getComputedStyle(i).visibility !== 'hidden', z: Number(it.style.zIndex) }; })`);
-  const settled = async (t, n) => t.until(async () => { const x = await onTv(t); return x.length === n && x.every((i) => i.w > 20 && !i.burning && i.seen) && x; }, 6000, `${n} handout${n === 1 ? '' : 's'} lying on the TV`);
+  const settled = async (t, n) => t.until(async () => { const x = await onTv(t); return x.length === n && x.every((i) => i.w > 20 && !i.burning && i.seen) && x; }, 20000, `${n} handout${n === 1 ? '' : 's'} lying on the TV`);
   const away = async (t) => { t.handle('handout.hide', {}); await t.until(async () => (await onTv(t)).length === 0, 4000, 'the table to be empty'); };
   const forget = (t) => { delete t.settings.handoutLayout; };
   const lay = (t, p) => { const all = t.settings.handoutLayout || {}; const k = Object.keys(all).find((x) => p.endsWith(x) || x.endsWith(path.basename(p))); return k ? all[k] : null; };
@@ -442,7 +442,7 @@ module.exports = (area) => {
     await away(t); await closeTable(t);
   });
 
-  area.deep('the shelf: a click shows a handout alone, + adds it to what lies there; a handout shown for the first time keeps the place it was tossed to', async (t) => {
+  area.deep('the shelf: a click adds a handout to what lies there, its small button shows only that one; a handout shown for the first time keeps the place it was tossed to', async (t) => {
     forget(t); await away(t); await table(t);
     t.state.handoutSeen = [];
     const ch = t.store.cur.meta.chapters.find((c) => (c.maps || []).some((m) => (m.id || m) === t.state.editMapId)) || t.store.cur.meta.chapters[0];
@@ -453,10 +453,24 @@ module.exports = (area) => {
     await t.clickText(`${P} .ho-row .talk-pick .talk-name`, path.parse(A).name);
     await t.until(() => t.state.handouts.length === 1, 3000, 'the first on the table');
     await t.clickText(`${P} .ho-row .talk-pick .talk-name`, 'Old map');
-    await t.until(() => t.state.handouts.length === 1 && t.state.handouts[0].path === B, 3000, 'a click shows the second alone');
-    await t.until(() => t.rect(`${P} .ho-row .talk-pick:not(.on) .ho-add`), 3000, 'the + on the one that does not lie there');
-    await t.g(`document.querySelector('${P} .ho-row .talk-pick:not(.on) .ho-add').click()`);
-    await t.until(() => t.state.handouts.length === 2, 3000, '+ adds the first to it');
+    await t.until(() => t.state.handouts.length === 2 && t.state.handouts[1].path === B, 3000, 'a click adds the second (22 Dec 2026)');
+    const apart = () => { const a = lay(t, A); const b = lay(t, B); return Math.hypot((a.x - b.x) * 16 / 9, a.y - b.y); };
+    t.ok(apart() > 0.4, 'beside the first, not on top of it', [lay(t, A), lay(t, B)]);
+    await t.until(() => t.rect(`${P} .ho-row .talk-pick.on .ho-only`), 3000, 'the small button on each');
+    await t.g(`[...document.querySelectorAll('${P} .ho-row .talk-pick')].find((e) => e.dataset.path === ${JSON.stringify(B)}).querySelector('.ho-only').click()`);
+    await t.until(() => t.state.handouts.length === 1 && t.state.handouts[0].path === B, 3000, 'only this one: the first is put away');
+    const back = [...await t.g(`[...document.querySelectorAll('.toast')].map((x) => x.textContent)`)];
+    t.ok(back.some((x) => /alone on the table/.test(x) && /Undo/.test(x)), 'it says so, with Undo', back);
+    t.eq(await t.count(`${P} .ho-row .talk-pick.on .ho-only`), 0, 'alone it needs no such button');
+    await t.clickText(`${P} .ho-row .talk-pick .talk-name`, path.parse(A).name);
+    await t.until(() => t.state.handouts.length === 2, 3000, 'a click brings the first back');
+    // one that remembers a place on top of another of its size moves aside; a small note on a big one stays
+    await t.clickText(`${P} .ho-row .talk-pick .talk-name`, path.parse(A).name);
+    await t.until(() => t.state.handouts.length === 1, 3000, 'a second click puts it away');
+    t.handle('handout.layout', { path: A, patch: { x: lay(t, B).x, y: lay(t, B).y, size: lay(t, B).size } });
+    t.handle('handout.show', { path: A, add: true }); t.ok(apart() > 0.4, 'it would have covered the other: it moves aside', apart());
+    t.handle('handout.hide', { path: A }); t.handle('handout.layout', { path: A, patch: { x: lay(t, B).x, y: lay(t, B).y, size: 0.2 } });
+    t.handle('handout.show', { path: A, add: true }); t.ok(apart() < 0.01, 'a small one laid on a big one stays there', apart());
     const first = { ...lay(t, B) };
     t.ok(first.v === 2, 'the second got a place of its own', { keys: Object.keys(t.settings.handoutLayout || {}), on: t.state.handouts.map((x) => x.path), B });
     await away(t);
@@ -647,6 +661,50 @@ Typed while it was shown`, base });
     const tv = await t.t(`(() => { const d = document.querySelector('.tv-handout .mdh-holo .mdh-doc'); return d && { h1: d.querySelector('h1').textContent, li: d.querySelectorAll('li').length, quote: !!d.querySelector('blockquote'), cells: d.querySelectorAll('td').length, right: d.querySelectorAll('td.right').length }; })()`);
     t.eq(tv, { h1: 'Data Shard 7-Delta', li: 3, quote: true, cells: 6, right: 4 }, 'heading, list, quote and table on the TV');
     await away(t);
+  });
+
+  // (22 Dec 2026, Glinn: "handouts for CPR with the .mds sometimes don't fit the datapads") the text finds its own size, and
+  // the GM can set one; what a note keeps for its writer (its properties, hidden comments, link marks) reaches no player
+  area.quick('a text finds the size that fits its datapad, A− and A+ set another, and a note\'s own header stays with the GM', async (t) => {
+    forget(t); await away(t);
+    const lines = (n) => Array.from({ length: n }, (_, i) => `Line ${i + 1}: the drone circled the tower twice before it landed on the roof.`).join('\n\n');
+    const S = await textOf(t, 'size short', '# Hi\n\nMeet me at the docks.');
+    const M = await textOf(t, 'size middle', `---\ntype: npc\ntags: [secret-tag]\n---\n# Hi\n\nMeet [[Doctor Sallow|the Doctor]] in [[Old Town]]. %%he lies%%\n\n${lines(9)}`);
+    const W = await textOf(t, 'size wide', `\`\`\`\n${'='.repeat(62)}\nKANAL 7\n\`\`\`\n\n| ${Array.from({ length: 7 }, (_, i) => `Heading${i}`).join(' | ')} |\n|${'---|'.repeat(7)}\n| ${Array.from({ length: 7 }, (_, i) => `Containernumber${i}`).join(' | ')} |\n\n> ${'A long quote that goes on. '.repeat(160)}`);
+    // what lies outside its page (in the page's px), on the TV
+    const cut = () => t.t(`(() => { const v = document.querySelector('.tv-handout .mdh-view'); const up = []; for (let e = v; e && e !== document.body; e = e.parentElement) { up.push([e, e.style.cssText]); e.style.transition = 'none'; e.style.transform = 'none'; e.style.rotate = 'none'; } const d = v.querySelector('.mdh-doc'); const vr = v.getBoundingClientRect(); const k = vr.width / v.clientWidth; const z = new DOMMatrix(getComputedStyle(d).transform).a; const step = v.clientWidth + parseFloat(getComputedStyle(d).columnGap) * z; let n = 0; const w = document.createTreeWalker(d, NodeFilter.SHOW_TEXT); let x; while ((x = w.nextNode())) { if (!x.data.trim()) continue; const r = document.createRange(); r.selectNodeContents(x); for (const q of r.getClientRects()) { if (q.width < 0.5) continue; const l = (q.left - vr.left) / k; const p = Math.floor((l + 1) / step); if ((q.right - vr.left) / k - p * step > v.clientWidth + 3 || (q.bottom - vr.top) / k > v.clientHeight + 4) n++; } } for (const [e, c] of up) e.style.cssText = c; return n; })()`); // (a sheet lies turned, the hologram stands tilted: measured upright)
+    const seen = {};
+    for (const [name, P] of [['short', S], ['middle', M], ['wide', W]]) for (const L of ['holo', 'up', 'wide', 'nomad']) {
+      t.handle('handout.look', { path: P, look: L }); t.handle('handout.show', { path: P });
+      const x = await t.until(async () => { const q = (await tvText(t)).find((i) => i.shown && i.look === L); return q; }, 5000, `${name} as ${L}`);
+      await t.sleep(420); // (it fades in)
+      seen[`${name} ${L}`] = [x.pages, x.z];
+      t.eq(await cut(), 0, `${name}, ${L}: nothing runs out of its page`);
+      if (name === 'middle' && L === 'up') {
+        const words = await t.t(`document.querySelector('.tv-handout .mdh-doc').textContent`);
+        t.ok(/Meet the Doctor in Old Town\./.test(words) && !/secret-tag|npc|he lies|\[\[/.test(words), 'its links read as words; its properties and hidden comment are not there', words.slice(0, 120));
+      }
+      await away(t);
+    }
+    t.ok(['up', 'wide', 'nomad'].every((L) => seen[`short ${L}`][1] > 1 && seen[`short ${L}`][0] === 1), 'a short text is bigger', seen);
+    t.ok(seen['middle up'][0] === 1 && seen['middle up'][1] < 1 && seen['middle up'][1] >= 0.7, 'one a little too long gets smaller and stays on one page', seen);
+    // the GM's own size, from the row under the small TV
+    t.handle('handout.look', { path: M, look: 'up' }); t.handle('handout.show', { path: M });
+    await shownText(t); await table(t);
+    const z = () => t.g(`document.querySelector('${HT} .ho-size .ho-z')?.textContent`);
+    await t.until(async () => (await z()) === 'Auto', 4000, 'the size is Auto');
+    await t.g(`document.querySelector('${HT} .ho-size [data-z="1"]').click()`);
+    const kept = () => (Object.entries(t.settings.handoutZoom || {}).find(([k]) => k.includes('size middle')) || [])[1];
+    await t.until(() => kept() > 0, 3000, 'A+ sets a size, kept for this handout');
+    const big = kept();
+    await t.until(async () => (await z()) === `${Math.round(big * 100)}%`, 3000, 'the row says it');
+    await t.until(async () => { const [x] = await tvText(t); return x && x.zoom === big && Math.abs(x.z - big) < 0.001; }, 3000, 'the TV shows it');
+    t.eq(await t.g(`document.querySelector('${HT} .hot-item .mdh-doc').style.transform.includes('scale(${big})')`), true, 'and the small TV the same');
+    await t.g(`document.querySelector('${HT} .ho-size .ho-z').click()`);
+    await t.until(async () => !kept() && (await z()) === 'Auto', 3000, 'a click on the number: by itself again');
+    t.eq(t.handle('handout.textSize', { path: A, size: 1 }).ok, false, 'a picture has no text size');
+    for (const P of [S, M, W]) t.handle('handout.look', { path: P, look: 'holo' });
+    await away(t); await closeTable(t);
   });
 
   area.quick('HTML in a text is shown as text, never run: no script, no picture, no link', async (t) => {

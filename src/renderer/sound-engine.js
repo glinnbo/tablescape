@@ -34,6 +34,8 @@ const SoundEngine = (() => {
   const wake = () => { for (const c of [ctx, fxCtx]) if (c.state === 'suspended') c.resume().catch(() => {}); };
   let S = null;
   const errors = [];
+  // a sound file that cannot be played: the GM is told, or its row and its pad say it plays
+  const bad = (url, key = null) => { errors.push(nameOf(url)); try { window.ts.soundEvent({ kind: 'bad', name: nameOf(url), key }); } catch {} };
   const played = { net: [], board: [], spells: [], spellsOk: [], src: [], asked: [], thunders: 0, synth: {}, ducks: 0, tests: { music: 0, fx: 0 } };
 
   // move a gain to a value over some seconds, starting from wherever it is right now
@@ -90,7 +92,7 @@ const SoundEngine = (() => {
         ramp(g.gain, 1, this.fade);
         for (const o of this.voices) if (o !== v && o.live) this.retire(o, this.fade); // the one before fades out underneath
       }, { once: true });
-      el.addEventListener('error', () => { errors.push(nameOf(this.url)); }, { once: true });
+      el.addEventListener('error', () => { if (!v.live) return; bad(this.url); }, { once: true });
       wake();
       el.play().catch(() => {});
       return v;
@@ -167,7 +169,7 @@ const SoundEngine = (() => {
     };
     el.addEventListener('playing', () => { if (!loop) release = duckStart(); if (onPlaying) onPlaying(el); }, { once: true }); // (a looping pad is part of the scene: no dip)
     el.addEventListener('ended', end, { once: true });
-    el.addEventListener('error', () => { errors.push(nameOf(url)); end(); }, { once: true });
+    el.addEventListener('error', () => { if (!ended) bad(url, key); end(); }, { once: true });
     if (isBoard) board.add(it);
     el.play().catch(end);
     it.end = end;

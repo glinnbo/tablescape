@@ -95,6 +95,15 @@ const FloatPanels = (() => {
       p.el.style.left = `${x}px`;
       p.el.style.top = `${y}px`;
       besidePreview(p);
+      // (YG7) it covers an open panel: left of all it would cover, when there is room (its own groups at its side count too)
+      const wide = (q) => { const b = q.el.getBoundingClientRect(); return Math.max(b.right, ...[...q.el.querySelectorAll('.fp-groups')].map((g) => g.getBoundingClientRect().right)); };
+      const covers = () => { const a = p.el.getBoundingClientRect(); const ar = wide(p); return [...open.values()].filter((q) => { if (q === p) return false; const b = q.el.getBoundingClientRect(); return a.left < wide(q) && ar > b.left && a.top < b.bottom && a.bottom > b.top; }); };
+      const first = st.x == null && !p.def.placeAlways; const x0 = p.el.style.left; // (a place the GM gave it stays)
+      for (let i = 0, list = first ? covers() : []; list.length; list = covers()) {
+        const a = p.el.getBoundingClientRect(); const to = Math.min(...list.map((q) => q.el.getBoundingClientRect().left)) - 12 - (wide(p) - a.left) - host().getBoundingClientRect().left;
+        if (++i > 8 || to < 8) { p.el.style.left = x0; break; }
+        p.el.style.left = `${Math.round(to)}px`;
+      }
       // UI audit VH1: never on top of another panel's title bar (each remembers its own place, and those were often
       // the same corner): a step down and to the left until its title bar is free
       for (let i = 0; i < 10; i++) {
@@ -110,8 +119,9 @@ const FloatPanels = (() => {
     function previewBox(r) {
       const t = document.getElementById('table-ctl');
       if (!t || !t.offsetWidth) return null;
-      const b = t.getBoundingClientRect();
-      return { x: b.left - r.left, y: b.top - r.top, w: b.width, h: b.height };
+      const b = t.getBoundingClientRect(); const col = t.querySelector('.fl-col'); // (with Floors and Travel beside it: a panel lay on them)
+      const left = col && col.offsetWidth ? Math.min(b.left, col.getBoundingClientRect().left) : b.left;
+      return { x: left - r.left, y: b.top - r.top, w: b.right - left, h: b.height };
     }
     function besidePreview(p) {
       const b = previewBox(host().getBoundingClientRect());
@@ -153,7 +163,7 @@ const FloatPanels = (() => {
       // (audit YB3) a panel that grows (Initiative while fighters come in) moves up so its bottom stays above the map bar;
       // taller than the room from the search line down, its body scrolls
       const vp = document.getElementById('viewport');
-      const bottom = Math.min((vp && vp.offsetHeight ? vp.getBoundingClientRect().bottom - r.top : r.height) - 8, aboveHotbar(r, x, w)); // (YI34)
+      const bottom = Math.min((vp && vp.offsetHeight ? vp.getBoundingClientRect().bottom - r.top : r.height) - 8, p.def.id === 'atlas' ? Infinity : aboveHotbar(r, x, w)); // (YI34; the Cartographer has the screen to itself: ending above the bar, its map ran out of its frame)
       const frame = p.el.offsetHeight - p.el.clientHeight; // the borders
       const need = p.folded ? hh + frame : hh + frame + p.body.scrollHeight;
       if (y + need > bottom) y = Math.max(top, bottom - need);
@@ -169,7 +179,8 @@ const FloatPanels = (() => {
         if (!btn) e.preventDefault();
         const sx = e.clientX; const sy = e.clientY;
         const ox = parseFloat(p.el.style.left) || 0; const oy = parseFloat(p.el.style.top) || 0;
-        let going = false;
+        let going = false; let raf = 0; let at = null;
+        const put = () => { raf = 0; if (!at) return; p.el.style.left = `${at[0]}px`; p.el.style.top = `${at[1]}px`; at = null; keepInside(p); }; // (22 Dec 2026: once a picture; a fast mouse asked for several, each measured the page)
         const go = (id) => { going = true; try { head.setPointerCapture(id); } catch {} p.el.classList.add('dragging'); };
         if (!btn) go(e.pointerId);
         const eat = (ev) => { ev.stopPropagation(); ev.preventDefault(); };
@@ -178,13 +189,14 @@ const FloatPanels = (() => {
             if (Math.hypot(ev.clientX - sx, ev.clientY - sy) < 6) return;
             go(ev.pointerId); head.addEventListener('click', eat, true);
           }
-          p.el.style.left = `${ox + ev.clientX - sx}px`; p.el.style.top = `${oy + ev.clientY - sy}px`; keepInside(p);
+          at = [ox + ev.clientX - sx, oy + ev.clientY - sy]; if (!raf) raf = requestAnimationFrame(put);
         };
         const up = () => {
           window.removeEventListener('pointermove', move);
           window.removeEventListener('pointerup', up);
           window.removeEventListener('pointercancel', up);
           if (!going) return;
+          if (raf) { cancelAnimationFrame(raf); put(); }
           setTimeout(() => head.removeEventListener('click', eat, true), 0);
           p.el.classList.remove('dragging');
           if (besidePreview(p)) keepInside(p); // (VH1: dropped on the TV preview it moves aside now, not at its next change of size)

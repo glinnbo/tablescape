@@ -161,7 +161,7 @@ const Neon = (() => {
     return d === 0 ? 0.04 : hv > 0.5 ? 1 : hv < 0.3 ? 0.04 : 0.35;
   }
   function levels(fx, t, n) {
-    const s = seedOf(fx.id);
+    const s = seedOf(fx.routeSeed || fx.id);
     const tt = typeof FXDATA === 'object' ? FXDATA.phaseT(fx, t) : t;
     const hum = 0.93 + 0.035 * Math.sin(TAU * 2.3 * tt + s) + 0.02 * Math.sin(TAU * 5.9 * tt + 2.1 * s);
     const lv = new Array(n).fill(hum);
@@ -212,7 +212,7 @@ const Neon = (() => {
     const lv = levels(fx, t, T.parts.length);
     const col = fx.color || COLOR; const I = Math.max(0, Math.min(2, fx.intensity ?? 1)); const sz = glowOf(fx);
     let len = 0; for (const tube of T) for (let j = 1; j < tube.P.length; j++) len += Math.hypot(tube.P[j][0] - tube.P[j - 1][0], tube.P[j][1] - tube.P[j - 1][1]);
-    const step = Math.max(1.2 * k, len / 24); const out = []; const s = seedOf(fx.id);
+    const step = Math.max(1.2 * k, len / 24); const out = []; const s = seedOf(fx.routeSeed || fx.id);
     let over = step / 2;
     for (const tube of T) {
       const P = tube.closed ? [...tube.P, tube.P[0]] : tube.P;

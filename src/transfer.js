@@ -16,13 +16,15 @@ const fs = require('fs');
 const fsp = fs.promises;
 const path = require('path');
 const zlib = require('zlib');
+const { pipeline } = require('stream');
 const library = require('./library');
-const { newId } = require('./mapstate');
+const { newId, okMeta } = require('./mapstate');
 
 const FORMAT = 1;
 const EXT = 'tablescape';
 const CHUNK = 4 * 1024 * 1024;
 const MAX32 = 0xffffffff;
+const TEXT_MAX = 256 * 1024 * 1024; // (the largest JSON read from a file: a crafted one unpacked to many GB in memory)
 
 // ---------- CRC-32 (zlib's own when there, else a table) ----------
 const CRC = new Int32Array(256);
@@ -163,11 +165,12 @@ async function openZip(file) {
       const z = Buffer.alloc(56); await fh.read(z, 0, 56, zAt);
       if (z.readUInt32LE(0) === 0x06064b50) { n = Number(z.readBigUInt64LE(32)); cdSize = Number(z.readBigUInt64LE(40)); cdAt = Number(z.readBigUInt64LE(48)); }
     }
+    if (!(cdAt + cdSize <= size) || cdSize > 0x7fffffff) throw new Error('This file is damaged or was not copied completely.'); // (a size past the file's end ended the whole app: Node stops hard on a read of 2 GB or more)
     const cd = Buffer.alloc(cdSize); await fh.read(cd, 0, cdSize, cdAt);
     const entries = [];
     let q = 0;
     for (let i = 0; i < n; i++) {
-      if (cd.readUInt32LE(q) !== 0x02014b50) throw new Error('The campaign file is damaged (its table of contents).');
+      if (q + 46 > cdSize || cd.readUInt32LE(q) !== 0x02014b50) throw new Error('The campaign file is damaged (its table of contents).');
       const method = cd.readUInt16LE(q + 10); const crc = cd.readUInt32LE(q + 16);
       let comp = cd.readUInt32LE(q + 20); let usize = cd.readUInt32LE(q + 24);
       const nl = cd.readUInt16LE(q + 28); const xl = cd.readUInt16LE(q + 30); const cl = cd.readUInt16LE(q + 32);
@@ -197,10 +200,11 @@ async function dataStart(Z, e) {
 }
 async function readEntry(Z, e) {
   const at = await dataStart(Z, e);
+  if (!(at + e.comp <= Z.size) || e.comp > TEXT_MAX) throw new Error(`The file is damaged: ${e.name}`);
   const buf = Buffer.alloc(e.comp); await Z.fh.read(buf, 0, e.comp, at);
-  const out = e.method === 8 ? zlib.inflateRawSync(buf) : e.method === 0 ? buf : null;
+  const out = e.method === 8 ? zlib.inflateRawSync(buf, { maxOutputLength: TEXT_MAX }) : e.method === 0 ? buf : null;
   if (!out) throw new Error(`Packed in a way Tablescape can't read: ${e.name}`);
-  if (crc32(out) !== e.crc >>> 0) throw new Error(`The campaign file is damaged: ${e.name}`);
+  if (crc32(out) !== e.crc >>> 0) throw new Error(`The file is damaged: ${e.name}`);
   return out;
 }
 // the CRC of a file already on the disk (is it the same as the one in the zip?)
@@ -231,12 +235,20 @@ async function extract(Z, e, target, onBytes, cancelled) {
         done += bytesRead; onBytes(bytesRead);
       }
     } else if (e.method === 8) {
-      const data = await readEntry(Z, e); // (only small files are deflated)
-      crc = e.crc; await writeAt(out, data, 0); onBytes(e.size);
+      // (a bought asset pack deflates its big files too: in pieces, so the app is not held still and a file of 2 GB or more does not end it)
+      const inf = zlib.createInflateRaw({ chunkSize: 1024 * 1024 }); let done = 0;
+      pipeline(Z.fh.createReadStream({ start: at, end: at + Math.max(1, e.comp) - 1, autoClose: false, highWaterMark: CHUNK }), inf, () => {});
+      for await (const part of inf) {
+        if (cancelled()) throw new Cancelled();
+        if (done + part.length > e.size) throw new Error(`The file is damaged: ${e.name}`);
+        crc = crc32(part, crc);
+        await writeAt(out, part, done);
+        done += part.length; onBytes(part.length);
+      }
     } else throw new Error(`Packed in a way Tablescape can't read: ${e.name}`);
   } catch (err) { await out.close(); await fsp.rm(tmp, { force: true }); throw err; }
   await out.close();
-  if ((crc >>> 0) !== (e.crc >>> 0)) { await fsp.rm(tmp, { force: true }); throw new Error(`The campaign file is damaged: ${e.name}`); }
+  if ((crc >>> 0) !== (e.crc >>> 0)) { await fsp.rm(tmp, { force: true }); throw new Error(`The file is damaged: ${e.name}`); }
   await fsp.rename(tmp, target);
 }
 
@@ -247,6 +259,13 @@ function eachRef(o, fn) {
   if (!o || typeof o !== 'object') return;
   if (typeof o.rel === 'string' || (typeof o.path === 'string' && path.isAbsolute(o.path))) fn(o);
   for (const k of Object.keys(o)) { const v = o[k]; if (v && typeof v === 'object') eachRef(v, fn); }
+}
+// a cue's and a snapshot's sound are kept as a plain path, not as a reference: eachSound(meta, maps, fn(object, key))
+const LIB = 'library:'; // (so written in the file: "library:Audio/SFX/Bell.ogg")
+function eachSound(meta, maps, fn) {
+  const at = (o, k) => { if (o && typeof o === 'object' && typeof o[k] === 'string' && o[k]) fn(o, k); };
+  for (const c of (meta && Array.isArray(meta.cues) && meta.cues) || []) at(c && c.data, 'play');
+  for (const m of maps) for (const s of (m && Array.isArray(m.snaps) && m.snaps) || []) at(s && s.trans, 'sound');
 }
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
@@ -300,7 +319,7 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
       return;
     }
     const abs = library.resolveRef(ref);
-    if (!abs || !isFile(abs)) { missing.add(ref.rel || ref.path); return; }
+    if (!abs || !isFile(abs)) { missing.add(ref.rel || ref.path); delete ref.path; delete ref.url; delete ref.missing; return; } // (its place on this PC, with the user's name in it, stays here)
     let rel = insideLib(abs);
     if (!rel) {
       rel = fromPc.get(abs);
@@ -315,6 +334,7 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
   };
   eachRef(out, fix);
   for (const { m } of maps) eachRef(m, fix);
+  eachSound(out, maps.map((x) => x.m), (o, k) => { const ref = library.toRef(o[k]); fix(ref); o[k] = ref.path || !ref.rel || !lib.has(ref.rel) ? null : LIB + ref.rel; });
   // the campaign's other files (snapshot pictures …), never its backups; the adventure leaves the session log out
   const extra = [];
   const walk = (d, rel) => {
@@ -372,7 +392,7 @@ async function exportTo(P, file, { version = '', progress = () => {}, cancelled 
     took.flushes = Z.flushes;
     await step('close', () => fh.close());
     if (cancelled()) throw new Cancelled();
-    await step('replace', async () => { await fsp.rm(file, { force: true }); await fsp.rename(tmp, file); }); // (an older file of that name)
+    await step('replace', async () => { await fsp.rename(tmp, file); }); // (takes the place of an older file of that name; that one stays if it cannot)
     took.ms = Date.now() - T0;
     tick('', 'done');
     return { ok: true, file, bytes: (await fsp.stat(file)).size, took };
@@ -445,7 +465,7 @@ function freeRel(rel) {
   const parts = rel.split('/'); const base = parts.pop(); const p = path.parse(base);
   for (let i = 2; ; i++) { const r = [...parts, `${p.name} (${i})${p.ext}`].join('/'); if (!fs.existsSync(target(r))) return r; }
 }
-const safeName = (name) => String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').replace(/[. ]+$/, '').slice(0, 80) || 'Campaign'; // (SV8: as in campaigns.js)
+const safeName = (name) => String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').slice(0, 80).replace(/[. ]+$/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=$|\.)/i, '$1 campaign') || 'Campaign'; // (SV8: as in campaigns.js)
 
 // import a file into the library and the campaigns: { ok, id, name, files, reused, renamed }
 async function importFrom(file, campaignsDir, { progress = () => {}, cancelled = () => false } = {}) {
@@ -485,12 +505,18 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
     let mapTexts = await Promise.all(mapEs.map(async (e) => ({ id: e.name.slice(14, -5), text: (await readEntry(Z, e)).toString('utf8') })));
     const ids = new Map(mapTexts.map((x) => [x.id, newId('m')]));
     // (bug hunt SV10, 30 Nov 2026: one pass over each text. It was one pass per map id, with the app held still: maps × maps)
-    const swap = (s) => s.replace(/"([^"\\]{1,80})"/g, (q, id) => (ids.has(id) ? `"${ids.get(id)}"` : q));
+    // (22 Dec 2026, Astra's review: whole texts are read, escapes and all. Before, a long text or a Windows path put the
+    // search out of step, and the map ids after it stayed the old ones: an imported campaign lost its atlas maps)
+    const swap = (s) => s.replace(/"([^"\\]*(?:\\.[^"\\]*)*)"/g, (q, id) => (ids.has(id) ? `"${ids.get(id)}"` : q));
     metaText = swap(metaText);
     mapTexts = mapTexts.map((x) => ({ id: ids.get(x.id), text: swap(x.text) }));
     const point = (o) => eachRef(o, (ref) => { if (typeof ref.rel !== 'string') { delete ref.path; return; } /* L1 (open point): a file named by its place on someone else's PC points nowhere here */ if (library.isBuiltin(ref.rel)) { ref.path = library.resolveRef(ref); return; } if (renames.has(ref.rel)) ref.rel = renames.get(ref.rel); const t = target(ref.rel); if (t) ref.path = t; else { delete ref.rel; delete ref.path; } }); // (an unsafe name points nowhere)
     const meta = JSON.parse(metaText);
+    if (!okMeta(meta)) throw new Error('The campaign in this file is damaged.');
     point(meta);
+    // (a sound from an older file is a path on the PC it came from: kept only when it is a file of this library)
+    const sound = (o, k) => { const v = o[k]; const own = v.startsWith(LIB) ? v.slice(LIB.length) : null; const t = own ? target(renames.get(own) || own) : insideLib(v) ? v : null; o[k] = t && isFile(t) ? t : null; };
+    eachSound(meta, [], sound);
     meta.id = newId('c');
     meta.updated = Date.now();
     meta.created = Date.now(); // (YA35: the slots go by when a campaign came here; an import is new here)
@@ -511,7 +537,7 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
       await extract(Z, e, to, (n) => { bytes += n; tick(e.name.slice(9)); }, cancelled);
       done++;
     }
-    for (const x of mapTexts) { const m = JSON.parse(x.text); point(m); await fsp.writeFile(path.join(dir, 'maps', `${x.id}.json`), JSON.stringify(m, null, 1)); }
+    for (const x of mapTexts) { const m = JSON.parse(x.text); point(m); eachSound(null, [m], sound); await fsp.writeFile(path.join(dir, 'maps', `${x.id}.json`), JSON.stringify(m, null, 1)); }
     await fsp.writeFile(path.join(dir, 'campaign.json'), JSON.stringify(meta, null, 1));
     done = total; tick('');
     return { ok: true, id: meta.id, name: meta.name, kind: info.kind, files: libs.length, reused, renamed: renames.size, maps: mapTexts.length };

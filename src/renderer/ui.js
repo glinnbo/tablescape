@@ -41,7 +41,7 @@ const UI = (() => {
   let tipFor = null;
   function showTip(target) {
     const label = target.dataset.tip;
-    if (!label) return;
+    if (!label || (menuOpen() && !target.closest('#menu')) || (target.matches('.rail-btn.is-open, .rail-btn.is-tool') && document.querySelector('#pop.on'))) return; // (an open menu: no tip of the button under it over its lines; nor of the rail button whose panel is open: it lay over the panel's title)
     tip.innerHTML = `<span>${esc(label)}</span>${target.dataset.key ? `<kbd>${esc(target.dataset.key)}</kbd>` : ''}`;
     tip.classList.add('on');
     const r = target.getBoundingClientRect();
@@ -569,7 +569,7 @@ const UI = (() => {
   // ---------- text prompt (Electron has no window.prompt) ----------
   function askText(title, value = '', { ok = 'Save', placeholder = '', allowEmpty = false, extra = null } = {}) { // (extra: a row under the field, e.g. the game of a new campaign) // (allowEmpty: an empty answer is an answer, e.g. "no line under the name")
     return new Promise((resolve) => {
-      const input = h('input', { type: 'text', value, placeholder, spellcheck: 'false' });
+      const input = h('input', { type: 'text', value, placeholder, spellcheck: 'false', 'aria-label': title });
       const from = keyOpener(); // (YS17)
       const close = (v) => { window.removeEventListener('keydown', onKey, true); leave(back); giveBack(from); resolve(v); };
       // (YS16) Esc and Enter answer wherever the focus went (a click beside it with text typed left them dead)

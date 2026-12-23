@@ -5,7 +5,8 @@ module.exports = (area) => {
   area.title('Hotbar');
   area.before(async (K) => { await K.openDemo(); await K.send(); });
 
-  const set = async (t, slots) => { const r = await t.cmd('hotbar.set', { slots }); await t.sleep(150); return r; };
+  // (from page 1, whatever a check before left)
+  const set = async (t, slots) => { await t.g('Play.Hot.setPage(0); 1'); const r = await t.cmd('hotbar.set', { slots }); await t.sleep(150); return r; };
   // D9 (open point): a new campaign's page 1 says what it is for; the campaign goes again afterwards
   area.quick('a new campaign starts with page 1 of the hotbar filled: Blackout, Mute, Fight, Next turn, Lightning, Break, Join code, End the fight, Handouts, Initiative', async (t) => {
     const fs = require('fs');
@@ -181,8 +182,8 @@ module.exports = (area) => {
     t.gm().webContents.focus(); await t.key('Escape'); await t.sleep(300);
     await t.g(`document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); document.querySelector('#hotbar .hb-fold').click(); 1`);
     await press(t, '2');
-    t.ok(await t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /^2 · Blackout/.test(x.textContent))`), 'the folded bar\'s key says "2 · Blackout"');
-    await press(t, '2'); t.eq(t.state.blackout, false, 'blackout off again');
+    await t.until(() => t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /^2 · Blackout/.test(x.textContent))`), 3000, 'the folded bar\'s key to say "2 · Blackout"');
+    await press(t, '2'); await t.until(() => t.state.blackout === false, 3000, 'blackout off again');
     await t.g(`document.querySelector('#hotbar .hb-tab').click(); 1`); await t.sleep(200);
     await t.g(`(() => { const el = document.querySelectorAll('#hotbar .hb-slot')[1]; const r = el.getBoundingClientRect(); const bar = document.querySelector('#hotbar .hb-bar').getBoundingClientRect(); const x = r.left + r.width / 2; const dt = new DataTransfer();
       el.dispatchEvent(new DragEvent('dragstart', { bubbles: true, cancelable: true, dataTransfer: dt, clientX: x, clientY: r.top + 20 }));
@@ -199,12 +200,13 @@ module.exports = (area) => {
   area.quick('YB8: a pressed slot keeps its flash and its picture when it turns live', async (t) => {
     await set(t, [{ kind: 'do', ref: 'blackout', label: 'Blackout', icon: 'screen-share-off' }]);
     await t.g(`document.querySelector('.hb-slot .hb-pic').dataset.yb8 = '1'`);
-    t.gm().webContents.focus(); await t.key('1'); await t.sleep(100);
-    const r = await t.g(`(() => { const s = document.querySelector('.hb-slot'); return { fire: s.classList.contains('fire'), live: s.classList.contains('live'), same: !!s.querySelector('.hb-pic[data-yb8]') }; })()`);
+    // (watched in the page, frame by frame: asked from outside, a slow moment misses the flash of a third of a second)
+    await t.g(`window.__yb8 = new Promise((ok) => { const t0 = performance.now(); const f = () => { const s = document.querySelector('.hb-slot'); const r = { fire: s.classList.contains('fire'), live: s.classList.contains('live'), same: !!s.querySelector('.hb-pic[data-yb8]') }; if ((r.fire && r.live) || performance.now() - t0 > 4000) ok(r); else requestAnimationFrame(f); }; f(); }); 1`);
+    t.gm().webContents.focus(); await t.key('1');
+    const r = await t.g('window.__yb8');
     t.eq(r, { fire: true, live: true, same: true }, 'flashing, lit, the same picture');
-    await t.sleep(400);
-    t.eq(await t.g(`document.querySelector('.hb-slot').classList.contains('fire')`), false, 'the flash is over');
-    await press(t, '1'); t.eq(t.state.blackout, false, 'blackout off again');
+    await t.until(async () => !(await t.g(`document.querySelector('.hb-slot').classList.contains('fire')`)), 2000, 'the flash to be over');
+    await press(t, '1'); await t.until(() => t.state.blackout === false, 3000, 'blackout off again');
   });
   area.quick('right-click a tool on the rail: Put on the hotbar takes the first free slot', async (t) => {
     await set(t, []);
@@ -241,6 +243,7 @@ module.exports = (area) => {
     if (t.state.init && t.state.init.running) t.handle('init.end', {});
     if (t.state.blackout) t.handle('table.blackout', {});
     if (t.state.quiet) t.handle('sound.quiet', {});
+    if ((t.E().travel || {}).on) { t.handle('travel.set', { mapId: t.state.editMapId, go: false }); t.handle('travel.reset', { mapId: t.state.editMapId }); await t.settle(); } // (Travel ran too: on a map that has travelled the Walls tool is refused)
   }, { ms: 120000 });
 
   area.deep('three pages of ten: the page keys turn the pages, a slot on page 2 runs from there', async (t) => {
@@ -251,11 +254,11 @@ module.exports = (area) => {
     await set(t, slots);
     await t.g('Play.Hot.setPage(0)');
     await press(t, '1');
-    t.eq(await t.g('Play.Hot.page()'), 1, 'the page after Next page');
+    await t.until(async () => (await t.g('Play.Hot.page()')) === 1, 3000, 'page 2 after Next page');
     await press(t, '2');
-    t.eq(await t.tool(), 'walls', 'slot 2 of page 2 picks Walls');
+    await t.until(async () => (await t.tool()) === 'walls', 3000, 'slot 2 of page 2 to pick Walls');
     await press(t, '1');
-    t.eq(await t.g('Play.Hot.page()'), 0, 'the page after Previous page');
+    await t.until(async () => (await t.g('Play.Hot.page()')) === 0, 3000, 'page 1 after Previous page');
     await t.g(`document.querySelector('[aria-label="Hotbar page down"]').click()`);
     t.eq(await t.g('Play.Hot.page()'), 1, 'the page after the arrow');
     await t.g('Play.Hot.setPage(0)');
@@ -269,7 +272,7 @@ module.exports = (area) => {
     const kinds = saved(t).slice(0, 4).map((x) => x && x.kind);
     t.eq(kinds, ['token', 'sound', 'handout', 'map'], 'the saved slots');
     await press(t, '1');
-    t.eq(await t.tool(), 'token', 'the tool after the token slot');
+    await t.until(async () => (await t.tool()) === 'token', 3000, 'the Tokens tool after the token slot');
     t.eq(await t.g('Play.ui.tok.brush && Play.ui.tok.brush.path'), tok, 'the token in hand');
     await t.until(() => t.W().sound, 8000, 'the sound window');
     const n0 = (await t.sound()).board.length;

@@ -1051,7 +1051,7 @@ module.exports = (area) => {
     t.ok(secs.includes('players:Seating'), 'Campaign settings: Seating', secs.filter((x) => x.startsWith('players')));
     const lines = await t.g(`App.settingLines().map((x) => x.label)`);
     t.ok(lines.includes('Players see the numbers (Goblin 1, 2, 3)') && lines.includes('New copies get a number (Goblin 1, 2, 3)'), 'the two number switches read differently');
-    await t.g(`Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = true; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
+    await t.g(`Play.ui.gridShape = 'fit'; Play.setTool('grid'); Play.openPop('grid'); document.querySelector('#pop [data-grid-card="look"]').click()`); await t.sleep(400);
     const tips = await t.g(`[...document.querySelectorAll('#pop .swatches button.swatch')].map((b) => b.dataset.tip || '')`);
     t.ok(tips.length >= 4 && tips.every((x) => x && !x.startsWith('#')), 'the Grid\'s swatches have names', tips);
   });
@@ -1080,7 +1080,7 @@ module.exports = (area) => {
 
   area.quick('YC1: in Fit, a change of Opacity lets the match go: the next drag moves the view, the grid keeps its size', async (t) => {
     await start(t);
-    await t.g(`Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = false; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
+    await t.g(`Play.ui.gridShape = 'fit'; Play.setTool('grid'); Play.openPop('grid')`); await t.sleep(400);
     t.ok(await t.g(`!!(Play.ui.align && Play.ui.align.fit)`), 'Fit in hand: step 1 armed');
     const g0 = await t.g(`(() => { const g = Play.state().map.grid; return [g.size, g.angle, g.opacity]; })()`);
     await t.g(`(() => { const r = document.querySelector('#pop input[aria-label="Opacity"]'); r.value = 0.4; r.dispatchEvent(new Event('input', { bubbles: true })); })()`); await t.sleep(300);
@@ -1174,12 +1174,23 @@ module.exports = (area) => {
       // VL3: the "?" of a panel answers outside its ring; a slider is at least 22 px to hit
       const q = await t.rect('#pop .help-q');
       t.eq(await t.g(`(() => { const e = document.elementFromPoint(${q.x - 2}, ${q.cy}); return !!(e && e.closest('.help-q')); })()`), true, 'the "?" takes a click 2 px outside its ring');
+      await t.g(`document.querySelector('#pop [data-v="fxg-wind"]').click()`);
+      await t.until(() => t.count('#pop .fx-wind input'), 3000, 'Wind slider');
       const rng = await t.g(`(() => { const e = document.querySelector('#pop input[type=range]'); return e ? Math.round(e.getBoundingClientRect().height) : null; })()`);
       t.ok(rng >= 22, 'a slider is at least 22 px high to hit', rng);
-      // VL6: Spells goes on below at this height: the panel says so, and no longer at its end
+      // A short panel must not show the scroll hint. Exercise a longer panel too.
       await panel('spell', '#pop .skin-grid');
       const more = () => t.g(`(() => { const b = document.querySelector('#pop > .pop-body'); return b ? [b.classList.contains('more'), b.scrollHeight > b.clientHeight + 6] : null; })()`);
-      await t.until(async () => { const m = await more(); return m && m[1]; }, 3000, 'Spells longer than its panel at 720 px');
+      if (!(await more())[1]) {
+        t.ok(!(await more())[0], 'no false scroll hint on a fitting Spells panel');
+        for (const tool of ['grid', 'map', 'fog', 'walls', 'asset', 'mark', 'token', 'toolbox']) {
+          await panel(tool, '#pop.on > .pop-body');
+          const state = await more();
+          if (state && state[1]) break;
+          t.ok(state && !state[0], 'no false scroll hint on ' + tool);
+        }
+      }
+      await t.until(async () => { const m = await more(); return m && m[1]; }, 3000, 'a scrollable panel at 720 px');
       await t.until(async () => (await more())[0], 3000, 'the panel marked as going on below');
       await t.g(`(() => { const b = document.querySelector('#pop > .pop-body'); b.scrollTop = b.scrollHeight; return 0; })()`);
       await t.until(async () => !(await more())[0], 3000, 'no mark at the panel\'s end');

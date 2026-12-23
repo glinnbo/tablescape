@@ -223,7 +223,7 @@
       if (d.role === 'dm' || d.role === 'player') ls.set(passKey(d.role), token); // (YV19: one pass per role on this phone)
       setConn('on');
     });
-    es.onmessage = (e) => { heard = Date.now(); S = JSON.parse(e.data); setRules(S.rules); setConn('on'); draw(); };
+    es.onmessage = (e) => { heard = Date.now(); S = JSON.parse(e.data); setRules(S.rules); document.documentElement.dataset.icons = S.icons === 'plain' ? 'plain' : 'own'; setConn('on'); draw(); };
     es.onerror = () => {
       setConn('wait');
       if (es && es.readyState === 2) {
@@ -679,7 +679,7 @@
       const s = JSON.stringify(list);
       if (s === sig) return;
       sig = s;
-      put(row, ...(list.length ? list.map(card) : [h('p', { class: 'muted' }, 'Nobody here today (campaign page → Players on the PC).')]));
+      put(row, ...(list.length ? list.map(card) : [h('p', { class: 'muted' }, 'Nobody here today (home screen → Players on the PC).')]));
       edges();
       if (detailFill && document.querySelector('.sheet-back')) detailFill(); else detailFill = null;
     }
@@ -950,6 +950,7 @@
       if (s === netSig) return;
       netSig = s;
       netEl.hidden = !N;
+      document.body.classList.toggle('has-net', !!N); setTimeout(() => Ctl.fit(), 0); // (YM12: the stick screen makes room for it)
       if (!N) { netEl.replaceChildren(); return; }
       netEl.replaceChildren(h('b', { class: 'pl-net-head' }, 'NET'), ...N.floors.map((f, i) => {
         const el = h('i', { class: `pl-net-pip${i + 1 === N.floor ? ' cur' : ''}${i + 1 < N.floor ? ' past' : ''}${i + 1 >= 5 ? ' deep' : ''}${f.k === '?' ? ' unknown' : ''}${f.dead ? ' dead' : ''}${f.br ? ' br' : ''}` });
@@ -971,7 +972,7 @@
         cardEls.clear();
         put(head, h('h1', {}, st.campaign || 'Tablescape'));
         put(row, ...(st.party || []).map((p) => card({ ...p, pc: true, known: true }, true)));
-        if (!(st.party || []).length) put(row, h('p', { class: 'pl-empty' }, st.campaign ? 'The party shows here (players on the campaign page).' : 'Waiting for the GM …'));
+        if (!(st.party || []).length) put(row, h('p', { class: 'pl-empty' }, st.campaign ? 'The party shows here (home screen → Players on the PC).' : 'Waiting for the GM …'));
         return;
       }
       put(head, h('div', { class: 'round' }, h('small', {}, 'Round'), h('b', {}, F.round != null ? String(F.round) : '–')));
@@ -1498,7 +1499,7 @@
     function fillPanel() {
       if (!panelEl || !me) return;
       const list = bagApi ? bagApi.list() : [];
-      const sig = JSON.stringify([panelOpen, me.name, me.look, me.token && me.token.id, me.conds, me.condList, panelOpen === 'bag' ? list.map((x) => [x.url || x.id, x.mine, x.text && x.text.title]) : 0, lefty, wantAwake()]);
+      const sig = JSON.stringify([panelOpen, me.name, me.look, me.token && me.token.id, me.conds, me.condList, panelOpen === 'bag' ? list.map((x) => [x.url || x.id, x.mine, x.pname, x.text && x.text.title]) : 0, lefty, wantAwake()]);
       if (sig === panelSig) return;
       panelSig = sig;
       panelEl.dataset.k = panelOpen;
@@ -1585,7 +1586,7 @@
       orderEl.hidden = !L.length && !nx;
       const pic = (c) => (c.face ? h('img', { class: 'pic', src: faceSrc(c.face), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(initial(c.name, 'pic')) })
         : c.known === false ? h('div', { class: 'pic unknown' }, h('span', {}, '??')) : initial(c.name, 'pic'));
-      put(orderEl, ...L.map((c, i) => h('span', { class: `ord ${i ? '' : 'cur'} ${c.pc ? 'pc' : 'foe'}`, style: c.color ? `--oc:${c.color}` : '', title: c.name }, pic(c))),
+      put(orderEl, ...L.map((c) => h('span', { class: `ord ${c.cur ? 'cur' : ''} ${c.pc ? 'pc' : 'foe'}`, style: c.color ? `--oc:${c.color}` : '', title: c.name }, pic(c))),
         nx ? h('b', { class: 'ord-you' }, 'Next: you') : null);
       return orderEl;
     }

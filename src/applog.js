@@ -5,14 +5,18 @@ const fs = require('fs');
 const path = require('path');
 
 let file = null;
-let lastLine = ''; let repeats = 0;
+let lastLine = ''; let repeats = 0; let size = 0;
+const MOST = 2 * 1024 * 1024;
 
 function init(dir) {
   fs.mkdirSync(dir, { recursive: true });
   file = path.join(dir, 'tablescape.log');
-  try { if (fs.statSync(file).size > 2 * 1024 * 1024) fs.renameSync(file, `${file}.old`); } catch {}
+  try { size = fs.statSync(file).size; } catch { size = 0; }
+  turn();
   return file;
 }
+// a full log becomes tablescape.log.old, at the start and in mid-evening too
+function turn() { if (size > MOST) { try { fs.renameSync(file, `${file}.old`); } catch {} size = 0; } }
 function write(level, parts) {
   const msg = parts.map((p) => (p instanceof Error ? (p.stack || p.message) : typeof p === 'string' ? p : JSON.stringify(p))).join(' ');
   // the same message over and over (a warning every frame) is written once, with a count
@@ -22,7 +26,8 @@ function write(level, parts) {
   lastLine = msg; repeats = 0;
   out.push(`${new Date().toISOString()} [${level}] ${msg}`);
   if (!file) return;
-  try { fs.appendFileSync(file, `${out.join('\n')}\n`); } catch {}
+  const text = `${out.join('\n')}\n`;
+  try { fs.appendFileSync(file, text); size += Buffer.byteLength(text); turn(); } catch {}
 }
 const log = { info: (...a) => write('info', a), warn: (...a) => write('warn', a), error: (...a) => write('error', a) };
 // the last lines of the log (for the clipboard)

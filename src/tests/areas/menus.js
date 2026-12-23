@@ -18,7 +18,7 @@ module.exports = (area) => {
   const folds = (t) => t.g(`[...document.querySelectorAll('#pop .fold-row')].map((d) => d.querySelector('.fold-label').textContent + (d.classList.contains('open') ? ' (open)' : ''))`);
 
   area.quick('Spells: the shapes by name at the side, a banner, named looks, the card "When it is cast"', async (t) => {
-    await open(t, 'spell', 'spell', 'Play.ui.spellFly = false;');
+    await open(t, 'spell', 'spell');
     t.eq(await tabs(t, '.sp-shapes'), ['Sphere', 'Cone', 'Line', 'Cube', 'Cylinder', 'Aura'], 'the six shapes, by name');
     await t.clickText('#pop .spell-row', 'Fireball');
     t.eq(await lit(t, '.sp-shapes'), 'sphere', 'Fireball lights Sphere');
@@ -29,15 +29,18 @@ module.exports = (area) => {
     t.ok(/line/.test(await t.text('#pop .sp-ban .cap')) && (await t.g(`document.querySelector('#pop .sp-art').dataset.shape`)) === 'line', 'the banner follows', await t.text('#pop .sp-ban .cap'));
     t.eq(await t.count('#pop .spell-row.on'), 0, 'a shape of your own: no preset is lit');
     await checkFits(t, 'Spells with the Width row of a line');
-    t.eq(await t.count('#pop .pop-fly'), 0, 'the card is shut');
+    const cards = '#pop .sp-dock:not([hidden])'; // (22 Dec 2026: two rows, Look and When it is cast, each with its card, one at a time)
+    t.eq(await t.count(cards), 0, 'the cards are shut');
     for (const l of ['Count rounds', 'Spell sounds', 'Bursts fade after']) t.ok(!(await t.findText('#pop .pop-body .ctl-label', l)), `"${l}" is not in the panel`);
-    t.ok(await t.findText('#pop .spell-pop .os-fxset', 'When it is cast'), 'the button "When it is cast"');
-    await t.g(`document.querySelector('#pop .spell-pop .os-fxset').click()`); // (not by the mouse: the panel has just grown by the Width row and is moving up)
-    await t.until(() => t.count('#pop .pop-fly'), 3000, 'the card beside the panel');
-    const card = await t.g(`[...document.querySelectorAll('#pop .pop-fly .ctl-label')].map((x) => x.textContent)`);
-    for (const l of ['Screen effect when cast', 'Players see the affected squares', 'Count rounds', 'Lasts', 'Spell sounds', 'Bursts fade after']) t.ok(card.includes(l), `the card has "${l}"`, card);
-    await t.g(`document.querySelector('#pop .pop-fly .os-fly-head .icon-btn').click()`);
-    await t.until(async () => !(await t.count('#pop .pop-fly')), 3000, 'the card shuts');
+    t.eq(await folds(t), ['Look', 'When it is cast'], 'the rows Look and When it is cast');
+    await t.g(`document.querySelector('#pop [aria-controls="spell-look"]').click()`);
+    await t.until(() => t.count('#pop #spell-look:not([hidden]) .swatch'), 3000, 'Look: its card with the looks and colours');
+    await t.g(`document.querySelector('#pop [aria-controls="spell-cast"]').click()`); // (not by the mouse: the panel has just grown by the Width row and is moving up)
+    await t.until(async () => (await t.count(cards)) === 1 && (await t.count('#pop #spell-cast:not([hidden])')), 3000, 'its card beside the panel, the other gone');
+    const card = await t.g(`[...document.querySelectorAll('#pop #spell-cast .ctl-label')].map((x) => x.textContent)`);
+    for (const l of ['Screen effect when cast', 'Players see the affected squares', 'Place it hidden', 'Count rounds', 'Lasts', 'Spell sounds', 'Bursts fade after']) t.ok(card.includes(l), `the card has "${l}"`, card);
+    await t.g(`document.querySelector('#pop #spell-cast .os-fly-head .icon-btn').click()`);
+    await t.until(async () => !(await t.count(cards)), 3000, 'the card shuts');
     // the foot counts the areas; Clear takes them
     const m = t.E(); const k = m.grid.size;
     t.ok(await t.g(`document.querySelector('#pop .sp-clear').disabled`) || m.spells.length > 0, 'Clear rests while there is nothing to clear');
@@ -131,20 +134,17 @@ module.exports = (area) => {
       inside(c, 'Fog');
       await fold('fogAreas');
       t.eq((await card() || {}).title, 'Marked areas', 'Marked areas: its card');
-      // Walls and Tokens: More
+      // Walls: Sight (22 Dec 2026, it was More); Tokens: More
       await open(t, 'walls', 'walls', `Play.ui.walls.mode = 'wall';`);
-      await fold('wallsMore');
-      c = await card(); t.ok(c && c.labels.includes('Explored, out of sight'), 'Walls → More: its card', c); inside(c, 'Walls'); rule(c, 'Walls → More');
+      await fold('wallsSight');
+      c = await card(); t.ok(c && c.title === 'Sight' && ['Walls stop sight and light', 'Explored, out of sight', 'Remember lit areas'].every((x) => c.labels.includes(x)), 'Walls → Sight: its card', c); inside(c, 'Walls'); rule(c, 'Walls → Sight');
       await open(t, 'token', 'token');
       await fold('tokMore');
       c = await card(); t.ok(c && c.labels.includes('Name tag'), 'Tokens → More: its card', c); inside(c, 'Tokens'); rule(c, 'Tokens → More');
-      // Effects → Scene: Advanced wind, where Effects' own cards stand; its settings card in front lets the fold go
-      await open(t, 'fx', 'fx', `Play.ui.fxMode = 'weather'; Play.ui.wxOpen = null; Play.ui.fxFly = false;`);
-      await fold('fxMoreWind');
-      c = await card();
-      t.ok(c && c.title === 'Advanced wind' && (await t.findText('#pop .fold-fly button', 'Storm')), 'Effects → Scene → Advanced wind: its card, with Storm', c);
-      rule(c, 'Advanced wind');
-      inside(c, 'Effects → Scene');
+      // Effects → Wind: a group of its own (22 Dec 2026), no fold in Scene any more
+      await open(t, 'fx', 'fx', `Play.ui.fxMode = 'wind'; Play.ui.wxOpen = null; Play.ui.fxFly = false;`);
+      { const wl = await t.g(`[...document.querySelectorAll('#pop .pop-body .ctl-label')].map((x) => x.textContent)`);
+        t.ok(['Strength', 'Lean', 'Branches', 'Leaves'].every((x) => wl.includes(x)) && (await t.findText('#pop button', 'Storm')) && !(await t.count('#pop .fold-row')), 'Effects → Wind: its sliders and Storm in the panel', wl); }
       // (review 14 Dec, point 13) Lights with Map light on top: the panel at 1440 × 900 (second walkthrough: Map light
       // has no More any more)
       await open(t, 'fx', 'fx', `Play.ui.fxMode = 'light'; Play.ui.lightTab = 'sources'; Play.ui.ltDay = false; Play.ui.fxSel = false; Play.ui.folds = {};`);
@@ -152,12 +152,10 @@ module.exports = (area) => {
       t.eq(await t.count('#pop .ml-block .fold-row'), 0, 'Map light: no More row');
       // (review 14 Dec, second walkthrough) the cards that are not folds: never below their panel's bottom edge, beside it
       const side = (sel) => t.g(`(() => { const c = document.querySelector('#pop ${sel}'); if (!c) return null; const p = document.getElementById('pop').getBoundingClientRect(); const r = c.getBoundingClientRect(); return { below: Math.round((r.bottom - p.bottom) * 10) / 10, gap: Math.round(r.left - p.right), top: Math.round(r.top) }; })()`);
-      await open(t, null, 'grid', `Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = true;`); await t.sleep(450);
-      const gl = await side('.pop-fly:not(.out)'); t.ok(gl && gl.below <= 1 && gl.gap >= 0 && gl.top >= 0, 'Grid → Look: beside the panel, never below it', gl);
-      await t.g(`Play.ui.gridLookFly = false`);
-      await open(t, 'asset', 'asset', `Play.ui.assetTab = 'library'; Play.ui.assetMode = 'stamp'; Play.ui.assetFly = true;`); await t.sleep(450);
-      const al = await side('.pop-fly:not(.out)'); t.ok(al && al.below <= 1 && al.gap >= 0 && al.top >= 0, 'Assets → Look: beside the panel, never below it', al);
-      await t.g(`Play.ui.assetFly = false`);
+      await open(t, null, 'grid', `Play.ui.gridShape = 'fit';`); await t.g(`document.querySelector('#pop [data-grid-card="look"]').click()`); await t.sleep(450);
+      const rest = () => t.until(() => t.g(`document.getElementById('pop').getAnimations({ subtree: true }).every((a) => a.playState !== 'running' || a.effect.getComputedTiming().iterations === Infinity)`), 4000, 'the card to stand still'); await rest(); const gl = await side('.grid-dock'); t.ok(gl && gl.below <= 1 && gl.gap >= -1 && gl.top >= 0, 'Grid → Look: beside the panel, never below it', gl);
+      await open(t, 'asset', 'asset', `Play.ui.assetTab = 'library'; Play.ui.assetMode = 'stamp'; Play.ui.folds = {};`); await fold('asLook');
+      await rest(); const al = await side('.fold-fly:not(.out)'); t.ok(al && al.below <= 1 && al.gap >= -1 && al.top >= 0, 'Assets → Look: beside the panel, never below it', al);
     } finally {
       await t.g(`Play.ui.folds = {}; Play.closePop(); Play.setTool('select')`);
       w.setContentSize(was[0], was[1]); if (maxd) w.maximize(); await t.sleep(300);
@@ -166,10 +164,10 @@ module.exports = (area) => {
 
   // review 14 Dec 2026, point 3: beside Elements On this map stands against the tab column, as beside Scene (the card
   // 76 px from the panel); the tool in hand is filled, the open tab keeps its outline (Lights with Place the same)
-  area.quick('Effects: On this map against the tabs beside Elements; the tool in hand filled, the open tab outlined', async (t) => {
+  area.quick('Effects: On this map against the tabs beside Elements; the tool in hand in its group\'s colour', async (t) => {
     const at = () => t.g(`(() => { const p = document.getElementById('pop').getBoundingClientRect(); const tab = document.querySelector('#pop .fx-omtabs'); const so = document.querySelector('#pop .fx-om');
-      const on = document.querySelector('#pop .fx-tools1 .tile.on'); const open = document.querySelector('#pop .fx-groups .tile.open'); const bg = (e) => e ? getComputedStyle(e).backgroundColor : null;
-      return { tab: tab ? Math.round(tab.getBoundingClientRect().left - p.right) : null, card: so ? Math.round(so.getBoundingClientRect().left - p.right) : null, on: bg(on), gc: on ? getComputedStyle(on.parentNode).getPropertyValue('--gc').trim() : null, open: bg(open), onV: on && on.dataset.v }; })()`);
+      const on = document.querySelector('#pop .fx-placement .tile.on'); const open = document.querySelector('#pop .fx-groups .tile.open'); const line = (e) => e ? getComputedStyle(e).borderTopColor : null; const off = document.querySelector('#pop .fx-placement .tile:not(.on)');
+      return { tab: tab ? Math.round(tab.getBoundingClientRect().left - p.right) : null, card: so ? Math.round(so.getBoundingClientRect().left - p.right) : null, on: line(on), off: line(off), gc: on ? getComputedStyle(on.parentNode).getPropertyValue('--gc').trim() : null, open: !!open, onV: on && on.dataset.v }; })()`);
     const rgb = (hex) => `rgb(${parseInt(hex.slice(1, 3), 16)}, ${parseInt(hex.slice(3, 5), 16)}, ${parseInt(hex.slice(5, 7), 16)})`;
     const was = await t.g('Play.ui.fxOnMap');
     try {
@@ -177,14 +175,14 @@ module.exports = (area) => {
         await open(t, 'fx', 'fx', `Play.ui.fxMode = '${mode}'; Play.ui.region = 'mist'; Play.ui.paintShape = 'box'; Play.ui.fxSel = true; Play.ui.fxOnMap = ${out}; Play.ui.folds = {};`);
         await t.sleep(400);
         const a = await at();
-        if (!out) t.ok(a.tab != null && a.tab <= 80, 'Elements: the On this map tab against the tab column, as beside Scene', a);
-        else t.ok(a.card != null && Math.abs(a.card - 76) <= 2, 'Elements: On this map slid out 76 px from the panel, as beside Scene', a);
-        t.ok(a.onV === 'fxt-select' && a.on === rgb(a.gc) && a.open !== a.on, 'Select in hand: filled in the group\'s colour; the open tab Elements is not', a);
+        if (!out) t.ok(a.tab != null && a.tab <= 114, 'Elements: the On this map tab against its placement tools', a);
+        else t.ok(a.card != null && Math.abs(a.card - 144) <= 2, 'Elements: On this map slid out past its placement tools', a);
+        t.ok(a.onV === 'fxt-select' && a.on === rgb(a.gc) && a.off !== a.on && a.open, 'Select in hand: lit in the group\'s colour, the others not', a);
       }
       await open(t, 'fx', 'fx', `Play.ui.fxMode = 'light'; Play.ui.lightTab = 'sources'; Play.ui.ltDay = false; Play.ui.fxSel = false; Play.ui.folds = {};`);
       await t.sleep(400);
       const b = await at();
-      t.ok(b.onV === 'fxt-place' && b.on === rgb(b.gc) && b.open !== b.on, 'Lights: Place in hand filled, the open tab Lights not', b);
+      t.ok(b.onV === 'fxt-place' && b.on === rgb(b.gc) && b.off !== b.on && b.open, 'Lights: Place in hand lit, the others not', b);
     } finally {
       await t.g(`Play.ui.fxOnMap = ${await was}; Play.ui.fxSel = false; Play.closePop(); Play.setTool('select')`);
     }
@@ -208,7 +206,7 @@ module.exports = (area) => {
     const m = t.E(); const k = m.grid.size; const n0 = m.walls.length;
     t.handle('wall.add', { mapId: m.id, segs: [[2 * k, 2 * k, 5 * k, 2 * k]] });
     await t.until(async () => new RegExp(`${n0 + 1} wall`).test(await t.text('#pop .wl-status')), 3000, 'the foot counts the walls');
-    t.ok(await t.findText('#pop .os-status .btn', 'Load') && await t.findText('#pop .os-status .btn', 'Remove all'), 'Load and Remove all in the foot');
+    t.ok(!(await t.findText('#pop .os-status .btn', 'Load')) && await t.findText('#pop .os-status .btn', 'Remove all') && await t.findText('#pop .wl-load', 'Load walls from a file'), 'Remove all in the foot, Load above it (22 Dec 2026)');
     t.handle('history.undo');
     await tab(t, '.wl-modes', 'wall');
     // Fog
@@ -230,17 +228,23 @@ module.exports = (area) => {
     t.eq(await t.count('#pop .fold-fly'), 0, 'its card does not open by itself (point 8)');
     t.handle('history.undo');
     // Grid
-    // (11 Dec 2026, menu B) Fit on top of the tools beside it, the brushes below; Fit holds the kind, Opacity and Look
-    await open(t, null, 'grid', `Play.ui.gridShape = 'fit'; Play.ui.gridLookFly = false;`);
-    t.eq(await tabs(t, '.grid-shapes'), ['Match', 'Brush', 'Box', 'Shape', 'Room'], 'Grid: Match on top of its tools at the side, the brushes below');
+    // (22 Dec 2026) Match or Paint at the side; Paint brings its tools. Match holds the kind, the size, Opacity, Alignment and Look
+    await open(t, null, 'grid', `Play.ui.gridShape = 'fit';`);
+    t.eq([await tabs(t, '.grid-modes-rail'), await t.count('#pop .grid-paint-tools')], [['Match', 'Paint'], 0], 'Grid: Match and Paint at the side, no painting tools in Match');
     t.eq(await tabs(t, '.grid-kinds'), ['Squares', 'Hex rows', 'Hex columns'], 'Fit: the kind as three tiles');
-    t.eq(await folds(t), [], 'no folds: the Look opens a card');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .grid-pop [data-grid-card]')].map((b) => b.dataset.gridCard)`), ['align', 'look'], 'Alignment and Look: a row each');
+    await t.g(`document.querySelector('#pop [data-grid-card="align"]').click()`);
+    await t.until(async () => (await t.g(`[...document.querySelectorAll('#pop .grid-card-align .ctl-label')].map((x) => x.textContent).join()`)) === 'Tilt,Shift sideways,Shift up / down', 3000, 'Alignment: its card');
+    await t.g(`document.querySelector('#pop .grid-card-align .os-fly-head .icon-btn').click()`);
+    await t.until(async () => !(await t.count('#pop .grid-card-align')), 3000, 'its ✕ shuts it');
     const g0 = t.E().grid.type;
     await tab(t, '.grid-kinds', 'hex-pointy');
     await t.until(() => t.E().grid.type === 'hex-pointy', 3000, 'Hex rows');
     await tab(t, '.grid-kinds', g0);
     await t.until(() => t.E().grid.type === g0, 3000, 'and back');
-    await tab(t, '.grid-shapes', 'brush');
+    await tab(t, '.grid-modes-rail', 'paint');
+    await t.until(async () => (await tabs(t, '.grid-paint-tools')).join() === 'Brush,Box,Shape,Room', 3000, 'Paint: its tools beside it');
+    await tab(t, '.grid-paint-tools', 'brush');
     await t.until(async () => (await tabs(t, '.grid-modes')).join() === 'Erase,Paint', 3000, 'Brush: Erase and Paint');
     t.eq(await t.count('#pop .grid-kinds'), 0, 'and no kinds');
     await t.g(`Play.closePop(); Play.setTool('select')`);
@@ -323,8 +327,8 @@ module.exports = (area) => {
     await t.g(`Play.closePop(); Play.setTool('select')`);
   });
 
-  area.quick('Assets: groups and tools at the side, the Look card, a picked asset is the panel\'s card', async (t) => {
-    await open(t, 'asset', 'asset', `Play.ui.assetTab = 'library'; Play.ui.assetFly = false; Play.ui.assetMode = 'stamp';`);
+  area.quick('Assets: groups and tools at the side, the Look row, a picked asset is the panel\'s card', async (t) => {
+    await open(t, 'asset', 'asset', `Play.ui.assetTab = 'library'; Play.ui.folds = {}; Play.ui.assetMode = 'stamp';`);
     t.eq([await tabs(t, '.as-groups'), await tabs(t, '.as-tools')], [['Library', 'Living'], ['Stamp', 'Scatter']], 'Library and Living, Stamp and Scatter');
     const a = t.lib('assets').find((x) => !x.builtin) || t.lib('assets')[0];
     await t.g(`Play.hotRun({ kind: 'asset', ref: ${JSON.stringify({ path: a.path, rel: a.rel, name: a.name })}, label: ${JSON.stringify(a.name)} })`);
@@ -342,7 +346,7 @@ module.exports = (area) => {
     await t.click(box.cx, box.cy);
     await t.until(() => t.count('#pop .as-ban .fx-ban-tag'), 4000, 'picked: the panel is its card');
     t.eq(await t.count('#pop .as-tools'), 0, 'no Stamp or Scatter for a picked one');
-    t.ok(await t.g(`['Opacity', 'Darken', 'Hue', 'Turn'].every((k) => [...document.querySelectorAll('#pop .as-look .ctl-label')].some((x) => x.offsetParent && x.textContent === k))`), 'its look in the panel');
+    t.ok(await t.g(`['Opacity', 'Brightness', 'Hue', 'Turn'].every((k) => [...document.querySelectorAll('#pop .as-look .ctl-label')].some((x) => x.offsetParent && x.textContent === k))`), 'its look in the panel');
     await t.clickText('#pop .btn', 'All assets');
     await t.until(async () => !(await t.count('#pop .as-ban .fx-ban-tag')) && (await t.count('#pop .as-tools')), 4000, 'All assets lets go of it');
     t.handle('layer.remove', { mapId: m.id, id: r.selected });
@@ -601,4 +605,24 @@ module.exports = (area) => {
       t.handle('map.remove', { id }); await t.settle();
     }
   }, { ms: 120000 });
+
+  // (22 Dec 2026, Glinn: two-tone icons "everywhere on the app and a switch to the old boring ones in the settings")
+  area.quick('two-tone icons: another picture under Cyberpunk RED, the button\'s own colour on a coloured button; Settings → Icons: Plain brings the old ones back on both screens', async (t) => {
+    const was = { icons: t.settings.icons || 'own', rules: t.settings.rules };
+    const look = () => t.g(`(() => { const b = document.querySelector('.rail-btn[data-id="fx"]'); const on = (s) => { const e = b.querySelector(s); return !!e && getComputedStyle(e).display !== 'none'; }; return [on('.io'), on('.in.fa'), on('.in.cy')]; })()`);
+    const tone = (col) => t.g(`(() => { const d = document.createElement('div'); d.style.color = '${col}'; d.innerHTML = icon('folder'); document.body.append(d); const c = document.createElement('canvas').getContext('2d', { willReadFrequently: true }); c.fillStyle = getComputedStyle(d.querySelector('.tn')).fill; c.fillRect(0, 0, 1, 1); const p = [...c.getImageData(0, 0, 1, 1).data]; d.remove(); return p; })()`);
+    try {
+      await t.g("window.ts.settings({ icons: 'own', rules: 'dnd2014' })"); await t.settle();
+      t.eq(await look(), [false, true, false], 'the torch in fantasy');
+      const near = (a, b) => a.slice(0, 3).every((v, i) => Math.abs(v - b[i]) < 14);
+      const grey = await tone('#9b968b'); t.ok(near(grey, [227, 150, 62]), 'on a grey icon the part is the accent', grey);
+      const red = await tone('#e4675e'); t.ok(near(red, [228, 103, 94]), 'on a red one it is red', red);
+      const ink = await tone('#1f1406'); t.ok(ink[0] < 70, 'dark ink on a bright button: dark', ink);
+      await t.g("window.ts.settings({ rules: 'cpred' })"); await t.settle();
+      t.eq(await look(), [false, false, true], 'the burning barrel under Cyberpunk RED');
+      await t.g("window.ts.settings({ icons: 'plain' })"); await t.settle();
+      t.eq(await look(), [true, false, false], 'Plain: the old flame');
+      t.eq(await t.t("document.documentElement.dataset.icons"), 'plain', 'the TV too');
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(was)})`); await t.settle(); }
+  });
 };

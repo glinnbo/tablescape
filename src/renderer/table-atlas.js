@@ -276,7 +276,7 @@ void main() {
   // as long streaks.)
   const AVS = '#version 300 es\nin vec2 aPos; uniform vec4 uBounds; void main() { gl_Position = vec4(mix(uBounds.xy, uBounds.zw, aPos * 0.5 + 0.5), 0.0, 1.0); }';
   const AFS = `${HEAD}
-uniform sampler2D uTex; uniform vec3 uLook; // opacity, darken, hue (radians)
+uniform sampler2D uTex; uniform float uAssetSat; uniform vec4 uLook; // opacity, darken, hue (radians), contrast
 uniform vec4 uBox; uniform vec3 uRot;       // its middle and half its size (map inches); cos, sin, mirrored
 uniform vec3 uShadow;                       // its shadow on the map: how far it falls (across, down) and how soft it is, in map inches (soft 0: none)
 out vec4 o;
@@ -307,7 +307,12 @@ void main() {
     float co = cos(uLook.z); float si = sin(uLook.z); vec3 k = vec3(0.57735);
     rgb = rgb * co + cross(k, rgb) * si + k * dot(k, rgb) * (1.0 - co);
   }
-  rgb *= 1.0 - uLook.y;
+  if (uAssetSat != 0.0) {
+    rgb = clamp(rgb,0.0,1.0);
+    rgb = clamp(mix(vec3(dot(rgb,vec3(0.213,0.715,0.072))),rgb,1.0+uAssetSat),0.0,1.0);
+  }
+  if (uLook.w != 0.0) rgb = clamp((clamp(rgb,0.0,1.0)-0.5)*(1.0+uLook.w)+0.5,0.0,1.0);
+  rgb = uLook.y < 0.0 ? mix(clamp(rgb, 0.0, 1.0), vec3(1.0), -uLook.y) : rgb * (1.0 - uLook.y);
   float a = c.a * uLook.x;
   float clear = 1.0 - smoothstep(0.0, 1.0, ms);
   o = vec4(clamp(rgb, 0.0, 1.0) * a, a + 0.6 * sh * uLook.x * (1.0 - a)) * clear;
@@ -560,7 +565,7 @@ void main() {
         g.save();
         g.translate(l.x, l.y); g.rotate((l.rotation || 0) * D2R); g.scale(l.flip ? -1 : 1, 1);
         g.globalAlpha = (l.opacity ?? 1) * (l.hidden ? 0.4 : 1);
-        g.filter = [l.hue ? `hue-rotate(${l.hue}deg)` : '', l.dark > 0 ? `brightness(${1 - l.dark})` : ''].filter(Boolean).join(' ') || 'none';
+        g.filter = [l.hue ? `hue-rotate(${l.hue}deg)` : '', l.saturation ? `saturate(${1 + l.saturation})` : '', l.contrast ? `contrast(${1 + l.contrast})` : '', l.dark > 0 ? `brightness(${1 - l.dark})` : l.dark < 0 ? `invert(1) brightness(${1 + l.dark}) invert(1)` : ''].filter(Boolean).join(' ') || 'none';
         if (l.shadow) { g.shadowColor = 'rgba(0, 0, 0, 0.6)'; g.shadowBlur = aw * 0.06 * ppi; g.shadowOffsetX = aw * 0.05 * ppi; g.shadowOffsetY = aw * 0.08 * ppi; }
         try { g.drawImage(m.el, -aw / 2, -ah / 2, aw, ah); } catch {}
         g.restore();
@@ -590,7 +595,7 @@ void main() {
       return true;
     }
     const surfaceSig = (map) => { const mov = new Set(liveAssets(map).map((l) => l.id)); return JSON.stringify([map.bg && [map.bg.url, map.bg.x, map.bg.y, map.bg.scale, map.bg.span, map.bg.rotation, (pic(map.bg.url, map.bg.kind) || {}).ok], map.grid,
-      (map.layers || []).filter((l) => l.role === 'asset' && !mov.has(l.id)).map((l) => [l.url, l.x, l.y, l.w, l.rotation, l.flip, l.stretch, l.hue, l.dark, l.opacity, l.shadow, l.hidden, (pic(l.url, l.kind) || {}).ok]),
+      (map.layers || []).filter((l) => l.role === 'asset' && !mov.has(l.id)).map((l) => [l.url, l.x, l.y, l.w, l.rotation, l.flip, l.stretch, l.hue, l.saturation, l.contrast, l.dark, l.opacity, l.shadow, l.hidden, (pic(l.url, l.kind) || {}).ok]),
       [...mov], map.draw, (map.marks || []).filter((m) => m.kind === 'route'), gl ? 1 : 0, plain() ? 1 : 0, opts.edit && (map.marks || []).some((m) => m.kind === 'route') ? viewStep : 0, walkTick]); };
 
     // ---------- the graphics card ----------
@@ -604,7 +609,7 @@ void main() {
         const names = (p, list) => Object.fromEntries(list.map((n) => [n, g.getUniformLocation(p, n)]));
         const shared = ['uRes', 'uRect', 'uCam', 'uTurn', 'uKb', 'uTilt', 'uTime', 'uPlain', 'uMist', 'uVeil', 'uTex'];
         const p = link(VS, FS); const ap = link(AVS, AFS);
-        uni = names(p, [...shared, 'uBlur', 'uReady', 'uSun']); auni = names(ap, [...shared, 'uBox', 'uRot', 'uLook', 'uBounds', 'uShadow']);
+        uni = names(p, [...shared, 'uBlur', 'uReady', 'uSun']); auni = names(ap, [...shared, 'uBox', 'uRot', 'uLook', 'uAssetSat', 'uBounds', 'uShadow']);
         quad = g.createBuffer(); g.bindBuffer(g.ARRAY_BUFFER, quad); g.bufferData(g.ARRAY_BUFFER, new Float32Array([-1, -1, 1, -1, -1, 1, 1, 1]), g.STATIC_DRAW);
         g.enableVertexAttribArray(0);
         tex = g.createTexture(); g.bindTexture(g.TEXTURE_2D, tex);
@@ -675,7 +680,8 @@ void main() {
         if (x1 <= x0 || y1 <= y0) continue; // (off the screen)
         gl.uniform4f(auni.uBounds, (x0 / G.W) * 2 - 1, 1 - (y1 / G.H) * 2, (x1 / G.W) * 2 - 1, 1 - (y0 / G.H) * 2);
         gl.uniform4f(auni.uBox, l.x, l.y, aw / 2, ah / 2); gl.uniform3f(auni.uRot, co, si, l.flip ? 1 : 0);
-        gl.uniform3f(auni.uLook, l.opacity ?? 1, l.dark || 0, (l.hue || 0) * D2R);
+        gl.uniform1f(auni.uAssetSat, l.saturation || 0);
+        gl.uniform4f(auni.uLook, l.opacity ?? 1, l.dark || 0, (l.hue || 0) * D2R, l.contrast || 0);
         if (l.shadow) gl.uniform3f(auni.uShadow, aw * 0.05, aw * 0.08, aw * 0.06); else gl.uniform3f(auni.uShadow, 0, 0, 0); // (as it is painted on the flat map)
         gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
       }
@@ -850,6 +856,19 @@ void main() {
         // (audit YO12) players on both long sides: a name in the top half of the TV turns to the top edge (a little play round the middle, so it does not flip back and forth)
         if (opts.edit || seats === 'one') e._flip = false; else if (p.y < G.H * 0.47) e._flip = true; else if (p.y > G.H * 0.53) e._flip = false;
         e.style.transform = `translate(${p.x.toFixed(1)}px, ${p.y.toFixed(1)}px) rotate(${(L.turn + (e._flip ? 180 : 0)).toFixed(2)}deg) scale(${k.toFixed(4)})`;
+        // a place's note stands beside its name plate, on the side (and up or down) where it is all on the screen
+        const n = it.note ? e.querySelector('.atl-note:not(.leave)') : null;
+        if (n) {
+          const w = n.offsetWidth; const h = n.offsetHeight; const side = e.firstChild.offsetWidth / 2 + full * 0.4; const up = full * 2;
+          const an = ((L.turn + (e._flip ? 180 : 0)) * Math.PI) / 180; const cs = Math.cos(an) * k; const sn = Math.sin(an) * k;
+          let best = null;
+          for (const bot of [up, up - h / 2, up * 2 - h]) for (const x0 of [side, -side - w]) {
+            let out = 0;
+            for (const [qx, qy] of [[x0, -bot], [x0 + w, -bot], [x0, -bot - h], [x0 + w, -bot - h]]) { const sx = p.x + qx * cs - qy * sn; const sy = p.y + qx * sn + qy * cs; out += Math.max(0, -sx, sx - G.W) + Math.max(0, -sy, sy - G.H); }
+            if (!best || out < best.out - 1) best = { out, x0, bot };
+          }
+          n.style.left = `${best.x0.toFixed(1)}px`; n.style.bottom = `${best.bot.toFixed(1)}px`;
+        }
         const blur = soft > 0.6 ? `blur(${(soft / k).toFixed(1)}px)` : '';
         if (e.style.filter !== blur) e.style.filter = blur;
         e.style.setProperty('--flat', G.c.toFixed(3)); // (the ring on the ground lies as flat as the map leans)

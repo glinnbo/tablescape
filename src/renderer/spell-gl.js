@@ -1,7 +1,7 @@
 /*
  * Second Builder (second-spell-looks): spell areas drawn by the graphics card.
  *
- * Each damage type (FXDATA.SKINS) has its own look in one fragment shader: flames that roll and lick out of the
+ * Each damage type (FXDATA.SKINS) has its own look in a fragment shader: flames that roll and lick out of the
  * area, frost that grows in crystals, branching bolts, a pressure wave with dust, a bubbling pool, rolling gas
  * with light and shadow, a miasma with wisps, beams of light, a shimmering field, a psychic swirl, thick fog,
  * vines and thorns, inky darkness, an arcane nebula, water with caustics and foam, broken ground and dust, a
@@ -777,23 +777,28 @@ void main() {
   float t = uT; float age = uAge;
   Look L;
 #ifndef CPONLY
+#if GROUP == 0
   if (uSkin == 0) L = fire(p, r, al, ed, R, t, age);
   else if (uSkin == 1) L = cold(p, r, al, ed, R, t, age);
   else if (uSkin == 2) L = lightning(p, r, al, ac, ed, R, t, age);
-  else if (uSkin == 3) L = thunder(p, r, ed, R, t, age);
-  else if (uSkin == 4) L = acid(p, ed, t, age);
+  else L = thunder(p, r, ed, R, t, age);
+#elif GROUP == 1
+  if (uSkin == 4) L = acid(p, ed, t, age);
   else if (uSkin == 5) L = cloudy(p, ed, R, t, age, vec2(0.1, -0.06), 0.66, mix(uD, uC, 0.5), uL * 0.9 + uC * 0.15, uD * 0.6, 0.7);
   else if (uSkin == 6) L = necrotic(p, r, ed, R, t, age);
-  else if (uSkin == 7) L = radiant(p, r, al, ac, ed, R, t, age);
-  else if (uSkin == 8) L = force(p, r, ed, R, t, age);
+  else L = radiant(p, r, al, ac, ed, R, t, age);
+#elif GROUP == 2
+  if (uSkin == 8) L = force(p, r, ed, R, t, age);
   else if (uSkin == 9) L = psychic(p, r, ed, R, t, age);
   else if (uSkin == 10) L = cloudy(p, ed, R, t, age, (uShape == 2 ? uDir * 1.4 : vec2(0.07, -0.04)), 0.85, mix(uD, uC, 0.75), vec3(0.98), uD, 0.6);
-  else if (uSkin == 11) L = nature(p, ed, t, age);
-  else if (uSkin == 12) L = darkness(p, r, ed, R, t, age);
+  else L = nature(p, ed, t, age);
+#elif GROUP == 3
+  if (uSkin == 12) L = darkness(p, r, ed, R, t, age);
   else if (uSkin == 13) L = arcane(p, r, ed, R, t, age);
   else if (uSkin == 14) L = water(p, r, al, ed, R, t, age);
   else if (uSkin == 15) L = earth(p, r, ed, R, t, age);
   else L = swarm(p, ed, R, t, age);
+#endif
   float inside = smoothstep(-0.02, 0.18, ed);
 #else
   { // (7 Dec 2026: Cyberpunk RED's areas, in metres along the area)
@@ -819,18 +824,20 @@ void main() {
 }`;
 
   const stats = { drawn: 0, px: 0, why: '' };
-  let gl = null; let prog = null; let U = null; let canvas = null; let buf = null;
+  let gl = null; let groups = []; let canvas = null; let buf = null;
   // Second Builder (second-spell-warmup): the program is built without making the window wait. Built on the first
   // spell, on Windows it held the GM window for about ten seconds (DirectX translates this big program slowly). Now
   // warm() starts it while the start screen shows (KHR_parallel_shader_compile: the graphics process builds it, the
   // window goes on); until it is ready every spell is drawn the old way. Software graphics, no WebGL 2, a graphics
   // card too slow for it (timed once when built) or the GM's switch in Options → Performance: the old drawing.
   // state: idle → building → ready, or slow / off / failed (all three: the old drawing)
-  let state = 'idle'; let soft = false; let off = false; let ext = null; let fsh = null; let t0 = 0; let pollT = 0;
+  let state = 'idle'; let soft = false; let off = false; let ext = null; let t0 = 0; let pollT = 0;
   // (7 Dec 2026) Cyberpunk RED's fields: a second program, built once the first is (cp: its gl, program, uniforms, state)
   const cp = { gl: null, prog: null, U: null, fsh: null, state: 'idle', ms: 0, why: '' };
   const FS_CP = FS.replace('#version 300 es\n', '#version 300 es\n#define CPONLY 1\n');
-  const which = (id) => (id >= 17 ? [cp.prog, cp.U] : [prog, U]);
+  // Four smaller programs keep the first draw from blocking both screens.
+  // Skins 0 to 3, 4 to 7, 8 to 11 and 12 to 16. Cyberpunk stays separate.
+  const which = (id) => (id >= 17 ? cp : groups[Math.min(3, id >> 2)]);
   let renderer = ''; let waiters = [];
   const info = { buildMs: 0, testMs: 0, parallel: false };
   const SOFTWARE = /swiftshader|llvmpipe|software|basic render|softpipe/i; // (as trees.js)
@@ -844,7 +851,7 @@ void main() {
   function quit(next, why) {
     clearTimeout(pollT);
     state = next; stats.why = String(why || '').slice(0, 300);
-    if (next !== 'slow') { gl = null; prog = null; } // (slow: the program stays, Try again times it once more)
+    if (next !== 'slow') { gl = null; groups = []; } // (slow: the program stays, Try again times it once more)
     note(`the old drawing (${stats.why})${next === 'slow' && slowTries < TEST.waits.length ? '; timed again shortly' : ''}`);
     settle();
     // Glinn's log, 26 Nov 2026: twice the TV found an RTX 4080 "too slow" (45 and 284 ms a spell, 2 to 6 ms on other
@@ -870,9 +877,14 @@ void main() {
       ext = gl.getExtension('KHR_parallel_shader_compile'); info.parallel = !!ext;
       const sh = (type, src) => { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); return x; };
       t0 = performance.now();
-      prog = gl.createProgram();
-      gl.attachShader(prog, sh(gl.VERTEX_SHADER, VS)); gl.attachShader(prog, (fsh = sh(gl.FRAGMENT_SHADER, FS)));
-      gl.linkProgram(prog); // (no status asked here: asking would wait for the build)
+      const vertex = sh(gl.VERTEX_SHADER, VS);
+      groups = [0, 1, 2, 3].map((id) => {
+        const prog = gl.createProgram();
+        const fsh = sh(gl.FRAGMENT_SHADER, FS.replace('#version 300 es\n', '#version 300 es\n#define GROUP ' + id + '\n'));
+        gl.attachShader(prog, vertex); gl.attachShader(prog, fsh);
+        gl.linkProgram(prog);
+        return { prog, fsh, U: {} };
+      });
       canvas.addEventListener('webglcontextlost', (e) => { e.preventDefault(); quit('failed', 'the graphics card reset'); });
       state = 'building'; report();
       pollT = setTimeout(poll, ext ? 50 : 0); // (without the extension the first status waits for the build: once, here)
@@ -881,11 +893,12 @@ void main() {
   const NAMES = ['uBox', 'uSkin', 'uKind', 'uN', 'uPass', 'uBurst', 'uShape', 'uQuarter', 'uCirc', 'uPoly', 'uO', 'uDir', 'uCell', 'uT', 'uAge', 'uLevel', 'uA', 'uLen', 'uC', 'uL', 'uD', 'uSeed', 'uEye'];
   function poll() {
     if (state !== 'building' || !gl) return;
-    if (ext && !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR)) { pollT = setTimeout(poll, 50); return; }
+    if (ext && groups.some(({ prog }) => !gl.getProgramParameter(prog, ext.COMPLETION_STATUS_KHR))) { pollT = setTimeout(poll, 50); return; }
     try {
-      if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getShaderInfoLog(fsh) || gl.getProgramInfoLog(prog) || 'the program did not build');
-      U = {};
-      for (const n of NAMES) U[n] = gl.getUniformLocation(prog, n);
+      for (const { prog, fsh, U } of groups) {
+        if (!gl.getProgramParameter(prog, gl.LINK_STATUS)) throw new Error(gl.getShaderInfoLog(fsh) || gl.getProgramInfoLog(prog) || 'the program did not build');
+        for (const n of NAMES) U[n] = gl.getUniformLocation(prog, n);
+      }
       buf = gl.createBuffer();
       gl.bindBuffer(gl.ARRAY_BUFFER, buf);
       gl.bufferData(gl.ARRAY_BUFFER, new Float32Array([0, 0, 1, 0, 0, 1, 0, 1, 1, 0, 1, 1]), gl.STATIC_DRAW);
@@ -916,7 +929,7 @@ void main() {
   function timeIt() {
     const side = Math.floor(Math.sqrt(MAXPX / 4)); const px = new Uint8Array(4);
     const skins = [SKIN_IDS.fire ?? 0, SKIN_IDS.cloud ?? 10, SKIN_IDS.water ?? 14];
-    const runs = [-1, 0, 0, 1, 1, 2, 2]; const best = [Infinity, Infinity, Infinity]; let i = 0;
+    const runs = [0, 0, 1, 1, 2, 2]; const best = [Infinity, Infinity, Infinity]; let i = 0;
     const ready = (extra) => {
       state = 'ready'; stats.why = ''; slowTries = 0; clearTimeout(againT);
       note(`drawn by the graphics card (built in ${info.buildMs} ms${info.parallel ? ' in the background' : ''}, ${soft ? 'not timed' : `${info.testMs} ms a spell`}; ${renderer})${extra ? `; ${extra}` : ''}`);
@@ -945,25 +958,47 @@ void main() {
       ready();
     };
     if (soft) { done(0); return; }
+    let warmGroup = 0;
     const step = () => {
       if (state !== 'building' || !gl) return;
       try {
-        const k = runs[i++];
-        setTest(skins[Math.max(0, k)]);
-        const a = performance.now();
-        if (k < 0) paint(64, 64); else paint(side, side);
-        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // (waits until the card is done)
-        if (k >= 0) {
-          best[k] = Math.min(best[k], (performance.now() - a) * 4);
-          if (best[k] > SLOW_MS * 3) { done(best[k]); return; }
+        // The first draw can still cost much more than a spell. Warm each
+        // program on its own turn and let the window keep drawing while it finishes.
+        if (warmGroup < groups.length) {
+          const skin = warmGroup++ * 4;
+          const { prog, U } = which(skin);
+          setTest(skin, prog, U);
+          paint(64, 64, prog, U);
+          const fence = gl.fenceSync(gl.SYNC_GPU_COMMANDS_COMPLETE, 0);
+          if (!fence) throw new Error('could not start the spell timing');
+          gl.flush();
+          const check = () => {
+            if (state !== 'building' || !gl) return;
+            const result = gl.clientWaitSync(fence, 0, 0);
+            if (result === gl.TIMEOUT_EXPIRED) { pollT = setTimeout(check, 8); return; }
+            gl.deleteSync(fence);
+            if (result === gl.WAIT_FAILED) { quit('failed', 'could not finish the spell timing'); return; }
+            step();
+          };
+          pollT = setTimeout(check, 8);
+          return;
         }
+        const k = runs[i++];
+        const skin = skins[k];
+        const { prog, U } = which(skin);
+        setTest(skin, prog, U);
+        const a = performance.now();
+        paint(side, side, prog, U);
+        gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, px); // (waits until the card is done)
+        best[k] = Math.min(best[k], (performance.now() - a) * 4);
+        if (best[k] > SLOW_MS * 3) { done(best[k]); return; }
         if (i < runs.length) { pollT = setTimeout(step, 0); return; }
         done(Math.max(...best));
       } catch (err) { quit('failed', (err && err.message) || err); }
     };
     step();
   }
-  function setTest(skin) {
+  function setTest(skin, prog, U) {
     gl.useProgram(prog);
     gl.uniform4f(U.uBox, 0, 0, 10, 10); gl.uniform1i(U.uSkin, skin); gl.uniform1i(U.uKind, 0); gl.uniform1i(U.uShape, 0); gl.uniform1i(U.uBurst, 0);
     gl.uniform3f(U.uCirc, 5, 5, 5); gl.uniform1i(U.uN, 0); gl.uniform1i(U.uQuarter, 0); gl.uniform2f(U.uO, 5, 5); gl.uniform2f(U.uDir, 1, 0); gl.uniform1f(U.uCell, 1); gl.uniform1f(U.uLen, 5);
@@ -971,7 +1006,7 @@ void main() {
     gl.uniform3f(U.uC, 1, 0.5, 0.15); gl.uniform3f(U.uL, 1, 0.85, 0.5); gl.uniform3f(U.uD, 0.3, 0.08, 0.02); gl.uniform2f(U.uSeed, 1.37, 2.11);
   }
   // both passes side by side: body on the left, light on the right (W × H each)
-  function paint(W, H, pg = prog, u = U) {
+  function paint(W, H, pg, u) {
     if (canvas.width < 2 * W || canvas.height < H) { canvas.width = Math.max(canvas.width, 2 * W); canvas.height = Math.max(canvas.height, H); }
     gl.useProgram(pg);
     gl.bindBuffer(gl.ARRAY_BUFFER, buf);
@@ -1003,7 +1038,7 @@ void main() {
     if (state === 'slow' && gl) { clearTimeout(againT); slowTries = 0; state = 'building'; timeIt(); return warm(); } // (asked by hand: it gets its three more tries again)
     if (state === 'building') return warm();
     clearTimeout(againT); slowTries = 0;
-    state = 'idle'; gl = null; prog = null;
+    state = 'idle'; gl = null; groups = [];
     return warm();
   }
   const rgb = (hex) => { const n = parseInt(String(hex).slice(1), 16); return [((n >> 16) & 255) / 255, ((n >> 8) & 255) / 255, (n & 255) / 255]; };
@@ -1018,7 +1053,7 @@ void main() {
     if (state !== 'ready') return false;
     const id = SKIN_IDS[FXDATA.lookOf(sp.skin)] ?? 13;
     if (id >= 17 && !(cp.gl === gl && cp.state === 'ready')) return false; // (Cyberpunk's: until their program is built, grenades.js draws them without it)
-    const [pg, U] = which(id);
+    const { prog: pg, U } = which(id);
     const m = ctx.getTransform();
     const k = Math.hypot(m.a, m.b); // layer pixels a map unit
     const cell = opts.cell || cellOf(sp, tpl);
@@ -1087,7 +1122,7 @@ void main() {
   const supported = () => { begin(); return state === 'ready'; }; // (never waits: warm() does)
   // Second Builder (second-spell-warmup): the GM's switch; tests on software graphics (as Trees.allowSoft)
   const setOff = (v) => { off = !!v; };
-  const allowSoft = (v) => { soft = !!v; if (soft && state === 'off') { state = 'idle'; gl = null; prog = null; } return soft; };
+  const allowSoft = (v) => { soft = !!v; if (soft && state === 'off') { state = 'idle'; gl = null; groups = []; } return soft; };
   return { draw, supported, stats, SKIN_IDS, cellOf, warm, warmCP, retry, status, setOff, allowSoft, TEST };
 })();
 // Second Builder (second-spell-warmup): build it from the start, in the background (the start screen waits for it)

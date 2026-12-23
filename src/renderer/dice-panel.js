@@ -134,7 +134,7 @@ const DicePanel = (() => {
       bind(() => { rollBtn.disabled = !poolCount(); rollBtn.dataset.tip = rollBtn.disabled ? 'Pick dice first' : 'Rolls it on the table (drag it onto the hotbar to keep this roll)'; }); // (YS3: greyed, the tip says why)
       const log = beforeLog('dice');
       return h('div', { class: 'stack' }, pad, hand,
-        stepper({ name: 'Bonus', label: 'Bonus', get: () => D.bonus, set: (v) => { D.bonus = v; refresh(); }, prev: (v) => Math.max(-20, v - 1), next: (v) => Math.min(20, v + 1), fmt: (v) => (v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0'), minusTip: 'Lower', plusTip: 'Higher', typed: true, min: -20, max: 20 }), // (YS19: typed or held)
+        stepper({ name: 'Bonus', label: 'Bonus', get: () => D.bonus, set: (v) => { D.bonus = v; refresh(); }, prev: (v) => Math.max(-50, v - 1), next: (v) => Math.min(50, v + 1), fmt: (v) => (v > 0 ? `+${v}` : v < 0 ? `−${Math.abs(v)}` : '0'), minusTip: 'Lower', plusTip: 'Higher', typed: true, min: -50, max: 50 }), // (YS19: typed or held)
         advBox, row(rollBtn), resultLine('dice'), row(offTv()), log);
     }
     function dieGlyph(s) {

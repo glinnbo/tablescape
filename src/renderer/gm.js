@@ -121,6 +121,7 @@ const App = (() => {
     const prevScreen = S && S.screen;
     S = s;
     document.body.dataset.screen = s.screen;
+    document.documentElement.dataset.icons = s.settings && s.settings.icons === 'plain' ? 'plain' : 'own'; // (This screen → Icons)
     document.body.classList.toggle('corners-sharp', !(s.settings && s.settings.corners === 'round')); // (Beta 3.68: Options → This screen → Corners; Sharp unless Round is picked)
     document.getElementById('home').hidden = s.screen !== 'home' && s.screen !== 'campaign';
     document.getElementById('play').hidden = s.screen !== 'play';
@@ -137,7 +138,7 @@ const App = (() => {
 
   // Prototype 21: updates, next to the version on the start screen and a campaign's page (nothing on the maps: there
   // you prepare or run a session). Check for updates; the maid runs along while it downloads; ready: Restart now
-  // (the Windows installer shows its progress, then Tablescape opens again) or it installs when Tablescape closes.
+  // (it installs without a window, then Tablescape opens again) or it installs when Tablescape closes.
   let updEl = null; let updManualAt = 0; let updTimer = 0; let lastU = null;
   function renderUpdate(u) {
     if (u !== undefined) lastU = u;
@@ -221,7 +222,7 @@ const App = (() => {
     const body = h('div', { class: 'upd-done' },
       h('img', { class: 'upd-done-maid', src: 'maid-success.webp', alt: '' }),
       h('div', { class: 'upd-done-txt' },
-        h('h2', {}, top.length ? `Now on ${label}` : 'Update successful'),
+        h('h2', {}, top.length ? `Now on Tablescape ${label}` : 'Update successful'),
         ...(top.length ? [h('ul', { class: 'upd-done-top' }, ...top.map((t) => h('li', {}, t))),
           h('div', { class: 'modal-actions' },
             h('button', { class: 'btn', onclick: () => { dlg.close(); Guide.open('news'); } }, iconEl('sparkles'), 'All changes'),
@@ -317,7 +318,7 @@ const App = (() => {
       });
       calBox.append(
         h('p', { class: 'hint' }, 'Hold any bank or ID card flat against the TV. Make the frame on the TV exactly as big as the card.'),
-        h('div', { class: 'ctl-row' },
+        h('div', { class: 'ctl-row calib-size' },
           h('button', { class: 'icon-btn big', 'aria-label': 'Frame smaller', 'data-tip': 'Smaller', onclick: () => nudge(1 / 1.004) }, iconEl('minus')),
           sl,
           h('button', { class: 'icon-btn big', 'aria-label': 'Frame bigger', 'data-tip': 'Bigger', onclick: () => nudge(1.004) }, iconEl('plus'))),
@@ -383,7 +384,7 @@ const App = (() => {
       if (!r || r.canceled) return;
       if (!r.ok) { UI.toast(r.error || 'That did not work.', { kind: 'error' }); return; }
     } }, iconEl('folder'), 'Move the library…');
-    const demo = h('button', { class: 'btn small opt-demo', onclick: () => TransferUI.importDemo() }, iconEl('plus'), 'Add the demo campaign');
+    const demo = h('button', { class: 'btn small opt-demo', onclick: () => TransferUI.importDemo() }, iconEl('plus'), 'Add the demo campaigns');
     return h('div', { class: 'stack' },
       h('div', { class: 'ctl', 'data-tip': 'Your maps, tokens, sounds and campaigns' }, h('span', { class: 'ctl-label' }, 'Your library'), // (UI audit VJ10)
         h('div', { class: 'ctl-row' }, pathEl, h('button', { class: 'btn small ghost', onclick: () => ts.library('open') }, 'Open')),
@@ -466,27 +467,27 @@ const App = (() => {
     { id: 'check', label: 'Table check', icon: 'checklist', // (Beta 3.19: was the status line on the home screen)
       tips: ['Is the table ready: the TV, one inch is one inch, the speakers, Spotify, missing files, the players here today.', 'While something needs a look, Tablescape settings on the home screen has an orange dot.', 'Check again looks for the speakers once more (a TV switched on later).'] },
     { id: 'tv', label: 'TV', icon: 'device-tv',
-      tips: ['Black bars flickering on the TV over an animated map: Video on the TV → Advanced → Best picture (or Safest), then restart.', 'Calibrate: match the frame on the TV to a bank card; then one inch on the TV is one inch.', 'Without calibrating, the size comes from the screen diagonal.',
-        'TV text scales the round, countdowns, turn order, markers and spell badges; the map keeps its size.', 'A table in a window on this screen closes with Esc; on a TV, use Close table window.', 'B switches the blackout on or off anywhere.'] },
+      tips: ['Black bars flickering on the TV over an animated map: Video on the TV → Best picture (or Safest), then restart.', 'Calibrate: match the frame on the TV to a bank card; then one inch on the TV is one inch.', 'Without calibrating, the size comes from the screen diagonal.',
+        'Text on the table scales the round, countdowns, turn order, markers and spell badges; the map keeps its size.', 'A table in a window on this screen closes with Esc; on a TV, use Close table window.', 'B switches the blackout on or off anywhere.'] },
     { id: 'picture', label: 'Picture', icon: 'brightness',
       tips: ['Each TV keeps its own picture.', 'Set the TV itself to its most natural mode (Movie or Cinema) first.', 'Gamma above 1 lifts the dark middle tones without washing out black.',
         'Reference picture: the black box should be black, not grey, and the white one white without glaring.'] },
     { id: 'tokens', label: 'Tokens', title: 'Tokens: new and on my screen', icon: 'user-circle', // (YD7: named apart from Campaign settings → Tokens on the table)
       tips: ['A token keeps its squares; only its picture is drawn bigger.',
-        'One token with a picture that has a wide margin: click it → its sheet → More → Size → Bigger or Smaller.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.', // (YD32: no toolbar since the sheet)
+        'One token with a picture that has a wide margin: right-click it → Size → Bigger or Smaller.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.', // (YD32: no toolbar since the sheet)
         'Name tags, numbers, the turn glow and shadows on the TV, and how tokens move: Campaign settings → Tokens on the table.'] },
     { id: 'sound', label: 'Sound', icon: 'volume',
       tips: ['A speaker that is not connected (the TV switched off) falls back to the system\'s default.', 'Effects: soundboard, spell sounds, thunder, the countdown.',
         'Mute (under the table preview) fades all table sound out and back in.'] },
     { id: 'perf', label: 'Performance', icon: 'gauge',
-      tips: ['Quality: Best, Balanced or Light. Light: lighter effects on the TV and your screen stands still. Advanced → Effects on the TV: Medium has fewer particles; Low also 30 frames a second on the TV, and video maps stand still on your screen.', 'The frames per second show under the table preview.',
+      tips: ['Auto targets 60 fps on the TV, or 30 on Low. Advanced lets you change the target independently. Travel still moves on a Still preview. Reset overrides (in Advanced) goes back to the preset and keeps map limits, loading and renderer choices; Reset defaults resets those too, and the limit of the map on the TV.', 'The frames per second show under the table preview.',
         'Animated assets are prepared once (the little maid runs at the top meanwhile); after that many animations stay smooth.', 'Living trees are drawn by the graphics card: lighter effects on the TV draw them less sharp (Low also without their soft shadows). Without a graphics card they are still pictures.', 'An animated asset that should be sharp whatever it costs: select it → the film button (Sharp video).', 'The benchmark measures the map on the TV as it is now: run it again after a change to see what it did.'] },
     { id: 'screen', label: 'This screen', icon: 'device-desktop',
       tips: ['Ctrl + and Ctrl − change the size anywhere, Ctrl 0 goes back to 100%. The TV stays as it is.', 'Hotbar: a row, two rows or a column. Right-click the hotbar for the same.', 'Drag the hotbar by its grip to put it anywhere; a double-click on the grip puts it back.',
         'Phones and tablets can connect: on, your remote and the players\' phones connect over your home network as soon as you use them; off, nothing listens.'] },
     { id: 'library', label: 'Library', icon: 'folder',
       tips: ['Moving copies everything to the new place (another disk, say), then Tablescape starts again from there.', 'A folder synced to the cloud works, but files can be busy for a moment while it syncs.',
-        'Add the demo campaign: the newest demo comes in next to your campaigns. Yours stay as they are, an older demo too.'] },
+        'Add the demo campaigns: the newest ones (the maid\'s cottage, and the milk alley for Cyberpunk RED) come in next to your campaigns. Yours stay as they are, an older demo too.'] },
   ];
   const CAMP_SECTIONS = [
     { id: 'campaign', label: 'Campaign', icon: 'building-castle',
@@ -525,8 +526,8 @@ const App = (() => {
     picture: ['Brightness', 'Contrast', 'Gamma', 'Saturation', 'Warmth', 'Black level', 'Reference picture on the TV'],
     tokens: ['Picture size', () => PIC_SIZES().map(([, label]) => label), 'Reset', 'Size', 'Place them hidden', 'New copies get a number (Goblin 1, 2, 3)', 'Name tag', 'Snap to the grid', 'Selection ring'],
     sound: ['Speakers', 'Ambience and music play on', 'Sound effects play on', 'Spotify', 'Fight music starts with Initiative', 'Mixing', 'Lower the ambience while effects play', SFX_WORDS.head, SFX_WORDS.play, SFX_WORDS.vol, SFX_WORDS.each, 'Pads and screen effects'], // (YL18: the two named volumes, in place of the one "Volume"; YQ15 Spotify, YQ23 Mixing)
-    perf: ['Quality', 'Ask to lower the effects when the TV stutters', 'Effects on the TV', 'Animated assets on your screen', 'Effects on your screen', 'Who draws the animations', () => `Realistic ${FXDATA.areaWord()} (graphics card)`, 'Build tools show the whole map with light and effects', 'Animated assets', 'Clear the cache', 'Benchmark'],
-    screen: ['Size of everything in this window', 'Corners', 'Hotbar', 'Show a tool\'s keys when you pick it', 'Phones and tablets can connect'],
+    perf: ['Quality', 'Custom', 'GM screen', 'Player TV', 'Best', 'Balanced', 'Light', 'Low', 'Map limit', 'Advanced', 'Maximum TV FPS', 'Effects resolution', 'Particle density', 'Living tree shadows', 'Preview FPS', 'Animated assets', 'Travel preview FPS', 'Editing area', 'Map preloading', 'TV map image cache', 'Preload while a map is live', 'Animation renderer', () => 'Realistic ' + FXDATA.areaWord() + ' (graphics card)', 'When the TV stutters', 'Performance checks', 'Compare presets', 'Clear the cache', 'Benchmark'],
+    screen: ['Size of everything in this window', 'Corners', 'Icons', 'Hotbar', 'Show a tool\'s keys when you pick it', 'Phones and tablets can connect'],
     library: ['Your library', 'Move the library…', 'Demo campaign'],
     campaign: ['Rename', 'Cover picture', 'Show in folder', 'Backups', 'Export', 'Delete campaign…'],
     rules: ['Rules'],
@@ -542,6 +543,20 @@ const App = (() => {
   const pct = (v) => `${Math.round(v * 100)}%`;
   const optHead = (t) => h('h3', { class: 'opt-h' }, t);
   const set = () => (S && S.settings) || {};
+  // the small landscape on a quality card: the same picture with less and less in it (stars, light on the water, trees)
+  function perfArt(i) {
+    const sky = ['#18283b', '#22354a', '#263b4c', '#314556'][i]; const low = ['#928575', '#898071', '#7a7973', '#6c777a'][i];
+    let a = '<svg class="art" viewBox="0 0 180 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="perfSky' + i + '" x2="0" y2="1"><stop stop-color="' + sky + '"/><stop offset="1" stop-color="' + low + '"/></linearGradient></defs><rect width="180" height="80" fill="url(#perfSky' + i + ')"/>';
+    for (let j = 0; j < [38, 38, 18, 6][i]; j++) a += '<circle cx="' + (j * 71 % 179) + '" cy="' + (j * 19 % 35) + '" r="' + (0.35 + j % 3 * 0.16) + '" fill="#ffe8bf" opacity=".7"/>';
+    a += '<circle cx="110" cy="28" r="11" fill="#f4c88a"/><path d="M0 54L18 32 26 36 53 14 75 32 82 28 102 42 129 30 144 36 180 20V64H0" fill="#465566"/><path d="M20 40 53 14 75 32 51 23 41 30 47 23Z" fill="#b3bdc1"/><path d="M52 15 75 32 82 28 112 51 72 53Z" fill="#334453"/><path d="M0 40 22 35 74 51 106 49 144 39 180 36V62H0Z" fill="#233844"/><path d="M0 54H180V80H0Z" fill="#506572"/><path d="m0 53 68 1 23 9 59-10h30v27H0" fill="#374f5f"/>';
+    for (let j = 0; j < [15, 15, 8, 3][i]; j++) a += '<path stroke="' + (j % 2 ? '#9fabb0' : '#e2be85') + '" opacity=".68" d="M' + (97 + (j * 13 % 24)) + ' ' + (55 + j * 1.6) + 'h' + (16 - j * 0.65) + '"/>';
+    for (let j = 0; j < [34, 34, 17, 8][i]; j++) {
+      const x = j % 2 ? 180 - j * 1.8 : j * 1.8; const size = 10 + (j * 13 % 23);
+      a += '<path transform="translate(' + x + ' ' + (63 - (j % 4)) + ') scale(' + (size / 28) + ')" fill="#152930" d="M0-28 -6-14 -3-15 -9-5 -5-6 -11 0H11L5-6 9-5 3-15 6-14Z"/>';
+    }
+    return a + '<path fill="#12232c" d="M0 57 21 60 30 57 74 68 42 69 92 80H0ZM180 53 153 59 129 61 162 66 137 71 126 80H180Z"/></svg>';
+  }
+
   function optSection(id, bind) {
     const st = () => S;
     if (id === 'picture') return picturePanel(st, bind);
@@ -696,60 +711,111 @@ const App = (() => {
     if (id === 'tokens') return tokensSection(bind);
     if (id === 'sound') return soundSection(bind);
     if (id === 'perf') {
-      const mapLine = h('div', { class: 'ctl-row map-quality' });
+      const presets = [
+        ['Best', 'Full motion', 100, 100],
+        ['Balanced', 'Default', 25, 100],
+        ['Light', 'Lighter effects', 0, 75],
+        ['Low', 'Low-end PCs', 0, 25]
+      ];
+      const levels = ['high', 'medium', 'low'];
+      const motion = { '20': '20 fps', '30': '30 fps', smooth: 'Full motion', light: '12 fps', still: 'Still' };
+      const travel = { smooth: 'Full speed', light: 'About 30 fps', still: 'About 12 fps' };
+      const tvText = (q, fps) => ({ high: 'High', medium: 'Medium', low: 'Low' })[q] + ' detail · ' + (fps || (q === 'low' ? 30 : 60)) + ' fps target';
+      const defaults = { tvFps: 0, fxRes: 0, particles: 0, treeShade: 'auto', followAssets: true, travelRate: 'auto' };
+      const choose = ([basePreset,, dmDetail, tvDetail]) => ts.settings({ ...defaults, basePreset, dmDetail, tvDetail });
+      const restore = h('button', { class: 'link-btn', onclick: () => {
+        const x = set();
+        ts.settings({ ...defaults, basePreset: x.basePreset, dmDetail: x.dmDetail, tvDetail: x.tvDetail });
+      } });
+      const detail = (label, key, def) => sliderCtl(bind, { label, min: 0, max: 100, step: 25, def,
+        fmt: (n) => n + '%', get: () => set()[key], set: (n) => ts.settings({ basePreset: 'Custom', [key]: Math.round(n / 25) * 25 }) });
+      const customCard = h('button', { class: 'perf-custom', onclick: () => ts.settings({ basePreset: 'Custom' }) }, 'Custom');
+      const rates = [0, 20, 30, 40, 60];
+      const fps = sliderCtl(bind, { label: 'Maximum TV FPS', min: 0, max: 4, step: 1, def: 0,
+        tip: 'Scene effects and travel. Auto targets 60 fps or 30 on Low. Video playback keeps its own speed.',
+        fmt: (i) => rates[i] ? rates[i] + ' fps' : 'Auto', get: () => rates.indexOf(set().tvFps), set: (i) => ts.settings({ tvFps: rates[i] }) });
+      const options = (label, key, pairs, extra = {}) => segCtl(bind, { label, options: pairs.map(([value, label, tip]) => ({ value, label, tip })),
+        get: () => set()[key], set: (v) => ts.settings({ [key]: v }), ...extra });
+      const percent = (label, key, values) => options(label, key, values.map((n) => [n, n ? n + '%' : 'Auto']));
+      const speeds = [['light', '12'], ['20', '20'], ['30', '30'], ['smooth', 'Full']];
+      const section = (title, ...kids) => h('div', { class: 'perf-group' }, optHead(title), ...kids);
+      const cards = presets.map((p, i) => h('button', { class: 'perf-card', onclick: () => choose(p) },
+        h('span', { html: perfArt(i) }), h('span', { class: 'perf-tick', 'aria-hidden': 'true' }, '✓'), h('b', {}, p[0]), h('small', {}, p[1])));
+      const tv = h('b'), tvNote = h('small'), gm = h('b'), gmNote = h('small');
+      const mapTitle = h('b', { 'data-flash': 'Map limit' }), mapNote = h('small');
+      const limit = UI.pick({ 'aria-label': 'Live map quality limit', onchange: () => {
+        const mapId = st().table?.liveMapId;
+        if (mapId) ts.settings({ mapQuality: { mapId, level: limit.value || null } });
+      } }, ...[['', 'Use global quality'], ['medium', 'Medium or lower'], ['low', 'Low only']].map(([value, label]) => h('option', { value }, label)));
+      const reset = h('button', { class: 'link-btn', 'data-tip': 'Reset performance settings and clear the live map limit. Other map limits stay as they are.', onclick: () => {
+        const mapId = st().table?.liveMapId;
+        ts.settings({ ...defaults, basePreset: 'Balanced', dmDetail: 25, tvDetail: 100, autoDraw: false, autoLower: false, preloadMap: 'auto', mapCache: 'normal', backgroundPrep: true, quality: 'high', gmAnim: 'still', gmFx: 'still', fpsWatch: true, spellGpu: true, buildWide: true, animDraw: 'cpu',
+          ...(mapId ? { mapQuality: { mapId, level: null } } : {}) });
+      } }, '↺  Reset defaults');
+      let previous;
       bind(() => {
-        const s = st();
-        const mid = s.table && s.table.liveMapId;
-        const lv = mid && s.settings && s.settings.mapQuality ? s.settings.mapQuality[mid] : null;
-        const sig = `${mid}|${lv}`;
-        if (mapLine.dataset.sig === sig) return;
-        mapLine.dataset.sig = sig;
-        mapLine.innerHTML = '';
-        mapLine.hidden = !lv;
-        if (!lv) return;
-        mapLine.append(iconEl('gauge'), h('span', { class: 'grow' }, `${s.table.liveName || 'This map'} plays lighter (Effects on the TV: ${lv === 'low' ? 'Low' : 'Medium'})`),
-          h('button', { class: 'btn small', onclick: () => ts.settings({ mapQuality: { mapId: mid, level: null } }) }, 'Back to normal'));
+        const x = set(), table = st().table || {}, mid = table.liveMapId;
+        const cap = mid && x.mapQuality?.[mid] || '';
+        const base = x.quality || 'high', a = x.gmAnim || 'light', f = x.gmFx || 'light';
+        const sig = JSON.stringify([mid, table.liveName, cap, base, a, f, x.dmDetail, x.tvDetail, x.basePreset, ...Object.keys(defaults).map((k) => x[k])]);
+        if (sig === previous) return;
+        previous = sig;
+        restore.textContent = 'Reset overrides';
+        const custom = f !== ({ 0: 'still', 25: 'still', 50: 'light', 75: '30', 100: 'smooth' })[x.dmDetail] || a !== f || Object.entries(defaults).some(([k, v]) => x[k] !== v);
+        const match = custom ? -1 : presets.findIndex((p) => p[0] === x.basePreset && p[2] === x.dmDetail && p[3] === x.tvDetail);
+        cards.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === match)));
+        customCard.setAttribute('aria-pressed', String(match < 0));
+        const q = levels[Math.max(levels.indexOf(base), levels.indexOf(cap), 0)];
+        tv.textContent = x.tvDetail === 0 ? 'Minimal' : tvText(q, x.tvFps);
+        tvNote.textContent = x.tvDetail === 0 ? 'Minimal · No cliffs' : x.tvDetail === 25 ? 'Flat cliffs' : x.tvDetail === 75 && !custom ? 'Reduced effects resolution' : custom ? ['Resolution ' + (x.fxRes || { high: 100, medium: 80, low: 60 }[q]) + '%', 'Particles ' + (x.particles || { high: 100, medium: 70, low: 45 }[q]) + '%'].join(' · ') : { high: 'Full effects and shadows', medium: 'Fewer particles, lighter effects', low: 'Simpler effects and shadows' }[q];
+        gm.textContent = a === f ? motion[f] + ' preview' : 'Assets · ' + motion[a] + ' / Effects · ' + motion[f];
+        gmNote.textContent = (x.dmDetail === 0 ? 'No cliffs · ' : x.dmDetail === 25 ? 'Flat cliffs · ' : '') + 'Travel · ' + (x.travelRate === 'auto' ? ((f === 'still' && x.dmDetail > 0 ? travel.light : travel[f]) || motion[f]) : motion[x.travelRate]);
+        limit.disabled = !mid;
+        limit.value = cap;
+        mapTitle.textContent = mid ? 'Map limit · ' + (table.liveName || 'Live map') : 'Map limit';
+        mapNote.textContent = !mid ? 'Send a map to the TV first.' : !cap ? 'Follows global quality.' : q === base ? 'Global quality already meets this limit.' : 'Reduced on this map only.';
       });
-      // G1 (open point): one Quality choice sets the TV and your screen together; the single settings are under Advanced
-      const QUALITY = { best: ['high', 'smooth'], balanced: ['high', 'light'], light: ['medium', 'still'] };
-      const qNow = () => { const x = set(); const q = x.quality || 'high'; const a = x.gmAnim || 'light'; const f = x.gmFx || 'light';
-        return Object.keys(QUALITY).find((k) => QUALITY[k][0] === q && QUALITY[k][1] === a && a === f) || ''; };
-      return h('div', { class: 'stack' },
-        segCtl(bind, { label: 'Quality', custom: 'Custom', options: [
-          { value: 'best', label: 'Best', tip: 'Everything at full speed, on the TV and on your screen. For a strong computer' },
-          { value: 'balanced', label: 'Balanced', tip: 'The TV at its best; your screen at about 12 frames a second' },
-          { value: 'light', label: 'Light', tip: 'When the TV stutters: lighter effects on the TV; your screen stands still' }],
-        get: qNow, set: (v) => { const [q, a] = QUALITY[v]; ts.settings({ quality: q, gmAnim: a, gmFx: a }); } }),
-        mapLine,
-        toggleCtl(bind, { label: 'Ask to lower the effects when the TV stutters', get: () => set().fpsWatch, set: (v) => ts.settings({ fpsWatch: v }) }),
+      return h('div', { class: 'stack perf-menu' },
+        h('div', { class: 'ctl-row' }, h('b', { class: 'grow' }, 'Quality'), customCard, reset),
+        h('div', { class: 'perf-cards', role: 'group', 'aria-label': 'Quality' }, ...cards),
+        detail('GM screen', 'dmDetail', 25), detail('Player TV', 'tvDetail', 100),
+        h('div', { class: 'perf-screens', 'aria-live': 'polite' },
+          h('div', {}, h('span', {}, iconEl('device-tv'), 'Player TV'), tv, tvNote),
+          h('div', {}, h('span', {}, iconEl('device-desktop'), 'GM screen'), gm, gmNote)),
+        h('div', { class: 'ctl-row perf-map' }, h('div', { class: 'grow' }, mapTitle, mapNote), limit),
         h('details', { class: 'opt-adv' }, h('summary', {}, 'Advanced'),
-          segCtl(bind, { label: 'Effects on the TV', options: [
-            { value: 'high', label: 'High' },
-            { value: 'medium', label: 'Medium', tip: 'Fewer particles, lighter effect layers' },
-            { value: 'low', label: 'Low', tip: 'For weaker computers: 30 frames a second on the TV; video maps stand still on your screen' }],
-          get: () => set().quality || 'high', set: (v) => ts.settings({ quality: v }) }),
-          segCtl(bind, { label: 'Animated assets on your screen', options: [
-            { value: 'smooth', label: 'Full speed' },
-            { value: 'light', label: '12 fps', tip: 'About 12 frames a second on your screen; the TV plays at full speed' },
-            { value: 'still', label: 'Still', tip: 'Standing still on your screen; the TV plays them' }],
-          get: () => set().gmAnim || 'light', set: (v) => ts.settings({ gmAnim: v }) }),
-          // Prototype 19: the effects (mist, fire, weather, flickering light, spells) on your screen
-          segCtl(bind, { label: 'Effects on your screen', options: [
-            { value: 'smooth', label: 'Full speed', tip: 'Every frame your screen shows: smoothest, heaviest for the laptop' },
-            { value: 'light', label: '12 fps', tip: 'About 12 frames a second on your screen; the TV plays at full speed' },
-            { value: 'still', label: 'Still', tip: 'Drawn only when something changes: lightest. The TV plays them' }],
-          get: () => set().gmFx || 'light', set: (v) => ts.settings({ gmFx: v }) }),
-          segCtl(bind, { label: 'Who draws the animations', options: [
-            { value: 'cpu', label: 'Processor', tip: 'The default: smooth with many animations' },
-            { value: 'gpu', label: 'Graphics card', tip: 'Lighter with few animations. "Graphics card vs processor" below picks the better one' }],
-          get: () => set().animDraw || 'cpu', set: (v) => ts.settings({ animDraw: v }) })),
-        h('div', { class: 'pop-sep' }), // (YQ24.3: the two switches below are not Advanced's content)
-        spellGpuCtl(set, bind), // Second Builder (second-spell-warmup)
-        toggleCtl(bind, { label: 'Build tools show the whole map with light and effects', tip: 'Off: light and effects are drawn only inside the TV frame, as while playing', get: () => set().buildWide !== false, set: (v) => ts.settings({ buildWide: v }) }), // (R8: the hint line became its tip)
-        h('div', { class: 'pop-sep' }),
-        animPanel(st, bind),
-        h('div', { class: 'pop-sep' }),
-        benchPanel(bind));
+          h('div', { class: 'perf-advanced' },
+            h('div', { class: 'ctl-row' }, h('b', { class: 'grow' }, 'Picture and motion'), restore),
+            section('Player TV', fps,
+              percent('Effects resolution', 'fxRes', [0, 50, 75, 100]),
+              percent('Particle density', 'particles', [0, 25, 50, 75, 100]),
+              options('Living tree shadows', 'treeShade', [['auto', 'Auto'], ['off', 'Off'], ['ground', 'Low', 'Ground shadows only'], ['full', 'High']])),
+            section('GM preview',
+              options('Preview FPS', 'gmFx', [['still', 'Still'], ...speeds], { set: (v) => ts.settings({ gmFx: v, ...(set().followAssets ? { gmAnim: v } : {}) }) }),
+              options('Animated assets', 'gmAnim', [['follow', 'Follow preview'], ['still', 'Still'], ['smooth', 'Full']], {
+                get: () => set().followAssets ? 'follow' : set().gmAnim, custom: 'Custom',
+                set: (v) => ts.settings({ followAssets: v === 'follow', gmAnim: v === 'follow' ? set().gmFx : v }) }),
+              options('Travel preview FPS', 'travelRate', [['auto', 'Auto'], ...speeds]),
+              options('Editing area', 'buildWide', [[false, 'TV frame'], [true, 'Entire map']])),
+            section('Loading and memory',
+              options('Map preloading', 'preloadMap', [['off', 'Off'], ['edit', 'Edited map'], ['auto', 'Auto', 'Prepare the edited map with at least 12 GB of system memory']]),
+              options('TV map image cache', 'mapCache', [['minimal', 'Minimal', 'No extra images'], ['normal', 'Balanced', 'Up to 96 MB of recent backgrounds'], ['extended', 'Extended', 'Up to 256 MB, limited by system memory']]),
+              toggleCtl(bind, { label: 'Preload while a map is live', get: () => set().backgroundPrep, set: (v) => ts.settings({ backgroundPrep: v }), off: () => set().preloadMap === 'off' })),
+            section('Rendering',
+              options('Animation renderer', 'animDraw', [['auto', 'Auto', 'Use the last renderer test winner, or the processor until tested'], ['cpu', 'Processor'], ['gpu', 'Graphics card']], {
+                get: () => set().autoDraw ? 'auto' : set().animDraw, set: (v) => ts.settings(v === 'auto' ? { autoDraw: true } : { autoDraw: false, animDraw: v }) }),
+              spellGpuCtl(set, bind),
+              options('When the TV stutters', 'fpsWatch', [['off', 'Off'], ['ask', 'Suggest'], ['auto', 'Automatic', 'Lower this map’s saved quality limit after sustained stutter']], {
+                get: () => !set().fpsWatch ? 'off' : set().autoLower ? 'auto' : 'ask',
+                set: (v) => ts.settings({ fpsWatch: v !== 'off', autoLower: v === 'auto' }) })))),
+        h('details', { class: 'opt-adv' }, h('summary', {}, 'Performance checks'),
+          h('div', { class: 'stack' }, animPanel(st, bind), h('div', { class: 'pop-sep' }), benchPanel(bind))),
+        h('details', { class: 'opt-adv' }, h('summary', {}, 'Compare presets'),
+          h('div', { class: 'stack' }, ...presets.map((p) => h('div', { class: 'ctl-row' },
+            h('div', { class: 'grow' }, h('b', {}, p[0]), h('small', {}, 'Player TV · ' + p[3] + '%'),
+              h('small', {}, 'GM screen · ' + p[2] + '%')),
+            h('button', { class: 'btn small', onclick: () => choose(p) }, 'Use ' + p[0]))))));
+
     }
     if (id === 'screen') {
       // (YQ11: the window changes size when the slider is let go, not under the held mouse)
@@ -761,6 +827,8 @@ const App = (() => {
         // Beta 3.68 (Glinn): square corners, the big pieces (panels, menus, messages) with two cut corners
         segCtl(bind, { label: 'Corners', options: [{ value: 'sharp', label: 'Sharp', tip: 'Square, panels and menus with cut corners' }, { value: 'round', label: 'Round' }],
           get: () => set().corners || 'sharp', set: (v) => ts.settings({ corners: v }) }),
+        segCtl(bind, { label: 'Icons', options: [{ value: 'own', label: 'Two-tone' }, { value: 'plain', label: 'Plain', tip: 'The thin lines from before' }],
+          get: () => set().icons || 'own', set: (v) => ts.settings({ icons: v }) }),
         segCtl(bind, { label: 'Hotbar', options: [['10x1', '10 × 1'], ['5x2', '5 × 2'], ['2x5', '2 × 5'], ['1x10', '1 × 10']].map(([value, label]) => ({ value, label })),
           get: () => (hot() ? hot().shape() : '10x1'), set: (v) => { if (hot()) hot().setShape(v); refreshOptions(); } }),
         // Prototype 25: a line with a tool's keys for a few seconds when you pick it
@@ -973,7 +1041,7 @@ const App = (() => {
     const moTxt = (r) => { const x = mo(r); return x && x.count ? `${x.ratio} % of their speed` : '–'; };
     const slowTxt = (r) => { const x = mo(r); return x && x.slowest ? h('span', { 'data-tip': x.slowest.name }, `${x.slowest.fps} of ${x.slowest.want} fps · `, UI.wrapName(x.slowest.name, 'bench-name')) : '–'; };
     const stillTxt = (r) => { const x = mo(r); return x && x.still ? `${(x.still.ms / 1000).toFixed(x.still.ms < 1000 ? 2 : 1)} s` : '–'; };
-    const footTxt = (r) => `${r.quality} effects · your screen ${({ smooth: 'full speed', light: '12 fps', still: 'still' })[r.gmAnim] || r.gmAnim}${r.gmFx ? `, effects ${({ smooth: 'full speed', light: '12 fps', still: 'still' })[r.gmFx] || r.gmFx}` : ''} · drawn by the ${r.animDraw === 'cpu' ? 'processor' : 'graphics card'}`;
+    const footTxt = (r) => (r.tvFps ? r.tvFps + ' fps target · ' + (r.fxRes ? r.fxRes + '% FX · ' : '') + (r.particles ? r.particles + '% particles · ' : '') : '') + `${r.quality} effects · your screen ${({ smooth: 'full speed', light: '12 fps', still: 'still', '20': '20 fps', '30': '30 fps' })[r.gmAnim] || r.gmAnim}${r.gmFx ? `, effects ${({ smooth: 'full speed', light: '12 fps', still: 'still', '20': '20 fps', '30': '30 fps' })[r.gmFx] || r.gmFx}` : ''} · drawn by the ${r.animDraw === 'cpu' ? 'processor' : 'graphics card'}`;
     const animTxt = (r) => (r.anim ? `${r.anim.animated}${r.anim.animated ? ` (${r.anim.baked} prepared${r.anim.blended ? `, ${r.anim.blended} smoothed` : ''}${r.anim.videos ? `, ${r.anim.videos} videos` : ''})` : ''}` : '–');
     if (rs.length === 2) { // videos vs baked, or (Beta 1) graphics card vs processor
       const [a, b] = rs;

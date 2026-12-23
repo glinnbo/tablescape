@@ -73,7 +73,7 @@ const CommandSearch = (() => {
           if (l.role !== 'token') continue;
           const label = `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`;
           put({ key: `tok:${l.id}`, group: 'On this map', rank: 0, label, sub: `${m.name}${l.hidden ? ' · hidden from the players' : ''}`, thumb: l.path, thumbKind: l.kind === 'video' ? 'video' : 'image', round: true,
-            acts: [act('Select', () => ctx.selectToken(l.id)), act(l.hidden ? 'Show to the players' : 'Hide from the players', () => ctx.cmd('layer.update', { id: l.id, hidden: !l.hidden })),
+            acts: [act('Select', () => ctx.selectToken(l.id)), act(l.hidden ? 'Show to the players' : 'Hide from the players', () => { const hid = !l.hidden; return ctx.cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) UI.toast(`${label}: ${hid ? 'hidden' : 'shown'}`, { undo: () => ctx.cmd('history.undo', { mapId: r.mapId }) }); return r; }); }),
               act('Turn order', () => ctx.toggleTurn(l)), act('Remove', () => ctx.removeToken(l))] });
         }
         for (const tr of m.triggers || []) put({ key: `trg:${tr.id}`, group: 'On this map', rank: 0.5, label: tr.name, sub: `Trigger · ${tr.steps.length} step${tr.steps.length === 1 ? '' : 's'}`, icon: 'bolt', acts: [act('Run', () => ctx.runTrigger(tr.id))] });
@@ -106,7 +106,7 @@ const CommandSearch = (() => {
       for (const p of ctx.boardPads()) put({ key: `pad:${p.key}`, group: 'Sounds', rank: 2.7, label: p.name, fav: p.fav, sub: `Soundboard${p.files.length > 1 ? ` · one of ${p.files.length}` : ''}`, icon: 'volume', acts: [act('Play', () => ctx.playPad(p))] });
       // the library
       const LIB = { maps: ['Maps', 'New map from this', (x) => ctx.libActs(x)[0].action()], tokens: ['Tokens', 'Place', (x) => ctx.place(x, 'token')], assets: ['Assets', 'Place', (x) => ctx.place(x, 'asset')],
-        portraits: ['Portraits', 'Into the Conversation', (x) => ctx.talk(x)], handouts: ['Handouts', 'Show on the table', (x) => ctx.cmd('handout.show', { path: x.path }).then((r) => { if (r && r.undo) UI.toast(r.label, { undo: () => ctx.cmd(r.undo.type, r.undo.payload) }); return r; })], // (YK6)
+        portraits: ['Portraits', 'Into the Conversation', (x) => ctx.talk(x)], handouts: ['Handouts', 'Show on the table', (x) => ctx.cmd('handout.show', { path: x.path, add: true }).then((r) => { if (r && r.error) UI.toast(r.error, { kind: 'error' }); else if (r && r.undo) UI.toast(r.label, { undo: () => ctx.cmd(r.undo.type, r.undo.payload) }); return r; })], // (YK6)
         overlays: ['Overlays', 'On this map', (x) => ctx.hot({ kind: 'overlay', ref: { path: x.path, kind: x.kind, cat: x.cat }, label: niceName(x.name) })],
         sounds: ['Sounds', 'Play on this map', (x) => ctx.hot({ kind: 'sound', ref: { path: x.path, kind: 'audio', cat: 'sounds' }, label: niceName(x.name) })] };
       // YR19: the Library's own verbs (Tab: the others, its Ready list, Show in the Library); what needs a map is greyed, not left out

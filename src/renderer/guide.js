@@ -11,7 +11,7 @@ const Guide = (() => {
   let noteDraft = ''; // 4.0.1: what was typed for a problem report stays when the Guide closes
 
   const KEYS = () => { const R = FXDATA.current(); const A = R.areas; const one = A.one === 'spell' ? 'a spell' : 'an area'; const Verb = A.verb.charAt(0).toUpperCase() + A.verb.slice(1); return [ // (5 Dec 2026, the review: the ruleset's words)
-    ['Build', [['M', 'Move the map (also while Build is folded)'], ['S', 'Assets: trees, rocks, furniture'], ['E', 'Effects, lights and weather'], ['W', 'Walls and doors (W again: next mode)'], ['Y', 'Draw, on a drawn map (Y again: next tool)'], ['K', 'Layers'], ['G', 'Grid on or off']]],
+    ['Build', [['M', 'The map\'s brightness, contrast and colours (also while Build is folded)'], ['S', 'Assets: trees, rocks, furniture'], ['E', 'Effects, lights and weather'], ['W', 'Walls and doors (W again: next mode)'], ['Y', 'Draw, on a drawn map (Y again: next tool)'], ['K', 'Layers'], ['G', 'Grid on or off'], ['Shift G', 'The Grid panel']]],
     ['Play', [['V', 'Select and move tokens'], ['N', 'Tokens: click to drop NPCs'], ['U', 'Party marker: where it is (arrow keys: one square)'], ['R / C', 'Reveal / cover fog'], ['A', A.tool], ['P', 'Point: ping, laser, ruler (P again: next)'], ['Shift P', 'Ruler'], ['D', 'Sketch: chalk, pen, eraser (D again: next)'], ['X', 'Marks: pins, numbers, labels, counters'], ['J', 'Marks: a note only you see'], ['O', 'Conversation: NPC portraits on the table'], ['Shift O', 'Handouts'], ['Shift J', 'Session log'], ['Q', 'Toolbox: map tools and panels'], ['I', 'Initiative'], ['Enter', 'Next turn / next round']]], // Third Builder (third-marks-tool): D, X, J
     [`${A.tool} and assets`, [['Click', `${Verb} or stamp`], ['Drag', `Aim a cone, line${R.shapes && !R.shapes.includes('cube') ? '' : ' or cube'} / scatter assets`], ['Ctrl + wheel', 'Turn by 15° (Shift: 5°), also placed areas and assets'], ['Shift while aiming', 'Snap to 15°'], ['+  −', `${A.one === 'spell' ? 'Spell' : 'Area'} size in ${Geom.dist(R.grid.sizes[0])} steps`], ['[  ]', 'Asset size'], ['A picked asset\'s frame', 'Sides: flat or long · corners: size · knob: turn'], ['Shift + drag', 'Select several assets'], ['Alt', 'Place or measure without snapping']]],
     ['Draw (drawn maps)', [['Drag', 'A room, a round room, a wall, stairs (Shift: square, circle, straight)'], ['Click', 'A shape corner by corner; Enter, double-click or right-click closes it'], ['Alt while drawing', 'Erase instead'], ['Backspace / Esc', 'Take the last corner back / drop the shape']]],
@@ -25,6 +25,42 @@ const Guide = (() => {
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['4.0', [
+      'The first stable Tablescape: the whole app was gone through panel by panel, on big screens and small ones, and what was found wrong was put right',
+      'Your work is safer: one file that cannot be written no longer stops the others from being saved, a restored backup is put in place in one step, and moving the library leaves nothing behind',
+      'If the graphics card is reset in mid-evening, both screens come back by themselves within seconds, and the fog stays closed the whole time',
+      'Two demo campaigns: the maid\'s cottage has a flying map now, and the milk alley is new, a rainy alley and two towers for Cyberpunk RED. Settings, Library, Add the demo campaigns brings them in',
+      'Updates install without questions: Restart now closes Tablescape, and a little later it opens again as the new version',
+      'A token moved from a phone goes its way in one smooth motion, and its light and the light\'s reflection go with it',
+      'What the players may not see stays unseen: an enemy under the fog is not named in the turn order, and gives itself away to no phone',
+      'Performance (Settings): four choices with a picture, Best, Balanced, Light and Low, a slider each for the GM screen and the TV, and a limit for a single map. If you come from 3.77 yours shows as Custom: Balanced is one click',
+      'Low is lighter and shows more: painted effects that were missing on the TV are there as a still tint',
+      'Assets, Effects, Spells, Grid, Travel and Floors: shorter panels; a row opens its settings beside the panel',
+      'Under the TV preview: a row with mute and a small volume slider for every sound on the table (map, music, video, crowd, traffic, loops), the areas with their rounds left, and Go or Halt for a travelling map',
+      'Icons of its own, two-tone, with other pictures under Cyberpunk RED. Settings, This screen, Icons: Plain brings the old ones back',
+      'Handouts: a click adds one to the table, another click puts it away; the small button on its picture shows only that one',
+      'Text handouts fit their datapad: the text finds its own size, wide tables shrink instead of being cut off, and A− A+ sets another. A note\'s own header, hidden comments and link marks stay out of the players\' sight',
+      'Conversation: only the figure itself can be grabbed, and only that one moves; Shift + drag moves the whole group',
+      'Layers: the groups start closed, and the one of what you picked on the map opens by itself. Walls: the panel is laid out like the others',
+      'Smoother over a travelling map: the party marker, a brush, an asset or a window you drag. Zooming a map with a big picture or big assets no longer stops the GM screen for a moment',
+      'Travel: Edit route shows the whole strip, to place scenery along the way. Spawning: rate, size, variation, density and a look for what passes by',
+      'Floors: Ascend, Fade or Instant, with Drop height, Edge shadow and an Atmospheric tint; both screens move at the same time',
+      'Cliffs: veins in the rock, more light on the faces',
+      'Crowd: walking people go smoothly round every bend, they twitched on a line painted by hand',
+      'A new map opens on the TV once its water, grass and cliffs are drawn',
+      'Undo: tokens sent to another floor come back one by one, a fight\'s round stays with the turn order, several picked tokens are hidden or removed together',
+      'A door between two rooms side by side opens both walls; a room drawn on a tilted grid follows the grid',
+      'A new map finds its printed grid more often at the right size, and says when a file is damaged or cannot be used instead of calling it missing',
+      'Pathfinder: AC and Perception over 40, enemies before players on a tie. Cyberpunk RED: whole condition names, metres and rounds everywhere',
+      'Exported campaigns carry the sounds of their cues and snapshots with them, and no folder names of your PC',
+      'Phones: a phone that comes back lets go of a token it was handed, and the tablet deck fits a phone held sideways',
+      'A campaign file can be dropped anywhere on the window, a zipped asset pack on the map too; a second map picture dropped on a map can become a new map',
+      'Grid opens on Match, never with the eraser in hand; M opens only the map\'s brightness and colours. A new installation on a PC with 8 GB of memory or less starts at Light',
+    ], [
+      'Stable: saving, backups and the fog hold when something goes wrong',
+      'Four Performance choices, from Best to Low for a weak PC',
+      'Shorter panels: a row opens its settings beside it',
+    ]],
     ['Beta 3.77', [
       'A click only looks: maps, handouts, portraits and overlays open big first, and only a named button such as Show on the table sends them to the TV',
       'The tool stays in your hand after you place something: tokens, portals, neon signs, security pieces',
@@ -673,7 +709,7 @@ const Guide = (() => {
       'New for these lights: Reach, for the next one or the picked one (bright and dim light together)',
     ]],
     ['Beta 3.50', [
-      'Conversation is a window of its own with a small TV: click a portrait and it speaks, drag the speaker sideways, pull a corner to size one, ✕ takes it out (a click never does)',
+      'Conversation is a window of its own with a small TV: click a portrait and it speaks, drag one to move it, pull a corner to size one, ✕ takes it out (a click never does)',
       'The picked portrait\'s Bloodied, Shaded and Hidden sit right under the small TV; ⚙ holds the size, the blur and a new switch: the speaker\'s name on the band',
       'Tall portraits may reach over the far side\'s band, away from the players looking at them; portraits without transparency fade out at the top edge too',
       'Bloodied at 100 % now covers the figure: a second spray, splats and drips down the body',
@@ -1192,8 +1228,8 @@ const Guide = (() => {
       h('ul', { class: 'guide-checks' },
         li('screens', b('Two screens. '), 'Tablescape runs on your laptop; the table shows on a TV lying flat (or a projector). ', b('Tablescape settings → TV'), ' picks the TV and opens the table there. With one screen only, the table opens as a window, so you can try everything.'),
         li('inch', b('One inch is one inch. '), 'Hold a bank card against the TV and match the outline (Tablescape settings → TV → Calibrate). The grid then fits your miniatures: one square is one inch.'),
-        li('campaign', b('A campaign has chapters, chapters have maps. '), 'Pick the demo campaign on the home screen, press ', b('Prepare the maps'), ', pick a map, and press ', kbd('T'), ' to send it to the table. What you prepare stays on your screen until you send it.',
-          camps && !camps.some((c) => /Demo/.test(c.name || '')) && typeof TransferUI === 'object' ? h('button', { class: 'btn small guide-demo', onclick: (e) => { e.preventDefault(); close(); TransferUI.importDemo(); } }, iconEl('plus'), 'Add the demo campaign') : null), // (YQ27.5: when the demo was deleted)
+        li('campaign', b('A campaign has chapters, chapters have maps. '), 'Pick a demo campaign on the home screen, press ', b('Prepare the maps'), ', pick a map, and press ', kbd('T'), ' to send it to the table. What you prepare stays on your screen until you send it.',
+          camps && !camps.some((c) => /Demo/.test(c.name || '')) && typeof TransferUI === 'object' ? h('button', { class: 'btn small guide-demo', onclick: (e) => { e.preventDefault(); close(); TransferUI.importDemo(); } }, iconEl('plus'), 'Add the demo campaigns') : null), // (YQ27.5: when the demo was deleted)
         li('players', b('Players and their cards. '), 'Home screen → ', b('Players'), ': one card per player. The card\'s ', b('Map token'), ' is their token on the map.'), // (YV9)
         li('phones', b('Phones. '), 'Toolbox → ', b('Player phones'), ' → ', b('Join code'), '. Each player scans it and picks a character.'),
         li('fight', b('A fight. '), 'Toolbox → ', b('Initiative'), ', give everyone a number, then ', b('Start the fight'), '.'),
@@ -1207,7 +1243,7 @@ const Guide = (() => {
         item(b('Screen effects '), 'cover the whole table, with sound (earthquake, explosion, blood, gas): Toolbox → Screen effects, starred ones with ', kbd('Shift'), ' + a number.'),
         item(b('The hotbar '), 'above the map bar: drag tokens, assets, sounds and maps onto it; ', kbd('1'), ' – ', kbd('0'), ' use them.'),
         item(b('Blackout '), '(', kbd('B'), ') hides the table while you move things; Break puts a dial on the table.'),
-        item(b('Floors '), 'stack maps over each other: the floor below shows through the see-through parts of the picture. Floors at the top right lists them: a click picks one, a double-click goes there, a drag moves it up or down, a right-click has the rest. The arrows beside the table preview (', kbd('PageUp'), ' / ', kbd('PageDown'), ') go up and down; the table comes along when it shows the floor you are on. Zoom, and The floor below (Smaller, Dimmer, Blur), set how the floors show.')), // (Floors)
+        item(b('Floors '), 'stack maps over each other: the floor below shows through the see-through parts of the picture. Floors at the top right lists them: a click picks one, a double-click goes there, a drag moves it up or down, a right-click has the rest. The arrows beside the table preview (', kbd('PageUp'), ' / ', kbd('PageDown'), ') go up and down; the table comes along when it shows the floor you are on. Transition & depth sets how the table moves between floors (Ascend, Fade or Instant) and how the floors below look.')), // (Floors)
       v ? h('p', { class: 'hint' }, `Table: ${v.windowed ? 'as a window on this screen (no second screen found)' : `${v.world.w}×${v.world.h} on the TV`}${v.calibrated ? ', calibrated' : ', size from the diagonal: calibrate it'}.`) : null);
   }
 
@@ -1222,7 +1258,7 @@ const Guide = (() => {
     return h('div', { class: 'guide-text' },
       h('h3', {}, 'The library'),
       p('Everything Tablescape shows lives in one folder, the library. Put your own files into its folders, or drop them onto the map or the library drawer (', kbd('L'), '): they are copied in.'),
-      p('A map, an asset or a tile picked in the library closes it: the map is next. A token, an overlay, a sound, a handout or a portrait is used at once: the library stays open and its card flashes.'), // (YR41)
+      p('A click on a map, a handout, a portrait or an overlay shows it big, with buttons for what to do with it. A token, an asset or a tile is in your hand: the map is next. A sound plays once.'), // (YR41)
       h('ul', { class: 'guide-list' }, // (YR49: the drawer itself)
         li(b('Ctrl-click '), 'tokens and portraits to pick several; put them on the Ready list at once.'),
         li(b('The tick '), 'on a picture puts it on this chapter\'s Ready list, the strip at the bottom of the library.'),
@@ -1232,7 +1268,7 @@ const Guide = (() => {
       h('div', { class: 'guide-table' }, ...folders.map(([n, d]) => h('div', { class: 'guide-row' }, h('b', {}, n), h('span', {}, d)))),
       p('Tablescape settings → Library shows where the library is and can ', b('move'), ' it, to another disk for instance. A sync folder (OneDrive, Dropbox) works, but syncing while you play can make files busy for a moment.'),
       h('h3', {}, 'Animated assets'),
-      p('An animated asset is prepared the first time a map uses it (the little maid runs along the top meanwhile). Tablescape settings → Performance lists them.'),
+      p('An animated asset is prepared the first time a map uses it (the little maid runs along the top meanwhile). Tablescape settings → Performance → Performance checks lists them.'),
       h('h3', {}, 'Safety net'),
       h('ul', { class: 'guide-list' },
         li(b('Backups '), '(right-click a campaign, or Campaign settings → Campaign): a copy is made each time you open a campaign: the last 10 are kept, and one a day for two weeks and one a week for three months.'),
@@ -1295,7 +1331,7 @@ const Guide = (() => {
   const newsList = (items) => h('ul', { class: 'guide-list' }, ...items.map((t) => li(t)));
   function newsTab() {
     const [ver, items, top] = NEWS[0];
-    const now = h('section', { class: 'news-now' }, h('h3', {}, ver),
+    const now = h('section', { class: 'news-now' }, h('h3', {}, /^\d/.test(ver) ? `Tablescape ${ver}` : ver),
       ...(top && top.length ? [h('ul', { class: 'guide-list news-top' }, ...top.map((t) => li(t))),
         h('details', { class: 'news-fold' }, h('summary', {}, `All ${items.length} changes`), newsList(items))] : [newsList(items)]));
     const older = NEWS.slice(1).map(([v, its]) => h('details', { class: 'news-fold news-old' },
@@ -1334,7 +1370,7 @@ const Guide = (() => {
       h('h3', {}, 'Things to know'),
       h('ul', { class: 'guide-list' },
         li('A window that stops (out of memory, a graphics driver) is loaded again by itself and says so. If that happens often, the report tells why.'),
-        li('A stuttering TV: Tablescape settings → Performance. The benchmark measures the map on the TV; "Graphics card vs processor" keeps the better way of drawing animations.'),
+        li('A stuttering TV: Tablescape settings → Performance: pick Light or Low. Under Performance checks, the benchmark measures the map on the TV; "Graphics card vs processor" keeps the better way of drawing animations.'),
         li('The table went dark when the TV was switched off: it comes back by itself when the TV does.'),
         li('A campaign or map shown as damaged: nothing was lost yet. A backup brings it back.')));
   }

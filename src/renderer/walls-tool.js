@@ -284,7 +284,7 @@ const WallsTool = (() => {
     function pointerMove(d, e, pt) {
       if (d.kind === 'wallroom' || d.kind === 'walldoor') {
         d.b = snapPt(pt, e);
-        view().setWallPreview({ segs: d.kind === 'wallroom' ? roomSegs(d.a, d.b) : [[d.a.x, d.a.y, d.b.x, d.b.y]], door: d.kind === 'walldoor', kind: d.kind === 'wallroom' ? kindArg().kind : null, at: d.b, snapped: d.b.snapped, onWall: !!d.b.wall });
+        view().setWallPreview({ segs: d.kind === 'wallroom' ? roomSegs(map().grid, d.a, d.b) : [[d.a.x, d.a.y, d.b.x, d.b.y]], door: d.kind === 'walldoor', kind: d.kind === 'wallroom' ? kindArg().kind : null, at: d.b, snapped: d.b.snapped, onWall: !!d.b.wall });
       } else if (d.kind === 'wallend') {
         // (UI audit VG5: with the Walls tool a corner needs a real pull, 7 px: a shaky click moved it and snapped it to the grid)
         if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > (d.fallback === 'wall' ? 7 : 3)) d.moved = true;
@@ -312,7 +312,7 @@ const WallsTool = (() => {
       if (d.kind === 'wallroom') {
         const b = snapPt(pt, e);
         view().setWallPreview(null);
-        if (Math.abs(b.x - d.a.x) > 0.05 && Math.abs(b.y - d.a.y) > 0.05) cmd('wall.add', { segs: roomSegs(d.a, b), ...kindArg() });
+        if (roomSegs(map().grid, d.a, b).every((q) => Math.hypot(q[2] - q[0], q[3] - q[1]) > 0.05)) cmd('wall.add', { segs: roomSegs(map().grid, d.a, b), ...kindArg() });
       } else if (d.kind === 'walldoor') {
         const b = snapPt(pt, e);
         view().setWallPreview(null);
@@ -477,17 +477,16 @@ const WallsTool = (() => {
     }
 
     // ---------- popover ----------
-    // (Beta 3.61) the five tools stand at the panel's side; what a wall is, is three tiles; the rare things fold
-    // under More; the foot counts the walls and has Load and Remove all
+    // (Beta 3.61) the five tools stand at the panel's side; what a wall is, is three tiles. (22 Dec 2026, Glinn's picture)
+    // then the two switches, the row Sight (its card beside the panel, as in Fog of war) and Load; the foot counts the
+    // walls and has Remove all
     let sides = null;
     function buildPop(o = {}) {
       const { tiles, toggle, slider, btn, row, bind, sideTabs, popFold, popFoot } = c();
       sides = { els: [sideTabs(MODES, () => W.mode, setMode, { cls: 'side-tools wl-modes', again: o.again, label: 'Tool' })] };
       const out = [];
-      // (YC22) a map without walls: the import stands at the top (the foot keeps its Load)
-      const loadTop = btn('Load walls from a file', 'file-import', () => loadFile(), { kind: 'wide wl-load-top', tip: 'Dungeon Alchemist, Dungeondraft, Dungeon Fog, Arkenforge (Universal VTT: .dd2vtt, .uvtt) or Foundry VTT (.json, .db)' });
-      bind(() => { loadTop.hidden = !!map().walls.length; });
-      out.push(loadTop);
+      // (22 Dec 2026: one button, always there; it stood at the top of a map without walls (YC22) and small in the foot)
+      const load = btn('Load walls from a file', 'file-import', () => loadFile(), { kind: 'wide wl-load', tip: 'Dungeon Alchemist, Dungeondraft, Dungeon Fog, Arkenforge (Universal VTT: .dd2vtt, .uvtt) or Foundry VTT (.json, .db)' });
       // Prototype 14: what the walls and rooms are: walls, windows (see through, no walking through), invisible (only feet stop)
       const kinds = (list, get, set) => { const t = tiles(list, get, set); t.classList.add('pop-tiles', `n${list.length}`, 'wl-kinds'); return h('div', { class: 'ctl' }, h('span', { class: 'ctl-label pop-sec' }, 'Kind'), t); };
       const KINDS = [
@@ -516,9 +515,15 @@ const WallsTool = (() => {
       out.push(snapT);
       // line of sight
       out.push(toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }));
-      out.push(popFold('wallsMore', 'More',
-        slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => ctx.send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }),
-        row(btn('Party marker', 'users-group', () => { ctx.setTool('party'); ctx.openPop('party'); }, { kind: 'small', tip: 'The party sees and explores from its marker: put it on the map, set its light and darkvision (U)' }))));
+      const dark = (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`);
+      const sight = popFold('wallsSight', 'Sight',
+        toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }),
+        slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => ctx.send(k, 'vision.update', { dim: v }), fmt: dark }),
+        toggle({ label: 'Remember lit areas', get: () => map().light.memory, set: (v) => cmd('light.update', { memory: v }) }),
+        row(btn('Party marker', 'users-group', () => { ctx.setTool('party'); ctx.openPop('party'); }, { kind: 'small', tip: 'The party sees and explores from its marker: put it on the map, set its light and darkvision (U)' })));
+      const val = h('span', { class: 'fold-val' }); sight.insertBefore(val, sight.lastElementChild);
+      bind(() => { const t = map().vision.on ? dark(map().vision.dim) : 'Off'; if (val.textContent !== t) val.textContent = t; });
+      out.push(sight, load);
       const status = h('span', { class: 'grow hint wl-status' });
       const clear = btn('Remove all', 'trash', () => undoable('wall.clear', {}), { kind: 'small danger wl-clear', tip: 'Remove all walls and doors (Ctrl+Z brings them back)' });
       bind(() => {
@@ -527,9 +532,7 @@ const WallsTool = (() => {
         status.textContent = !mm.walls.length ? 'No walls yet' : `${walls} wall${walls === 1 ? '' : 's'}, ${doors} door${doors === 1 ? '' : 's'}`;
         clear.disabled = !mm.walls.length;
       });
-      out.push(popFoot(status,
-        btn('Load', 'file-import', () => loadFile(), { kind: 'small wl-load', tip: 'Load walls from a file: Dungeon Alchemist, Dungeondraft, Dungeon Fog, Arkenforge (Universal VTT: .dd2vtt, .uvtt) or Foundry VTT (.json, .db)' }),
-        clear));
+      out.push(popFoot(status, clear));
       return h('div', { class: 'stack walls-pop' }, ...out);
     }
     return {
@@ -538,8 +541,10 @@ const WallsTool = (() => {
     };
   }
 
-  function roomSegs(a, b) {
-    return [[a.x, a.y, b.x, a.y], [b.x, a.y, b.x, b.y], [b.x, b.y, a.x, b.y], [a.x, b.y, a.x, a.y]];
+  function roomSegs(g, a, b) { // (along the grid, also a tilted one)
+    let c = { x: b.x, y: a.y }; let d = { x: a.x, y: b.y };
+    if (g.angle && !Geom.isHex(g)) { const p = Geom.toLocal(g, a.x, a.y); const q = Geom.toLocal(g, b.x, b.y); c = Geom.fromLocal(g, q.u, p.v); d = Geom.fromLocal(g, p.u, q.v); }
+    return [[a.x, a.y, c.x, c.y], [c.x, c.y, b.x, b.y], [b.x, b.y, d.x, d.y], [d.x, d.y, a.x, a.y]];
   }
   function rectOf(a, b) { return { x: Math.min(a.x, b.x), y: Math.min(a.y, b.y), w: Math.abs(b.x - a.x), h: Math.abs(b.y - a.y) }; }
   // does a wall touch a rectangle?

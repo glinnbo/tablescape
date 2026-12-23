@@ -87,7 +87,7 @@ module.exports = (area) => {
     await t.cmd('edit.open', { id: next });
     await t.send(next);
     if (base !== 'ink') {
-      const look = await t.until(async () => { const d = (await t.tvDebug()).mapLook; return d && d.runs > runs0 && d.phase === 'idle' && d; }, 12000, 'the map change to run and clear');
+      const look = await t.until(async () => { const d = (await t.tvDebug()).mapLook; return d && d.runs > runs0 && d.phase === 'idle' && d; }, 25000, 'the map change to run and clear');
       t.eq(look.kind, base, 'the map change that ran');
       t.eq(look.prepared, true, 'its pictures were there before its first frame');
       t.eq(await t.t(`document.querySelector('#table-maplook').childElementCount`), 0, 'what is left of it on the TV');
@@ -98,7 +98,7 @@ module.exports = (area) => {
     }
     t.eq((await t.tvDebug()).liveId, next, 'the map on the TV');
     // (29 Nov 2026) the new map was loaded under the closed cover, and the cover opened on a map that was ready
-    const ch = await t.until(async () => { const c = (await t.tvDebug()).mapChange; return c.runs > change0.runs && !c.covering && c; }, 12000, 'the change to be over');
+    const ch = await t.until(async () => { const c = (await t.tvDebug()).mapChange; return c.runs > change0.runs && !c.covering && c; }, 25000, 'the change to be over'); // (22 Dec 2026: the cover stays until water, grass and cliffs are drawn; their shaders are made fresh in every test, about 7 s)
     t.ok(ch.loadedCovered === true && ch.ready && ch.ready.ok, 'loaded under the closed cover, opened on a ready map', ch);
     t.eq(ch.settled, true, 'the state was applied under the closed cover, not as it opened');
     // (the covers that carry something on the wind go on moving while the table is covered: leaves, snow, sand, sparks; 9 Dec 2026: the smoke's swirls)

@@ -193,6 +193,8 @@ void main() {
       this.gl = gl;
       this.onLost = (e) => { e.preventDefault(); this.dead = true; this.F.clear(); this.masks.clear(); if (onGone) onGone(); };
       el.addEventListener('webglcontextlost', this.onLost);
+      this.parallel = gl.getExtension('KHR_parallel_shader_compile');
+      this.onGone = onGone;
       this.pSim = this.prog(VS_SIM, SIM); this.pOut = this.prog(VS_OUT, OUT); this.pBend = this.prog(VS_OUT, BEND);
       // the bent map: a canvas of its own under this one, set to overlay (the view puts it in its place: bendEl)
       this.bendEl = document.createElement('canvas'); this.bendEl.className = el.className; this.bendEl.style.mixBlendMode = 'overlay';
@@ -206,10 +208,14 @@ void main() {
       const gl = this.gl; const p = gl.createProgram();
       for (const [t, src] of [[gl.VERTEX_SHADER, vs], [gl.FRAGMENT_SHADER, fs]]) {
         const sh = gl.createShader(t); gl.shaderSource(sh, src); gl.compileShader(sh);
-        if (!gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
+        if (!this.parallel && !gl.getShaderParameter(sh, gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(sh));
         gl.attachShader(p, sh);
       }
       gl.bindAttribLocation(p, 0, 'aP'); gl.linkProgram(p);
+      return this.parallel ? { p } : this.uniforms(p);
+    }
+    uniforms(p) {
+      const gl = this.gl;
       if (!gl.getProgramParameter(p, gl.LINK_STATUS)) throw new Error(gl.getProgramInfoLog(p));
       const U = {}; const n = gl.getProgramParameter(p, gl.ACTIVE_UNIFORMS);
       for (let i = 0; i < n; i++) { const a = gl.getActiveUniform(p, i); U[a.name.replace(/\[0\]$/, '')] = gl.getUniformLocation(p, a.name); }
@@ -308,6 +314,19 @@ void main() {
     frame(boxes, W, H, dt, t, light, ground, water) {
       if (this.dead) return false;
       const gl = this.gl; const el = this.el;
+      if (this.parallel) {
+        // Keep asking for a frame until the first wake can draw without waiting on the driver.
+        if (gl.isContextLost()) return false;
+        const programs = [this.pSim, this.pOut, this.pBend];
+        if (!programs.every((q) => gl.getProgramParameter(q.p, this.parallel.COMPLETION_STATUS_KHR))) return true;
+        this.parallel = null;
+        try {
+          for (const q of programs) q.U = this.uniforms(q.p).U;
+        } catch (err) {
+          console.error(err); this.destroy(); if (this.onGone) this.onGone();
+          return false;
+        }
+      }
       if (el.width !== W || el.height !== H) { el.width = W; el.height = H; el.style.width = `${W}px`; el.style.height = `${H}px`; }
       const seen = new Set(); let busy = false; const draws = [];
       gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.viewport(0, 0, W, H); gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);

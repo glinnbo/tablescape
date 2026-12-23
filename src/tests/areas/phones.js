@@ -54,7 +54,7 @@ module.exports = (area) => {
     const sd = ph.stream(D.token);
     try {
       await t.until(() => sd.last, 4000, 'the DM phone\'s state');
-      const dmOnly = Object.keys(sd.last).filter((k) => !['role', 'campaign', 'party', 'fight', 'handouts', 'ctl', 'msg', 'rules'].includes(k));
+      const dmOnly = Object.keys(sd.last).filter((k) => !['role', 'campaign', 'party', 'fight', 'handouts', 'ctl', 'msg', 'rules', 'icons'].includes(k));
       t.ok(dmOnly.length >= 3, 'the DM phone has its own things', dmOnly);
       t.eq(dmOnly.filter((k) => k in sa.last), [], 'of them on a player\'s phone');
       t.eq(sa.last.role, 'player', 'the player phone\'s role');
@@ -837,10 +837,17 @@ module.exports = (area) => {
       for (const dir of ['e', 'e', 'e', 'e', 'e']) t.ok((await step(dir)).ok, `a step ${dir}`);
       await t.until(() => F().total === 35, 3000, '35 ft planned');
       t.ok(await t.until(() => tv(`const tag = document.querySelector('.sv-trail-total'); return tag && tag.classList.contains('past') ? tag.textContent : null;`), 3000, 'amber past the speed'), 'the TV\'s count turns amber past 30 ft');
+      // (Glinn, 23 Dec 2026: "the token jumps") followed picture by picture on the TV: one motion, no halt at a square. The app is kept as busy meanwhile as a big map keeps it
+      await tv(`const el = document.querySelector('.sv-token[data-id="${mira(t).id}"]'); const V = [...SceneView.alive].find((v) => !v.gm && v.nodes.get('${mira(t).id}') && v.nodes.get('${mira(t).id}').el === el); const W = window.__walk = []; const t0 = performance.now(); const f = () => { const c = getComputedStyle(el); const L = V.fxPos({ attachTo: '${mira(t).id}' }); W.push([performance.now() - t0, parseFloat(c.left), parseFloat(c.top), (L.x * V.ppi - parseFloat(c.left) - parseFloat(c.width) / 2) / V.ppi, (L.y * V.ppi - parseFloat(c.top) - parseFloat(c.height) / 2) / V.ppi]); if (performance.now() - t0 < 2500) requestAnimationFrame(f); }; f(); return 0;`);
       const go = await ph.run(A.token, 'go', {});
       t.ok(go.ok && go.steps === 7, 'Move walks the 7 squares', go);
+      const busy = setInterval(() => { const b = Date.now(); while (Date.now() - b < 45); }, 60); setTimeout(() => clearInterval(busy), 1100);
       await t.until(() => JSON.stringify(at(t)) === JSON.stringify([p0[0] + 5, p0[1] + 2]) && !F().walking, 5000, 'the token at the ghost\'s square');
       t.eq([F().used, F().total, F().ghost], [35, 35, false], 'walked 35 ft this turn, no ghost any more');
+      await t.sleep(700);
+      const way = await tv(`const W = window.__walk; const e = W[W.length - 1]; const s = W[0]; const L = Math.hypot(e[1] - s[1], e[2] - s[2]); let still = 0; let run = 0; let big = 0; let n = 0; for (let i = 1; i < W.length; i++) { const d = Math.hypot(W[i][1] - W[i - 1][1], W[i][2] - W[i - 1][2]); const a = Math.hypot(W[i][1] - s[1], W[i][2] - s[2]) / L; if (a > 0.08 && a < 0.92) { n++; run = d < 0.01 ? run + W[i][0] - W[i - 1][0] : 0; still = Math.max(still, run); big = Math.max(big, d / L); } } return { light: Math.round(100 * Math.max(...W.map((q) => Math.hypot(q[3], q[4])))) / 100, still: Math.round(still), big: Math.round(big * 100) / 100, pictures: n };`);
+      t.ok(way.pictures > 8 && way.still < 10, 'the token walks in one motion, it does not halt at a square', way);
+      t.ok(way.light < 0.05, 'what it carries (its light, the light\'s reflection) goes with it all the way, never a square ahead', way);
       const dots = await tv(`return document.querySelectorAll('.sv-trail-dot').length;`);
       t.ok(dots >= 6, 'the squares walked leave their dots on the TV', dots);
       // every square the same: Settings → Tokens on the table → Diagonals
@@ -1284,7 +1291,7 @@ module.exports = (area) => {
       await t.until(async () => (await corners()).length === 4, 4000, 'her turn again');
       const L = Object.fromEntries((await corners()).map((c) => [c.k, c.at]));
       t.eq([L.end, L.aim, L.cur, L.ping], ['tr', 'tl', 'br', 'bl'], 'left-handed: the columns swapped');
-      t.ok(await js(`document.querySelector('.dr-tab').getBoundingClientRect().right >= innerWidth - 1`), 'the tabs on the right edge');
+      await t.until(() => js(`document.querySelector('.dr-tab').getBoundingClientRect().right >= innerWidth - 1`), 3000, 'the tabs on the right edge');
       await fits('left-handed');
       // 320 wide, and sideways
       w.setContentSize(320, 568); await t.sleep(500); await js(`dispatchEvent(new Event('resize')); 0`); await t.sleep(300);
@@ -1702,7 +1709,8 @@ module.exports = (area) => {
     await t.g(`Play.TB.openPanel('players')`);
     try {
       const f = await t.until(() => t.g(`(() => { const e = document.querySelector('.fp[data-id="players"] .pp-tiles'); return e && [...e.querySelectorAll('.pp-t')].map((b) => [b.querySelector('.om-main').getAttribute('aria-label'), !b.classList.contains('dim'), !!b.querySelector('.pp-dot.on')]).filter((x, i, a) => a.length && a[0][1]); })()`).then((x) => (x && x.length ? x : null)), 4000, 'the party tiles in Player phones, Mira lit');
-      t.eq(f, [['Mira', true, true], ['Thorin', false, false], ['Phone B', true, true]], 'Mira lit with a green dot (on a phone), Thorin dim; Phone B, with no character, a tile of its own');
+      const mine = f.filter((x) => !/^Phone [CPQ]$/.test(x[0])); // (the deep checks' own phones stay paired: tiles of their own too)
+      t.eq(mine, [['Mira', true, true], ['Thorin', false, false], ['Phone B', true, true]], 'Mira lit with a green dot (on a phone), Thorin dim; Phone B, with no character, a tile of its own');
       // (audit PHONE-4) a tile opens its card beside the panel: what the phone can be given; its X closes it
       await t.g(`document.querySelector('.fp[data-id="players"] .pp-t .om-main').click()`);
       const c = await t.until(() => t.g(`(() => { const s = document.querySelector('.pp-side'); if (!s || s.hidden) return null; const p = document.querySelector('.fp[data-id="players"]').getBoundingClientRect(); const r = s.getBoundingClientRect(); return { who: s.querySelector('.os-fly-head b').textContent, btns: [...s.querySelectorAll('.pp-side-btns .btn')].map((b) => b.textContent), beside: r.right <= p.left + 1 || r.left >= p.right - 1 }; })()`), 4000, 'Mira\'s card');

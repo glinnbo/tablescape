@@ -74,9 +74,12 @@ module.exports = (area) => {
     t.ok(t.store.allMapIds().includes(own), 'Cancel: the map stays');
     t.eq(t.state.liveMapId, own, 'and on the table');
     await t.g(`(() => { const v = Play.view(); v.broken.add('bg'); v.emit('broken'); })()`); await t.sleep(300);
+    { const hurt = await t.g(`document.querySelector('#empty.on .empty-card') ? document.querySelector('#empty .empty-card').textContent : ''`); // (4.0: the file is there, but cannot be shown)
+      t.ok(/cannot be shown/.test(hurt) && !/Find missing files/.test(hurt) && /Pick another picture/.test(hurt), 'a damaged picture says so, and does not offer to look for it', hurt); }
+    await t.g(`(() => { Play.state().map.bg.missing = true; Play.view().emit('broken'); })()`); await t.sleep(300);
     const card = await t.g(`document.querySelector('#empty.on .empty-card') ? document.querySelector('#empty .empty-card').textContent : ''`);
     t.ok(/is missing/.test(card) && /Find missing files/.test(card) && /Pick another picture/.test(card), 'YC7: the card of a missing picture with both buttons', card);
-    await t.g(`(() => { const v = Play.view(); v.broken.delete('bg'); v.emit('broken'); })()`); await t.sleep(300);
+    await t.g(`(() => { const v = Play.view(); delete Play.state().map.bg.missing; v.broken.delete('bg'); v.emit('broken'); })()`); await t.sleep(300);
     t.ok(!(await t.g(`document.querySelector('#empty').classList.contains('on')`)), 'found again: the card goes');
   });
   // (review 14 Dec 2026, point 9) every map delete asks: title and two buttons only; Cancel keeps it, Ctrl Z brings it back
@@ -277,11 +280,13 @@ module.exports = (area) => {
     try {
       await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token');
       t.gm().webContents.focus(); await t.key('V');
-      await t.rightClickSel(`.sv-token[data-id="${id}"]`);
-      await t.until(() => t.menu(), 3000, 'the token sheet with More open'); // (Beta 3.68: the token sheet took the wheel's place)
-      await t.menuPick('Size');
-      await t.until(async () => (await t.menu() || []).some((x) => x.startsWith('Large')), 3000, 'the sizes');
-      await t.menuPick('Large');
+      const token = await t.rect(`.sv-token[data-id="${id}"]`);
+      await t.click(token.cx, token.cy, 'right');
+      await t.until(() => t.count('#tok-grid .tg-t'), 3000, 'the token actions');
+      await t.sleep(300);
+      await t.clickText('#tok-grid .tg-t', 'Size');
+      await t.until(() => t.findText('#token-sheet .tsf-tile[data-v="2"]', 'Large'), 3000, 'the sizes');
+      await t.clickText('#token-sheet .tsf-tile[data-v="2"]', 'Large');
       const l = await t.until(() => { const x = M(t).layers.find((q) => q.id === id); return x && x.size !== 1 && x; }, 3000, 'bigger');
       t.eq(l.size, 2, 'Medium → Large (was 1.5)');
       const g = M(t).grid; const off = (v, o) => { const q = (v - (o || 0)) / g.size; return Math.abs(q - Math.round(q)); };
@@ -334,5 +339,25 @@ module.exports = (area) => {
       t.handle('chapter.remove', { id: ch.id });
       t.handle('edit.open', { id: own }); await t.settle();
     }
+  });
+
+  // (22 Dec 2026, Glinn: "it starts happening when I zoom in and then out again, by a lot") a big picture was unpacked whole
+  // at every step of a zoom: now it is shown from smaller sizes, close up in tiles (pic-levels.js)
+  area.quick('a big map picture is shown on the GM screen from a size that fits the zoom, close up in tiles, and zooming unpacks nothing big', async (t) => {
+    const fs = require('fs'); const path = require('path'); const { nativeImage } = require('electron');
+    const W = 3600; const H = 2000; const b = Buffer.alloc(W * H * 4, 255); for (let i = 0; i < W * H; i++) { b[i * 4] = (i % W) >> 4; b[i * 4 + 1] = Math.floor(i / W) >> 3; }
+    const file = path.join(t.dir, 'Big picture.png'); fs.writeFileSync(file, nativeImage.createFromBitmap(b, { width: W, height: H }).toPNG());
+    const was = t.state.editMapId; const id = await t.newMap('Big picture', { blank: true });
+    try {
+      t.handle('bg.set', { mapId: id, path: file });
+      const look = () => t.g(`(() => { const v = [...SceneView.alive].find((x) => x.gm && x.map && x.map.id === '${id}'); const el = v && v.bgNode && v.bgNode.el; if (!el) return null; const s = PicLevels.sets.get(v.bgNode.url); const at = s && s.small.find((x) => el.style.content.includes(x.url)); return { nw: el.naturalWidth, tiles: s && s.tiles && s.tiles.length, k: at ? at.k : 1, deep: document.querySelectorAll('.sv-deep > i').length, box: Math.round(el.getBoundingClientRect().width) }; })()`);
+      const zoom = (dots) => t.g(`(() => { const v = [...SceneView.alive].find((x) => x.gm && x.map && x.map.id === '${id}'); const r = v.root.getBoundingClientRect(); const now = v.bgNode.el.getBoundingClientRect().width * devicePixelRatio / ${W}; v.zoomAt(r.left + r.width / 2, r.top + r.height / 2, ${dots} / now); })()`);
+      const l = await t.until(async () => { const x = await look(); return x && x.tiles && x; }, 12000, 'the smaller sizes and the tiles');
+      t.eq([l.nw, l.tiles], [W, 8], 'the picture keeps its own size; its tiles');
+      const seen = [];
+      for (const r of [0.1, 0.2, 0.4, 0.9, 0.2]) { await zoom(r); const x = await look(); seen.push([r, x.k, x.deep]); }
+      t.eq(seen, [[0.1, 8, 0], [0.2, 4, 0], [0.4, 2, 0], [0.9, 2, 8], [0.2, 4, 0]], 'the size that fits, close up the tiles over the half one, gone again further out');
+    } finally { t.handle('edit.open', { id: was }); t.handle('map.remove', { id }); await t.settle(); }
+    t.eq(await t.g(`document.querySelectorAll('.sv-deep').length`), 0, 'nothing of it is left on another map');
   });
 };

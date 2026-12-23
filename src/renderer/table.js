@@ -85,11 +85,15 @@ const Table = (() => {
       const view = new SceneView(layer, { gm: false });
       view.playing = playing;
       if (prepMove) view.prepareMove(true); // 4.8
-      view.on('render', () => { if (map.id === liveId) { FloorBelow.hole(view, !!(last && last.below)); if (below && below.on) below.camera(view.cam); } }); // (Floors: its holes; the floors below where it lies, also after the window changed size)
-      view.on('thunder', (f) => { if (map.id === liveId) thunder(0.5 + Math.random() * 1.6, 0.55 + 0.25 * Math.min(1, f.size || 1)); });
+      view.on('render', () => { if (view.map?.id === liveId) { FloorBelow.hole(view, !!(last && last.below)); if (below && below.on) below.camera(view.cam); } }); // (Floors: its holes; the floors below where it lies, also after the window changed size)
+      view.on('thunder', (f) => { if (view.map?.id === liveId) thunder(0.5 + Math.random() * 1.6, 0.55 + 0.25 * Math.min(1, f.size || 1)); });
       v = { view, layer };
       views.set(map.id, v);
     }
+    // Prepare at this map's own resolution, including the first frame under the cover.
+    const level = map.id === last?.prep?.id ? last.prepQuality : last?.quality;
+    if (!v.view.map) v.view.setQuality(level, last?.perf);
+    if (playing) v.view.retainBackground = true;
     v.view.setView(viewInfo);
     v.view.setMap(map);
     return v;
@@ -123,7 +127,7 @@ const Table = (() => {
     clearTimeout(warmT);
     const go = () => {
       const x = views.get(id);
-      if (!x || id === liveId) return;
+      if (!x || id === liveId || last?.prep?.id !== id) return;
       if (!coverIdle()) { warmT = setTimeout(go, 1200); return; }
       x.view.warm().then((r) => { prepStats.warmed = (prepStats.warmed || 0) + 1; prepStats.warm = { id, ...r }; });
     };
@@ -152,11 +156,11 @@ const Table = (() => {
   }
   // (audit YO7) waits for a map to be ready; should it take a while, the GM's status says "Loading on the table", and if
   // the TV gives up waiting, the GM reads that it opened without the map picture
-  function readyTold(v, id) {
+  function readyTold(v, id, presenting = false) {
     if (v.view.map && !v.view.map.bg) return v.view.whenReady(1000).then(() => ({ ok: true, ms: 0, missing: [] })); // (Floors: an empty new floor has no picture to wait for, and nothing to complain about)
     let told = false;
     const t = setTimeout(() => { told = true; window.ts.cmd('table.loading', { id, on: true }); }, 600);
-    return v.view.whenReady(MAP_WAIT).then((r) => { clearTimeout(t); if (told || !r.ok) window.ts.cmd('table.loading', { id, on: false, timedOut: !r.ok }); return r; });
+    return v.view.whenReady(MAP_WAIT, false, presenting).then((r) => { clearTimeout(t); if (told || !r.ok) window.ts.cmd('table.loading', { id, on: false, timedOut: !r.ok }); return r; });
   }
   // States that arrive while the table is covered are taken in here: the map that opens is the newest one.
   async function coverChange(look, kind) {
@@ -179,7 +183,7 @@ const Table = (() => {
         v.view.setPlaying(true);
         stage.appendChild(v.layer); // on top
         v.layer.classList.add('instant', 'shown'); // (under the cover: drawn, so its pictures reach the graphics card now)
-        const r = await readyTold(v, want.id);
+        const r = await readyTold(v, want.id, true);
         changeStats.ready = r; if (!r.ok) changeStats.timedOut++;
         if (!last.live || last.live.id !== want.id) continue; // (another map was sent meanwhile: that one, under the same cover)
         atlasNow(last, true); // (Beta 3.12: a world map leaves under the same cover)
@@ -243,27 +247,43 @@ const Table = (() => {
     try {
       // the floor left, as it is on the screen now: its floors below seen through its holes
       below.halt(); // (a move still running ends first: the floor left is pictured unscaled)
+      const leftMap = old?.view.map;
       const left = old && old.view.map ? FloorBelow.capture(old.view, stage, { cut: below.on || !up }) : null;
+      // Release a superseded spare before allocating the next map's full set of canvases.
+      if (keptFloor && keptFloor !== id && keptFloor !== prevId && keptFloor !== s.prep?.id) {
+        const spareView = views.get(keptFloor);
+        if (spareView) { spareView.view.destroy(); spareView.layer.remove(); views.delete(keptFloor); }
+        keptFloor = null;
+      }
+      // On a large display, reuse the live surface after taking the outgoing still.
+      if (left && prevId !== id && !views.has(id) && prevId !== s.prep?.id && old.view.W * old.view.H > 4e6 &&
+         leftMap?.bg?.kind === 'image' && s.live.bg?.kind === 'image' && !old.view.anyRise(leftMap) && !old.view.anyRise(s.live)) {
+        views.delete(prevId); views.set(id, old); keptFloor = null;
+      }
       v = ensureView(s.live, s.view, true);
       v.view.setPlaying(true);
       v.layer.classList.add('instant'); v.layer.classList.remove('fading', 'warm');
       stage.appendChild(v.layer); // (over the stack and every other layer)
       let ok = false;
       const ready = readyTold(v, id).then((r) => { changeStats.ready = r; ok = true; return r; });
-      const arrive = up ? below.still(id) : null; // (a floor been on before: its still comes in, the live floor fades in over it)
-      const moved = below.move({ up, from: prevId, to: id, left, leftMap: old ? old.view.map : null, look: mv.look || {}, live: v.layer, after: v.layer, arrive, arriveV: s.live.view,
-        wait: up && !arrive ? () => Promise.race([ready, new Promise((k) => setTimeout(k, 1500))]) : null, ready: () => ok && FloorBelow.riseReady(v.view) });
+      const moved = below.move({ up, from: prevId, to: id, left, leftMap, look: mv.look || {}, live: v.layer, after: v.layer,
+        mv, screen: 'tv', wait: () => Promise.race([ready, new Promise((resolve) => setTimeout(resolve, 3000))]), ready: () => FloorBelow.riseReady(v.view) });
       // (the stack shows the floor left from now on, in this frame: its own layer goes)
       v.layer.classList.add('shown');
-      if (prevId !== id) keptFloor = prevId; // (the floor left is kept, paused, for the way back: no new view to build at that click)
-      if (old && prevId !== id) { old.layer.classList.add('instant'); old.layer.classList.remove('shown', 'fading'); old.layer.style.opacity = ''; old.view.setPlaying(false); }
+      if (prevId !== id) keptFloor = old?.view.W * old?.view.H > 4e6 && !old.view.anyRise(old.view.map) ? null : prevId; // (the floor left is kept, paused, for the way back: no new view to build at that click)
+      if (old && old !== v && prevId !== id) { old.layer.classList.add('instant'); old.layer.classList.remove('shown', 'fading'); old.layer.style.opacity = ''; old.view.setPlaying(false); }
       finishApply(last); // (the stack takes the new floors below at the move's end)
       const how = await moved;
       if (!mine() || how !== 'finished' || liveId !== id) return;
-      requestAnimationFrame(() => v.layer.classList.remove('instant'));
+      // Commit visible opacity before the ordinary map fade is enabled again.
+      void getComputedStyle(v.layer).opacity;
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        if (liveId === id && !floorBusy) v.layer.classList.remove('instant');
+      }));
     } finally {
       if (mine()) {
         floorRun = null; floorBusy = false;
+        if (mv.clock) window.ts.cmd('floor.done', { clock: mv.clock, screen: 'tv' });
         if (last) finishApply(last);
       }
     }
@@ -271,11 +291,13 @@ const Table = (() => {
 
   let belowWas = null; // (batch 3, S10: the floor below comes only when it changed)
   async function apply(s) {
+    SceneView.mapBudget(s.perf?.mapCache, s.view?.memGB);
     if (s.below && s.below.same) { s.below = belowWas && belowWas.map && belowWas.map.id === s.below.id ? belowWas : null; prepStats.belowKept = (prepStats.belowKept || 0) + 1; if (!s.below) SceneView.needResync(); }
     else { belowWas = s.below || null; if (s.below) prepStats.belowSent = (prepStats.belowSent || 0) + 1; }
     const titleBefore = !!(last && last.title); // (audit YO10)
     last = s; prepStats.states++;
     Geom.setUnit(FXDATA.rulesOf(s.rules).grid); // (5 Dec 2026, rulesets: 5 ft or 2 m a square)
+    document.documentElement.dataset.icons = s.icons === 'plain' ? 'plain' : 'own';
     { const id = FXDATA.rulesOf(s.rules).id; if (document.body.dataset.rules !== id) document.body.dataset.rules = id; } // (7 Dec 2026: the accents follow the game, styles.css body.table[data-rules])
     applyStyles(s.styles); // (Prototype 10: first: a map change and Talk below are drawn in them; before, they used the style picked before)
     // ---- live map ----
@@ -283,20 +305,22 @@ const Table = (() => {
       if (s.live.id !== liveId) {
         const prevId = liveId;
         liveId = s.live.id;
-        if (covering) return finishApply(s); // (a change is running under its cover: it takes this map when it gets there)
+        const noMove = () => { if (s.floorMove && s.floorMove.clock) window.ts.cmd('floor.done', { clock: s.floorMove.clock, screen: 'tv' }); }; // (no move between floors here: the GM screen does not wait for it)
+        if (covering) { noMove(); return finishApply(s); } // (a change is running under its cover: it takes this map when it gets there)
         // ink: two brush strokes sweep in from both long sides, the maps change underneath, the ink drips away
         // (4.4: or smoke, parchment, embers and the others: table-looks.js)
         const kind = s.transition || 'ink';
         // (audit YO10) the first map after the session's title comes in with the table's look too; the title leaves as the cover closes
         const fromTitle = titleBefore && !s.title;
         if (kind === 'glide' && s.floorMove && prevId && views.has(prevId) && !s.blackout) { floorChange(s, prevId); return; } // (Floors: the zoom between two floors)
+        noMove();
         if (kind !== 'fade' && kind !== 'glide' && ((prevId && views.has(prevId)) || (!prevId && fromTitle)) && !s.blackout) { if (fromTitle && overlays) overlays.setTitle(null); coverChange(lookOf(kind), kind); return; }
         // a plain fade (chosen, the first map, or under a blackout): the new map is made ready unseen, then fades in
         const v = ensureView(s.live, s.view, true);
         v.view.setPlaying(true);
         stage.appendChild(v.layer); // on top
         if (!v.layer.classList.contains('shown')) v.layer.classList.add('warm'); // (drawn, all but unseen: its pictures reach the graphics card before it fades in; bug hunt TV2: not a map that is on the TV already, it blinked)
-        const r = await readyTold(v, s.live.id);
+        const r = await readyTold(v, s.live.id, true);
         changeStats.runs++; changeStats.ready = r; changeStats.loadedCovered = null; changeStats.settled = false; if (!r.ok) changeStats.timedOut++;
         if (liveId === s.live.id && !covering) { finishApply(last); changeStats.settled = true; changeStats.calm = await calm(); } // (29 Nov 2026, evening: the state is applied before the fade, not as it begins)
         v.layer.classList.remove('warm');
@@ -373,6 +397,7 @@ const Table = (() => {
   }
 
   function finishApply(s) {
+    if (!s.prep) clearTimeout(warmT);
     // ---- preload the map the GM is preparing (hidden and paused) ----
     // (Speed 5, WE3: "same": its files are as they were, so the hidden view stays as it is. Without a view to keep
     // (it should not happen) the whole state is asked for.)
@@ -415,10 +440,11 @@ const Table = (() => {
     applyAtlas(s);
     show.set(s.show || null, liveId && views.has(liveId) ? views.get(liveId).view : null);
     dice.set(s.dice || null, { seats: s.seats, hud: s.hud || 1, volume: s.sfx ? s.sfx.volume : 0.7 });
-    FX.setQuality(s.quality);
-    Moments.setQuality(s.quality);
+    const density = s.perf?.particles || (s.perf?.tvDetail === 75 && s.quality === 'high' ? 85 : 0);
+    FX.setQuality(s.quality, density);
+    Moments.setQuality(s.quality, density);
     if (typeof SpellGL === 'object') SpellGL.setOff(s.spellGpu === false); // Second Builder (second-spell-warmup)
-    for (const [id, v] of views) { v.view.setQuality(s.quality); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setTokCols(s.tokCols); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); v.view.setCursors(s.cursors || []); }
+    for (const [id, v] of views) { v.view.setQuality(id === s.prep?.id ? s.prepQuality : s.quality, s.perf); v.view.setRoundLook(s.roundLook); v.view.setHud(s.hud || 1, s.seats); v.view.setTokenLook(s.tokens); v.view.setTokCols(s.tokCols); v.view.setMoments(s.moments || [], id === liveId); v.view.setDrawMode(s.animDraw); v.view.setTrails(s.trails || []); v.view.setCursors(s.cursors || []); }
     if (typeof AnimCache === 'object' && s.view) AnimCache.setMemory(s.view.memGB);
     const lvw = views.get(liveId);
     if (lvw) lvw.view.setTurn(s.init ? s.init.glow : [], !!s.init);
@@ -502,17 +528,38 @@ const Table = (() => {
 
   // ---- frames per second on the TV, every two seconds to the GM (shown under the table preview) ----
   // with the frames that took too long (a visible hitch) and what on the map costs the most
-  let fps = 0; let hitches = 0;
+  let fps = 0; let hitches = 0; let callbackHz = 0; let fpsMode = 'hidden';
   function measureFps() {
-    let n = 0; let t0 = performance.now(); let last = 0; let hitch = 0;
+    let view, id, quality, cap, mode, mark, start, lastDraw, count, gaps, ticks;
     const tick = (now) => {
-      n++;
-      if (last && now - last > 50) hitch++;
-      last = now;
-      if (now - t0 >= 2000) {
-        fps = Math.round((n * 1000) / (now - t0)); hitches = hitch;
-        n = 0; hitch = 0; t0 = now;
-        try { window.ts.reportFps({ fps, hitches, heavy: heaviest() }); } catch {}
+      const entry = views.get(liveId);
+      const v = entry && entry.view;
+      // A browser callback is not a drawing. Count at most one completed scene per refresh.
+      // Trees and painted surfaces can run alone, or alongside the main effects loop.
+      const visible = v && v.playing && !v.dark && !v.dead && entry.layer.classList.contains('shown') &&
+        !covering && !resting && !last?.blackout && !last?.title &&
+        ((mode && mode !== 'hidden' && v === view && liveId === id) || coverIdle());
+      const kind = !visible ? 'hidden' : v.raf ? 'scene' : v.treeRaf ? 'trees' : 'idle';
+      const frame = kind === 'trees' ? v.treeFrame : v && v.stats.frames;
+      const q = v && v.quality;
+      if (v !== view || id !== liveId || quality !== q || cap !== v?.tvFps || mode !== kind) {
+        view = v; id = liveId; quality = q; cap = v?.tvFps; mode = kind; mark = frame;
+        fpsMode = mode; callbackHz = 0;
+        start = lastDraw = now; count = gaps = ticks = fps = hitches = 0;
+        try { window.ts.reportFps({ fps: 0, status: 'reset', mapId: id, quality }); } catch {}
+      } else ticks++;
+      const active = mode === 'scene' || mode === 'trees';
+      if (active && mark !== frame) {
+        mark = frame; count++;
+        if (now - lastDraw > Math.max(50, 1500 / (cap || (q === 'low' ? 30 : 60))) + 1) gaps++;
+        lastDraw = now;
+      }
+      const ms = now - start;
+      if (ms >= 2000) {
+        fps = Math.round(count * 1000 / ms); hitches = gaps;
+        callbackHz = Math.round(ticks * 1000 / ms);
+        try { window.ts.reportFps({ fps, hitches, callbacks: callbackHz, status: mode, quality, mapId: id, heavy: active ? heaviest() : null }); } catch {}
+        start = now; count = gaps = ticks = 0;
       }
       requestAnimationFrame(tick);
     };
@@ -794,7 +841,7 @@ const Table = (() => {
       gridUnder: lv ? lv.view.cv.grid.el.nextElementSibling === lv.view.mapA2 : null,
       mapInk: Ink.debug(), mapLook: Look ? Look.debug() : null, mapChange: { ...changeStats, covering }, liveMap: liveId, liveMoves: lv ? lv.view.stats.liveMoves || 0 : 0, net: lv && lv.view.stats.net ? { ...lv.view.stats.net, ind: [...document.querySelectorAll('.sv-net-ind.on')].length } : null, // (6 Dec 2026) viewLive: !!(lv && lv.view.live), // 4.4
       fps,
-      hitches,
+      hitches, callbackHz, fpsMode,
       heavy: heaviest(),
       quality: lv ? { level: lv.view.quality, atmoW: lv.view.cv.atmo.el.width, gap: lv.view.frameGap || 0 } : null,
       // 1.3: picture settings, test picture, screen moments

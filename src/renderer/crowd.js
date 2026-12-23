@@ -1,7 +1,7 @@
 // Crowd (6 Dec 2026, Glinn): dark silhouettes of people seen from straight above, as anime shows a crowd of nobodies.
 // A painted area (Elements → Life, next to Critters) with two looks:
 //   Walking: each one fades in, walks a couple of squares and fades out, then comes again somewhere else. They move in
-//            steps (Frames a second, 30 by itself), black, with a long cast shadow (Shadow, 40 % by itself).
+//            steps (Frames a second; at 30, by itself, smoothly), black, with a long cast shadow (Shadow, 40 % by itself).
 //   Ink:     still frames in rough brush ink. Small groups walking together (1 to 3, the same way) or people alone,
 //            frozen mid-step, fade in, fade out and fade in a Hop further on (1 m by itself; Fade 2.5 s), to the end
 //            of what is painted, then start somewhere else. Their shadows are a pale wash.
@@ -118,12 +118,12 @@ const Crowd = (() => {
   // Held up over the head a little ahead and to the side of the hand that holds it; it sways with the step (the walker's
   // weight goes from foot to foot). Its middle, its turn, its corners (sh 1: on the ground below it, cast from 1.35 high).
   const RIBS = 8; const DIP = 0.84;
-  function canopy(P, U, sh) {
+  function canopy(P, U, sh, outline = true) {
     const dx = Math.cos(P.ang); const dy = Math.sin(P.ang); const k = P.k;
     const f = 0.1; const s = 0.07 * U.hand + 0.035 * P.sw; const h = 1.35 + 0.03 * Math.abs(P.sw);
     const cx = P.x + (dx * f - dy * s) * k + (sh ? LIGHT[0] * h * k : 0); const cy = P.y + (dy * f + dx * s) * k + (sh ? LIGHT[1] * h * k : 0);
     const R = U.R * k; const rot = P.ang + U.rot + 0.08 * P.sw; const pts = [];
-    for (let i = 0; i < RIBS * 2; i++) { const a = rot + (i * Math.PI) / RIBS; const r = i % 2 ? R * DIP : R; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } // (the cloth dips between the ribs)
+    if (outline) for (let i = 0; i < RIBS * 2; i++) { const a = rot + (i * Math.PI) / RIBS; const r = i % 2 ? R * DIP : R; pts.push([cx + Math.cos(a) * r, cy + Math.sin(a) * r]); } // (the cloth dips between the ribs)
     return { cx, cy, R, rot, pts };
   }
   // one umbrella of radius 1 at 0, 0 (drawn moved, turned and scaled: a few hundred of them a frame stay cheap)
@@ -154,10 +154,17 @@ const Crowd = (() => {
     }
     M.set(key, gr); return gr;
   }
-  function umbrella(g, P, U, alpha, m) {
-    const C = canopy(P, U, 0); const Q = unit();
+  function umbrella(g, P, U, alpha, m, quality = 'high') {
+    const C = canopy(P, U, 0, false); const Q = unit();
     g.setTransform(m); g.translate(C.cx, C.cy); g.rotate(C.rot); g.scale(C.R, C.R);
-    g.globalAlpha = alpha; g.fillStyle = clothOf(g, U.col, C.rot); g.fill(Q.cloth);
+    g.globalAlpha = alpha;
+    if (quality === 'low') {
+      const c = UMB[U.col];
+      g.fillStyle = 'rgb(' + (c[0] + 14) + ',' + (c[1] + 14) + ',' + (c[2] + 13) + ')';
+      g.fill(Q.cloth);
+      return;
+    }
+    g.fillStyle = clothOf(g, U.col, C.rot); g.fill(Q.cloth);
     // the ribs and the tip: pale thin lines from the middle to every rib's end, the tip a small ring where they meet
     g.lineWidth = (0.016 * P.k) / C.R; g.strokeStyle = 'rgba(165,160,150,0.55)'; g.stroke(Q.ribs);
   }
@@ -190,6 +197,46 @@ const Crowd = (() => {
     const x0 = p[(i - 1) * 2]; const y0 = p[(i - 1) * 2 + 1]; const x1 = p[i * 2]; const y1 = p[i * 2 + 1];
     return { x: x0 + (x1 - x0) * k, y: y0 + (y1 - y0) * k, ang: x1 === x0 && y1 === y0 ? 0 : Math.atan2(y1 - y0, x1 - x0) };
   }
+  // A painted stroke is a line of mouse points, each a small kink. Smoothed: points every 0.25 squares, then a soft
+  // average over R squares; the ends stay (Traffic's roads since 8 Dec 2026).
+  const SMOOTH_H = 0.25;
+  const smoothed = new WeakMap(); // a way of waysOf -> { R, way }
+  function mkWay(l, p) { const cum = [0]; for (let i = 2; i < p.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])); return { ...l, p, cum, L: cum[cum.length - 1] }; }
+  function smooth(l, R) {
+    const was = smoothed.get(l); if (was && was.R === R) return was.way;
+    let way = l;
+    if (l.L > 0.3 && l.p.length >= 4) {
+      const n = Math.max(2, Math.round(l.L / SMOOTH_H) + 1); const xs = new Float64Array(n); const ys = new Float64Array(n);
+      for (let i = 0; i < n; i++) { const q = wayAt(l, (i / (n - 1)) * l.L); xs[i] = q.x; ys[i] = q.y; }
+      const w = Math.max(1, Math.round(R / SMOOTH_H)); const out = new Array(n * 2);
+      for (let i = 0; i < n; i++) {
+        const m = Math.min(w, i, n - 1 - i); let sx = 0; let sy = 0; let sw = 0;
+        for (let j = -m; j <= m; j++) { const g = Math.exp(-((j / (w * 0.5)) ** 2)); sx += xs[i + j] * g; sy += ys[i + j] * g; sw += g; }
+        out[i * 2] = sx / sw; out[i * 2 + 1] = sy / sw;
+      }
+      way = mkWay(l, out);
+    }
+    smoothed.set(l, { R, way });
+    return way;
+  }
+  // (23 Dec 2026, Glinn: "the people are twitching") Walking took its heading from the piece of the line it was on, and its
+  // place square to that: at each kink a walker snapped round by up to 33° and jumped up to half a square aside. Now they
+  // walk along the smoothed line, square to it over ±0.4 squares. It cuts a corner a little: what it lies off the painted
+  // line comes off the width, so nobody leaves the paint
+  const strolls = new WeakMap(); // a way of waysOf -> the way they walk
+  function stroll(l) {
+    let w = strolls.get(l);
+    if (!w) {
+      w = smooth(l, clamp(l.r, 1, 2)); let d = 0;
+      if (w !== l) for (let i = 0; i < w.p.length; i += 2) d = Math.max(d, off(l, w.p[i], w.p[i + 1]));
+      w = { ...w, r: Math.max(0.15, l.r - d) }; strolls.set(l, w);
+    }
+    return w;
+  }
+  function strollAt(l, d) {
+    const q = wayAt(l, d); const a = wayAt(l, d - 0.4); const b = wayAt(l, d + 0.4);
+    return { x: q.x, y: q.y, ang: a.x === b.x && a.y === b.y ? q.ang : Math.atan2(b.y - a.y, b.x - a.x) };
+  }
   // how far a point lies from a way's line (for walkers that go every way: they keep to the paint)
   function off(l, x, y) {
     const p = l.p; let d = Infinity;
@@ -208,7 +255,8 @@ const Crowd = (() => {
   // strongly, for scene-view.js to cut them from the mirror (cutPeople)
   const LAST = new Map();
   let TOKS = []; let WET = 0; let MPS = M_PER_SQ; const stats = { people: 0, groups: 0, faded: 0, umbrellas: 0, sprites: 0, walk: [], shows: [] };
-  function scene(o) { TOKS = (o && o.tokens) || []; WET = clamp(Number(o && o.rain) || 0, 0, 1); MPS = clamp(Number(o && o.mps) || M_PER_SQ, 0.3, 20); stats.people = 0; stats.groups = 0; stats.faded = 0; stats.umbrellas = 0; }
+  let quality = 'high';
+  function scene(o) { quality = o?.quality || 'high'; TOKS = (o && o.tokens) || []; WET = clamp(Number(o && o.rain) || 0, 0, 1); MPS = clamp(Number(o && o.mps) || M_PER_SQ, 0.3, 20); stats.people = 0; stats.groups = 0; stats.faded = 0; stats.umbrellas = 0; }
   function room(x, y) { let a = 1; for (const t of TOKS) { const d = Math.hypot(x - t.x, y - t.y); if (d < t.r + 0.7) a = Math.min(a, sm(t.r * 0.85, t.r + 0.7, d)); } return a; }
 
   // what the settings come to (the look's 1× in them; I, dens, speed: the factors on Strength, Amount and Speed)
@@ -230,25 +278,25 @@ const Crowd = (() => {
   function walking(ctx, fx, t, o) {
     const W = waysOf(fx); if (!W.list.length) return 0;
     const S = settings(fx); const seed = seedOf(fx.id); const I = o.I * S.I; const dark = clamp(0.96 * I, 0, 1);
-    const q = Math.floor(t * S.fps) / S.fps; // (they move in steps)
+    const q = S.fps >= 30 ? t : Math.floor(t * S.fps) / S.fps; // (they move in steps; at 30, the most, with every picture: the steps go by the crowd's own clock, so 30 were 20 a second on the TV and looked choppy)
     const n = howMany(fx, S, W, 0.28, 2, 90);
     const list = [];
     for (let i = 0; i < n; i++) {
       const T = 1.8 + 1.4 * rnd(seed, i, 1); // one walk, seconds
       const tt = q + rnd(seed, i, 2) * T; const c = Math.floor(tt / T); const u = (tt - c * T) / T;
       const R = (j) => rnd(seed + i * 7919, c, j);
-      const l = W.pick(R(0)); const sp = 1.3 * S.u * (0.75 + 0.5 * R(3)); let Lp = T * sp;
+      const l = stroll(W.pick(R(0))); const sp = 1.3 * S.u * (0.75 + 0.5 * R(3)); let Lp = T * sp;
       let x; let y; let ang;
       if (S.way !== 'every' && l.L > 0.3) {
         Lp = Math.min(Lp, l.L);
         const back = S.way === 'both' && R(2) < 0.5;
         const s0 = R(4) * (l.L - Lp); const s = s0 + (back ? 1 - u : u) * Lp;
         const drift = (R(5) - 0.5) * 0.5; const side = clamp((R(1) - 0.5) * 2 * 0.85 * l.r + (u - 0.5) * drift, -l.r, l.r);
-        const p = wayAt(l, s);
+        const p = strollAt(l, s);
         x = p.x - Math.sin(p.ang) * side; y = p.y + Math.cos(p.ang) * side; ang = p.ang + (back ? Math.PI : 0) + Math.atan2(drift, Lp) * (back ? -1 : 1);
       } else { // anywhere in the paint, a short straight walk that stays in it
         const a = R(1) * TAU; Lp = Math.min(Lp, Math.max(0.5, 1.7 * l.r));
-        const p = wayAt(l, R(4) * l.L); const room0 = Math.max(0, l.r - Lp / 2); const sd = (R(5) - 0.5) * 2 * room0;
+        const p = strollAt(l, R(4) * l.L); const room0 = Math.max(0, l.r - Lp / 2); const sd = (R(5) - 0.5) * 2 * room0;
         const cx = p.x - Math.sin(p.ang) * sd; const cy = p.y + Math.cos(p.ang) * sd;
         x = cx + Math.cos(a) * (u - 0.5) * Lp; y = cy + Math.sin(a) * (u - 0.5) * Lp; ang = a;
       }
@@ -259,20 +307,35 @@ const Crowd = (() => {
       list.push({ x, y, ang, sw: Math.sin((u * Lp) / 0.62 * Math.PI), gest: false, k: S.size * V.tall, a, V });
     }
     list.sort((A, B) => A.y - B.y);
-    const nu = paint(ctx, list, S.shade, I, dark);
+    const nu = paint(ctx, list, S.shade, I, dark, quality);
     if (!String(fx.id || '').startsWith('th-')) LAST.set(fx.id, list.map((P) => ({ P, a: P.a * (P.V.umb ? clamp(0.4 + dark, 0, 1) : dark) })));
     stats.people += list.length; stats.umbrellas += nu; stats.walk = list; // (the last drawn, for the self-test)
     return list.length;
   }
   // walkers (sorted top to bottom) onto the map: shadows, then the people, then the umbrellas over every head
-  function paint(ctx, list, shade, I, dark) {
+  function paint(ctx, list, shade, I, dark, quality = 'high') {
     ctx.globalCompositeOperation = 'source-over';
     const fill = (P, sh, part, style) => { ctx.beginPath(); person(ctx, P, sh, part); ctx.fillStyle = style; ctx.fill(); };
-    if (shade > 0) for (const P of list) fill(P, 1, null, `rgba(0,0,0,${(shade * P.a * Math.min(1, I)).toFixed(3)})`);
+    // The silhouette casts one long shadow on lower settings. Keep the same feet, light and fade.
+    if (shade > 0 && quality !== 'high') {
+      for (const P of list) {
+        const k = P.k, x = P.x + LIGHT[0] * 1.35 * k, y = P.y + LIGHT[1] * 1.35 * k;
+        ctx.beginPath();
+        capsule(ctx, P.x, P.y, x, y, 0.18 * k);
+        if (P.V.umb) {
+          const c = canopy(P, P.V.umb, 1, false);
+          ctx.moveTo(c.cx + c.R, c.cy);
+          ctx.arc(c.cx, c.cy, c.R, 0, TAU);
+        }
+        ctx.fillStyle = 'rgba(0,0,0,' + (shade * P.a * Math.min(1, I)) + ')';
+        ctx.fill();
+      }
+    } else if (shade > 0) for (const P of list) fill(P, 1, null, `rgba(0,0,0,${(shade * P.a * Math.min(1, I)).toFixed(3)})`);
     const L = Math.hypot(LIGHT[0], LIGHT[1]); let nu = 0;
     for (const P of list) {
       // the edge on the sun's side catches a little light (under an umbrella no edge: it is hidden)
-      if (!P.V.umb) fill(P, 0, null, `rgba(120,118,112,${(0.55 * P.a * P.a * dark).toFixed(3)})`); else nu++;
+      if (P.V.umb) nu++;
+      else if (quality !== 'low') fill(P, 0, null, `rgba(120,118,112,${(0.55 * P.a * P.a * dark).toFixed(3)})`);
       const sh = 0.03 * P.k; const Q = { ...P, x: P.x + (LIGHT[0] / L) * sh, y: P.y + (LIGHT[1] / L) * sh }; const a = (P.a * dark).toFixed(3);
       // (6 Dec 2026) a coat a shade lighter than the one wearing it (its hem reads as cloth behind them), the figure
       // black, and what they carry a shade lighter again on top (a thing, not more body)
@@ -281,7 +344,7 @@ const Crowd = (() => {
       if (!P.V.umb) fill(Q, 0, P.V.coat ? 'body' : null, `rgba(8,8,10,${a})`);
       if (P.V.pack || P.V.bag) fill(Q, 0, 'gear', `rgba(74,71,66,${a})`);
     }
-    if (nu) { const m = ctx.getTransform(); for (const P of list) if (P.V.umb) umbrella(ctx, P, P.V.umb, P.a * clamp(0.4 + dark, 0, 1), m); ctx.setTransform(m); ctx.globalAlpha = 1; } // (over every head: they are held up high)
+    if (nu) { const m = ctx.getTransform(); for (const P of list) if (P.V.umb) umbrella(ctx, P, P.V.umb, P.a * clamp(0.4 + dark, 0, 1), m, quality); ctx.setTransform(m); ctx.globalAlpha = 1; } // (over every head: they are held up high)
     return nu;
   }
 
@@ -437,6 +500,6 @@ const Crowd = (() => {
     ctx.restore();
     return n;
   }
-  return { draw, scene, stats, waysOf, settings, cutPeople, traits, _sprites: sprites, _paint: paint, _plain: PLAIN }; // (traits, _paint: 10 Dec 2026, the Ground's streets bake their walkers from these, living.js) // (_paint, _plain: the self-test draws chosen walkers large)
+  return { draw, scene, stats, waysOf, smooth, settings, cutPeople, traits, _sprites: sprites, _paint: paint, _plain: PLAIN }; // (traits, _paint: 10 Dec 2026, the Ground's streets bake their walkers from these, living.js) // (_paint, _plain: the self-test draws chosen walkers large)
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Crowd;

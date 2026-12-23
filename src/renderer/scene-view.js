@@ -89,7 +89,7 @@ const OsLeaves = (() => {
   return { ready, parts, KIND };
 })();
 
-const TV_GAP = 13; // (ms between two drawings of the effects on the TV: see loop)
+const TV_GAP = 1000 / 60; // (ms between two drawings of the effects on the TV: see loop)
 // (review 14 Dec 2026, point 17, Glinn: "make the boat kind of bob back and forth just a tiny little bit") Bob, a
 // placed asset's idle motion: a slow rock of a degree or two, a drift of a few pixels and a faint rise and fall, four
 // slow paces that never line up; ph (from the asset's id) puts each asset out of step. k: its Strength (0.1 to 1).
@@ -321,7 +321,7 @@ class SceneView {
     this.bobs = new Set(); this.bobRaf = 0; this.bobLast = 0; this.bobT = null;
     this.bobLoop = this.bobLoop.bind(this);
     this.calmMq = window.matchMedia ? matchMedia('(prefers-reduced-motion: reduce)') : null;
-    if (this.calmMq && this.calmMq.addEventListener) this.calmMq.addEventListener('change', () => this.updateBob());
+    this.calmOn = () => this.updateBob(); if (this.calmMq && this.calmMq.addEventListener) this.calmMq.addEventListener('change', this.calmOn);
     this.treeLoop = this.treeLoop.bind(this); this.treeRaf = 0;
     this.io = typeof IntersectionObserver === 'function' ? new IntersectionObserver((list) => this.onSeen(list), { rootMargin: '64px' }) : null;
     this.unAnim = typeof AnimCache === 'object' ? AnimCache.on((path, what) => this.onSheet(path, what)) : null;
@@ -405,7 +405,9 @@ class SceneView {
     this.gridSig = ''; this._seen = null;
     if (this.map) { this.renderGrid(true); this.redrawSoon(); }
   }
-  redrawSoon() {
+  // own: the view asks for itself (a wake running out), nobody's hand is on it: on the GM screen no faster than its effects
+  redrawSoon(own = false) {
+    if (!own) this.redrawOwn = false; else if (!this.redrawRaf) this.redrawOwn = true;
     if (this.redrawRaf || this.dead) return;
     // (WE3: not a second picture in a moment the view's own loop has just drawn; and the loop counts this one as its
     // own, so it does not draw another right after)
@@ -414,8 +416,10 @@ class SceneView {
     this.redrawRaf = requestAnimationFrame((ms) => {
       this.redrawRaf = 0;
       if (!this.map || this.lastFrame === ms) return;
-      if (!this.gm && ms - this.lastFrame < (this.frameGap || TV_GAP) - 1) { this.redrawSoon(); return; }
+      const gap = !this.gm ? this.frameGap || TV_GAP : this.redrawOwn ? this.previewGap(false) : 0;
+      if (gap && !this.frameDue(ms, 'nextScene', this.lastFrame, gap)) { this.redrawSoon(this.redrawOwn); return; }
       this.lastFrame = ms; this.drawFrame();
+      if (!this.raf && this._fadeBusy > Date.now()) this.updateAnimation(); // (the last effect of the map was removed: that picture began its fade, the loop had already stopped and it stayed on the TV)
     });
   }
   // the rectangle the layers cover, in map inches
@@ -434,14 +438,14 @@ class SceneView {
     return [b.w > 0.5 ? b.w : 0, b.h > 0.5 ? b.h : 0];
   }
   travelTick(now = Date.now()) {
-    const m = this.map; const tr = m && m.travel && m.travel.on && typeof Travel === 'object' ? m.travel : null;
+    const m = this.map; const tr = m && m.travel && m.travel.on && typeof Travel === 'object' ? m.travel : this.routeEdit && m ? Travel.clean({ ...m.travel, on: true, go: false }) : null;
     if (!tr) { if (this.trv) this.travelEnd(); return; }
     const v = m.view; const g = (m.grid && m.grid.size) || 1;
     const p = Travel.pos(tr, now); const P = [p[0] * g, p[1] * g]; const B = tr.base || [0, 0];
     const L = this.travelLen(); const b = this.bgBox() || { x: 0, y: 0 };
     const c = [(this.W / this.ppi / 2 - v.x) / v.zoom, (this.H / this.ppi / 2 - v.y) / v.zoom]; // (the table's middle, in map inches)
     const kL = [0, 0]; // (whole lengths of the picture taken off: the copy under the table's middle. Never a big number to a CSS value)
-    for (const i of [0, 1]) if (L[i]) kL[i] = -Math.floor((c[i] + P[i] - (i ? b.y : b.x)) / L[i]) * L[i];
+    for (const i of [0, 1]) if (L[i] && m.travel?.on) kL[i] = -Math.floor((c[i] + P[i] - (i ? b.y : b.x)) / L[i]) * L[i];
     const sh = [P[0] + kL[0], P[1] + kL[1]];
     const gv = { ...v, x: v.x - sh[0] * v.zoom, y: v.y - sh[1] * v.zoom };
     // (17 Dec 2026) the copies of the picture the window shows, along the way it goes (0: the one under the middle);
@@ -458,7 +462,9 @@ class SceneView {
     // (audit TRAVEL-4) across the way too: after a turn the picture may lie shifted the other way, so the window can show
     // past its end there; the picture's copies (only the picture) fill it, at most two each side
     const Jo = [0]; const oa = 1 - ax; let vo = null;
-    if (L[oa] && tr.wide) { // (Glinn, 17 Dec 2026: an option in the Travel card, off by default)
+    // After turning, cover the exposed edge until the cross-axis offset is gone.
+    const cross = tr.wide || Math.abs(sh[oa]) > 1e-6;
+    if (L[oa] && cross) { // (Glinn, 17 Dec 2026: an option in the Travel card, off by default)
       const V = this.gm ? this.windowRect() : { x: 0, y: 0, w: this.W, h: this.H };
       const lo = ((oa ? V.y : V.x) / this.ppi - (oa ? v.y : v.x)) / v.zoom; const hi = lo + (oa ? V.h : V.w) / this.ppi / v.zoom;
       const o = (oa ? b.y : b.x) - sh[oa];
@@ -466,14 +472,18 @@ class SceneView {
       for (let j = j0; j <= j1; j++) if (j) Jo.push(j);
       vo = [lo, hi];
     }
-    this.trv = { tr, p, P, B, s: sh, kL, gv, L, g, c, now, ax, J, Jo, vr, vo };
-    const sig = `${gv.x.toFixed(5)},${gv.y.toFixed(5)},${v.zoom}|${L}|${this.ppi}|${J}|${Jo}|${this.cam.s}`;
+    this.trv = { tr, cross, p, P, B, s: sh, kL, gv, L, g, c, now, ax, J, Jo, vr, vo };
+    const sig = `${gv.x.toFixed(5)},${gv.y.toFixed(5)},${v.zoom}|${L}|${this.ppi}|${J}|${Jo}|${this.cam.s}|${this.routeEdit}`;
     if (sig !== this.trvSig) {
       this.trvSig = sig;
       const t = `translate(${gv.x * this.ppi}px, ${gv.y * this.ppi}px) scale(${gv.zoom})`;
       for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
       this.travelBg();
+      const guard = this.routeGround;
+      if (this.groundEl && !this.groundEl.hidden && (!guard || guard.kx !== kL[0] || guard.ky !== kL[1] ||
+          Math.abs(sh[0] - guard.x) > guard.w * 0.75 || Math.abs(sh[1] - guard.y) > guard.h * 0.75)) this.renderGround();
       for (const l of [...m.layers, ...(this.holders || [])]) { if (l.role !== 'token' && l.role !== 'asset') continue; const n = this.nodes.get(l.id); if (n) this.travelNode(l, n); }
+      if (this.gm && this.routeEdit) this.edgeSig = this.handleSig = '';
     }
     if (this.trClones && this.trClones.length && this.bgNode && this.bgNode.kind === 'video' && now - (this.trSyncT || 0) > 1500) { // (a video map's copies: in step with it)
       this.trSyncT = now; const src = this.bgNode.el;
@@ -489,6 +499,7 @@ class SceneView {
     const v = this.v; const t = `translate(${v.x * this.ppi}px, ${v.y * this.ppi}px) scale(${v.zoom})`;
     for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
     this.travelBg();
+    if (this.routeGround) { this.routeGround = null; this.renderGround(); }
     this.trArrowsEl.replaceChildren(); this.trArrowSig = ''; this.trArrowList = [];
     this.wakeP = []; this.drawWake(0);
     for (const n of this.nodes.values()) { if (n.box) { n.box.style.rotate = ''; n.box.style.scale = ''; n.box.style.translate = ''; } this.travelGhosts(n, []); n.el.style.translate = ''; n.el.classList.remove('sv-far'); if (n.tagBox) { n.tagBox.style.translate = ''; n.tagBox.classList.remove('sv-far'); } }
@@ -496,12 +507,63 @@ class SceneView {
   }
   // the map picture once more before and after itself, along the way it travels (audit, 17 Dec 2026: a video map too,
   // each copy a video of its own kept in step with the map's: a video map left the table black past its end)
-  travelBg() {
+  travelBg() { this.travelCopies(); this.picSync(); }
+  // (22 Dec 2026, pic-levels.js) a big picture and its copies on the GM screen: the size that fits how big it is shown now,
+  // close up the full one in tiles over it
+  picSync() { this.picAssets(); this.picMap(); }
+  picAssets() {
+    if (!this.gm || !this.nodes || !this.map || typeof PicLevels !== 'object') return;
+    if (!this.picTold) this.picTold = () => { if (!this.dead) this.picSync(); };
+    const f = ((this.v && this.v.zoom) || 1) * (this.cam.s || 1) * (window.devicePixelRatio || 1);
+    for (const n of this.nodes.values()) {
+      const el = n.role === 'asset' ? n.media : null; if (!el || el.tagName !== 'IMG' || !(el.naturalWidth > 0)) continue;
+      const s = PicLevels.of(el, el.src, this.picTold, true); if (!s || !s.ready) continue;
+      const w = parseFloat(n.el.style.width) || el.offsetWidth; const r = (w * f) / el.naturalWidth;
+      const lv = s.small.find((x) => x.k === (r > 1 ? 1 : r > 0.275 ? 2 : r > 0.1375 ? 4 : 8)); const show = lv ? `url("${lv.url}")` : '';
+      const all = [el]; for (const g of n.ghosts || []) { const i = g.querySelector && g.querySelector('img'); if (i && i.src === el.src) all.push(i); }
+      for (const e of all) if (e.__pic !== show) { e.__pic = show; e.style.content = show; }
+    }
+  }
+  picMap() {
+    const n = this.bgNode; const deep = this.picDeep || (this.picDeep = new Map());
+    const drop = () => { for (const d of deep.values()) d.remove(); deep.clear(); };
+    const m = this.map;
+    if (!this.gm || !n || n.kind !== 'image' || !n.nw || !m || !m.bg || m.os || m.bg.os || m.bg.sharp || typeof PicLevels !== 'object') { if (deep.size) drop(); return; }
+    if (!this.picTold) this.picTold = () => { if (!this.dead) this.picSync(); };
+    const s = PicLevels.of(n.el, n.url, this.picTold); const p = s && s.ready ? this.bgPlacement() : null;
+    if (!p) { if (deep.size) drop(); return; }
+    const v = this.v || { zoom: 1 }; const r = p.scale * this.ppi * (v.zoom || 1) * (this.cam.s || 1) * (window.devicePixelRatio || 1); // (dots of the screen a dot of the picture)
+    const close = r > 0.55; const k = close ? (s.clear || s.whole ? 1 : 2) : r > 0.275 ? 2 : r > 0.1375 ? 4 : 8;
+    const lv = s.small.find((x) => x.k === k); const show = lv ? `url("${lv.url}")` : '';
+    const all = [n.el, ...(this.trClones || []).filter((c) => c.tagName === 'IMG' && c.src === n.el.src)];
+    for (const el of all) if (el.__pic !== show) { el.__pic = show; el.style.content = show; }
+    if (!close || s.clear || !s.tiles) { if (deep.size) drop(); return; }
+    const box = this.root.getBoundingClientRect();
+    for (const [el, d] of deep) if (!all.includes(el) || d.__s !== s) { d.remove(); deep.delete(el); }
+    for (const el of all) {
+      const b = el.getBoundingClientRect(); let d = deep.get(el);
+      const on = el.style.visibility !== 'hidden' && b.right > box.left && b.left < box.right && b.bottom > box.top && b.top < box.bottom;
+      if (!on) { if (d) { d.remove(); deep.delete(el); } continue; }
+      if (!d) {
+        d = div('sv-deep'); d.__s = s;
+        for (const t of s.tiles) { const i = document.createElement('i'); i.style.cssText = `left:${t.x}px;top:${t.y}px;width:${t.w}px;height:${t.h}px;background-image:url("${t.url}")`; d.append(i); }
+        deep.set(el, d); el.after(d);
+      }
+      d.style.width = el.style.width; d.style.height = el.style.height;
+      if (d.style.transform !== el.style.transform) d.style.transform = el.style.transform;
+    }
+  }
+  travelCopies() {
     const t = this.trv; const n = this.bgNode;
     const want = t && n && (n.kind === 'image' || n.kind === 'video') && n.nw ? t.J.flatMap((j) => (t.Jo || [0]).map((k) => (t.ax ? [k, j] : [j, k]))).filter(([i, j]) => i || j) : [];
     const have = this.trClones || (this.trClones = []);
     const drop = (el) => { if (el.tagName === 'VIDEO') { el.pause(); el.removeAttribute('src'); el.load(); } el.remove(); };
-    while (have.length > want.length) drop(have.pop());
+    const keep = t && n?.nw && (n.kind === 'video' || n.kind === 'image') ? 1 : 0;
+    while (have.length > Math.max(keep, want.length)) drop(have.pop());
+    if (!want.length && have.length) {
+      if (have[0].src !== n.el.src) drop(have.pop());
+      else have[0].style.visibility = 'hidden';
+    }
     want.forEach(([i, j], k) => {
       let el = have[k];
       if (!el || el.src !== n.el.src) {
@@ -509,6 +571,7 @@ class SceneView {
         if (n.kind === 'video') { el = makeMedia('video', n.url, !n.el.paused); el.style.cssText = n.el.style.cssText; el.className = n.el.className; try { el.currentTime = n.el.currentTime; } catch {} } else el = n.el.cloneNode();
         have[k] = el; el.classList.add('sv-bg-copy'); el.style.visibility = ''; this.bgLayer.insertBefore(el, n.el);
       }
+      el.style.visibility = '';
       el.style.width = n.el.style.width; el.style.height = n.el.style.height;
       el.style.transform = `translate(${i * t.L[0] * this.ppi}px, ${j * t.L[1] * this.ppi}px) ${n.el.style.transform}`;
     });
@@ -516,6 +579,28 @@ class SceneView {
     // sees where the map starts and ends when he places things. Never on the TV
     const b = t && this.gm && want.length ? this.bgBox() : null;
     const at = b ? [...t.J, Math.max(...t.J) + 1].map((j) => (t.ax ? b.y : b.x) + j * t.L[t.ax]) : [];
+    if (this.routeEdit && b) {
+      const axes = t.ax ? [t.Jo, t.J] : [t.J, t.Jo];
+      const guides = this.trSeams || (this.trSeams = []);
+      const px = 1.5 / Math.max(0.01, t.gv.zoom * this.cam.s);
+      let count = 0;
+      for (const axis of [0, 1]) {
+        const across = axes[1 - axis];
+        for (const j of new Set(axes[axis].flatMap((n) => [n, n + 1]))) {
+          let el = guides[count];
+          if (!el) el = guides[count] = document.createElement('div');
+          count++; el.className = 'sv-seam';
+          if (el.parentNode !== this.bgLayer) this.bgLayer.append(el);
+          const start = Math.min(...across), span = Math.max(...across) - start + 1;
+          const unit = (n) => n * this.ppi + 'px';
+          Object.assign(el.style, { left: unit(b.x + (axis ? start : j) * b.w), top: unit(b.y + (axis ? j : start) * b.h),
+            width: axis ? unit(span * b.w) : px + 'px', height: axis ? px + 'px' : unit(span * b.h),
+            background: 'repeating-linear-gradient(' + (axis ? 90 : 0) + 'deg,#91e3ffba 0 ' + 5 * px + 'px,transparent ' + 5 * px + 'px ' + 9 * px + 'px)' });
+        }
+      }
+      while (guides.length > count) guides.pop().remove();
+      return;
+    }
     const S = this.trSeams || (this.trSeams = []);
     while (S.length > at.length) S.pop().remove();
     const k1 = 1 / Math.max(0.01, (t ? t.gv.zoom : 1) * (this.cam.s || 1)); const w = 1.5 * k1; const ppi = this.ppi; // (a dot and a half wide, dashes of 7 on 5, on the GM's screen)
@@ -545,13 +630,13 @@ class SceneView {
   // so it is moved by minus how far the party came since, to the copy of the strip nearest the table's middle
   travelWrap(q) {
     const t = this.trv; const d = [t.B[0] * t.g - t.P[0], t.B[1] * t.g - t.P[1]];
-    for (const i of [0, 1]) if (t.L[i]) { const x = q[i] + d[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
+    for (const i of [0, 1]) if (t.L[i] && (i === t.ax || t.cross)) { const x = q[i] + d[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
     return d;
   }
   // the same in the ground's frame (what is drawn while gOn), exactly: base, the copy under the middle, whole lengths
   travelWrapG(q) {
     const t = this.trv; const d = [t.B[0] * t.g + t.kL[0], t.B[1] * t.g + t.kL[1]];
-    for (const i of [0, 1]) if (t.L[i]) { const x = q[i] + t.B[i] * t.g - t.P[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
+    for (const i of [0, 1]) if (t.L[i] && (i === t.ax || t.cross)) { const x = q[i] + t.B[i] * t.g - t.P[i]; d[i] += Travel.near(x, t.c[i], t.L[i]) - x; }
     return d;
   }
   // (17 Dec 2026, Glinn) a token left on the ground past the table's edge: an arrow at that edge, in its colour, with
@@ -622,14 +707,16 @@ class SceneView {
     const W = Math.round(this.W); const H = Math.round(this.H);
     if (cv.width !== W || cv.height !== H) { cv.width = W; cv.height = H; cv.style.width = `${W}px`; cv.style.height = `${H}px`; }
     const ctx = cv.getContext('2d'); const P = this.wakeP;
-    if (!m) { if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } P.length = 0; if (this.wgl) this.wgl.L.clear(); this.wglBusy = false; return; }
+    if (!m || this.minimal) { if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } P.length = 0; if (this.wgl) this.wgl.L.clear(); this.wglBusy = false; return; }
     if (!t) { // (no travel: only tokens on painted water)
       if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } P.length = 0;
       const last = this.wakeT || now; const dt = Math.min(0.1, Math.max(0, (now - last) / 1000)); this.wakeT = now;
       const has = (m.fx || []).some((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && this.shown(f));
       this.wetTok = has;
-      const gpu = has && this.wakeGpu(); const boxes = gpu ? this.wakeTokens(dt) : [];
-      if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy) this.redrawSoon(); }
+      // Water alone needs no wake layer. Let existing waves run out after the last token leaves.
+      const boxes = has && this.wakeAllowed() ? this.wakeTokens(dt) : [];
+      const gpu = has && (boxes.length || this.wglBusy) && this.wakeGpu();
+      if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy && !this.raf) this.redrawSoon(true); }
       else if (this.wgl) { this.wgl.L.clear(); this.wglBusy = false; }
       return;
     }
@@ -666,8 +753,8 @@ class SceneView {
         }
       }
     }
-    if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy) this.redrawSoon(); }
-    else if (this.wgl && !gpu) this.wgl.L.clear();
+    if (gpu && (boxes.length || this.wglBusy)) { this.wglBusy = this.wgl.L.frame(boxes, W, H, dt, now / 1000 - T0, this.wakeLight(), this.wakeGround(), this.wakeWater()); if (this.wglBusy && !this.raf) this.redrawSoon(true); }
+    else if (this.wgl && !gpu) { this.wgl.L.clear(); this.wglBusy = false; }
     if (this.wakeDrawn) { ctx.clearRect(0, 0, W, H); this.wakeDrawn = false; } // (audit TRAVEL-21)
     if (!P.length) return;
     const v = this.v; const s = this.ppi;
@@ -696,7 +783,7 @@ class SceneView {
       this.wakeDrawn = true;
     }
     P.length = i;
-    if (P.length) this.redrawSoon(); // (the last puffs fade out after a Halt too)
+    if (P.length && !this.raf) this.redrawSoon(true); // (the last puffs fade out after a Halt too)
   }
   // (18 Dec 2026, Glinn's mock-up notes/mockups/flying) Flying high: the map seen from far above (sky-gl.js). One
   // picture of the table under the travel assets (a land drawn by the app, or only what the height adds over the map's
@@ -732,7 +819,7 @@ class SceneView {
   // repeats, how far the party has come (map inches)
   spawnGeo() {
     const b = this.bgBox(); const t = this.trv;
-    return { box: b && b.w > 0.5 && b.h > 0.5 ? { x: b.x, y: b.y, w: b.w, h: b.h } : null, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.tr.wide))), P: t ? t.P : [0, 0] };
+    return { box: b && b.w > 0.5 && b.h > 0.5 ? { x: b.x, y: b.y, w: b.w, h: b.h } : null, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.cross))), P: t ? t.P : [0, 0] };
   }
   // (18 Dec 2026, Glinn: living assets in the list) one of the list this window draws alive: a living tree it knows
   // and can draw (no graphics card for the trees: its still picture, with the others)
@@ -749,18 +836,48 @@ class SceneView {
     const d = s.mask ? s.mask.d : null;
     if (this.spawnBitsD !== d) { this.spawnBitsD = d; this.spawnBits = s.mask ? Travel.maskBits(s.mask) : null; this.spawnBitsV = (this.spawnBitsV || 0) + 1; }
     const tr = m.travel || null; const ax = tr && (tr.dir === 'n' || tr.dir === 's') ? 1 : 0;
-    const big = s.list.reduce((a, x) => Math.max(a, x.w), 0) * s.size * 1.4; const rim = big * 0.75; // (squares: a thing's middle may lie this far off the table and still show)
-    const rate = Travel.spawnRate(tr, (ax ? gw : gh) / g);
-    const sig = `${gx0.toFixed(3)},${gy0.toFixed(3)}|${gw.toFixed(3)}x${gh.toFixed(3)}|${g}|${rate.toExponential(5)}|${JSON.stringify([s.list.map((a) => [a.path, a.w, a.per, this.spawnLive(a)]), s.size, s.mixed, s.turn, s.seed, s.area])}|${this.spawnBitsV || 0}|${JSON.stringify(geo.box)}|${geo.rep}`;
-    if (this.spawnSc && this.spawnSc.sig === sig) return this.spawnSc;
-    const plan = Travel.spawnPlan(s, rate, (gw / g + 2 * rim) * (gh / g + 2 * rim)); const cs = plan.cs; const room = rim + cs;
-    const x0 = gx0 / g; const y0 = gy0 / g; const still = []; const live = []; const kinds = s.list.map(() => 0);
-    for (let ix = Math.floor((x0 - room) / cs); ix <= Math.floor((x0 + gw / g + room) / cs); ix++) for (let iy = Math.floor((y0 - room) / cs); iy <= Math.floor((y0 + gh / g + room) / cs); iy++) {
-      const o = Travel.spawnAt(s, plan, ix, iy); if (!o || !Travel.spawnIn(s, this.spawnBits, geo.box, geo.rep, o.x * g, o.y * g)) continue;
-      kinds[o.i]++; (this.spawnLive(s.list[o.i]) ? live : still).push(o);
+    const big = s.list.reduce((a, x) => Math.max(a, x.w), 0) * s.size * Math.max(1.4, 1 + (s.spread || 0) * 8 / 7); const rim = big * 0.75; // (squares: a thing's middle may lie this far off the table and still show)
+    const across = (ax ? gw : gh) / g;
+    const rate = s.every ? 1 / (s.every * Math.max(1, across)) : Travel.spawnRate(tr, across);
+    const patches = s.every ? [] : (tr?.patches || []);
+    const key = JSON.stringify([m.id, g, gw, gh, v.x, v.y, v.zoom, ax, rate, patches, s.list.map((a) => [a.path, a.w, a.per, this.spawnLive(a)]), s.size, s.mixed, s.spread, s.density, s.turn, s.seed, s.area, this.spawnBitsV, geo.box, geo.rep]);
+    const sig = gx0.toFixed(3) + ',' + gy0.toFixed(3) + '|' + key;
+    if (this.spawnSc?.sig === sig) { this.spawnSc.s = s; return this.spawnSc; }
+    const x0 = gx0 / g, y0 = gy0 / g, w = gw / g, h = gh / g;
+    let cache = this.roadCells;
+    if (!cache || cache.key !== key) {
+      const planFor = (r) => Travel.spawnPlan(s, r, (w + 2 * rim) * (h + 2 * rim));
+      const plan = planFor(rate);
+      const zones = patches.map((p) => ({ x: p.x - v.x / v.zoom / g, y: p.y - v.y / v.zoom / g, plan: planFor(Travel.spawnRate(p, across)) }));
+      const steps = [...new Set([plan.cs, ...zones.map((z) => z.plan.cs)])];
+      cache = this.roadCells = { key, plan, zones, steps, cells: new Map() };
     }
-    const by = (a, b) => b.size - a.size || a.y - b.y || a.x - b.x; still.sort(by); live.sort(by); // (the big ones below)
-    this.spawnSc = { sig, s, plan, still, live, kinds, g, P, geo, gx0, gy0, gw, gh, rate };
+    const { plan, zones, steps } = cache;
+    const bounds = steps.map((cs) => [Math.floor((x0 - rim) / cs) - 1, Math.floor((x0 + w + rim) / cs) + 1, Math.floor((y0 - rim) / cs) - 1, Math.floor((y0 + h + rim) / cs) + 1]);
+    const band = JSON.stringify(bounds);
+    if (cache.band !== band) {
+      const still = [], live = [], kinds = s.list.map(() => 0), cells = new Map();
+      for (const [i, cs] of steps.entries()) {
+        const [a, b, c, d] = bounds[i];
+        for (let ix = a; ix <= b; ix++) for (let iy = c; iy <= d; iy++) {
+          const id = cs + ':' + ix + ':' + iy;
+          let o = cache.cells.get(id);
+          if (o === undefined) {
+            // A speed edit preserves cells inside the old view, including its apron.
+            const cx = (ix + 0.5) * cs, cy = (iy + 0.5) * cs;
+            const z = zones.find((z) => cx >= z.x - rim - 1 && cx <= z.x + w + rim + 1 && cy >= z.y - rim - 1 && cy <= z.y + h + rim + 1);
+            const owner = z?.plan || plan;
+            o = owner.cs === cs ? Travel.spawnAt(s, owner, ix, iy) : null;
+            if (o && !Travel.spawnIn(s, this.spawnBits, geo.box, geo.rep, o.x * g, o.y * g)) o = null;
+          }
+          cells.set(id, o);
+          if (o) { kinds[o.i]++; (this.spawnLive(s.list[o.i]) ? live : still).push(o); }
+        }
+      }
+      const by = (a, b) => b.size - a.size || a.y - b.y || a.x - b.x;
+      Object.assign(cache, { band, cells, still: still.sort(by), live: live.sort(by), kinds });
+    }
+    this.spawnSc = { sig, s, plan, still: cache.still, live: cache.live, kinds: cache.kinds, g, P, geo, gx0, gy0, gw, gh, rate };
     return this.spawnSc;
   }
   // the living ones of the scatter: a canvas of their own right over the picture of the others, drawn as the map's
@@ -772,10 +889,15 @@ class SceneView {
     if (!c) return;
     if (c.step !== this.cam.s) { c.step = this.cam.s; this.sizeTrees(c); }
     const v = this.map.view || { x: 0, y: 0, zoom: 1 }; const g = sc.g; const rad = Math.PI / 180;
-    const trees = sc.live.map((o) => { const a = sc.s.list[o.i]; return { // (on the table: the ground less how far the party has come; small numbers for the graphics card)
+    if (sc.treeSource !== sc.s) {
+    const grades = sc.s.list.map((a) => Travel.gradeOf(sc.s, a));
+    sc.trees = sc.live.map((o) => { const a = sc.s.list[o.i], t = grades[o.i]; return { // (on the table: the ground less how far the party has come; small numbers for the graphics card)
       id: `sp${sc.plan.salt[o.i]}:${o.ix}:${o.iy}`, variant: a.tree.v, base: a.tree.base, seed: 1 + Math.floor(o.n * 9998), x: o.x * g - sc.P[0], y: o.y * g - sc.P[1], size: o.size * g,
-      rotation: (o.rr - 0.5) * 2 * Trees.turnOf(a.tree.v) * rad, opacity: 1, hue: 0, bright: 1,
+      rotation: (o.rr - 0.5) * 2 * Trees.turnOf(a.tree.v) * rad, opacity: t.opacity, hue: t.hue * rad, bright: 1 + t.brightness, contrast: t.contrast, saturation: t.saturation,
     }; });
+    sc.treeSource = sc.s;
+    }
+    const trees = sc.trees;
     const k = this.ppi * v.zoom * c.res; const R = c.rect;
     const ok = c.L.frame(trees, { dt, wind: this.treeWindNow, shadows: this.treeShadows, animate: true, look, matrix: [k, 0, 0, k, (v.x * this.ppi - R.x) * c.res, (v.y * this.ppi - R.y) * c.res] });
     if (st) { st.live = trees.length; st.liveDrawn = ok ? c.L.ready(trees) : 0; }
@@ -798,6 +920,8 @@ class SceneView {
   }
   drawSpawn(now) {
     const m = this.map; const s = this.spawnOf(); const sp0 = m && m.spawn; const tint = !!(this.gm && this.spawnShow && sp0 && sp0.area === 'paint' && sp0.mask);
+    const repeatTint = tint && this.editPaused();
+    if (!repeatTint && this.routeMasks) { for (const c of this.routeMasks) c.remove(); this.routeMasks = null; }
     if (!s && !tint) { if (this.spawn && !this.spawn.el.hidden) { this.spawn.el.hidden = true; this.spawnSig = ''; } this.stats.spawn = null; return; }
     if (!this.spawn) { const el = document.createElement('canvas'); el.className = 'sv-sky sv-spawn'; this.spawn = { el, pics: new Map(), tintV: -1, tint: null, where: '' }; }
     const sp = this.spawn; const el = sp.el; const sky = this.skyOf();
@@ -812,7 +936,7 @@ class SceneView {
     const k = v.zoom * this.ppi * kq; // (canvas px a map inch)
     const gx0 = -v.x / v.zoom + P[0]; const gy0 = -v.y / v.zoom + P[1]; const gw = W / this.ppi / v.zoom; const gh = H / this.ppi / v.zoom; // (the table on the ground, map inches)
     const S = sp0; if (!sc) { const d = S.mask ? S.mask.d : null; if (this.spawnBitsD !== d) { this.spawnBitsD = d; this.spawnBits = S.mask ? Travel.maskBits(S.mask) : null; this.spawnBitsV = (this.spawnBitsV || 0) + 1; } } // (only the painted area shows)
-    const sig = `${W}x${H}|${k.toFixed(4)}|${gx0.toFixed(3)},${gy0.toFixed(3)}|${g}|${sc ? sc.sig : ''}|${S.list.map((a) => a.url)}|${S.shadow}|${this.spawnBitsV || 0}|${JSON.stringify(geo.box)}|${geo.rep}|${tint}|${this.quality}`;
+    const sig = (repeatTint ? this.trvSig : "") + `${W}x${H}|${k.toFixed(4)}|${gx0.toFixed(3)},${gy0.toFixed(3)}|${g}|${sc ? sc.sig : ''}|${JSON.stringify([S.grade, S.list.map((a) => [a.url, a.grade])])}|${S.shadow}|${this.spawnBitsV || 0}|${JSON.stringify(geo.box)}|${geo.rep}|${tint}|${this.quality}`;
     if (sig === this.spawnSig && !el.hidden) return;
     this.spawnSig = sig;
     const cw = Math.max(2, Math.round(W * kq)); const ch = Math.max(2, Math.round(H * kq));
@@ -827,21 +951,50 @@ class SceneView {
       if (!sp.tint) { const c = document.createElement('canvas'); c.width = S.mask.w; c.height = S.mask.h; const q = c.getContext('2d'); const im = q.createImageData(c.width, c.height);
         for (let i = 0; i < c.width * c.height; i++) if (this.spawnBits[i >> 3] & (1 << (i & 7))) { im.data[i * 4] = 240; im.data[i * 4 + 1] = 166; im.data[i * 4 + 2] = 64; im.data[i * 4 + 3] = 255; }
         q.putImageData(im, 0, 0); sp.tint = c; }
+      if (repeatTint) {
+        const t = this.trv, b = geo.box;
+        const masks = this.routeMasks || (this.routeMasks = []);
+        let n = 0;
+        for (const j of t.J) for (const l of t.Jo) {
+          let c = masks[n];
+          if (!c) { c = masks[n] = document.createElement('canvas'); c.style.cssText = 'opacity:.35;pointer-events:none;position:absolute'; }
+          if (c.parentNode !== this.bgLayer) this.bgLayer.append(c);
+          c.width = sp.tint.width; c.height = sp.tint.height;
+          c.getContext('2d').drawImage(sp.tint, 0, 0);
+          Object.assign(c.style, { left: (b.x + (t.ax ? l : j) * b.w) * this.ppi + 'px', top: (b.y + (t.ax ? j : l) * b.h) * this.ppi + 'px',
+            width: b.w * this.ppi + 'px', height: b.h * this.ppi + 'px' });
+          n++;
+        }
+        while (masks.length > n) masks.pop().remove();
+      } else {
       const b = geo.box; const span = (i, lo, len, size) => (geo.rep[i] ? [Math.floor((lo - (i ? b.y : b.x)) / size), Math.floor((lo + len - (i ? b.y : b.x)) / size)] : [0, 0]);
       const jx = span(0, gx0, gw, b.w); const jy = span(1, gy0, gh, b.h);
       ctx.globalAlpha = 0.3; ctx.imageSmoothingEnabled = true;
       for (let a = jx[0]; a <= jx[1]; a++) for (let c = jy[0]; c <= jy[1]; c++) ctx.drawImage(sp.tint, X(b.x + a * b.w), Y(b.y + c * b.h), b.w * k, b.h * k);
       ctx.globalAlpha = 1;
+      }
     }
     let shown = 0;
     if (s) {
       const out = [];
-      for (const o of sc ? sc.still : []) { const pic = this.spawnPic(s.list[o.i]); if (pic) out.push({ o, pic }); }
+      const pics = s.list.map((a) => {
+        if (this.spawnLive(a)) return null;
+        const pic = this.spawnPic(a); if (!pic) return null;
+        const t = Travel.gradeOf(s, a), filter = Travel.gradeFilter(t);
+        if (filter !== 'none' && pic.gradeKey !== filter) {
+          const c = pic.graded || document.createElement('canvas');
+          c.width = pic.w; c.height = pic.h;
+          const ctx = c.getContext('2d'); ctx.filter = filter; ctx.drawImage(pic.img, 0, 0);
+          pic.graded = c; pic.gradeKey = filter;
+        }
+        return { pic, alpha: t.opacity, image: filter === 'none' ? pic.img : pic.graded };
+      });
+      for (const o of sc ? sc.still : []) { const rec = pics[o.i]; if (rec) out.push({ o, ...rec }); }
       const put = (e, img, dx, dy, w, h) => { ctx.setTransform(1, 0, 0, 1, X(e.o.x * g) + dx, Y(e.o.y * g) + dy); ctx.rotate(e.o.rot); if (e.o.flip) ctx.scale(-1, 1); ctx.drawImage(img, -w / 2, -h / 2, w, h); };
       for (const e of out) {
         const w = e.o.size * g * k; const h = (w * e.pic.h) / e.pic.w;
-        if (s.shadow) { const f = (e.pic.w + 2 * e.pic.pad) / e.pic.w; const fh = (e.pic.h + 2 * e.pic.pad) / e.pic.h; ctx.globalAlpha = 0.5; put(e, e.pic.sh, w * 0.04, w * 0.065, w * f, h * fh); ctx.globalAlpha = 1; }
-        put(e, e.pic.img, 0, 0, w, h);
+        if (s.shadow) { const f = (e.pic.w + 2 * e.pic.pad) / e.pic.w; const fh = (e.pic.h + 2 * e.pic.pad) / e.pic.h; ctx.globalAlpha = 0.5 * e.alpha; put(e, e.pic.sh, w * 0.04, w * 0.065, w * f, h * fh); ctx.globalAlpha = 1; }
+        ctx.globalAlpha = e.alpha; put(e, e.image, 0, 0, w, h); ctx.globalAlpha = 1;
       }
       ctx.setTransform(1, 0, 0, 1, 0, 0); shown = out.length;
     }
@@ -865,13 +1018,14 @@ class SceneView {
   }
   drawSky(now, force) {
     const s = this.skyOf(); const m = this.map; const glowing = this.glowAny();
-    if (!s && !glowing) { if (this.sky && !this.sky.el.hidden) { this.sky.L.clear(); this.sky.el.hidden = true; this.sky.L.wispEl.hidden = true; this.skySig = ''; } this.skyFar(false); return; }
+    if (this.minimal || (!s && !glowing)) { if (this.sky && !this.sky.el.hidden) { this.sky.L.clear(); this.sky.el.hidden = true; this.sky.L.wispEl.hidden = true; this.skySig = ''; } this.skyFar(false); return; }
     if (!this.sky) {
       const el = document.createElement('canvas'); el.className = 'sv-sky';
-      const L = SkyGL.layer(el, () => { this.skyDead = true; if (this.sky) { this.sky.el.remove(); this.sky.L.wispEl.remove(); this.sky = null; } this.redrawSoon(); });
+      const L = SkyGL.layer(el, () => { this.skyDead = true; if (this.sky) { this.sky.el.remove(); this.sky.L.wispEl.remove(); this.sky = null; } this.redrawSoon(); }, () => { if (!this.dead) { this.skySig = ''; this.redrawSoon(); } });
       if (!L) { this.skyDead = true; return; }
       this.wakeCv.before(el); this.cv.light.el.before(L.wispEl); this.sky = { el, L };
     }
+    if (this.sky.L.pending) return;
     const { el, L } = this.sky; const W = Math.round(this.W); const H = Math.round(this.H); if (!(W > 1 && H > 1)) return;
     const v = m.view || { x: 0, y: 0, zoom: 1 }; const g = (m.grid && m.grid.size) || 1; const t = this.trv; const P = t ? t.P : [0, 0];
     const c = [((this.W / this.ppi / 2 - v.x) / v.zoom + P[0]) / g, ((this.H / this.ppi / 2 - v.y) / v.zoom + P[1]) / g];
@@ -881,14 +1035,14 @@ class SceneView {
     let pic = null;
     if (glows.some((x) => x.shim) && !(s && s.ground === 'gen')) {
       const gd = this.wakeGround(); const sh = t ? t.s : [0, 0];
-      if (gd && gd.w > 0 && gd.h > 0) pic = { img: gd.img, u0: ((this.W / this.ppi / 2 - v.x) / v.zoom + sh[0] - gd.x) / gd.w, v0: ((this.H / this.ppi / 2 - v.y) / v.zoom + sh[1] - gd.y) / gd.h, du: g / gd.w, dv: g / gd.h, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.tr.wide))) };
+      if (gd && gd.w > 0 && gd.h > 0) pic = { img: gd.img, u0: ((this.W / this.ppi / 2 - v.x) / v.zoom + sh[0] - gd.x) / gd.w, v0: ((this.H / this.ppi / 2 - v.y) / v.zoom + sh[1] - gd.y) / gd.h, du: g / gd.w, dv: g / gd.h, rep: [0, 1].map((i) => !!(t && t.L[i] && (i === t.ax || t.cross))) };
     }
     // over the map's own picture the sky ends where the picture ends (beyond it the table is bare); the way it repeats: no end
     let clip = null; const b = s && s.ground !== 'gen' ? this.bgBox() : null;
     if (b && b.w > 0.5 && b.h > 0.5) {
       const pps = g * v.zoom * this.ppi; const sh = t ? t.s : [0, 0];
       const toP = (mi, i) => (((i ? v.y : v.x) + mi * v.zoom) * this.ppi - (i ? H : W) / 2) / pps;
-      const lim = (i) => (t && t.L[i] && (i === t.ax || t.tr.wide) ? [-1e6, 1e6] : [toP((i ? b.y : b.x) - sh[i], i), toP((i ? b.y + b.h : b.x + b.w) - sh[i], i)]);
+      const lim = (i) => (t && t.L[i] && (i === t.ax || t.cross) ? [-1e6, 1e6] : [toP((i ? b.y : b.x) - sh[i], i), toP((i ? b.y + b.h : b.x + b.w) - sh[i], i)]);
       const lx = lim(0); const ly = lim(1); clip = [lx[0], ly[0], lx[1], ly[1]];
     }
     const sig = `${W}x${H}|${this.ppi}|${v.x},${v.y},${v.zoom}|${g}|${JSON.stringify(s)}|${dark.toFixed(3)}|${this.quality}|${clip ? clip.map((x) => x.toFixed(3)) : ''}|${flyers.map((f) => `${f.key}:${f.x.toFixed(1)},${f.y.toFixed(1)},${f.w.toFixed(1)},${f.rot.toFixed(2)},${f.flip}`).join(';')}`;
@@ -917,8 +1071,11 @@ class SceneView {
   // (17 Dec 2026, Glinn: "consider using shaders") the wake on the graphics card where it can (wake-gl.js): not on a
   // view set to Low, not on a GM screen standing still, not where the card cannot or has lost its context (then the
   // puffs of foam as before)
+  wakeAllowed() {
+    return !this.wglDead && this.quality !== 'low' && !(this.gm && this.fxMode === 'still') && typeof WakeGL === 'object';
+  }
   wakeGpu() {
-    if (this.wglDead || this.quality === 'low' || (this.gm && this.fxMode === 'still') || typeof WakeGL !== 'object' || !WakeGL.supported()) return false;
+    if (!this.wakeAllowed() || !WakeGL.supported()) return false;
     if (!this.wgl) {
       const el = document.createElement('canvas'); el.className = 'sv-wake sv-wakegl';
       const L = WakeGL.layer(el, () => { this.wglDead = true; if (this.wgl) { this.wgl.el.remove(); this.wgl.L.bendEl.remove(); this.wgl = null; } this.redrawSoon(); });
@@ -1187,17 +1344,32 @@ class SceneView {
   // an asset's copies on the table: a picture of it, nothing to click, that follows it (its frames drawn as well)
   travelGhosts(n, offs) {
     const G = n.ghosts || (offs.length ? (n.ghosts = []) : null); if (!G) return;
-    while (G.length > offs.length) G.pop().remove();
+    while (G.length > offs.length) { const ghost = G.pop(); for (const [clip] of ghost.routeVideos || []) clip.pause(); ghost.remove(); }
     offs.forEach((o, i) => {
       let g = G[i];
       if (!g || g.parentNode !== n.el.parentNode) {
         if (g) g.remove();
         g = G[i] = n.el.cloneNode(true); g.classList.remove('sv-tr-hov', 'is-selected'); g.classList.add('sv-tr-copy'); delete g.dataset.id; // (audit TRAVEL-1: not sv-ghost, the phone's move ghost: the copy looks exactly like the original)
         const a = n.el.querySelectorAll('canvas'); g.querySelectorAll('canvas').forEach((c, j) => { try { c.getContext('2d').drawImage(a[j], 0, 0); } catch {} });
-        for (const v of g.querySelectorAll('video')) { v.muted = true; v.play().catch(() => {}); }
+        const source = n.el.querySelectorAll('video');
+        g.routeVideos = Array.from(g.querySelectorAll('video'), (clip, j) => [clip, source[j]]);
         n.el.after(g);
       }
+      if (g.routeVideos?.length) {
+        const now = performance.now();
+        if (!g.routeSync || now >= g.routeSync) {
+          g.routeSync = now + 500;
+          for (const [clip, src] of g.routeVideos) {
+            if (!src) continue;
+            clip.muted = true;
+            clip.playbackRate = src.playbackRate;
+            if (Math.abs(clip.currentTime - src.currentTime) > 0.08) try { clip.currentTime = src.currentTime; } catch {}
+            if (src.paused) clip.pause(); else if (clip.paused) clip.play().catch(() => {});
+          }
+        }
+      }
       const val = `${(o[0] * this.ppi).toFixed(2)}px ${(o[1] * this.ppi).toFixed(2)}px`;
+      if (this.gm && n.el.dataset.id) g.dataset.id = n.el.dataset.id;
       if (g.style.translate !== val) g.style.translate = val;
     });
     if (!G.length) n.ghosts = null;
@@ -1208,16 +1380,24 @@ class SceneView {
   travelMap() {
     const t = this.trv; const m = this.map; if (!t || !m) return m;
     const C = this.trFxC || (this.trFxC = new WeakMap()); const Q = this.trRefC || (this.trRefC = new WeakMap());
+    const shifted = (f, d) => {
+      const copy = Travel.shiftFx(f, d[0], d[1]);
+      copy.routeSeed = f.id;
+      if (f.kind === 'region' && f.strokes && Travel.fxGround(f)) {
+        copy.routeOrigin = { x: d[0], y: d[1], strokes: f.strokes };
+      }
+      return copy;
+    };
     const out = []; const a = t.ax;
     for (const f of m.fx) {
       let d = null; let ks = null;
-      if (Travel.fxGround(f)) { let q = Q.get(f); if (q === undefined) { q = Travel.refOf(f); Q.set(f, q); } if (q) { d = this.travelWrapG(q); ks = this.travelKs([q[0] + d[0] - t.s[0], q[1] + d[1] - t.s[1]]); } }
+      if (Travel.fxGround(f)) { let q = Q.get(f); if (q === undefined) { q = Travel.refOf(f); Q.set(f, q); } if (q) { d = this.travelWrapG(q); ks = this.travelKs([q[0] + d[0] - t.s[0], q[1] + d[1] - t.s[1]], f.kind === "region" ? Math.max(...t.L) : f.r || 0); } }
       else if (!f.attachTo && !Travel.inBox(f)) d = t.s;
       let e = C.get(f);
       if (!d || (!d[0] && !d[1])) out.push(f);
       else {
         const k = `${d[0].toFixed(4)},${d[1].toFixed(4)}`;
-        if (!e || e.k !== k) { e = { k, f: Travel.shiftFx(f, d[0], d[1]), x: e ? e.x : null }; C.set(f, e); }
+        if (!e || e.k !== k) { e = { k, f: shifted(f, d), x: e ? e.x : null }; C.set(f, e); }
         out.push(e.f);
       }
       // its copies further along the strip (an id of their own: what the layers keep of each stays its own)
@@ -1226,7 +1406,7 @@ class SceneView {
         for (const kv of ks) {
           const kk = `${Math.round(kv[0] * 1000)},${Math.round(kv[1] * 1000)}`; const dd = [d[0] + kv[0], d[1] + kv[1]];
           const key = `${dd[0].toFixed(4)},${dd[1].toFixed(4)}`; let c = X.get(kk);
-          if (!c || c.k !== key) { const cf = Travel.shiftFx(f, dd[0], dd[1]); cf.id = `${f.id}~${kk}`; c = { k: key, f: cf }; X.set(kk, c); }
+          if (!c || c.k !== key) { const cf = shifted(f, dd); cf.id = `${f.id}~${kk}`; c = { k: key, f: cf }; X.set(kk, c); }
           out.push(c.f);
         }
       }
@@ -1327,6 +1507,7 @@ class SceneView {
     this.renderGround();
     this.renderLook();
     this.renderLayers();
+    this.editCache = null;
     this.trvSig = ''; this.travelTick();
     this.renderRest();
   }
@@ -1365,6 +1546,7 @@ class SceneView {
   // more.add: a thing this view does not have yet is added at the end (a stroke just begun);
   // more.grow: { id, sid, pts }: the new piece of a stroke being painted (sid: which stroke of the area) or drawn
   patch(kind, items, value, more = {}) {
+    if (kind === 'fx') this.editCache = null;
     const m = this.map;
     if (m && more.grow && Array.isArray(m[kind])) {
       const it = m[kind].find((q) => q.id === more.grow.id);
@@ -1440,6 +1622,7 @@ class SceneView {
     const v = this.v; const ppi = this.ppi;
     const t = `translate(${v.x * ppi}px, ${v.y * ppi}px) scale(${v.zoom})`;
     for (const el of [this.mapA, this.mapA2, this.mapAW, this.mapAT, this.mapA3, this.mapA4, this.mapB, this.mapC, this.mapT]) el.style.transform = t;
+    this.editCache = null;
     this.trvSig = ''; this.travelTick(); // (travel maps: the ground's place on the moved table)
     this.tagSize();
     for (const l of this.map.layers || []) if (l.cond && l.cond.length) { const n = this.nodes.get(l.id); if (n) this.condAim(n, l); } // (point 14: the TV's middle moved over the map)
@@ -1460,6 +1643,7 @@ class SceneView {
     if (!this.raf) { const now = performance.now(); if (!this.stillHold || now - (this.stillDrawAt || 0) > 160) { this.stillDrawAt = now; this.drawFrame(); } }
     this.stats.liveMoves = (this.stats.liveMoves || 0) + 1;
     this.sharpFollow(); // (WC1)
+    this.picSync();
   }
   endLive() {
     for (const el of this.liveEls()) el.style.transform = '';
@@ -1490,9 +1674,10 @@ class SceneView {
   }
 
   clear() {
+    if (this.picDeep) { for (const d of this.picDeep.values()) d.remove(); this.picDeep.clear(); }
     this.live = null;
     this.map = null;
-    if (this.trClones) { for (const c of this.trClones) c.remove(); this.trClones = []; }
+    if (this.trClones) { for (const c of this.trClones) { if (c.tagName === 'VIDEO') { c.pause(); c.removeAttribute('src'); c.load(); } c.remove(); } this.trClones = []; }
     if (this.trSeams) { for (const c of this.trSeams) c.remove(); this.trSeams = []; } this.trv = null; this.trvSig = ''; // (travel maps)
     if (this.bgNode) { freeBg(this.bgNode); this.bgNode = null; }
     this.dropOldBg();
@@ -1526,11 +1711,12 @@ class SceneView {
 
   destroy() {
     this.dead = true;
+    if (this.picTold && typeof PicLevels === 'object') for (const s of PicLevels.sets.values()) s.tellers.delete(this.picTold);
     if (this.net) { this.net.destroy(); this.net = null; } // (6 Dec 2026: the NET)
     this.setPlaying(false);
     clearInterval(this.inkTimer);
     this.ro.disconnect();
-    if (this.io) this.io.disconnect();
+    if (this.io) this.io.disconnect(); if (this.calmMq && this.calmMq.removeEventListener) this.calmMq.removeEventListener('change', this.calmOn); // (4.0: it kept every closed view, its fog canvases too, in memory)
     if (this.unAnim) this.unAnim();
     if (this.unTrees) this.unTrees();
     if (this.unGlint) this.unGlint(); // (7 Dec 2026, wet-glint.js)
@@ -1545,8 +1731,9 @@ class SceneView {
     cancelAnimationFrame(this.bakedRaf); this.bakedRaf = 0;
     for (const n of this.nodes.values()) { this.dropSheet(n); if (n.media) { n.media.removeAttribute('src'); n.media.load?.(); } }
     // (WC1: every picture of the map lets go of its file, the sharp tiles too, and the view of its map)
-    if (this.bgNode) { freeBg(this.bgNode); this.bgNode = null; }
+    if (this.bgNode) { freeBg(this.bgNode, this.retainBackground); this.bgNode = null; }
     this.dropOldBg(); this.dropSharp();
+    for (const el of this.root.querySelectorAll('img')) freeImg(el); // (4.0: before the view leaves the page, see freeImg)
     this.root.remove();
     // Speed 9 (WI7): a closed view kept the memory of its canvases (up to 3840 dots wide each) until the browser
     // tidied up some time later, and a redraw still waiting could draw on it once more. It draws no more, and its
@@ -1556,7 +1743,6 @@ class SceneView {
     cancelAnimationFrame(this.raf); this.raf = 0;
     for (const c of Object.values(this.cv)) { c.el.width = 0; c.el.height = 0; }
     for (const el of this.root.querySelectorAll('canvas')) { el.width = 0; el.height = 0; }
-    for (const el of this.root.querySelectorAll('img')) freeImg(el);
     this.map = null;
   }
 
@@ -1573,16 +1759,45 @@ class SceneView {
   }
 
   // Effects quality: resolution of the effect layers, frames per second on the TV, still videos on the GM screen
-  setQuality(q) {
+  // Keep the fractional frame deadline on displays whose rate isn't a multiple of the cap.
+  frameDue(ms, key, last, gap) {
+    if (!gap) return true;
+    if (last === ms || ms + 0.6 < (this[key] || 0)) return false;
+    const due = this[key] || ms;
+    this[key] = (ms - due >= gap ? ms : due) + gap;
+    return true;
+  }
+  previewGap(sliding) {
+    const m = sliding && this.travelRate && this.travelRate !== 'auto' ? this.travelRate : this.fxMode;
+    // (22 Dec 2026, Glinn: the party preview or a window moved over a travelling map lagged) Balanced too: the map went in
+    // 12 steps a second under a thing that followed the mouse at full speed. Only No cliffs (Light, Low) stays at 12
+    if (sliding && (!this.travelRate || this.travelRate === 'auto') && (m === 'light' || (m === 'still' && !this.minimal))) return 1000 / 30;
+    return m === 'smooth' ? 0 : m === '20' ? 50 : m === '30' ? 1000 / 30 : 1000 / 12;
+  }
+  setQuality(q, p = {}) {
     const level = q === 'low' ? 'low' : q === 'medium' ? 'medium' : 'high';
-    if (level === this.quality) return;
+    const detail = (this.gm ? p.dmDetail : p.tvDetail) ?? 100;
+    const sig = [detail, level, p.tvFps, p.fxRes, p.particles, p.treeShade, p.travelRate, p.gmAnim].join('|');
+    if (sig === this.perfSig) return;
+    this.perfSig = sig;
+    this.detail = detail;
+    this.flatPreview = detail <= 25 || (!this.gm && level === 'low'); // (a map limited to Low, by hand or because the TV stuttered, is as light as the preset)
+    this.minimal = detail === 0;
+    if (this.flatPreview && this.lcv) {
+      this.lcv.L.destroy(); this.lcv.el.remove(); this.lcv = null;
+      this.livingKey = ''; this.dropGlow(null); this.softL = null; this.softN = 0;
+    }
     this.quality = level;
-    const res = { high: 1, medium: 0.8, low: 0.6 }[level];
+    this.travelRate = p.travelRate;
+    this.tvFps = p.tvFps || (level === 'low' ? 30 : 60);
+    this.frameGap = 1000 / this.tvFps;
+    this.nextBaked = this.nextScene = this.nextTree = 0;
+    const res = p.fxRes ? p.fxRes / 100 : this.minimal ? 0.5 : { high: detail === 75 ? 0.875 : 1, medium: 0.8, low: 0.6 }[level];
+    const changed = res !== this.qres;
     this.qres = res;
-    if (this.W) this.layoutLayers(true);
-    this.frameGap = level === 'low' ? 30 : 0; // about 30 frames a second on Low
-    this.treeShadows = level !== 'low'; // (Beta 3.20: the living trees' soft shadows are half of what they cost)
-    const still = this.gm && level === 'low';
+    this.treeShadows = this.minimal ? false : p.treeShade === 'ground' ? 'ground' : p.treeShade === 'off' ? false : p.treeShade === 'full' || level !== 'low';
+    if (changed && this.W) this.layoutLayers(true);
+    const still = this.gm && level === 'low' && p.gmAnim !== 'smooth';
     if (still !== !!this.stillVideo) {
       this.stillVideo = still;
       const vids = [];
@@ -1592,7 +1807,7 @@ class SceneView {
       this.updateBaked();
     }
     this.gridSig = '';
-    if (this.map) this.drawFrame();
+    if (this.map) { this.drawFrame(); this.updateAnimation(); }
   }
 
   // Resolves when the background has a frame to show (or after a timeout).
@@ -1638,7 +1853,11 @@ class SceneView {
     const fog = this.map.fog;
     if (fog && fog.enabled) for (const op of fog.ops) if (op.shape === 'mask' && op.png) { const im = MaskCache.get(op.id); if (im && !im.complete) { out.push('fog'); break; } }
     if ((this.playing || resting) && !this.dark) { // (resting: a map that waits hidden is asked too, see warm)
-      if (this.livingOn() && !this.livingDead && (!this.lcv || this.lcv.L.state === 'loading')) { out.push('living'); if (!this.lcv) this.redrawSoon(); }
+      if (this.livingOn() && !this.livingDead && (!this.lcv || this.lcv.L.state === 'loading' || this.lcv.L.state === 'off')) {
+        // On a switch the previous picture has gone, but the next one may only start on the next frame.
+        out.push('living');
+        if (!this.lcv || this.lcv.L.state === 'off') this.redrawSoon();
+      }
       if (this.treeN > 0 && typeof Trees === 'object' && Trees.supported()) {
         const cs = Object.values(this.tcv); const st = this.stats.trees;
         if (!st || (st.n > 0 && !cs.length) || cs.some((c) => c.L.loading && c.L.loading.size > 0)) { out.push('trees'); if (!cs.length) this.redrawSoon(); }
@@ -1652,24 +1871,75 @@ class SceneView {
   // 50 to 60 ms in one piece on a fast PC (about 200 ms slowed four times), in which the cover stood still.
   warm(timeout = 6000) {
     if (this.dead || !this.map) return Promise.resolve({ ok: false, ms: 0, missing: ['closed'] });
+    const rev = this.mapRev;
+    if (this.warmJob?.rev === rev && this.warmJob?.timeout === timeout) return this.warmJob.promise;
     this.redrawSoon();
-    return this.whenReady(timeout, true).then((r) => { this.warmed = r.ok; return r; });
+    const job = this.warmJob = { rev, timeout };
+    job.promise = this.whenReady(timeout, true).then((r) => {
+      if (this.warmJob === job && this.mapRev === rev && !this.dead) this.warmed = r.ok;
+      return r;
+    }).finally(() => { if (this.warmJob === job) this.warmJob = null; });
+    return job.promise;
   }
   // Resolves once nothing of the above is missing and the view has drawn its layers, or after `timeout` (a file that
   // never loads must not keep the table covered). → { ok, ms, missing: what was still not there }
-  whenReady(timeout = 8000, resting = false) {
+  whenReady(timeout = 8000, resting = false, presenting = false) {
     const t0 = performance.now(); const seen = { done: new WeakSet(), asked: new WeakSet() };
     return new Promise((resolve) => {
+      let waitingFrame = null, waitingRev;
+      let settled = false; let limit = timeout; let builtAt = 0;
       const look = () => {
         const ms = Math.round(performance.now() - t0);
         if (this.dead || !this.map) { resolve({ ok: false, ms, missing: ['closed'] }); return; }
         const missing = this.notReady(seen, resting);
-        if (!missing.length && this.redrawRaf) missing.push('drawing');
-        if (!missing.length || ms >= timeout) { resolve({ ok: !missing.length, ms, missing }); return; }
+        // An upload can finish seconds before the first picture with water and grass.
+        // Keep the table covered through that draw. Editing and floor moves have their own timing.
+        if (presenting && this.playing && !this.dark) {
+          const L = this.lcv && this.lcv.L;
+          if (L && !L.lost && !this.livingDead && this.livingOn()) { // (lost: the graphics card dropped it, the map shows without it)
+            const st = this.stats.living;
+            if (L.state === 'off' || (L.state === 'ready' && (!st || !st.on || st.state !== 'ready'))) {
+              missing.push('effects');
+              if (!L.mbuild) this.redrawSoon();
+            } else if (L.state === 'ready') {
+              const d = st.drop;
+              if (d && !L.richOff && !(this.stats.travel && this.stats.travel.moving) && // (a map on its way never stands still long enough for the full cliffs)
+                  !(L.dbuild && L.dbuild.failed) &&
+                  ((L.dbuild && !L.bkp) || d.baking || d.stale || (d.both && (d.both.baking || d.both.stale)))) missing.push('terrain');
+              if (L.gbuild && !L.gbuild.failed && !L.gsp && this.groundScene()) missing.push('ground');
+            }
+          }
+          if (this.wglBusy && this.wgl && this.wgl.L.parallel) missing.push('wake');
+        }
+        if (this.sky && this.sky.L.pending && (this.skyOf() || this.glowAny())) missing.push('sky');
+        // A moving scene can queue its next picture inside every draw. Wait for
+        // one completed draw after the assets are ready for this map revision.
+        if (missing.length || waitingRev !== this.mapRev) waitingFrame = null;
+        if (!missing.length && this.redrawRaf) {
+          if (waitingFrame === null) { waitingFrame = this.stats.frames; waitingRev = this.mapRev; }
+          if (waitingFrame === this.stats.frames) missing.push('drawing');
+        }
+        // Give the completed picture a frame behind the cover before opening it.
+        // A first shader build can take longer than a missing file gets, and a video shows nothing while the graphics card is
+        // busy with it: the longer limit as long as one is made, then 3 s for what it held up. Still bound a stuck driver.
+        const compiling = presenting && missing.some((part) => ['effects', 'terrain', 'ground', 'wake', 'sky'].includes(part));
+        if (compiling) { limit = Math.max(timeout, 30000); builtAt = ms; }
+        else if (missing.some((part) => part !== 'drawing')) limit = builtAt ? Math.max(timeout, builtAt + 3000) : timeout;
+        if (presenting && ms < limit) {
+          if (missing.length) settled = false;
+          else if (!settled) { settled = true; missing.push('presenting'); }
+        }
+        if (!missing.length || ms >= limit) { resolve({ ok: !missing.length, ms, missing }); return; }
         // (29 Nov 2026, evening: again with the screen's next picture, or after 60 ms where no pictures come. It looked every
         // 30 ms: a map that was ready one picture later kept the table covered two or three pictures longer.)
-        let went = false; const go = () => { if (!went) { went = true; look(); } };
-        requestAnimationFrame(go); setTimeout(go, 60);
+        // Hidden views may get no frame. Cancel the losing callback on either path.
+        let frame, timer;
+        const go = () => {
+          if (frame === null) return;
+          cancelAnimationFrame(frame); clearTimeout(timer); frame = null;
+          look();
+        };
+        frame = requestAnimationFrame(go); timer = setTimeout(go, 60);
       };
       look();
     });
@@ -1743,6 +2013,11 @@ class SceneView {
         if (old && old.kind === 'image' && bg.kind === 'image' && old.nw) this.bgOld = old; else if (old) freeBg(old);
       }
       const el = makeMedia(bg.kind, bg.url, bg.kind === 'video' ? this.videoOn() : this.playing);
+      // The new img uses the browser's shared resource. Drop our extra reference after it loads.
+      if (recentMaps.has(bg.url)) el.addEventListener('load', () => {
+        const held = recentMaps.get(bg.url);
+        if (held) { recentMaps.delete(bg.url); freeImg(held.image); }
+      }, { once: true });
       const node = { el, url: bg.url, kind: bg.kind, nw: 0, nh: 0, mapId: this.map.id };
       if (bg.kind !== 'video') el.style.visibility = 'hidden'; // (until it is decoded and in its place)
       this.bgNode = node;
@@ -2051,13 +2326,18 @@ class SceneView {
       e.style.backgroundImage = `url("${String(gd.url).replace(/"/g, '%22')}")`;
     }
     const gp = this.groundPic; const ppi = this.ppi; const tr = this.tableRectInMap();
+    const route = this.trv;
+    if (route) {
+      if (!this.gOn) { tr.x += route.s[0]; tr.y += route.s[1]; }
+      this.routeGround = { x: route.s[0], y: route.s[1], kx: route.kL[0], ky: route.kL[1], w: tr.w, h: tr.h };
+    }
     const X = tr.x - tr.w; const Y = tr.y - tr.h; const W = tr.w * 3; const H = tr.h * 3;
     const w = gd.w; const h = gp.nw ? (gd.w * gp.nh) / gp.nw : gd.w;
     const md = (a, b) => ((a % b) + b) % b;
     e.style.transform = `translate(${X * ppi}px, ${Y * ppi}px)`;
     e.style.width = `${W * ppi}px`; e.style.height = `${H * ppi}px`;
     e.style.backgroundSize = `${w * ppi}px ${h * ppi}px`;
-    e.style.backgroundPosition = `${md(gd.x - X, w) * ppi}px ${md(gd.y - Y, h) * ppi}px`;
+    e.style.backgroundPosition = `${md(gd.x + (route?.kL[0] || 0) - X, w) * ppi}px ${md(gd.y + (route?.kL[1] || 0) - Y, h) * ppi}px`;
     e.style.visibility = gp.nw ? '' : 'hidden';
     this.stats.ground = { kind: gd.kind, w, h, shown: !!gp.nw };
   }
@@ -2113,6 +2393,7 @@ class SceneView {
       this.emit('pin', { nw: p.nw, nh: p.nh });
     }
     if (this.trv || (this.map && this.map.travel && this.map.travel.on)) { this.trvSig = ''; this.travelTick(); } // (travel maps: the picture's copies, and its length)
+    this.picSync();
   }
 
   // ---------- Beta 3.23: an Oldschool map inks onto the table (TV) ----------
@@ -2174,7 +2455,7 @@ class SceneView {
     }
   }
   osInkEl(it) {
-    if (it.kind === 'live') return null; // (Beta 3.43: an effect is not inked: it simply starts to move)
+    if (it.kind === 'live' || (it.kind === 'cut' && !this.map.bg)) return null; // (Beta 3.43: an effect is not inked: it simply starts to move)
     const NS = 'http://www.w3.org/2000/svg';
     const mk = (tag, a) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) if (v != null) e.setAttribute(k, v); return e; };
     const g0 = this.map.grid || {}; const sq = g0.size || 1;
@@ -2520,7 +2801,10 @@ class SceneView {
   updateNode(l, n) {
     if (l.role === 'audio') return;
     const held = this.holds && this.holds.get(l.id); // (Prototype 23: a token you are dragging stays under the mouse)
-    if (held) { l.x = held.x; l.y = held.y; }
+    if (held) { l.x = held.x; l.y = held.y; } else if (n.walk) { // (a phone's walk under way: slideIn)
+      const p = n.walk.pos; if (l.x !== p.x || l.y !== p.y) n.walk.real = { x: l.x, y: l.y };
+      l.x = p.x; l.y = p.y;
+    }
     if (l.role === 'token' && this.wetTok) this.redrawSoon(); // (17 Dec 2026: a token on painted water may stir it)
     if (l.role === 'token' && !this.gm) this.tokFade(n, !!l.hidden); else n.el.style.display = l.hidden && !this.gm ? 'none' : '';
     n.el.classList.toggle('is-hidden', !!l.hidden);
@@ -2570,7 +2854,10 @@ class SceneView {
       const baked = n.sheet ? this.placeShadow(n, l, w, turn, st) : false;
       const filter = [];
       if (l.hue) filter.push(`hue-rotate(${l.hue}deg)`); // (Beta 3.10: its colours turned; before the shadow, which stays black)
+      if (l.saturation) filter.push(`saturate(${round3(1 + l.saturation)})`);
+      if (l.contrast) filter.push(`contrast(${round3(1 + l.contrast)})`);
       if (l.dark > 0) filter.push(`brightness(${round3(1 - l.dark)})`);
+      else if (l.dark < 0) filter.push(`invert(1) brightness(${round3(1 + l.dark)}) invert(1)`);
       if (l.shadow && !baked) filter.push(`drop-shadow(${round3(w * 0.05)}px ${round3(w * 0.08)}px ${round3(w * 0.06)}px rgba(0, 0, 0, 0.7))`);
       n.baseFilter = filter.join(' '); // (a flyer's shadow goes on top of it, airShadow)
       Object.assign(n.el.style, {
@@ -2756,7 +3043,14 @@ class SceneView {
     const n = l && this.nodes.get(id);
     if (!l || !n || !n.nw || !n.nh) return null;
     const w = l.w || 1; const own = (w * n.nh) / n.nw;
-    return { id, x: l.x, y: l.y, w, h: own * (l.stretch || 1), own, stretch: l.stretch || 1, rot: l.rotation || 0, locked: !!l.locked, fixed: !!n.tree };
+    const shown = this.trv && this.travelShown(id);
+    let x = shown ? shown.x : l.x, y = shown ? shown.y : l.y;
+    if (this.trv && this.routePick?.id === id && !Travel.rides(l)) {
+      const t = this.trv;
+      if (t.ax === 0 || t.cross) x = Travel.near(x, this.routePick.x, t.L[0]);
+      if (t.ax === 1 || t.cross) y = Travel.near(y, this.routePick.y, t.L[1]);
+    }
+    return { id, x, y, w, h: own * (l.stretch || 1), own, stretch: l.stretch || 1, rot: l.rotation || 0, locked: !!l.locked, fixed: !!n.tree };
   }
   renderGizmo() {
     if (!this.gm || !this.gizmoEl) return;
@@ -2850,6 +3144,13 @@ class SceneView {
   // (16 Dec 2026, Glinn: hidden means gone on the GM screen too, for every effect and light (x.kind); a spell (no kind) stays
   // faint there, and an effect on a hidden token still shows there. Its outline in the Effects tool stays, to pick it)
   shown(x) { if (x.hidden && (!this.gm || x.kind)) return false; return this.gm || !(x.attachTo && (this.token(x.attachTo) || {}).hidden); }
+  // (22 Dec 2026, Glinn: "Show a simple stand-in") an effect the GM screen does not draw at its detail level shows as a
+  // still tint where it lies: at 25 % what lights up the map picture itself (it needs the engine), at 0 % all of them.
+  // Not what is put out, a light (it has its icon), a roof and the magical darkness (drawn as ever)
+  standIn(f) {
+    if (f.kind === 'light' || f.lit === false || f.preset === 'roof' || f.preset === 'darkness') return false;
+    return this.minimal || (f.kind === 'region' && LIVE_ONLY.has(f.preset));
+  }
   // (YF6) on the TV a fire, smoke or painted area fades over 0.6 s when it is shown, hidden, placed or removed: how far
   // each is in (0 – 1), from the time its state last changed (wall-clock ms, no rate times the time). cands: the
   // effects that could be drawn, hidden or not. Returns [[f, k]] with k > 0 (one removed is drawn as it last was)
@@ -3265,16 +3566,49 @@ class SceneView {
     this.handlesEl.after(this.peekEl);
   }
   // the painted areas under a point (map units), the smallest first
+  // GM overlays use the original ids. Keep UI offsets out of the saved scene.
+  editEffects() {
+    const t = this.trv;
+    if (!t || !this.gm || this.gOn || Travel.moving(t.tr)) return this.map.fx;
+    const key = this.trvSig;
+    if (this.editCache?.src === this.map.fx && this.editCache.key === key) return this.editCache.items;
+    const items = [];
+    for (const f of this.map.fx) {
+      const picture = Travel.inBox(f);
+      const q = Travel.refOf(f);
+      if (!q || (!picture && !Travel.fxGround(f))) { items.push(f); continue; }
+      const d = picture ? [-t.s[0], -t.s[1]] : this.travelWrap(q);
+      const copies = picture ? t.J.flatMap((j) => t.Jo.map((k) => t.ax ? [k * t.L[0], j * t.L[1]] : [j * t.L[0], k * t.L[1]]))
+        : [[0, 0], ...this.travelKs([q[0] + d[0], q[1] + d[1]], Math.max(t.L[0], t.L[1]))];
+      for (const [x, y] of copies) items.push(Travel.shiftFx(f, x + d[0], y + d[1]));
+    }
+    this.editCache = { src: this.map.fx, key, items };
+    return items;
+  }
+  editPaused() { return this.trv && this.gm && !this.gOn && !Travel.moving(this.trv.tr); }
+  routeBounds() {
+    const t = this.trv, b = this.bgBox();
+    if (!t || !b) return null;
+    return [0, 1].map((i) => {
+      const start = (i ? b.y : b.x) - t.s[i], len = i ? b.h : b.w, n = (i === t.ax || t.cross) ? 2 : 0;
+      return [start - n * len, start + (n + 1) * len];
+    });
+  }
   areasAt(x, y, test) {
     if (!this.map) return [];
+    if (this.editPaused()) {
+      const hits = new Map();
+      for (const f of this.editEffects()) if (f.kind === 'region' && (!test || test(f)) && FX.hits(f, x, y)) hits.set(f.id, f);
+      return [...hits.values()].sort((a, b) => FX.areaOf(a, 'pick') - FX.areaOf(b, 'pick')).map((f) => this.map.fx.find((o) => o.id === f.id));
+    }
     const s = this.trv ? this.trv.s : null; // (travel maps: the picture's own painted effects lie in the ground's frame)
     return this.map.fx.filter((f) => f.kind === 'region' && (!test || test(f)) && (s && Travel.inBox(f) ? FX.hits(f, x + s[0], y + s[1]) : FX.hits(f, x, y))).map((f) => [f, FX.areaOf(f, 'pick')]).sort((a, b) => a[1] - b[1]).map((e) => e[0]);
   }
   drawEdges() {
     const c = this.cv.edge;
-    const list = this.gm && this.map && this.areasOf ? this.map.fx.filter((f) => f.kind === 'region' && (f.strokes || []).length && this.areasOf(f)) : [];
+    const list = this.gm && this.map && this.areasOf ? this.editEffects().filter((f) => f.kind === 'region' && (f.strokes || []).length && this.areasOf(f)) : [];
     if (!list.length) { if (!c.empty) clearCanvas(c); showLayer(c, false); this.edgeSig = ''; return; }
-    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden, f.sign ? f.sign.q : 0]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.fxPickSig, this.hoverArea]);
+    const sig = JSON.stringify([list.map((f) => [f.id, f.preset, FX.strokeSig(f), !!f.hidden, f.sign ? f.sign.q : 0]), this.v, this.ppi, c.el.width, c.el.height, this.R, this.fxPickSig, this.hoverArea, this.trvSig]);
     if (sig === this.edgeSig) return;
     this.edgeSig = sig;
     showLayer(c, true);
@@ -3317,6 +3651,7 @@ class SceneView {
       n.nh = m.videoHeight || m.naturalHeight;
       const cur = this.layerOf(n.id);
       if (cur) this.updateNode(cur, n);
+      this.picSync();
       this.emit('render');
     });
     n.media = m;
@@ -3477,7 +3812,7 @@ class SceneView {
     this.bobRaf = 0;
     if (this.dead || !this.bobs.size || !this.playing || this.freezeAt || this.bakedStill() || this.bobCalm()) return;
     this.bobRaf = requestAnimationFrame(this.bobLoop);
-    const gap = this.gm && this.fxMode !== 'smooth' ? 80 : BOB_GAP; // (the GM screen: as its effects, about 12 a second on Lighter)
+    const gap = this.gm && this.fxMode !== 'smooth' ? this.previewGap(false) : BOB_GAP; // (the GM screen: as its effects, about 12 a second on Lighter)
     if (ms - this.bobLast < gap) return;
     this.bobLast = ms;
     const t = Date.now() / 1000 - T0;
@@ -3571,14 +3906,14 @@ class SceneView {
   // Prototype 19: effects on the GM screen: 'smooth' (every frame), 'light' (about 12 a second), 'still' (drawn when
   // something changes, standing still in between). The TV always plays them at full speed.
   setFxMode(mode) {
-    const m = ['smooth', 'light', 'still'].includes(mode) ? mode : 'light';
+    const m = ['smooth', 'light', 'still', '20', '30'].includes(mode) ? mode : 'light';
     if (m === this.fxMode) return;
-    this.fxMode = m;
+    this.previewTime = null; this.fxMode = m; this.nextScene = this.nextTree = 0;
     this.updateAnimation();
     this.redrawSoon();
   }
   setAnimMode(mode) {
-    const m = ['smooth', 'light', 'still'].includes(mode) ? mode : 'light';
+    const m = ['smooth', 'light', 'still', '20', '30'].includes(mode) ? mode : 'light';
     if (m === this.animMode) return;
     this.animMode = m;
     for (const n of this.baked) n.frame = -1;
@@ -3669,18 +4004,21 @@ class SceneView {
     this.bakedRaf = 0;
     if (!this.playing || this.freezeAt || this.bakedStill() || !this.baked.size) return;
     this.bakedRaf = requestAnimationFrame(this.bakedLoop);
-    // Lighter (GM screen): about 12 frames a second for each asset, each on its own beat, so the work is spread
+    // Stagger the assets on the GM screen. The TV uses one clock for all its sheets.
     // over the frames instead of all of them at once (2.5: bursts like that could hold up the TV)
-    const light = this.gm && this.animMode === 'light';
+    if (!this.gm && !this.frameDue(ms, 'nextBaked', this.lastBaked, this.frameGap)) return;
+    this.lastBaked = ms;
+    const light = this.gm && this.animMode !== 'smooth';
+    const interval = 1000 / (Number(this.animMode) || 12);
     const now = Date.now();
     let shown = 0;
     for (const n of this.baked) {
       if (n.off) continue;
       shown++;
       if (light) {
-        if (!n.lightNext) n.lightNext = ms + ((n.hash || 0) % 80);
+        if (!n.lightNext) n.lightNext = ms + ((n.hash || 0) % interval);
         if (ms < n.lightNext) continue;
-        n.lightNext = Math.max(n.lightNext + 80, ms + 40);
+        n.lightNext = Math.max(n.lightNext + interval, ms + interval / 2);
       }
       this.drawBakedNode(n, now);
     }
@@ -3729,7 +4067,8 @@ class SceneView {
       const baked = !!n.sheet;
       // what it should show: its own frames a second (a video's from the steps between its pictures), at most the screen's
       let want = baked ? n.sheet.meta.fps : rec.min < Infinity ? Math.min(60, 1 / rec.min) : null;
-      if (want && baked && this.gm && this.animMode === 'light') want = Math.min(want, 12.5); // Lighter: about 12 a second
+      if (want && baked && !this.gm && this.tvFps) want = Math.min(want, this.tvFps);
+      if (want && baked && this.gm && this.animMode !== 'smooth') want = Math.min(want, Number(this.animMode) || 12); // Lighter: about 12 a second
       if (baked && this.bakedStill()) want = null;
       const fps = rec.frames / secs;
       list.push({ name: l ? l.name : '?', baked, fps: Math.round(fps * 10) / 10, want: want ? Math.round(want * 10) / 10 : null, still: Math.round(Math.max(rec.gap, end - rec.last)) });
@@ -3755,11 +4094,22 @@ class SceneView {
     this.updateAnimation();
     if (!on) this.redrawSoon();
   }
+  // What is over in a moment plays on a GM screen that stands still too: an area arriving, running out or fading away, a
+  // lightning strike, the light changing. (22 Dec 2026: only the first instant was drawn, so an area just placed was not to be
+  // seen until the view was moved, and one taken away stayed)
+  brief(m) {
+    const now = Date.now();
+    if (m.spells.some((s) => this.shown(s) && (now - s.t0 < 2500 || (s.expires && s.expires - now < 1400)))) return true;
+    const F = this.spellFades(); if (F.gone.size || F.back.size) return true;
+    if (this.strikeAt && now - this.strikeAt < 1200) return true;
+    return !!(m.light.from && now - m.light.from.t0 < m.light.from.s * 1000 + 400);
+  }
   hasAnimation() {
     const m = this.map;
     if (!m || !this.playing || this.dark) return false;
     if (m.travel && m.travel.on && Travel.moving(m.travel)) return true; // (16 Dec 2026: the ground slides, also on a GM screen that stands still)
-    if (this.gm && this.fxMode === 'still') return false; // (Prototype 19: standing still on the GM screen)
+    if (this.minimal && !this.gm) return this.momentsOn() || m.spells.some((s) => this.shown(s)) || this.spellFades().gone.size > 0 || !!(this.net && this.net.moving()) || !!(m.light.from && Date.now() - m.light.from.t0 < m.light.from.s * 1000 + 400);
+    if (this.gm && this.fxMode === 'still') { const on = this.brief(m); if (on) this.briefOn = true; return on; } // (Prototype 19: standing still on the GM screen)
     if (this.skyOf() || this.glowAny()) return true; // (18 Dec 2026: Flying high, the clouds drift; a magic glow breathes)
     if (this.momentsOn()) return true;
     if (this.net && this.net.moving()) return true; // (6 Dec 2026: a runner jacked in, netrun-view.js)
@@ -3769,8 +4119,10 @@ class SceneView {
     if (m.spells.some((s) => this.shown(s)) || this.ghost) return true;
     if (this.spellFades().gone.size) return true; // (YI17: an area fading away)
     const eng = this.engineTest();
+    const tint = (f) => this.flatPreview && f.kind === 'region' && f.lit !== false && (f.preset === 'water' || f.preset === 'grass' || LIVE_ONLY.has(f.preset)); // (drawn as a still tint, see drawAtmo)
+    if (!this.gm && this._vis && this._fadeMap === m.id && (m.fx.some((f) => !this._vis.has(f.id) && this.shown(f) && tint(f)) || [...this._vis].some(([id, s]) => !s.gone && m.fx.every((g) => g.id !== id)))) return true; // (one just painted or just removed still has its fade to play)
     if (!this.gm && (this._fadeBusy > Date.now() || (this._vis && m.fx.some((f) => { const s = this._vis.get(f.id); return s ? s.want !== (this.shown(f) ? 1 : 0) : this.atmoCand(f, eng); })))) return true; // (YF6: an effect fading in or out on the TV, or one whose state just changed)
-    if (m.fx.some((f) => f.kind !== 'light' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f))) return true; // (Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
+    if (m.fx.some((f) => f.kind !== 'light' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !tint(f))) return true; // (a flat tint stands still; Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
     if (m.light.from && Date.now() - m.light.from.t0 < m.light.from.s * 1000 + 400) return true; // the light is changing
     if (m.light.darkness > 0 && this.softL && this.softL.fire) return true; // (15 Dec 2026: Firelight's soft light flickers)
     return m.light.darkness > 0 && m.fx.some((f) => f.kind === 'light' && f.lit !== false && (f.flicker || f.wave));
@@ -3779,21 +4131,23 @@ class SceneView {
     this.updateTreeLoop();
     const on = !this.dead && this.hasAnimation();
     if (on && !this.raf) this.raf = requestAnimationFrame(this.loop);
-    if (!on && this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; if (this.map) this.drawMoments(Date.now()); this.wetWhole(); }
+    if (!on && this.raf) { cancelAnimationFrame(this.raf); this.raf = 0; if (this.briefOn) { this.briefOn = false; this.redrawSoon(true); } if (this.map) this.drawMoments(Date.now()); this.finishWetFrame(); }
   }
   // (7 Dec 2026) the loop has stopped: a wet floor's mirror whose three pictures were drawn in turn (drawWetGlint) is
   // drawn once more, all three of one moment
-  wetWhole() { if (this.map && !this.dead && this.wetRot && this.wetRot.part) this.redrawSoon(); }
+  finishWetFrame() {
+    // Wakes and dust share the normal animation loop. When it stops, let them fade.
+    if (this.map && !this.dead && ((this.wetRot && this.wetRot.part) || this.wglBusy || this.wakeP.length)) this.redrawSoon(true);
+  }
   loop(ms) {
     this.raf = 0;
-    if (!this.hasAnimation()) { if (this.stats.travel && this.stats.travel.moving) this.drawFrame(); /* (travel maps: the ground's last place, at rest) */ this.drawMoments(Date.now()); this.wetWhole(); return; } // a moment that just ended lets go of the picture
+    if (!this.hasAnimation()) { const last = this.briefOn; this.briefOn = false; if (last || (this.stats.travel && this.stats.travel.moving) || (this._vis && [...this._vis.values()].some((s) => s.gone))) this.drawFrame(); /* (travel maps: the ground's last place, at rest) */ this.drawMoments(Date.now()); this.finishWetFrame(); return; } // a moment that just ended lets go of the picture
     this.raf = requestAnimationFrame(this.loop);
-    const base = this.gm ? (this.fxMode === 'smooth' ? 0 : 80) : 0; // (Prototype 19: Full speed, or about 12 a second on the GM screen)
-    // (Speed 6, WF1: on the TV at most about 60 a second. It drew as often as the screen shows a picture: 144 times a
-    // second was measured, for no gain. TV_GAP lets every frame of a 60 Hz screen through and every second one of a
-    // 120 or 144 Hz screen.)
+    // Keep the route moving for the GM even on Still. Pointer edits use redrawSoon separately.
+    const sliding = this.stats.travel && this.stats.travel.moving;
+    const base = this.gm ? this.previewGap(sliding) : 0;
     const gap = this.gm ? (this.wideOn ? Math.min(500, Math.max(base || 16, (this.wideMs || 0) * 2.5)) : base) : this.frameGap || TV_GAP;
-    if (ms - this.lastFrame < gap) return;
+    if (!this.frameDue(ms, 'nextScene', this.lastFrame, gap)) return;
     this.lastFrame = ms;
     if (!this.wideOn) { this.drawFrame(); return; }
     const t0 = performance.now();
@@ -3814,18 +4168,20 @@ class SceneView {
     // Time stop: every effect stands still where it was
     const ms = this.freezeAt || real;
     const t = ms / 1000 - T0;
-    this.drawSway(t);
-    this.drawAtmo(t);
+    // Keep the terrain stationary through camera redraws. Game clocks still run.
+    const previewTime = this.gm && this.fxMode === 'still' ? (this.previewTime ??= t) : t;
+    this.drawSway(previewTime);
+    this.drawAtmo(previewTime);
     this.drawCrit(t); // (second-ground-life)
     this.drawFly(t); // (second-birds)
     this.drawLight(t);
     this.drawSec(t, real); // (8 Dec 2026: CPRED security pieces and cover)
     this.tablePass(() => this.drawSpells(ms)); // (travel maps: spell areas lie on the table)
-    this.drawWeather(t);
+    this.drawWeather(previewTime);
     this.drawMoments(real);
     if (this.net && this.net.moving()) this.net.draw(t); // (6 Dec 2026)
     this.stats.net = this.net ? this.net.stats : null;
-    if (!this.treeRaf) this.drawTrees(); // (while they move they draw themselves, see treeLoop)
+    if (!this.treeRaf || (this.gm && this.stats.travel && this.stats.travel.moving)) this.drawTrees();
     this.stats.frames++;
   }
 
@@ -3876,7 +4232,7 @@ class SceneView {
   // Living trees never stand still, but they must not make the rest draw: a map with trees and nothing else that moves
   // (its light, its mist, its weather all still) would otherwise draw every layer sixty times a second. So the trees
   // have a loop of their own that draws only them; the other layers keep drawing only when something of theirs moves.
-  treesMove() { return (this.treeN > 0 || this.livingOn() || this.spawnLiving()) && this.playing && !this.dark && !!this.map && !(this.gm && this.fxMode === 'still'); }
+  treesMove() { return !this.flatPreview && (this.treeN > 0 || this.livingOn() || this.spawnLiving()) && this.playing && !this.dark && !!this.map && !(this.gm && this.fxMode === 'still'); }
   updateTreeLoop() {
     const on = this.treesMove();
     if (on && !this.treeRaf) this.treeRaf = requestAnimationFrame(this.treeLoop);
@@ -3888,9 +4244,13 @@ class SceneView {
     if (this.dead) return;
     if (!this.treesMove()) { if (this.lcv && !this.livingOn()) this.drawLiving(0); return; }
     this.treeRaf = requestAnimationFrame(this.treeLoop);
-    const sliding = !!(this.trv && this.stats.travel && this.stats.travel.moving); // (18 Dec 2026: while the ground slides they keep up with it on your screen too)
-    const gap = this.gm ? (this.fxMode === 'smooth' || sliding ? 0 : 80) : this.frameGap || TV_GAP; // (as the effects: about 12 a second on your screen unless set to full speed; 30 on the TV on Low, about 60 otherwise)
-    if (ms - (this.treeFrame || 0) < gap) return;
+    // During travel the light GM preview draws its water on the same tick as the ground.
+    if (this.gm && this.raf && this.stats.travel && this.stats.travel.moving) return;
+    // (on the TV with the scene's own pictures, while it draws some: two clocks of 60 a second fell on different refreshes)
+    if (!this.gm && this.raf) {
+      if (this.lastFrame !== ms && ms + 0.6 < (this.nextScene || 0)) return;
+      this.nextTree = 0;
+    } else if (!this.frameDue(ms, 'nextTree', this.treeFrame, this.gm ? this.previewGap(false) : this.frameGap || TV_GAP)) return;
     this.treeFrame = ms;
     this.drawTrees();
   }
@@ -3898,8 +4258,9 @@ class SceneView {
   // Water, lava, glow and grass of an Oldschool map that move (living.js): one canvas right above the map picture, under
   // the grid, the assets and the tokens, drawn in the trees' loop and in their wind.
   livingOn() {
+    if (this.flatPreview) return false;
     const m = this.map; const b = m && m.bg;
-    if (!b || this.peek || this.livingDead || (m.live && m.live.on === false) || typeof Living !== 'object' || !Living.supported()) return false; // (5 Dec 2026: a turned map picture is drawn turned, see drawLiving; it switched the layer off, and Ember glow, Shimmer, Pulse and Ripple have no other drawing)
+    if (!b || this.peek || this.livingDead || this.broken.has('bg') || (m.live && m.live.on === false) || typeof Living !== 'object' || !Living.supported()) return false; // (5 Dec 2026: a turned map picture is drawn turned, see drawLiving; it switched the layer off, and Ember glow, Shimmer, Pulse and Ripple have no other drawing)
     if (b.os && b.live && b.live.url) return true;
     if (this.groundScene() && (b.os || b.kind === 'image')) return true; // (9 Dec 2026: a moving scene as the Ground, drawn by the engine)
     return (b.os || b.kind === 'image' || b.kind === 'video') && this.livingAreas().length > 0; // (Beta 3.58: grass painted in Effects → Paint, on any map; Beta 3.65: every painted surface of the engine)
@@ -3912,10 +4273,11 @@ class SceneView {
   bladesOn() { return this.livingOn() && this.grassAreas().length > 0; }
   // Beta 3.65: every painted area the engine draws: grass, and the surfaces that move the map's own picture (water,
   // ember glow, shimmer, pulse, ripple). Those need a still picture under them: not on a video map
+  livingPreset(preset, still = this.stillBg()) { return preset === 'grass' || !!(still && LIVE_FX[preset]); }
   livingAreas() {
     const m = this.map; if (!m) return [];
     const still = this.stillBg();
-    return m.fx.filter((f) => f.kind === 'region' && f.strokes && f.strokes.length && this.shown(f) && (f.preset === 'grass' || (still && LIVE_FX[f.preset])));
+    return m.fx.filter((f) => f.kind === 'region' && f.strokes && f.strokes.length && this.shown(f) && this.livingPreset(f.preset, still));
   }
   stillBg() { const b = this.map && this.map.bg; return !!(b && (b.os || b.kind === 'image')); }
   // which painted areas the engine draws right now (so fx.js leaves them alone): the map's own light effects always;
@@ -3936,7 +4298,7 @@ class SceneView {
     if (!areas.length) { // (a Ground scene alone: an empty living map of the picture)
       const key = `${m.bg.url}|ground|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}`;
       if (c.src && c.src.key === key) return c.src;
-      return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: () => Living.paint({ pic: m.bg.url, baked: null, regions: [], x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn: this.bgTurn() }) };
+      return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: (wanted) => Living.paint({ wanted, pic: m.bg.url, baked: null, regions: [], x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn: this.bgTurn() }) };
     }
     const turn = this.bgTurn(); // (5 Dec 2026: the areas lie on the table where they were painted; the picture under them may be turned, so they go into its living map unturned)
     // (7 Dec 2026, Glinn: "we want to have the water follow the grid") a painted Wet floor's water lies along the map's
@@ -3945,7 +4307,7 @@ class SceneView {
     const cliff = ((m.live && m.live.drop && m.live.drop.face) || 'building') === 'cliff'; // (9 Dec 2026: a Drop's Edge a cliff: its rim ragged)
     const rs = areas.some((f) => f.preset === 'rise') ? (this.anyRise(m) ? this.riseSlots(m) : null) : null; // (10 Dec 2026: Rise: each area's place; with a Drop on the map too)
     const riseKey = (f) => (f.preset !== 'rise' ? '' : rs ? `:${rs.of.get(f.id)}${riseLook(f).face === 'cliff' ? 'c' : ''}` : ':off');
-    const key = `${m.bg.url}|${baked || ''}|${cliff ? 'cliff|' : ''}${areas.map((f) => `${f.id}:${f.preset}:${FX.strokeSig(f)}:${f.color || ''}${riseKey(f)}`).join(';')}|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}|${turn}|${wetGrid && wetGrid.on ? [wetGrid.ox, wetGrid.oy, wetGrid.size, wetGrid.angle].map((n) => Math.round(n * 1000)).join(',') : wetGrid ? 'puddles' : ''}|${ground ? 'g' : ''}`;
+    const repeat = this.depthTiles().repeat; const key = `${repeat}|${m.bg.url}|${baked || ''}|${cliff ? 'cliff|' : ''}${areas.map((f) => `${f.id}:${f.preset}:${FX.strokeSig(f)}:${f.color || ''}${riseKey(f)}`).join(';')}|${[p.x, p.y, p.w, p.h, g].map((n) => Math.round(n * 1000)).join(',')}|${turn}|${wetGrid && wetGrid.on ? [wetGrid.ox, wetGrid.oy, wetGrid.size, wetGrid.angle].map((n) => Math.round(n * 1000)).join(',') : wetGrid ? 'puddles' : ''}|${ground ? 'g' : ''}`;
     if (c.src && c.src.key === key) return c.src;
     // (while a stroke is being painted: grown again at most every 300 ms)
     // (10 Dec 2026: and looked at again when that time is up. A stroke now comes in one piece: nothing came after it
@@ -3957,9 +4319,59 @@ class SceneView {
     const el = this.bgNode && this.bgNode.url === m.bg.url ? this.bgNode.el : null;
     const pic = m.bg.kind === 'video' ? el : m.bg.url;
     if (!pic) return null;
-    const regions = areas.filter((f) => f.preset !== 'rise' || rs).map((f) => ({ strokes: f.strokes, color: f.color || null, fx: LIVE_FX[f.preset] || 'grass', ...(cliff && LIVE_FX[f.preset] === 'drop' ? { cliff: true } : {}), ...(f.preset === 'rise' ? { slot: rs.of.get(f.id) || 0, cliff: riseLook(f).face === 'cliff' } : {}) }));
+    const regions = areas.filter((f) => f.preset !== 'rise' || rs).map((f) => ({ strokes: this.depthStrokes(f), color: f.color || null, fx: LIVE_FX[f.preset] || 'grass', ...(cliff && LIVE_FX[f.preset] === 'drop' ? { cliff: true } : {}), ...(f.preset === 'rise' ? { slot: rs.of.get(f.id) || 0, cliff: riseLook(f).face === 'cliff' } : {}) }));
     c.srcAt = performance.now();
-    return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: () => Living.paint({ pic, baked, regions, x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn, wetGrid }) };
+    return { key, x: p.x, y: p.y, w: p.w, h: p.h, g, P, ground, make: (wanted) => Living.paint({ wanted, pic, baked, regions, x: p.x, y: p.y, w: p.w, h: p.h, g, P, turn, repeat, wetGrid }) };
+  }
+  // Older brush marks can extend beyond the original picture. Fold their overhang
+  // into the mask in stroke order, including erasers. Route marks already have copies.
+  depthStrokes(f) {
+    const t = this.trv, strokes = f.strokes;
+    if (!t || !strokes?.length || (f.preset !== 'drop' && f.preset !== 'rise')) return strokes;
+    const b = this.bgBox();
+    if (!b || Math.abs(this.bgTurn() % 90) > 1e-6) return strokes;
+    const out = [];
+    for (const st of strokes) {
+      out.push(st);
+      if (!st.pts?.length || /@[-+.0-9e]+,[-+.0-9e]+$/.test(st.sid || '')) continue;
+      const axis = (i, start, len) => {
+        if (!(t.ax === i || t.cross) || !(len > 0)) return [0];
+        let lo = Infinity, hi = -Infinity;
+        for (let j = i; j < st.pts.length; j += 2) { lo = Math.min(lo, st.pts[j]); hi = Math.max(hi, st.pts[j]); }
+        const r = st.r || 0, offsets = [0];
+        if (hi + r < start || lo - r > start + len) return offsets;
+        for (let n = 1; n <= 3; n++) {
+          if (lo - r < start - (n - 1) * len) offsets.push(n * len);
+          if (hi + r > start + n * len) offsets.push(-n * len);
+        }
+        return offsets;
+      };
+      const xs = axis(0, b.x, b.w), ys = axis(1, b.y, b.h);
+      for (const x of xs) for (const y of ys) if (x || y) out.push(Travel.shiftFx({ strokes: [st] }, x, y).strokes[0]);
+    }
+    return out;
+  }
+  // Visible repeats in the source picture's axes. The TV and GM share an eye,
+  // but each window needs coverage of its own visible neighbours.
+  depthTiles() {
+    const t = this.trv;
+    if (!t) return { tiles: [0, 0, 0, 0], repeat: [0, 0] };
+    const quarter = this.bgTurn() / 90;
+    const x = t.ax ? t.Jo : t.J, y = t.ax ? t.J : t.Jo;
+    const rx = Number(!t.ax || t.cross), ry = Number(t.ax || t.cross);
+    if (Math.abs(quarter - Math.round(quarter)) > 1e-8) {
+      const angle = quarter * Math.PI / 2, c = Math.cos(angle), s = Math.sin(angle);
+      const offsets = x.flatMap((i) => y.map((j) => [c * i * t.L[0] + s * j * t.L[1], c * j * t.L[1] - s * i * t.L[0]]));
+      return { offsets, repeat: [0, 0] };
+    }
+    const k = ((Math.round(quarter) % 4) + 4) % 4;
+    const u = [x, y, x.map((n) => -n), y.map((n) => -n)];
+    const a = u[k], b = u[(k + 1) % 4];
+    // The renderer recentres on a whole tile. Undo only that translation for
+    // procedural rock coordinates, in picture axes and grid squares.
+    const [dx, dy] = t.kL || [0, 0], g = t.g || 1;
+    const stone = [[-dx, -dy], [-dy, dx], [dx, dy], [dy, -dx]][k].map((v) => v / g);
+    return { stone, tiles: [Math.min(...a), Math.min(...b), Math.max(...a), Math.max(...b)], repeat: k % 2 ? [ry, rx] : [rx, ry] };
   }
   drawLiving(dt) {
     // (10 Dec 2026) keyN: counts up whenever another living map is wanted (gm-play waits for a painted cliff by it)
@@ -3988,6 +4400,11 @@ class SceneView {
     const src = this.livingSource(c, m, p, g);
     if (!src) { c.L.clear(); return; }
     if (src.key !== this.livingKey) { this.livingKey = src.key; st.keyN = this.livingKeyN = (this.livingKeyN || 0) + 1; }
+    // Start cliff shaders alongside the base programs only for a map that uses them.
+    if (c.src !== src && c.L.mbuild?.ext && !c.L.dbuild && !c.L.bkp && !c.L.richOff && !c.L.lost &&
+        m.fx.some((f) => (f.preset === 'drop' || f.preset === 'rise') && this.shown(f))) {
+      try { c.L.dropProgs(true); } catch (err) { console.error(err); }
+    }
     c.src = src; c.L.source(src);
     const k = this.ppi * v.zoom * c.res; const R = c.rect;
     // (5 Dec 2026) the picture's turn: the layer is placed turned about the picture's centre, as the picture is (layoutBg).
@@ -4013,7 +4430,7 @@ class SceneView {
     // middle of the TV for Drop and Rise alike: the ground stays on its squares, Drop's pits sink below it, Rise's tops
     // stand up toward the eye (living.js). (For a day Rise looked from over the map's middle: "nothing moves anymore")
     const rOnly = this.hasRise(m); const both = this.bothDrop(m);
-    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: M, copies: this.trv && this.trv.J.length * (this.trv.Jo || [0]).length > 1 ? this.trv.J.flatMap((j) => (this.trv.Jo || [0]).map((k) => (this.trv.ax ? [k * this.trv.L[0], j * this.trv.L[1]] : [j * this.trv.L[0], k * this.trv.L[1]]))) : null, set: m.live || {}, few: (this.qres || 1) < 0.75, sharp: rOnly || both ? this.sharpFor(m, c) : null, whirls, look: this.lookM || null, grainOn: this.stats.wetGL ? this.stats.wetGrain || 0 : 0, force: !!this.livingProbe || !!this.glForce, dark: this.map && this.map.light ? Vision.lightNow(this.map.light).darkness : 0, drop: { x: vc.x, y: vc.y, span: tr.w, eye: 1.1 * Math.max(tr.w, tr.h), ground: gd, rise: rOnly, both, walls: this.hasDrop(m) ? this.dropWalls(m, false, both) : rOnly ? this.dropWalls(m, true) : [], sun: dsun, dark: Math.round((Number(lt.darkness) || 0) * 20) / 20, mood: lt.mood || '', cyber: document.body.dataset.rules === 'cpred' } }); // (10 Dec 2026: the Ground's streets at night: neon in a Cyberpunk RED game)
+    const ok = c.L.frame({ dt, wind: this.treeWindNow || { dir: 30, strength: 1 }, matrix: M, copies: this.trv && this.trv.J.length * (this.trv.Jo || [0]).length > 1 ? this.trv.J.flatMap((j) => (this.trv.Jo || [0]).map((k) => (this.trv.ax ? [k * this.trv.L[0], j * this.trv.L[1]] : [j * this.trv.L[0], k * this.trv.L[1]]))) : null, set: m.live || {}, quality: this.quality, few: this.quality === 'low', sharp: rOnly || both ? this.sharpFor(m, c) : null, whirls, look: this.lookM || null, grainOn: this.stats.wetGL ? this.stats.wetGrain || 0 : 0, force: !!this.livingProbe || !!this.glForce, dark: this.map && this.map.light ? Vision.lightNow(this.map.light).darkness : 0, drop: { ...this.depthTiles(), x: vc.x, y: vc.y, span: tr.w, eye: 1.1 * Math.max(tr.w, tr.h), ground: gd, rise: rOnly, both, walls: this.hasDrop(m) ? this.dropWalls(m, false, both) : rOnly ? this.dropWalls(m, true) : [], sun: dsun, dark: Math.round((Number(lt.darkness) || 0) * 20) / 20, mood: lt.mood || '', cyber: document.body.dataset.rules === 'cpred' } }); // (10 Dec 2026: the Ground's streets at night: neon in a Cyberpunk RED game)
     if (!(ok && c.L.kinds && (c.L.kinds.drop || c.L.groundOn))) this.dropGlow(null, 'drop'); // (Drop's alone: the new lights' stays)
     // (15 Dec 2026, Glinn: "Brighter softer light need so to be possible") the glows' soft light: the engine makes its
     // picture (living.js softLight), drawLight lays it into the darkness as a placed light's. Another one: the light is drawn again
@@ -4088,7 +4505,7 @@ class SceneView {
   drawTrees0() {
     const m = this.map;
     const now = performance.now();
-    const moving = this.playing && !this.freezeAt && !(this.gm && this.fxMode === 'still');
+    const moving = !this.flatPreview && this.playing && !this.freezeAt && !(this.gm && this.fxMode === 'still');
     const dt = moving && this.treeAt ? Math.min(0.1, (now - this.treeAt) / 1000) : 0;
     this.treeAt = now;
     const st = { n: 0, drawn: 0, levels: [], cover: 0 }; // cover: how much of the table the trees take, layers and all (what they cost)
@@ -4121,7 +4538,7 @@ class SceneView {
       if (c.step !== this.cam.s) { c.step = this.cam.s; this.sizeTrees(c); } // (zoomed in on your screen: sharper)
       const trees = mine.map((l) => { const tc = this.travelCorr(l); return { // (travel maps: a tree on the ground or riding, where its asset is)
         id: l.id, variant: l.tree.v, base: l.tree.base, seed: l.tree.seed, x: l.x + tc[0], y: l.y + tc[1], size: l.w || 1, rotation: (l.rotation || 0) * rad,
-        opacity: (l.opacity ?? 1) * (l.hidden ? 0.4 : 1), hue: (l.hue || 0) * rad, bright: 1 - (l.dark || 0),
+        opacity: (l.opacity ?? 1) * (l.hidden ? 0.4 : 1), hue: (l.hue || 0) * rad, bright: 1 - (l.dark || 0), contrast: l.contrast || 0, saturation: l.saturation || 0,
       }; });
       const k = this.ppi * v.zoom * c.res;
       const R = c.rect;
@@ -4231,7 +4648,7 @@ class SceneView {
     let e = W.get(f.id);
     if (!e) { if (W.size > 600) W.clear(); e = { on, t0: 0, from: on ? 1 : 0 }; W.set(f.id, e); }
     const ease = (x) => { const u = Math.min(1, Math.max(0, x)); return u * u * (3 - 2 * u); };
-    const kAt = (q) => { const u = (now - q.t0) / 600; if (u >= 1) return q.on ? 1 : 0; const age = (now - q.t0) / 1000; return q.on ? q.from + (1 - q.from) * ease(u) : q.from * (1 - ease(u)) * (0.7 + 0.3 * Math.abs(Math.sin(age * 37 + FX.seedOf(f.id || 'l')))); };
+    const kAt = (q) => { const u = (now - q.t0) / 600; if (u >= 1) return q.on ? 1 : 0; const age = (now - q.t0) / 1000; return q.on ? q.from + (1 - q.from) * ease(u) : q.from * (1 - ease(u)) * (0.7 + 0.3 * Math.abs(Math.sin(age * 37 + FX.seedOf(f.routeSeed || f.id || 'l')))); };
     if (e.on !== on) { const k = kAt(e); e.on = on; e.t0 = now; e.from = k; }
     return kAt(e);
   }
@@ -4241,7 +4658,7 @@ class SceneView {
     const m = this._lo;
     if (!m || !f) return 1;
     const now = Date.now();
-    const sd = FX.seedOf(f.id || 'l');
+    const sd = FX.seedOf(f.routeSeed || f.id || 'l');
     const fr = (x) => x - Math.floor(x);
     const at = 0.2 + 2.6 * fr(Math.sin(sd * 12.9898) * 43758.5453); // when this one goes
     const age = (now - m.t0) / 1000;
@@ -4258,6 +4675,7 @@ class SceneView {
   // Beta 3.1: Sway moves the map picture itself, on its own layer right above it (under the grid, assets and tokens)
   drawSway(t) {
     const c = this.cv.sway;
+    if (this.minimal) { clearCanvas(c); return; }
     const items = this.map.fx.filter((f) => f.kind === 'region' && f.preset === 'sway' && this.shown(f));
     // Second Builder (second-water-works): a whirlpool turns the map's own water under it, on this sharp layer too
     const swirls = typeof Creatures === 'object' ? this.map.fx.filter((f) => f.kind === 'emitter' && f.preset === 'whirl' && f.swirl !== false && !f.hidden && this.shown(f)) : [];
@@ -4279,6 +4697,7 @@ class SceneView {
   // does not cut it.
   drawFly(t) {
     const c = this.cv.fly;
+    if (this.minimal) { showLayer(c, false); this.stats.fly = 0; return; }
     if (typeof Creatures !== 'object') { showLayer(c, false); this.stats.fly = 0; return; }
     const w = this.map.weather;
     const sky = ((w && w.layers) || []).some((l) => (l.type === 'birds' || l.type === 'tumble') && !l.hidden); // (one being removed still fades out; second-sun-sand-gears: and Tumbleweeds)
@@ -4328,7 +4747,7 @@ class SceneView {
       const w = this.map.weather; const wnow = this.freezeAt || Date.now(); let rain = 0;
       for (const L of (w && Array.isArray(w.layers) && w.layers) || []) if (L.type === 'rain' && !L.hidden) rain = Math.max(rain, FX.layerAlpha({ ...L, opacity: 1 }, wnow, FXDATA.CHANGE_S * 1000)); // (8 Dec 2026: how far it has faded in, not how see-through it is drawn: Rain starts at 50 % opacity since 7 Dec)
       this.stats.crowdRain = rain;
-      Crowd.scene({ rain, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
+      Crowd.scene({ rain, quality: this.quality, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (l.size || 1) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
     }
     if (this.stats.traffic && typeof Traffic === 'object') { // (Traffic: a token on the road stops the cars; in squares)
       const g = this.map.grid.size || 1;
@@ -4339,7 +4758,7 @@ class SceneView {
     const emps = this.stats.neon ? this.empAreas() : []; const now = this.freezeAt || Date.now();
     for (const f of items) {
       let fx = f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f;
-      if (emps.length && f.preset === 'neon') { const q = (f.strokes || []).find((st) => !st.cut && st.pts && st.pts.length >= 2); if (q) { const e = Grenades.empK(emps, q.pts[0], q.pts[1], now, FX.seedOf(f.id)); if (e !== 1) fx = { ...fx, intensity: (fx.intensity ?? 1) * Math.min(1.3, e) }; } } // (an EMP puts a sign out too)
+      if (emps.length && f.preset === 'neon') { const q = (f.strokes || []).find((st) => !st.cut && st.pts && st.pts.length >= 2); if (q) { const e = Grenades.empK(emps, q.pts[0], q.pts[1], now, FX.seedOf(f.routeSeed || f.id)); if (e !== 1) fx = { ...fx, intensity: (fx.intensity ?? 1) * Math.min(1.3, e) }; } } // (an EMP puts a sign out too)
       FX.region(ctx, fx, t, this.cellK());
     }
     if (this.stats.traffic && typeof Traffic === 'object') { this.stats.trafficCars = Traffic.stats.cars; this.stats.trafficWaiting = Traffic.stats.waiting; this.stats.trafficLanes = Traffic.stats.lanes; }
@@ -4350,9 +4769,11 @@ class SceneView {
     if (typeof Daylight === 'object') Daylight.wind(Trees.windOf(this.map)); // (review 14 Dec 2026: Sun through leaves bends and waves along the map's wind)
     if (typeof Creatures === 'object') Creatures.wind(Trees.windOf(this.map)); // Second Builder (second-water-works): steam and gas drift with the map's wind
     const eng = this.engineTest(); // (Beta 3.58: painted grass grows blades on the living layer instead; Beta 3.65: Water and the map's light effects are drawn there too)
-    const cand = (f) => this.atmoCand(f, eng);
+    const flat = (f) => this.flatPreview && ((f.kind === 'region' && (f.preset === 'water' || f.preset === 'grass' ||
+      (!this.minimal && (f.preset === 'drop' || f.preset === 'rise')))) || ((this.gm || !this.minimal) && this.standIn(f)));
+    const cand = (f) => flat(f) || (this.minimal ? f.kind === 'region' && f.preset === 'darkness' : this.atmoCand(f, eng));
     // (YF6: on the TV what is shown, hidden, placed or removed fades; drawn at a part of its strength meanwhile)
-    const all = this.gm ? this.map.fx.filter((f) => this.shown(f) && cand(f)) : this.fxFade(this.map.fx.filter(cand), Date.now()).map(([f, k]) => (k < 0.998 ? { ...f, intensity: (f.intensity ?? 1) * k } : f)); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
+    const all = this.gm || this.minimal ? this.map.fx.filter((f) => this.shown(f) && cand(f)) : this.fxFade(this.map.fx.filter(cand), Date.now()).map(([f, k]) => (k < 0.998 ? { ...f, intensity: (f.intensity ?? 1) * k } : f)); // (second-birds: what flies has the fly layer; second-ground-life: critters their own; Beta 3.65: the engine's surfaces theirs)
     all.sort((a, b) => (b.preset === 'fish') - (a.preset === 'fish')); // (second-ground-life: fish first, under any water painted here today. Fish look submerged by themselves; once Water is on the living layer this has no effect) // (Sway has a layer of its own; Roof only cuts the weather; Beta 3.54: a light put out has no flame)
     this.stats.emitters = all.filter((f) => f.kind === 'emitter').length;
     this.stats.regions = all.filter((f) => f.kind === 'region').length;
@@ -4369,6 +4790,7 @@ class SceneView {
       if (tr && tr.w > 0 && tr.h > 0 && cell > 0) {
         const inside = (x, y, pad) => x > tr.x - pad && x < tr.x + tr.w + pad && y > tr.y - pad && y < tr.y + tr.h + pad;
         seen = all.filter((f) => {
+          if (this.trv && flat(f)) return true;
           if (f.kind !== 'region') { const p = this.fxPos(f); return inside(p.x, p.y, (f.r || 1) * 6 + cell * 8); }
           // (bug hunt MP3, 30 Nov 2026: by the stroke's box, not by its points. A big Box of mist over the whole map has
           // its corners and its dots far from the table, and was missing on the TV where the table showed its middle)
@@ -4392,7 +4814,16 @@ class SceneView {
     const one = (ctx, f) => {
       let fx = f.hidden ? { ...f, intensity: (f.intensity ?? 1) * 0.35 } : f;
       if (this._lo && f.kind === 'emitter' && (f.bright > 0 || f.preset === 'shaft' || f.preset === 'window' || (typeof Daylight === 'object' && Daylight.isSun(f)))) fx = { ...fx, outK: this.outK(f) }; // a flame (a beam) goes out with the lights
-      if (f.kind === 'region') FX.region(ctx, fx, t, this.cellK());
+      if (flat(f)) {
+        const tr = this.trv;
+        if (f.kind !== 'region') { const p = this.fxPos(f); FX.flatSpot(ctx, fx, p.x, p.y); }
+        else if (!tr || !Travel.inBox(f)) FX.flatPreview(ctx, fx);
+        else for (const j of tr.J) for (const k of tr.Jo || [0]) {
+          ctx.save(); ctx.translate((tr.ax ? k : j) * tr.L[0], (tr.ax ? j : k) * tr.L[1]);
+          FX.flatPreview(ctx, fx); ctx.restore();
+        }
+      }
+      else if (f.kind === 'region') FX.region(ctx, fx, t, this.cellK());
       else { const p = this.fxPos(f); FX.emitter(ctx, fx, p.x, p.y, t); }
     };
     for (const [c, items] of layers) {
@@ -4428,6 +4859,12 @@ class SceneView {
   // on the screen (nobody sees them move at that size). While the camera moves, the picture is shown where it belongs
   // until the next one is ready. Returns false when nothing lies off the table (the usual drawing does it).
   drawAtmoWide(c, items, one) {
+    // A throttled snapshot would lag behind the ground and jump when the tile origin wraps.
+    if (this.trv && Travel.moving(this.trv.tr)) {
+      this.far = null;
+      this.stats.far = 0;
+      return false;
+    }
     const tr = this.tableRectInMap(); const cell = this.cellK();
     const onTable = (f) => {
       if (this.fxPicked(f.id)) return true;
@@ -4489,7 +4926,7 @@ class SceneView {
       // with line of sight the light stops at walls and closed doors
       const poly = Vision.lightPoly(this.map, p.x, p.y, D * 1.04, f); // (Beta 3.68: one on a wall lights only its own side)
       // (Beta 3.51: own: a colour picked away from the light's own. A light in its own colour throws no colour by day)
-      const L = { x: p.x, y: p.y, B: Geom.ftToIn(g, f.bright || 0), D, color, sat: f.eye ? 0 : lightSat(f), own: ownColour(f, this.map), flicker: f.flicker, strength: (f.intensity ?? 1) * FX.waveOf(f, t) * this.outK(f) * this.litK(f), s: FX.seedOf(f.id), poly };
+      const L = { x: p.x, y: p.y, B: Geom.ftToIn(g, f.bright || 0), D, color, sat: f.eye ? 0 : lightSat(f), own: ownColour(f, this.map), flicker: f.flicker, strength: (f.intensity ?? 1) * FX.waveOf(f, t) * this.outK(f) * this.litK(f), s: FX.seedOf(f.routeSeed || f.id), poly };
       // Beta 2: a bullseye lantern lights a cone, the way it faces (carried: the way the token faces)
       if (f.kind === 'light' && f.cone) { const a = this.facing(f); L.shapes = [[-14, 1], [-6, 0.55], [0, 0.4], [7, 0.25], [15, 0.15]].map(([dw, k]) => ({ poly: conePoly(p.x, p.y, a, Math.max(6, f.cone + dw), D * 1.05), k })); }
       return L;
@@ -4501,20 +4938,20 @@ class SceneView {
       if (f.preset === 'shaft' || f.preset === 'window') { // 4.9: a soft picture of where the light falls, no hard steps
         const mask = FX.lightMask(f, f.r || 1);
         const sun = f.preset === 'window';
-        lights.push({ x: p.x, y: p.y, B: mask.reach * 0.55, D: mask.reach, color: f.color || (sun ? '#ffe2ae' : '#fff1c9'), sat: f.color ? 0.6 : sun ? 0.3 : 0.25, flicker: false, strength: (f.intensity ?? 1) * this.outK(f), s: FX.seedOf(f.id), poly: null, mask });
+        lights.push({ x: p.x, y: p.y, B: mask.reach * 0.55, D: mask.reach, color: f.color || (sun ? '#ffe2ae' : '#fff1c9'), sat: f.color ? 0.6 : sun ? 0.3 : 0.25, flicker: false, strength: (f.intensity ?? 1) * this.outK(f), s: FX.seedOf(f.routeSeed || f.id), poly: null, mask });
       } else if (typeof Daylight === 'object' && Daylight.isSun(f)) { // (review 14 Dec 2026: Daylight's new kinds, as a window light: they lift the dark where they fall; no sight)
         for (const L of Daylight.lights(f, this.cellK(), p.x, p.y)) lights.push({ ...L, strength: L.strength * this.outK(f) });
       } else if (GLOWS[f.preset]) { // magic that glows: it shows in the dark
         const G = GLOWS[f.preset]; const r = f.r || 1;
-        lights.push({ x: p.x, y: p.y, B: r * G.b, D: r * G.d, color: f.color || G.color, sat: 0.6, flicker: !!G.flicker, strength: G.k * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null, twin: FXDATA.givesLight(f) }); // (twin: it is in the list as a light already; the wet floor mirrors it once, neon.js)
+        lights.push({ x: p.x, y: p.y, B: r * G.b, D: r * G.d, color: f.color || G.color, sat: 0.6, flicker: !!G.flicker, strength: G.k * (f.intensity ?? 1), s: FX.seedOf(f.routeSeed || f.id), poly: null, twin: FXDATA.givesLight(f) }); // (twin: it is in the list as a light already; the wet floor mirrors it once, neon.js)
       } else if (f.preset === 'vent' && f.variant === 'fire') {
         const v = FX.ventLevel(f, t);
-        if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 1.6 * v, D: r * 3.2 * v + 0.3, color: f.color || '#ff8a2a', sat: 0.5, flicker: true, strength: v * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
+        if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 1.6 * v, D: r * 3.2 * v + 0.3, color: f.color || '#ff8a2a', sat: 0.5, flicker: true, strength: v * (f.intensity ?? 1), s: FX.seedOf(f.routeSeed || f.id), poly: null }); }
       } else if (f.preset === 'wire') { // (15 Dec 2026) Live wires: a flash of light while it discharges
         const v = FX.wireLevel(f, t);
-        if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.7, D: r * 2.2 + 0.3, color: f.color || '#9fc8ff', sat: 0.6, flicker: true, strength: 0.75 * v * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
+        if (v > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.7, D: r * 2.2 + 0.3, color: f.color || '#9fc8ff', sat: 0.6, flicker: true, strength: 0.75 * v * (f.intensity ?? 1), s: FX.seedOf(f.routeSeed || f.id), poly: null }); }
         const e = FX.wireEmbers(f, t); // (its sparks lying on the floor: a faint warm light that goes with them)
-        if (e > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.35, D: r * 1.5 + 0.2, color: '#ff9a3c', sat: 0.6, flicker: false, strength: 0.42 * e * (f.intensity ?? 1), s: FX.seedOf(f.id), poly: null }); }
+        if (e > 0.02) { const r = f.r || 1; lights.push({ x: p.x, y: p.y, B: r * 0.35, D: r * 1.5 + 0.2, color: '#ff9a3c', sat: 0.6, flicker: false, strength: 0.42 * e * (f.intensity ?? 1), s: FX.seedOf(f.routeSeed || f.id), poly: null }); }
       }
     }
     // Beta 2: lava and burning ground light up a dark map along where they are painted
@@ -4982,6 +5419,7 @@ class SceneView {
 
   drawWeather(t) {
     const c = this.cv.weather;
+    if (this.minimal) { clearCanvas(c); this.stats.weather = 'none'; return; }
     const w = this.map.weather;
     const now = Date.now();
     const layers = (w && w.layers) || [];
@@ -5031,12 +5469,13 @@ class SceneView {
     const pits = drop ? m.fx.filter((f) => f.kind === 'region' && LIVE_FX[f.preset] === 'drop' && f.strokes && f.strokes.length && this.shown(f)) : [];
     const rises = rise ? this.riseAreas(m) : [];
     if (!pits.length && !rises.length) return null;
-    const key = [...pits, ...rises].map((f) => `${f.id}:${FX.strokeSig(f)}:${f.preset === 'rise' ? riseLook(f).h : ''}`).join(';');
+    const key = (this.trv ? [this.depthTiles().repeat, this.trv.L, this.bgTurn()].join('|') : '') + '|' + [...pits, ...rises].map((f) => `${f.id}:${FX.strokeSig(f)}:${f.preset === 'rise' ? riseLook(f).h : ''}`).join(';');
     let K = this.wxGround;
     if (!K || K.key !== key) {
+      const wrapped = new Map([...pits, ...rises].map((f) => [f, this.depthStrokes(f)]));
       // the areas' box, in squares; four cells a square, at most 640 across
       const g = (m.grid && m.grid.size) || 1; let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
-      for (const f of [...pits, ...rises]) for (const st of f.strokes) { if (st.cut || st.nm) continue; for (let i = 0; i < st.pts.length; i += 2) { const r = st.r || 0; x0 = Math.min(x0, st.pts[i] - r); x1 = Math.max(x1, st.pts[i] + r); y0 = Math.min(y0, st.pts[i + 1] - r); y1 = Math.max(y1, st.pts[i + 1] + r); } }
+      for (const f of [...pits, ...rises]) for (const st of wrapped.get(f)) { if (st.cut || st.nm) continue; for (let i = 0; i < st.pts.length; i += 2) { const r = st.r || 0; x0 = Math.min(x0, st.pts[i] - r); x1 = Math.max(x1, st.pts[i] + r); y0 = Math.min(y0, st.pts[i + 1] - r); y1 = Math.max(y1, st.pts[i + 1] + r); } }
       if (!(x1 > x0 && y1 > y0)) return null;
       const ck = Math.min(4 / g, 640 / (x1 - x0), 640 / (y1 - y0)); const gw = Math.max(1, Math.ceil((x1 - x0) * ck)); const gh = Math.max(1, Math.ceil((y1 - y0) * ck));
       const c = this.wxGroundCv || (this.wxGroundCv = document.createElement('canvas')); c.width = gw; c.height = gh;
@@ -5044,7 +5483,7 @@ class SceneView {
       const paint = (list, val) => {
         gx.setTransform(1, 0, 0, 1, 0, 0); gx.clearRect(0, 0, gw, gh); gx.globalCompositeOperation = 'source-over';
         gx.setTransform(ck, 0, 0, ck, -x0 * ck, -y0 * ck); gx.fillStyle = '#fff'; gx.strokeStyle = '#fff'; gx.lineCap = 'round'; gx.lineJoin = 'round';
-        for (const f of list) FX.drawStrokes(gx, f.strokes || []);
+        for (const f of list) FX.drawStrokes(gx, wrapped.get(f) || []);
         const a = gx.getImageData(0, 0, gw, gh).data; for (let i = 0; i < el.length; i++) if (a[i * 4 + 3] > 127) el[i] = val;
       };
       if (pits.length) paint(pits, -1);
@@ -5055,9 +5494,15 @@ class SceneView {
     const v = this.v; const ppi = this.ppi; const R = this.wideOn && this.R ? this.R : null; const ox = R ? R.x / ppi : 0; const oy = R ? R.y / ppi : 0;
     const tw = this.W / ppi; const th = this.H / ppi; const eye = 1.1 * Math.max(tw, th);
     const pit = drop ? -drop.D * eye : 0; const Dg = rise ? rise.D / (1 + rise.D) : 0; const upK = rise ? (eye * Dg) / Math.max(1, rise.Z || 1) : 0;
+    const box = this.trv && this.bgBox(), travel = this.trv;
+    const local = (x, i) => {
+      if (!box || !(i === travel.ax || travel.cross) || !travel.L[i]) return x;
+      const start = i ? box.y : box.x;
+      return x - Math.floor((x - start) / travel.L[i]) * travel.L[i];
+    };
     const { el, gw, gh, x0, y0, ck } = K;
     const at = (x, y) => {
-      const i = Math.floor((((x + ox - v.x) / v.zoom) - x0) * ck); const j = Math.floor((((y + oy - v.y) / v.zoom) - y0) * ck);
+      const i = Math.floor((local((x + ox - v.x) / v.zoom, 0) - x0) * ck); const j = Math.floor((local((y + oy - v.y) / v.zoom, 1) - y0) * ck);
       if (i < 0 || j < 0 || i >= gw || j >= gh) return 0;
       const e = el[j * gw + i]; return e < 0 ? pit : e * upK;
     };
@@ -5186,9 +5631,9 @@ class SceneView {
     this.drawEdges(); // (Beta 3.64: the outlines follow the map, the view and the pick as the markers do)
     if (!this.map || !this.showHandles) { if (this.handlesEl.firstChild) this.handlesEl.innerHTML = ''; this.handleSig = ''; return; }
     const g = this.map.grid;
-    const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.map.fx;
+    const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.editEffects();
     const idle = Vision.markersIdle(this.map); // (Prototype 17)
-    const sig = JSON.stringify([this.showHandles, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle, this.map.vision && this.map.vision.on ? Vision.wallSig(this.map) : 0]); // (YE12: the rings follow the walls)
+    const sig = JSON.stringify([this.showHandles, this.trvSig, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, this.fxPickSig, this.ppi, idle, this.map.vision && this.map.vision.on ? Vision.wallSig(this.map) : 0]); // (YE12: the rings follow the walls)
     if (sig === this.handleSig) return;
     this.handleSig = sig;
     this.handlesEl.innerHTML = '';
@@ -5556,7 +6001,7 @@ class SceneView {
     const l = this.map.layers.find((q) => q.id === id);
     const n = this.nodes.get(id);
     if (!l || !n) return;
-    l.x = x; l.y = y;
+    n.walk = null; l.x = x; l.y = y; // (the GM takes it: no walk any more)
     if (at !== undefined) { if (at) l.at = at; else delete l.at; } // (audit TOKEN-1: a travel map that goes: where main anchored it)
     if (!glide) { this.hold(id, { x, y }); this.updateNode(l, n); this.canopiesSoon(); return; }
     const els = [n.el, n.tagBox].filter(Boolean);
@@ -5567,16 +6012,38 @@ class SceneView {
     this.canopiesSoon();
   }
   hold(id, pos) { if (!this.holds) this.holds = new Map(); if (pos) this.holds.set(id, pos); else this.holds.delete(id); }
-  // (12 Dec 2026: walk: a square of a ghost's path, walked at an even pace, msg.walk ms a square)
+  // A phone moves a token: msg.path [{x, y}] in map inches, walked in msg.ms (a fight's whole path, or one step: ease
+  // 'out'); stop: the walk ended early, the token goes to where it stands. (Glinn, 23 Dec 2026: "the reflection jumps
+  // square by square") The token's place itself moves, picture by picture, as when the mouse drags it: its light, the
+  // light's reflection and all that hangs on it go along. An animation of the element alone left them behind. The places
+  // the states bring meanwhile, a square at a time, are kept in walk.real (updateNode)
   slideIn(msg) {
-    const n = this.nodes.get(msg.id);
-    if (!n) return;
-    const els = [n.el, n.tagBox].filter(Boolean);
-    const cls = msg.walk ? 'sv-walk' : 'sv-slide';
-    for (const el of els) { el.classList.remove('sv-slide', 'sv-walk'); el.classList.add(cls); if (msg.walk) el.style.setProperty('--walk', `${msg.walk}ms`); }
-    clearTimeout(n.slideT);
-    n.slideT = setTimeout(() => { for (const el of els) el.classList.remove('sv-slide', 'sv-walk'); }, msg.walk ? msg.walk + 400 : 700);
-    this.glideFog(msg.id, msg.walk || 300);
+    const n = this.nodes.get(msg.id); const l = this.token(msg.id);
+    if (!n || !l) return;
+    const w0 = n.walk; let path = msg.path;
+    if (msg.stop) { if (!w0) return; path = [w0.pos, w0.real || w0.path[0]]; }
+    if (!path || path.length < 2) return;
+    if (w0) path = [w0.pos, ...path.slice(1)]; // (the next step came before the last one was over: on from where it is)
+    const w = n.walk = { path, ms: msg.stop ? 200 : msg.ms, out: !!msg.stop || msg.ease === 'out', t0: performance.now(), pos: { ...path[0] }, real: null };
+    l.x = w.pos.x; l.y = w.pos.y;
+    this.glideFog(msg.id, w.ms);
+    const step = () => {
+      if (n.walk !== w) return;
+      const q = this.map && this.nodes.get(msg.id) === n ? this.token(msg.id) : null;
+      if (!q) { n.walk = null; return; }
+      const u = Math.min(1, (performance.now() - w.t0) / w.ms); const A = 0.15; const k = 1 / (1 - A);
+      const e = w.out ? 1 - (1 - u) ** 3 : u < A ? (k * u * u) / (2 * A) : u > 1 - A ? 1 - (k * (1 - u) ** 2) / (2 * A) : k * (u - A / 2); // (sets off and stops gently, an even pace between)
+      const at = e * (path.length - 1); const i = Math.min(path.length - 2, Math.floor(at)); const g = at - i;
+      w.pos = { x: path[i].x + (path[i + 1].x - path[i].x) * g, y: path[i].y + (path[i + 1].y - path[i].y) * g };
+      q.x = w.pos.x; q.y = w.pos.y;
+      if (u >= 1) n.walk = null;
+      this.updateNode(q, n); this.canopiesSoon();
+      if (this.map.fx.some((x) => x.attachTo === q.id) || (this.map.spells || []).some((x) => x.attachTo === q.id)) this.redrawSoon();
+      if (u < 1) { requestAnimationFrame(step); return; }
+      // (it was put somewhere else meanwhile, off its way: there. A square of its way is only a state that is still behind)
+      const r = w.real; if (r && !path.some((p) => Math.hypot(p.x - r.x, p.y - r.y) < 0.001)) this.slideIn({ id: msg.id, path: [w.pos, r], ms: 200, ease: 'out' });
+    };
+    requestAnimationFrame(step);
   }
   // (YE11) a token gliding on the TV: the party's live sight follows where the token is shown, not where it is going;
   // the sight recorded into the fog meanwhile is drawn once it has arrived
@@ -6016,7 +6483,32 @@ class SceneView {
     this.tokensEl.style.setProperty('--px', String(Math.round((1 / (z * (this.cam.s || 1))) * 10000) / 10000));
     this.tagsEl.style.setProperty('--px', String(Math.round((1 / (z * (this.cam.s || 1))) * 10000) / 10000));
   }
+  // Keep the dimmer in screen pixels, independent of scrolling map copies.
+  layoutOffscreen() {
+    const { tx, ty, s } = this.cam;
+    const w = this.root.clientWidth, h = this.root.clientHeight;
+    const left = clamp(tx, 0, w), right = clamp(tx + this.W * s, 0, w);
+    const top = clamp(ty, 0, h), bottom = clamp(ty + this.H * s, 0, h);
+    const hole = [left + 'px ' + top + 'px', left + 'px ' + bottom + 'px',
+      right + 'px ' + bottom + 'px', right + 'px ' + top + 'px'];
+    Object.assign(this.offEl.style, {
+      width: w + 'px', height: h + 'px',
+      transform: 'scale(' + (1 / s) + ') translate(' + (-tx) + 'px,' + (-ty) + 'px)',
+      clipPath: 'polygon(evenodd, 0 0, 100% 0, 100% 100%, 0 100%, 0 0, ' + hole.join(', ') + ', ' + hole[0] + ')'
+    });
+  }
   applyCamera() {
+    if (this.gm && this.trv && this.map) {
+      const bounds = this.routeBounds();
+      if (bounds) for (const i of [0, 1]) {
+        const dim = i ? this.root.clientHeight : this.root.clientWidth, axis = i ? 'ty' : 'tx';
+        const off = i ? this.v.y : this.v.x;
+        const [lo, hi] = bounds[i].map((x) => (x * this.v.zoom + off) * this.ppi * this.cam.s);
+        const margin = Math.min(dim * 0.35, (hi - lo) / 2);
+        this.cam[axis] = clamp(this.cam[axis], margin - hi, dim - margin - lo);
+      }
+    }
+    if (this.gm) this.layoutOffscreen();
     this.tagSize();
     this.world.style.transform = `translate(${this.cam.tx}px, ${this.cam.ty}px) scale(${this.cam.s})`;
     this.root.style.setProperty('--inv', String(1 / this.cam.s));
@@ -6024,6 +6516,12 @@ class SceneView {
     this.root.style.setProperty('--anno-k', String(this.gm ? Math.max(1, 0.75 / this.cam.s) : this.hud));
     if (this.wideOn) this.layoutLayers(); // (Prototype 5: the effect layers follow the window)
     this.sharpFollow(); // (WC1: the sharp tiles near what the window now shows)
+    this.picSync();
+    if (this.gm && this.trv) {
+      this.travelTick();
+      if (this.editPaused()) { this.renderHandles(); this.renderGizmo(); }
+      this.redrawSoon();
+    }
     this.emit('render');
   }
   setCamera(c) { Object.assign(this.cam, c, { auto: false }); this.applyCamera(); }
@@ -6519,17 +7017,43 @@ function sizeCanvas(c, W, H) {
 function showLayer(c, on) { if (c.shown === on) return; c.shown = on; c.el.style.display = on ? '' : 'none'; }
 // Speed 9 (WI7): a map picture taken off the map. A video gives its player and its decoded pictures back at once
 // (it was only taken out of the page, and kept them until the browser tidied up).
-function freeBg(n) {
+// Retain only image resources, never a scene, its events, fog, videos or canvases.
+const recentMaps = new Map();
+let mapBudget = 0;
+SceneView.mapBudget = (mode, gb) => {
+  mapBudget = mode === 'minimal' ? 0 : Math.min(mode === 'extended' ? 256 : 96, (gb || 4) * 12) * 1048576;
+  trimMaps();
+};
+function trimMaps() {
+  let bytes = 0;
+  for (const x of recentMaps.values()) bytes += x.bytes;
+  while (bytes > mapBudget || recentMaps.size > 4) {
+    const [key, x] = recentMaps.entries().next().value;
+    freeImg(x.image);
+    bytes -= x.bytes;
+    recentMaps.delete(key);
+  }
+}
+function freeBg(n, retain = false) {
   if (!n || !n.el) return;
   if (n.kind === 'video') { try { n.el.pause(); n.el.removeAttribute('src'); n.el.load(); } catch {} }
-  else freeImg(n.el);
+  else {
+    const bytes = n.nw * n.nh * 4;
+    if (retain && mapBudget && n.kind === 'image' && bytes > 0 && bytes <= mapBudget && !recentMaps.has(n.url)) {
+      recentMaps.set(n.url, { image: n.el.cloneNode(false), bytes });
+      trimMaps();
+    }
+    freeImg(n.el);
+  }
   n.el.remove();
 }
 // WC1: a picture taken out also lets go of its file (a removed <img> that still has its src can keep its dots)
 function freeImg(el) {
   if (!el) return;
-  el.remove();
+  // (4.0: its file first, then out. The other way round the browser keeps the removed picture for good, and with it the
+  // closed view and its canvases)
   if (el.tagName === 'IMG' && el.getAttribute('src')) el.removeAttribute('src');
+  el.remove();
 }
 function clearCanvas(c) {
   if (c.empty) return;

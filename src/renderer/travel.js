@@ -29,6 +29,7 @@
     const s = tr.slide && typeof tr.slide === 'object' ? { a: v2(tr.slide.a), b: v2(tr.slide.b), t0: num(tr.slide.t0) } : null;
     return {
       dir: DIRS[tr.dir] ? tr.dir : 'e', sq: Math.min(120, Math.max(0, num(tr.sq, 6))), go: !!tr.go, on: !!tr.on, fight: !!tr.fight, wide: !!tr.wide, // (fight: the rounds of this fight move the ground; wide: the picture repeats across the way too, off by default, Glinn 17 Dec 2026)
+      patches: Array.isArray(tr.patches) ? tr.patches.slice(-12) : [],
       p0: v2(tr.p0), v0: v2(tr.v0), u: v2(tr.u), t0: num(tr.t0), slide: s, base: v2(tr.base), geo: geo(tr.geo),
     };
   }
@@ -95,6 +96,13 @@
   function set(tr, patch, now = Date.now()) {
     const t = clean({ dir: 'e', sq: 6, ...(tr || {}), ...patch });
     const p = tr && tr.slide && rest(tr) ? rest(tr) : pos(tr, now); const v = tr && tr.slide ? Z : vel(tr, now); // (audit TRAVEL-26: a round's slide is not cut short)
+    if (tr?.on && tr.sq > 0 && tr.sq !== t.sq) {
+      // Preserve the visible strip with the rate at which it was first drawn.
+      // (one a square at most: a speed dragged, or changed at a halt, would fill the twelve at once)
+      const q = t.patches[t.patches.length - 1];
+      if (!q || Math.hypot(p[0] - q.x, p[1] - q.y) >= 1) t.patches.push({ x: p[0], y: p[1], sq: tr.sq });
+      if (t.patches.length > 12) t.patches.shift();
+    }
     const d = DIRS[t.dir]; const sp = t.sq / ROUND_S;
     Object.assign(t, { p0: p, v0: v, t0: now, slide: null, u: t.go ? [d[0] * sp, d[1] * sp] : [0, 0] });
     if (t.go) t.on = true;
@@ -194,16 +202,35 @@
     if (m.d.length > 4 * Math.ceil(maskLen(w, h) / 3) + 4 || !/^[A-Za-z0-9+/]*={0,2}$/.test(m.d)) return null;
     return { w, h, d: m.d };
   }
+  // Store a neutral global grade and independent per-kind trims. Neither participates in scatter.
+  function grade(v = {}) {
+    const n = (k, lo = -1, hi = 1, d = 0) => Number.isFinite(v?.[k]) ? Math.min(hi, Math.max(lo, v[k])) : d;
+    return { opacity: n('opacity', 0.1, 1, 1), brightness: n('brightness'), contrast: n('contrast'), saturation: n('saturation'), hue: n('hue', -180, 180) };
+  }
+  function gradeOf(s, a) {
+    const x = grade(s?.grade), y = grade(a?.grade);
+    const add = (k) => Math.max(-1, Math.min(1, x[k] + y[k]));
+    return { opacity: x.opacity * y.opacity, brightness: add('brightness'), contrast: add('contrast'), saturation: add('saturation'), hue: x.hue + y.hue };
+  }
+  function gradeFilter(t) {
+    const f = [];
+    if (t.hue) f.push('hue-rotate(' + t.hue + 'deg)');
+    if (t.saturation) f.push('saturate(' + (1 + t.saturation) + ')');
+    if (t.contrast) f.push('contrast(' + (1 + t.contrast) + ')');
+    if (t.brightness < 0) f.push('brightness(' + (1 + t.brightness) + ')');
+    if (t.brightness > 0) f.push('invert(1) brightness(' + (1 - t.brightness) + ') invert(1)');
+    return f.join(' ') || 'none';
+  }
   function spawn(s) {
     if (!s || typeof s !== 'object') return null;
     const n = (v, lo, hi, d) => { const x = Number(v); return Number.isFinite(x) ? Math.round(Math.min(hi, Math.max(lo, x)) * 100) / 100 : d; };
     const list = (Array.isArray(s.list) ? s.list : []).filter((a) => a && typeof a === 'object' && typeof a.path === 'string' && a.path).slice(0, SPAWN_MAX)
       .map((a) => { // (w: squares across its picture's width; per: how many a minute; an older map has none: 5)
-        const o = { ...a, w: n(a.w, 0.25, 40, 3), per: Math.round(n(a.per, 0, SPAWN_PER_MAX, SPAWN_PER)) };
+        const o = { ...a, grade: grade(a.grade), w: n(a.w, 0.25, 40, 3), per: Math.round(n(a.per, 0, SPAWN_PER_MAX, SPAWN_PER)) };
         if (a.tree && typeof a.tree === 'object' && typeof a.tree.v === 'string') o.tree = { v: a.tree.v, base: Math.max(0, Math.round(Number(a.tree.base)) || 0) }; else delete o.tree;
         return o;
       });
-    return { on: !!s.on, list, size: n(s.size, 0.3, 2.5, 1), mixed: s.mixed !== false, turn: s.turn !== false, shadow: !!s.shadow,
+    return { on: !!s.on, every: n(s.every, 0, 1000, 0), list, grade: grade(s.grade), spread: n(s.spread, 0, 1, s.mixed === false ? 0 : 0.35), density: n(s.density, 0, 3, 1), size: n(s.size, 0.3, 2.5, 1), mixed: s.mixed !== false, turn: s.turn !== false, shadow: !!s.shadow,
       seed: Math.max(0, Math.round(Number(s.seed)) || 0) % 100000, area: s.area === 'paint' ? 'paint' : 'all', mask: spawnMask(s.mask) };
   }
   // the mask's bits, and back
@@ -221,7 +248,7 @@
   // from (salt: from its name, so taking one away leaves the others where they are). rate: spawnRate; area: the
   // table's ground with its rim (squares²), for the cap on living ones
   function spawnPlan(s, rate, area) {
-    const list = s.list; const d = list.map((a) => Math.max(0, a.per ?? SPAWN_PER) * rate);
+    const list = s.list; const d = list.map((a) => Math.max(0, a.per ?? SPAWN_PER) * rate * (s.density ?? 1));
     let live = 0; list.forEach((a, i) => { if (a.tree) live += d[i] * (area || 0); });
     const cap = live > SPAWN_LIVE ? SPAWN_LIVE / live : 1; if (cap < 1) list.forEach((a, i) => { if (a.tree) d[i] *= cap; });
     let D = 0; for (const x of d) D += x;
@@ -236,7 +263,7 @@
     for (let j = 0; j < n && i < 0; j++) if (plan.q[j] > 0 && h3(ix, iy, K ^ plan.salt[j]) < plan.q[j]) i = j;
     if (i < 0) return null;
     const k = (K + i) * 16; const r = (j) => h3(ix, iy, k + j); const cs = plan.cs; const rr = r(6);
-    return { i, ix, iy, x: (ix + 0.5 + (r(2) - 0.5) * 0.8) * cs, y: (iy + 0.5 + (r(3) - 0.5) * 0.8) * cs, size: s.list[i].w * s.size * (s.mixed ? 0.7 + 0.7 * r(5) : 1), rot: s.turn ? rr * TAU : 0, rr: s.turn ? rr : 0.5, flip: r(7) > 0.5, n: r(8) };
+    return { i, ix, iy, x: (ix + 0.5 + (r(2) - 0.5) * 0.8) * cs, y: (iy + 0.5 + (r(3) - 0.5) * 0.8) * cs, size: s.list[i].w * s.size * (s.spread != null ? 1 + s.spread * (2 * r(5) - 6 / 7) : s.mixed ? 0.7 + 0.7 * r(5) : 1), rot: s.turn ? rr * TAU : 0, rr: s.turn ? rr : 0.5, flip: r(7) > 0.5, n: r(8) };
   }
   // may a thing appear at this place on the ground (map inches): inside the map's picture (box: where it lies on the
   // ground; rep: the ways it repeats; no picture: everywhere), and in the painted area if there is one
@@ -250,7 +277,7 @@
     const i = Math.min(s.mask.h - 1, Math.floor(v * s.mask.h)) * s.mask.w + Math.min(s.mask.w - 1, Math.floor(u * s.mask.w));
     return !!(bits[i >> 3] & (1 << (i & 7)));
   }
-  const api = { TAU, SLIDE_S, ROUND_S, FAR_SQ, DIRS, clean, pos, vel, rest, moving, set, slide, rides, atOf, off, tokOff, active, geo, near, inBox, fxGround, refOf, shiftFx, ownOff, MOTIONS, MOTION_LABEL, LAND, AIR, TRAILS, SKY, SKY_LANDS, SKY_BIOMES, sky, GLOW, GLOW_COLOURS, GLOW_RIPPLES, glow, SPAWN, SPAWN_MAX, SPAWN_PER, SPAWN_PER_MAX, SPAWN_LIVE, MASK_MAX, spawn, spawnMask, maskBits, maskPack, spawnCell, spawnRate, spawnPlan, spawnAt, spawnIn };
+  const api = { grade, gradeOf, gradeFilter, TAU, SLIDE_S, ROUND_S, FAR_SQ, DIRS, clean, pos, vel, rest, moving, set, slide, rides, atOf, off, tokOff, active, geo, near, inBox, fxGround, refOf, shiftFx, ownOff, MOTIONS, MOTION_LABEL, LAND, AIR, TRAILS, SKY, SKY_LANDS, SKY_BIOMES, sky, GLOW, GLOW_COLOURS, GLOW_RIPPLES, glow, SPAWN, SPAWN_MAX, SPAWN_PER, SPAWN_PER_MAX, SPAWN_LIVE, MASK_MAX, spawn, spawnMask, maskBits, maskPack, spawnCell, spawnRate, spawnPlan, spawnAt, spawnIn };
   if (typeof module === 'object' && module.exports) module.exports = api;
   else root.Travel = api;
 })(typeof window === 'object' ? window : globalThis);

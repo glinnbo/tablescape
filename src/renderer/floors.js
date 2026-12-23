@@ -101,6 +101,7 @@ const FloorBelow = (() => {
     };
     const mode = (el) => meta(el).blend;
     for (const el of v.world.querySelectorAll('.sv-bg img, .sv-bg video, .sv-bg canvas')) draw(el);
+    if (o.bare) { g.globalCompositeOperation = "source-over"; g.globalAlpha = 1; return; }
     if (!o.still) { draw(v.cv.sway.el); if (v.lcv) draw(v.lcv.el); } // (the living layer: water, lava, grass, Drop's cliffs)
     for (const el of v.world.querySelectorAll('.sv-assets img, .sv-assets video, .sv-assets canvas' + (o.still ? '' : ', .sv-overlays img, .sv-overlays video, .sv-overlays canvas'))) draw(el, mode(el));
     if (!o.still) {
@@ -134,14 +135,11 @@ const FloorBelow = (() => {
   // blurred; each depth has a picture of its own, baked once from the still, and a move fades the next depth's picture
   // in while the floor shrinks or grows. Only the floor you stand on is live; at the end of a move it fades in over its
   // still once it shows itself whole. The GM screen and the TV build the same stack the same way.
-  const MOVE_MS = 3000; /* (14 Dec 2026, Glinn: "make it like three seconds") */ const OUTSIDE = 1.35; const EASE = 'cubic-bezier(0.4, 0, 0.2, 1)';
+  const MOVE_MS = 3000; /* (14 Dec 2026, Glinn: "make it like three seconds") */
   const moveMs = (L) => (L && Number.isFinite(Number(L.move)) ? Math.max(0, Math.min(6000, Number(L.move) * 1000)) : MOVE_MS); // (the stack's own length of the move; 0: at once)
   const calm = () => !!(window.matchMedia && matchMedia('(prefers-reduced-motion: reduce)').matches);
-  const MARGIN = 0.25; // (a still reaches a quarter screen beyond each edge: a floor deep down is smaller, and still fills the hole)
-  const RAW_PX = 10e6; // (the pixels of a still's own picture at most: a 1080p screen's whole, with its margin; a 4K one's at 0.73)
+  const RAW_PX = 5e6; // (the pixels of a still's own picture at most: a 1080p screen's whole, with its margin; a 4K one's at 0.73)
   const SWAP_MS = 400; // (a new still of a floor fades in over the one before)
-  const LIVE_MS = 1000; const LIVE_EASE = 'ease-in-out'; // (the floor you arrive on fades in over its still: its effects come to life. 16 Dec 2026, Glinn: "come in smooth and fade in and not just pop in"; 0.35 s linear read as a pop)
-  const READY_MS = 3000; // (how long a still waits for the live floor to show itself whole)
   const KEEP = 8; // (stills kept: the floors of the stack, and a few more)
   const sleep = (ms) => new Promise((k) => setTimeout(k, ms));
   const frames = (n = 2) => new Promise((k) => { const f = () => (--n <= 0 ? k() : requestAnimationFrame(f)); requestAnimationFrame(f); });
@@ -149,7 +147,8 @@ const FloorBelow = (() => {
   // fog when the fog did not change: the window's fog cache has it)
   const fogSig = (m) => { const f = m.fog || (typeof FogCache === 'object' ? FogCache.get(m.id) : null); const on = typeof m.fogOn === 'boolean' ? m.fogOn : !!(f && f.enabled); return f ? [on, (f.ops || []).length, f.base] : [on]; };
   const stillSig = (m) => JSON.stringify([m.id, m.bg, m.layers, m.frame, fogSig(m), m.light, m.walls, m.fx, m.weather, m.live, m.look, m.ground, m.os ? m.os.rev || 0 : 0, m.spells, m.draw, m.marks]); // (audit FLOOR-11: spell areas, the pen and the marks are in the still too)
-  const lookOf = (L = {}) => ({ small: Number.isFinite(L.small) ? L.small : 0.07, dim: Number.isFinite(L.dim) ? L.dim : 0.35, blur: Number.isFinite(L.blur) ? L.blur : 1.5 });
+  const lookOf = (L = {}) => ({ dim: L.dim ?? 0.24, blur: L.blur ?? 1, desat: L.desat ?? 0.16, tint: L.tint ?? 0.06, air: L.air || '#648397' });
+  const toneKey = (L) => [L.dim, L.blur, L.desat, L.tint, L.air].join('|');
 
   // the bottom floor: black under its own picture (where that is see-through), as a map alone shows; nothing beyond it
   // (a black field the size of the screen showed as a dark box around the floors while they shrank)
@@ -163,16 +162,30 @@ const FloorBelow = (() => {
   // is kept in the host's pixels). Its full-screen layers and its weather lie on its own picture only, its see-through
   // parts stay open: shrunk as a floor below, nothing of it shows as a box. o.cut: floors lie under it; without, black
   // under its picture, as a map alone shows
+  // Only an unobscured picture can omit the effect passes. Unknown fog always takes the full path.
+  function bareMap(m) {
+    const b = m?.bg, f = m?.fog || FogCache.get(m?.id);
+    return b?.kind === 'image' && b.url && !b.rotation && !b.os && !m.os && !m.ground && !m.look &&
+      !b.sharp && !b.missing && (m.fogOn === false || m.fogOn === undefined) && f?.enabled === false && !Vision.on(m) && m.light?.darkness === 0 && Vision.lightNow(m.light).darkness === 0 &&
+      !m.light.memory && !m.frame?.a && !m.travel?.go && !m.spawn?.on && !b.live &&
+      !m.weather?.layers?.length && !FX.weatherOn(m.weather) &&
+      ['layers', 'fx', 'spells', 'draw', 'marks', 'areas', 'walls'].every((k) => !m[k] || Array.isArray(m[k]) && !m[k].length);
+  }
+  function bareFloor(v) {
+    return bareMap(v.map) && !v.livingOn() &&
+      v.bgNode?.el?.complete && v.bgNode.el.naturalWidth && !v.bgOld && !v.sharpEl;
+  }
   function stillFrom(view, R, H, vo, o = {}) {
     const q = Math.min(Math.max(1, window.devicePixelRatio || 1), Math.sqrt(RAW_PX / Math.max(1, R.width * R.height)));
     const raw = document.createElement('canvas'); raw.className = 'fl-pic';
     raw.width = Math.max(2, Math.round(R.width * q)); raw.height = Math.max(2, Math.round(R.height * q));
     // (the engine's layers keep no picture between frames, and a resting one skips its frames: drawn now, in this task)
-    try { if (view.map && !view.dead && typeof view.drawFrame === 'function') { view.drawFrame(); view.lastFrame = performance.now(); } } catch { /* as it is */ }
-    glNow(view);
+    const bare = bareFloor(view);
+    if (!bare) try { if (view.map && !view.dead && typeof view.drawFrame === 'function') { view.drawFrame(); view.lastFrame = performance.now(); } } catch { /* as it is */ }
+    if (!bare) glNow(view); else stats.bare = (stats.bare || 0) + 1;
     const g = raw.getContext('2d'); const sx = raw.width / R.width; const sy = raw.height / R.height;
     if (!o.cut) baseUnder(g, view, R, sx, sy);
-    paint(g, view, R, sx, sy, { cut: true });
+    paint(g, view, R, sx, sy, { cut: true, bare });
     return { raw, rect: { x: R.left - H.left, y: R.top - H.top, w: R.width, h: R.height }, pose: { v: { ...view.v }, c: { s: view.cam.s, tx: view.cam.tx + vo.x, ty: view.cam.ty + vo.y }, ppi: view.ppi }, cut: !!o.cut, baked: new Map(), used: performance.now(), sig: '', kind: '' };
   }
   // the floor you leave, as it is on the screen now (host: the element its view fills). o.gm: the GM screen's own look
@@ -180,10 +193,10 @@ const FloorBelow = (() => {
   function capture(view, host, o = {}) {
     const H = host.getBoundingClientRect();
     if (H.width < 50 || H.height < 50) return null; // (a screen not shown: nothing to picture)
-    const mx = H.width * MARGIN; const my = H.height * MARGIN;
+    const margin = 0.045; const mx = H.width * margin, my = H.height * margin;
     const R = { left: H.left - mx, top: H.top - my, width: H.width + 2 * mx, height: H.height + 2 * my };
     const s = stillFrom(view, R, H, { x: 0, y: 0 }, o);
-    s.sig = (view.map ? stillSig(view.map) : '') + (o.cut ? '+' : ''); s.kind = o.gm ? 'gm' : 'live'; s.redo = !!o.gm;
+    s.sig = (view.map ? stillSig(view.map) : '') + (o.cut ? '+' : ''); s.kind = o.gm ? 'gm' : 'live'; s.redo = !!o.gm && !bareFloor(view);
     s.grid = gridOf(view, R, s.raw);
     stats.captures++;
     return s;
@@ -205,7 +218,7 @@ const FloorBelow = (() => {
   // where the blur hides them anyway
   function picAt(s, d, L) {
     if (d <= 0) return s.raw;
-    const key = `${d}|${L.dim}|${L.blur}`;
+    const key = d + "|" + toneKey(L);
     let c = s.baked.get(key);
     if (c) return c;
     const q = s.raw.width / s.rect.w; // (the still's pixels per screen pixel)
@@ -213,8 +226,15 @@ const FloorBelow = (() => {
     c = document.createElement('canvas'); c.className = 'fl-pic';
     c.width = Math.max(2, Math.round(s.raw.width * k)); c.height = Math.max(2, Math.round(s.raw.height * k));
     const g = c.getContext('2d'); const b = L.blur * Math.sqrt(d) * q * k;
-    g.filter = `brightness(${Math.pow(1 - L.dim, d)})${b > 0.05 ? ` blur(${Math.round(b * 100) / 100}px)` : ''}`;
+    g.filter = `saturate(${Math.pow(1 - L.desat, d)}) brightness(${Math.pow(1 - L.dim, d)})${b > 0.05 ? ` blur(${Math.round(b * 100) / 100}px)` : ''}`;
     g.drawImage(s.raw, 0, 0, c.width, c.height); g.filter = 'none';
+    if (L.tint > 0) {
+      // Preserve the holes, including partially transparent wood and leaf edges.
+      g.globalCompositeOperation = 'source-atop';
+      g.fillStyle = L.air; g.globalAlpha = 1 - Math.pow(1 - L.tint, d);
+      g.fillRect(0, 0, c.width, c.height);
+      g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1;
+    }
     s.baked.set(key, c); stats.bakes++;
     return c;
   }
@@ -301,7 +321,6 @@ const FloorBelow = (() => {
     // the floor's picture for its depth, and its size (instant: a look in the hand, a floor made)
     show(r) {
       r.el.style.transformOrigin = this.origin;
-      r.el.style.transform = `scale(${Math.pow(1 - this.L.small, this.aligned && r === this.floors[0] ? 0 : r.depth)})`;
       r.el.style.opacity = this.aligned && r !== this.floors[0] ? '0' : '';
       if (!r.layer) return;
       const c = picAt(r.layer.still, this.depthOf(r), this.L);
@@ -364,10 +383,15 @@ const FloorBelow = (() => {
       this.kick();
     }
     look(L0) {
-      const L = lookOf(L0); const sig = `${L.small},${L.dim},${L.blur}`;
+      const strength = L0?.shadow ?? 0.55;
+      if (this.shadow !== strength) {
+        this.shadow = strength;
+        this.el.parentElement?.style.setProperty('--fl-edge', String(strength));
+      }
+      const L = lookOf(L0); const sig = toneKey(L);
       if (sig === this.lookSig) return;
       this.lookSig = sig; this.L = L; stats.look = `${L.dim},${L.blur}`;
-      for (const s of this.stills.values()) for (const k of [...s.baked.keys()]) if (!k.endsWith(`|${L.dim}|${L.blur}`)) s.baked.delete(k);
+      for (const s of this.stills.values()) for (const k of [...s.baked.keys()]) if (!k.endsWith("|" + sig)) s.baked.delete(k);
       if (this.run) return; // (a move runs: it ends in the new look)
       cancelAnimationFrame(this.lookRaf); this.lookRaf = requestAnimationFrame(() => { if (this.run) return; for (const r of this.floors) this.show(r); this.prebake(); });
     }
@@ -388,7 +412,7 @@ const FloorBelow = (() => {
         if (this.run || !this.alive) return;
         for (const r of this.floors) {
           const s = r.layer && r.layer.still; if (!s) continue;
-          for (const d of [r.depth + 1, r.depth - 1]) if (d >= 1 && !s.baked.has(`${d}|${this.L.dim}|${this.L.blur}`)) { picAt(s, d, this.L); this.bakeT = setTimeout(next, 30); return; }
+          for (const d of [r.depth + 1, r.depth - 1]) if (d >= 1 && !s.baked.has(d + "|" + toneKey(this.L))) { picAt(s, d, this.L); this.bakeT = setTimeout(next, 30); return; }
         }
       };
       this.bakeT = setTimeout(next, 300);
@@ -429,29 +453,67 @@ const FloorBelow = (() => {
     }
     // a view of its own for this still, beyond the screen by the margin, at this camera; everything that floor shows
     // (its weather, mist, water, Rise, effects, lights), pictured once its picture and its Rise are there; then let go
-    async make(r) {
+    // Build a plain lower map directly in host coordinates, without an off-screen SceneView.
+    async photo(r, map, cut, sig, preparing) {
+      const b = map.bg, ppi = this.viewInfo?.ppi;
+      if (!this.cam || !(ppi > 0) || !(b.scale > 0) || !Number.isFinite(b.x) || !Number.isFinite(b.y)) return null;
+      if (map.fog) FogCache.set(map.id, map.fog);
+      const im = new Image();
+      im.src = b.url;
+      try { await im.decode(); } catch { return null; }
+      while (!preparing && (moving.n || this.run) && this.alive) await sleep(100);
+      if (!this.alive || !this.floors.includes(r) || !this.cam || !bareMap(r.map) || stillSig(r.map) + (r.cut ? '+' : '') !== sig) return null;
+      const H = this.host.getBoundingClientRect();
+      if (!H.width || !H.height) return null;
+      const margin = 0.05, rect = { x: -H.width * margin, y: -H.height * margin, w: H.width * (1 + 2 * margin), h: H.height * (1 + 2 * margin) };
+      const q = Math.min(Math.max(1, window.devicePixelRatio || 1), Math.sqrt(RAW_PX / (rect.w * rect.h)));
+      const raw = document.createElement('canvas'); raw.className = 'fl-pic';
+      raw.width = Math.round(rect.w * q); raw.height = Math.round(rect.h * q);
+      const g = raw.getContext('2d'), v = { x: 0, y: 0, zoom: 1, ...map.view }, c = { ...this.cam };
+      g.scale(raw.width / rect.w, raw.height / rect.h);
+      g.translate(c.tx - rect.x + c.s * ppi * v.x, c.ty - rect.y + c.s * ppi * v.y);
+      const scale = c.s * ppi * v.zoom;
+      g.scale(scale, scale);
+      const at = [b.x, b.y, b.scale * im.naturalWidth, b.scale * im.naturalHeight];
+      if (!cut) { g.fillStyle = '#000'; g.fillRect(...at); }
+      g.drawImage(im, ...at);
+      stats.photos = (stats.photos || 0) + 1;
+      return { raw, rect, pose: { v, c, ppi }, cut, baked: new Map(), used: performance.now(), sig, kind: 'made' };
+    }
+
+    async make(r, preparing) {
       const t0 = performance.now();
       const map = r.map; const cut = r.cut; const sig = stillSig(map) + (cut ? '+' : '');
+      if (bareMap(map)) {
+        const photo = await this.photo(r, map, cut, sig, preparing);
+        if (photo) { stats.made++; stats.makeMs += performance.now() - t0; return photo; }
+        if (!this.alive || !this.floors.includes(r)) return null;
+        if (r.map !== map) return this.make(r, preparing);
+      }
       const src = document.createElement('div'); src.className = 'fl-src';
+      Object.assign(src.style, { left: '-5%', top: '-5%', width: '110%', height: '110%' });
       this.host.prepend(src);
       const v = new SceneView(src, { gm: false }); v.noTokFade = true;
       this.hidden.push(v);
       try {
         v.setQuality('medium'); v.setPlaying(true); // (its effects run while it gets ready: its weather spread, its Rise built)
-        if (this.viewInfo) v.setView(this.viewInfo);
+        const info = this.viewInfo, world = info?.world;
+        const k = world && this.cam ? Math.min(1, Math.sqrt(2200000 / (world.w * world.h))) : 1;
+        if (info) v.setView(k === 1 ? info : { ...info, ppi: info.ppi * k, world: { ...world, w: Math.round(world.w * k), h: Math.round(world.h * k) } });
         const H0 = this.host.getBoundingClientRect(); const R0 = src.getBoundingClientRect();
         const ox = R0.left - H0.left; const oy = R0.top - H0.top;
-        if (this.cam) v.setCamera({ s: this.cam.s, tx: this.cam.tx - ox, ty: this.cam.ty - oy });
+        if (this.cam) v.setCamera({ s: this.cam.s / k, tx: this.cam.tx - ox, ty: this.cam.ty - oy });
         v.setMap(plain(map));
         hole(v, false);
         await v.whenReady(4000, true);
         const t1 = performance.now();
         while (performance.now() - t1 < 6000 && this.alive && !v.dead && !riseReady(v)) await sleep(100);
-        while ((this.run || moving.n) && this.alive) await sleep(150); // (never during a move)
+        while (!preparing && (this.run || moving.n) && this.alive) await sleep(150); // (never during a move)
         await frames(2);
         if (!this.alive || v.dead) return null;
         const H = this.host.getBoundingClientRect(); const R = src.getBoundingClientRect();
         const s = stillFrom(v, R, H, { x: R.left - H.left, y: R.top - H.top }, { cut });
+        if (k !== 1) { s.pose.c.s *= k; s.pose.ppi = info.ppi; }
         s.sig = sig; s.kind = 'made';
         stats.made++; stats.makeMs += performance.now() - t0; stats.lastMake = Math.round(performance.now() - t0);
         return s;
@@ -480,11 +542,12 @@ const FloorBelow = (() => {
     // you arrive on to full size and sharp, and the live floor fades in over it.
     async move(o) {
       if (this.run) this.run.cancel();
+      this.el.classList.remove('fl-ease');
       const L = lookOf(o.look || {}); this.look(o.look || {});
       if (this.aligned) { this.aligned = false; for (const r of this.floors) this.show(r); }
-      const quiet = calm(); const ms = moveMs(o.look);
-      const opt = { duration: quiet ? Math.min(250, ms) : Math.max(1, ms), easing: quiet ? 'linear' : EASE, fill: 'forwards' };
-      const sc = (d) => `scale(${Math.pow(1 - L.small, d)})`;
+      const ms = o.look.style === 'instant' ? 0 : moveMs(o.look);
+      const fade = o.look.style === 'fade' && !calm(), quiet = calm() || fade;
+      const opt = { duration: calm() ? Math.min(180, ms) : ms, easing: quiet ? 'linear' : 'cubic-bezier(.35,0,.45,1)', fill: 'both' };
       const run = { anims: [], swaps: [], fly: [], extra: [], cancelled: false, cancel: null };
       this.run = run; moving.n++; stats.moves++;
       const live = o.live;
@@ -492,7 +555,7 @@ const FloorBelow = (() => {
       const end = () => { // (the end poses, at once: also when a newer move stops this one)
         for (const [r, from, to] of run.swaps) { from.remove(); to.style.opacity = ''; if (r.layer && r.layer.pic === from) r.layer.pic = to; }
         run.swaps = [];
-        for (const r of this.floors) { r.el.style.transform = sc(r.depth); r.el.style.opacity = ''; }
+        for (const r of this.floors) { r.el.style.opacity = ''; }
         for (const e of run.extra) e.remove();
         run.extra = [];
         stop();
@@ -510,8 +573,6 @@ const FloorBelow = (() => {
       };
       const step = (r, d0, d1) => { // one floor from depth d0 to d1 (its depth is d1 already): its size, and the picture of the new depth fading in
         r.el.style.transformOrigin = this.origin;
-        if (!quiet) run.anims.push(r.el.animate([{ transform: sc(d0) }, { transform: sc(d1) }], opt));
-        else r.el.style.transform = sc(d1);
         if (!r.layer) return;
         const from = r.layer.pic; const to = picAt(r.layer.still, d1, L);
         if (to === from) return;
@@ -521,6 +582,8 @@ const FloorBelow = (() => {
         run.swaps.push([r, from, to]);
       };
       // ---- the start pose, in this frame: the floor left stands where it stood, as a still ----
+      const distance = o.mv?.distance || 1;
+      const skipped = [], enteringBelow = [];
       let f = null; let near = null; let gridAt = null; // (gridAt: the pose the grid of the floor left goes on)
       if (o.up) {
         if (o.left) { // the floor left joins the stack on top
@@ -528,62 +591,105 @@ const FloorBelow = (() => {
           const old = this.floors.find((x) => x.id === o.from); if (old) { this.floors = this.floors.filter((x) => x !== old); old.el.remove(); }
           const r = this.record(o.from); r.depth = 0; r.ownV = o.left.pose.v; r.cut = this.floors.length > 0;
           r.map = o.leftMap || this.maps().get(o.from) || null; if (r.map) this.maps().set(o.from, r.map);
-          r.layer = this.layerOf(o.left, 0); r.el.append(r.layer.pose); r.el.style.transform = sc(0);
+          r.layer = this.layerOf(o.left, 0); r.el.append(r.layer.pose);
           this.el.append(r.el); this.posit(r.layer, r.ownV);
           this.floors.unshift(r); gridAt = r.layer.pose;
         }
         this.on = this.floors.length > 0;
-        if (o.arrive && live) { f = this.flyer(o.arrive, live, o.arriveV); f.el.style.opacity = '0'; run.fly.push(f); }
+  
         if (live) live.style.opacity = '0';
       } else {
         if (o.left) { this.stills.set(o.from, o.left); o.left.used = performance.now(); }
         if (o.left && o.after) { f = this.flyer(o.left, o.after); run.fly.push(f); gridAt = f.layer.pose; } // (the floor left, over everything)
+        // Keep skipped layers visible only until the destination takes over.
+        if (distance > 1) {
+          skipped.push(...this.floors.splice(0, distance - 1));
+          run.extra.push(...skipped.map((r) => r.el));
+        }
         near = this.floors[0] && this.floors[0].id === o.to ? this.floors[0] : null;
         if (live) live.style.opacity = '0';
       }
       const grid = o.left && o.left.grid; if (o.left) o.left.grid = null;
       if (grid && gridAt) { place(grid, o.left); gridAt.append(grid); run.extra.push(grid); }
       // every floor's new depth, now: a move stopped half way (a newer one, before its wait is over) leaves them where they belong
-      const plan = this.floors.map((r) => [r, r.depth, o.up ? r.depth + 1 : r.depth - 1]);
+      const plan = this.floors.map((r) => [r, r.depth, o.up ? r.depth + distance : Math.max(0, r.depth - distance)]);
       for (const [r, , d1] of plan) r.depth = d1;
-      if (o.wait) { await o.wait(); if (run.cancelled) return 'cancelled'; }
-      // ---- the move ----
-      if (grid && gridAt) run.anims.push(grid.animate({ opacity: [1, 0] }, { duration: Math.max(1, opt.duration * 0.4), easing: 'linear', fill: 'forwards' }));
-      if (o.up) {
-        for (const [r, d0, d1] of plan) step(r, d0, d1);
-        const inEl = f ? f.el : live; // (the floor arrived at comes in from outside: its still where one is kept)
-        if (inEl) { inEl.style.transformOrigin = this.origin; run.anims.push(inEl.animate(quiet ? [{ opacity: 0 }, { opacity: 1 }] : [{ transform: `scale(${OUTSIDE})`, opacity: 0 }, { offset: 0.5, opacity: 1 }, { transform: 'scale(1)', opacity: 1 }], opt)); }
-        if (f) f.el.style.opacity = ''; else if (live) live.style.opacity = '';
-      } else {
-        if (f) { f.el.style.transformOrigin = this.origin; run.anims.push(f.el.animate(quiet ? [{ opacity: 1 }, { opacity: 0 }] : [{ transform: 'scale(1)', opacity: 1 }, { offset: 0.5, opacity: 1 }, { transform: `scale(${OUTSIDE})`, opacity: 0 }], opt)); }
-        if (live && !(near && near.layer)) { // (no still of the floor arrived at: it comes up itself)
-          live.style.transformOrigin = this.origin;
-          run.anims.push(live.animate(quiet ? [{ opacity: 0 }, { opacity: 1 }] : [{ transform: sc(1), opacity: 0 }, { offset: 0.4, opacity: 1 }, { transform: 'scale(1)', opacity: 1 }], opt));
-          live.style.opacity = '';
+      // set() supplies the destination stack in this same render pass. Prepare
+      // missing lower stills together with the destination, never send them live.
+      const prepare = async () => {
+        if (!o.up || distance === 1) return;
+        await Promise.resolve();
+        if (run.cancelled) return;
+        const below = this.pendingArgs?.[0];
+        if (!below?.map) return;
+        const maps = [below.map, ...(below.deeper || [])];
+        for (let i = distance - 2; i >= 0; i--) {
+          const m = maps[i];
+          if (!m || this.floors.some((r) => r.id === m.id)) continue;
+          const r = this.record(m.id);
+          r.map = m; r.ownV = m.view; r.depth = i + 1; r.cut = i < maps.length - 1;
+          r.el.style.opacity = '0';
+          this.floors.unshift(r); this.el.append(r.el); enteringBelow.unshift(r);
         }
-        for (const [r, d0, d1] of plan) step(r, d0, d1);
-      }
-      const how = await Promise.all(run.anims.map((a) => a.finished)).then(() => 'finished', () => 'cancelled');
+        this.on = this.floors.length > 0;
+        for (const r of enteringBelow) {
+          if (run.cancelled || run.started) return;
+          const sig = stillSig(r.map) + (r.cut ? '+' : '');
+          let s = this.still(r.id);
+          if (s?.sig !== sig || s.redo) {
+            try { s = await this.make(r, true); } catch { continue; }
+          }
+          if (run.cancelled || run.started) return;
+          if (s && s.sig === sig) { this.stills.set(r.id, s); this.swap(r, s, false); }
+        }
+      };
+      await Promise.all([o.wait?.(), o.up && distance > 1 ? Promise.race([prepare(), sleep(3200)]) : null]);
+      run.started = true;
       if (run.cancelled) return 'cancelled';
-      end();
-      for (const x of run.fly) if (x !== f || !o.up) { x.el.remove(); this.flyers.delete(x); }
-      run.fly = o.up && f ? [f] : [];
-      // ---- the floor arrived at, live, once it shows itself whole (at most READY_MS) ----
-      const whole = async () => { const t0 = performance.now(); while (!run.cancelled && performance.now() - t0 < READY_MS && o.ready && !o.ready()) await sleep(50); await frames(2); };
-      const fade = async (el, a, b) => { const x = el.animate({ opacity: [a, b] }, { duration: quiet ? 150 : LIVE_MS, easing: quiet ? 'linear' : LIVE_EASE, fill: 'forwards' }); run.anims.push(x); await x.finished.catch(() => {}); };
-      if (o.up && f && live) { // the live floor fades in under its still (its grid and what lies beyond its picture come softly);
-        // the still goes once the live one is whole and half in: its effects come to life
-        const dur = quiet ? 150 : LIVE_MS;
-        const inLive = live.animate({ opacity: [0, 1] }, { duration: dur, easing: quiet ? 'linear' : LIVE_EASE, fill: 'forwards' }); run.anims.push(inLive);
-        live.style.opacity = '';
-        const half = sleep(dur / 2);
-        await whole(); if (run.cancelled) return 'cancelled';
-        await half; if (run.cancelled) return 'cancelled';
-        await fade(f.el, 1, 0); if (run.cancelled) return 'cancelled';
-      } else if (!o.up && near && near.layer && live) { // the live floor over its still, once it is whole
-        await whole(); if (run.cancelled) return 'cancelled';
-        await fade(live, 0, 1); if (run.cancelled) return 'cancelled';
+      const until = performance.now() + 450;
+      while (o.ready && !o.ready() && performance.now() < until) {
+        await sleep(30); if (run.cancelled) return 'cancelled';
       }
+      // Prepare all depth images before the shared start.
+      for (const [r,, d] of plan) if (r.layer) picAt(r.layer.still, d, L);
+      const sync = o.mv?.clock ? await window.ts.cmd('floor.ready', { clock: o.mv.clock, screen: o.screen }) : null;
+      if (run.cancelled) return 'cancelled';
+      const delay = sync?.start ? sync.start - Date.now() : 0;
+      const timing = { ...opt, delay };
+      const play = (el, keys, options = timing) => { if (el) run.anims.push(el.animate(keys, options)); };
+      if (ms && !sync?.cancelled) {
+        opt.delay = delay;
+        for (const [r, d0, d1] of plan) step(r, d0, d1);
+        if (grid && gridAt) play(grid, [{ opacity: 1 }, { opacity: 0, offset: 0.22 }, { opacity: 0 }]);
+        // The upper sheet moves once. The camera and all lower sheets stay registered.
+        const high = 'scale(' + (1 + 0.35 * (o.look.lift ?? 0.4)) + ')';
+        const entering = [{ opacity: 0, transform: high, transformOrigin: this.origin },
+          { offset: 0.5, opacity: 1 }, { opacity: 1, transform: 'scale(1)', transformOrigin: this.origin }];
+        const leaving = [{ opacity: 1, transform: 'scale(1)' }, { offset: 0.5, opacity: 1 }, { opacity: 0, transform: high }];
+        const reveal = [{ opacity: 0 }, { opacity: 1, offset: fade ? 0.5 : 0.42 }, { opacity: 1 }];
+        for (const r of enteringBelow) play(r.el, reveal);
+        for (const r of skipped) play(r.el, [{ opacity: 1 }, { opacity: 0, offset: fade ? 0.5 : 0.42 }, { opacity: 0 }]);
+        if (fade) {
+          const veil = document.createElement('div');
+          veil.style.cssText = 'position:absolute;inset:0;background:radial-gradient(ellipse,#100f0d,#030305);opacity:0;pointer-events:none';
+          (f?.el || live).after(veil); run.extra.push(veil);
+          play(veil, [{ opacity: 0 }, { opacity: 1, offset: 0.45 }, { opacity: 1, offset: 0.55 }, { opacity: 0 }], { ...timing, easing: 'ease-in-out' });
+          play(live, [{ opacity: 0 }, { opacity: 0, offset: 0.48 }, { opacity: 1, offset: 0.52 }, { opacity: 1 }]);
+          if (f) play(f.el, [{ opacity: 1 }, { opacity: 1, offset: 0.48 }, { opacity: 0, offset: 0.52 }, { opacity: 0 }]);
+        } else if (o.up) {
+          play(live, quiet ? [{ opacity: 0 }, { opacity: 1 }] : entering);
+        } else {
+          if (f) play(f.el, quiet ? [{ opacity: 1 }, { opacity: 0 }] : leaving);
+          play(live, quiet ? [{ opacity: 0 }, { opacity: 1 }] : [
+            { opacity: 0 }, { offset: 0.08, opacity: 0 }, { offset: 0.44, opacity: 1 }, { opacity: 1 }]);
+        }
+        if (!o.up && near) play(near.el, [{ opacity: 1 }, { offset: 0.44, opacity: 1 }, { offset: 0.64, opacity: 0 }, { opacity: 0 }]);
+        await Promise.all(run.anims.map((a) => a.finished)).catch(() => {});
+        if (run.cancelled) return 'cancelled';
+      }
+      const how = 'finished';
+      end();
+
       if (!o.up && near && this.floors[0] === near) { this.floors.shift(); near.el.remove(); } // (live now; its still is kept)
       for (const x of run.fly) { x.el.remove(); this.flyers.delete(x); }
       run.fly = [];
@@ -624,6 +730,11 @@ const FloorBelow = (() => {
         try {
           g.imageSmoothingQuality = 'high'; g.drawImage(pic, 0, 0, c.width, c.height);
           g.globalCompositeOperation = 'source-in'; g.fillStyle = '#000'; g.fillRect(0, 0, c.width, c.height); // (only the alpha counts)
+          const shade = document.createElement('canvas'); shade.width = c.width; shade.height = c.height;
+          const ink = shade.getContext('2d');
+          const unit = Math.max(c.width, c.height) / 1024;
+          ink.filter = 'blur(' + Math.max(0.5, unit * 5) + 'px)'; ink.drawImage(c, 0, unit * 3);
+          m.shade = shade;
           c.toBlob((b) => { if (!b || masks.get(src) !== m) return; m.url = URL.createObjectURL(b); tell(); }, 'image/png');
         } catch { m.url = src; tell(); } // (a picture that cannot be read back: the picture itself)
       };
@@ -642,6 +753,23 @@ const FloorBelow = (() => {
     if (m) { m.users.delete(sv); if (!m.users.size) { if (m.url && m.url.startsWith('blob:')) URL.revokeObjectURL(m.url); masks.delete(sv.holeSrc); } }
     sv.holeSrc = null;
   }
+  function edge(sv, img) {
+    const source = img && masks.get(img.currentSrc || img.src)?.shade;
+    if (!source) {
+      sv.floorEdge?.remove(); sv.floorEdge = null; return;
+    }
+    let el = sv.floorEdge;
+    if (!el || el.source !== source) {
+      el?.remove(); el = document.createElement('canvas'); el.className = 'fl-edge';
+      el.width = source.width; el.height = source.height;
+      el.getContext('2d').drawImage(source, 0, 0);
+      el.source = source; sv.floorEdge = el;
+    }
+    if (el.nextSibling !== img) img.before(el);
+    el.style.width = img.style.width; el.style.height = img.style.height;
+    el.style.transform = img.style.transform;
+  }
+
   function hole(sv, on) {
     if (!sv || !sv.world) return;
     const els = [...HOLE_KEYS.map((k) => sv.cv[k] && sv.cv[k].el), sv.fogEl].filter(Boolean);
@@ -649,14 +777,15 @@ const FloorBelow = (() => {
     sv.world.classList.toggle('fl-holed', !!on);
     if (!img) {
       if (sv.holeSig) { for (const el of els) { el.style.webkitMaskImage = ''; el.style.maskImage = ''; } sv.holeSig = ''; }
-      if (sv.holeSrc) maskDrop(sv);
+      edge(sv, null); if (sv.holeSrc) maskDrop(sv);
       return;
     }
     sv.holeAgain = () => hole(sv, sv.world.classList.contains('fl-holed'));
     // (the picture itself for the moment its small mask takes; a big one not: as the mask of eight layers it held the screen)
+    if (sv.floorEdge && sv.holeSrc !== (img.currentSrc || img.src)) edge(sv, null);
     const url = maskFor(img, sv) || (Math.max(img.naturalWidth, img.naturalHeight) > SMALL_MAX ? null : img.currentSrc || img.src);
     if (!url) return;
-    const P = img.getBoundingClientRect();
+    edge(sv, img); const P = img.getBoundingClientRect();
     const R = (x) => Math.round(x); // (whole pixels: a layer being scaled does not make a new signature every frame)
     const parts = els.map((el) => {
       const r = el.getBoundingClientRect();

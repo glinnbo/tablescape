@@ -28,6 +28,7 @@ const SRC = path.join(ROOT, 'src');
 const ABOUT = {
   'src/renderer/gm-play.js': 'GM screen: tools, panels (buildFxPop, sceneRows, elementRows, lightPanel), the Select tool (ui.fxSel)',
   'src/renderer/scene-view.js': 'The layers of the map on both screens; drawFly, drawAtmo, drawLiving, layoutLayers',
+  'src/renderer/pic-levels.js': 'GM screen: a big map picture in smaller sizes and tiles, so that zooming does not unpack the whole file again',
   'src/renderer/living.js': 'The one engine (WebGL): water, lava, grass, glows on the map picture',
   'src/renderer/wake-gl.js': 'Travel maps: the wake on the graphics card, a wave field behind each travel asset on the water',
   'src/renderer/sky-gl.js': 'Flying high: the land far below, clouds, haze and the far shadow of what flies; a travel asset\'s magic glow; on the graphics card',

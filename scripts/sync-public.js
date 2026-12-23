@@ -12,6 +12,7 @@
 //                 there (26 Nov 2026: Issues are on)
 //   CLAUDE.md     the rules for Claude Code in this workshop, and .claude/ (its settings): they stay private
 //   notes/        the builders' notes (a copy of the claude.ai Project's docs): they stay private
+//   perf/         the local benchmark of the map (19 Dec 2026): it runs on the Builder's PC only
 // Anything else in the public repo is replaced, so it always is a clean copy of the released version.
 //
 // 6 Dec 2026: a release happens ONLY when Glinn says "release". The copy runs from this PC, not from a workflow, so a
@@ -33,7 +34,7 @@ const ROOT = path.join(__dirname, '..');
 const DRY = !process.argv.includes('--release'); // (plain: a dry run)
 const TOKEN = process.env.GH_TOKEN || process.env.GITHUB_TOKEN || '';
 // S2 (open point): CLAUDE.md and .claude/ stay private wherever they are (not only at the top)
-const LEAVE_OUT = (p) => p.startsWith('.github/') || p === 'README.md' || p.startsWith('public/') || p.startsWith('notes/')
+const LEAVE_OUT = (p) => p.startsWith('.github/') || p === 'README.md' || p.startsWith('public/') || p.startsWith('notes/') || p.startsWith('perf/')
   || p.split('/').pop() === 'CLAUDE.md' || p.split('/').includes('.claude');
 // what must never be in a release at all: a builder's patch, a probe of the self-test. Found: the copy stops
 const NEVER = (p) => /\.patch$/i.test(p) || /(^|\/)src\/tests\/areas\/zz\.js$/.test(p);

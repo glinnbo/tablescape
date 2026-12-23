@@ -181,10 +181,13 @@ module.exports = (area) => {
     const gs = mapNow(t).grid.size;
     // (Beta 3.60) Effects → Scene shows the wind in one line with Storm; setting it by hand is in its fold. The box
     // with its heading stays here in Living
-    await t.g(`Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxFly = false; Play.ui.wxOpen = null; Play.ui.folds = { fx: 'fxMoreWind' }; Play.openPop('fx')`); // (review 14 Dec, point 8: Advanced wind's card open)
+    await t.g(`Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.ui.fxFly = false; Play.ui.wxOpen = null; Play.openPop('fx')`);
     await t.until(() => t.count('#pop .wx-presets'), 4000, 'the Scene group');
     t.eq(await t.count('#pop .wind-box'), 0, 'no Wind box in Scene');
-    t.ok(await t.count('#pop .fx-wind input') === 1 && await t.findText('#pop .fold-fly button', 'Storm'), 'Scene: one Wind slider; Storm on the Advanced wind card (Beta 3.66)');
+    await t.g(`document.querySelector('#pop [data-v="fxg-wind"]').click()`);
+    await t.until(() => t.count('#pop .fx-wind input'), 3000, 'wind strength');
+    t.ok(await t.findText('#pop .wind-switch button', 'Storm'), 'Storm on Wind');
+    await t.g(`document.querySelector('#pop [data-v="fxg-scene"]').click()`);
     await t.g(`Play.ui.folds = {}`);
     // the library: no Living trees folder (the Cartographer still finds them there)
     await t.g(`Play.Drawer.open({ cat: 'assets' })`);
@@ -204,7 +207,8 @@ module.exports = (area) => {
     t.ok(pick.h < 240 && pick.all > pick.h + 100, 'two rows show, the rest scrolls', pick);
     t.eq(await t.count('#pop .wind-box'), 0, 'no wind box here any more: the wind is in Effects → Scene (Beta 3.61)');
     t.ok(await t.count('#pop .as-ban .cap b') && (await t.text('#pop .as-ban .cap b')).length > 2, 'the banner names the tree in hand', await t.text('#pop .as-ban .cap'));
-    // free spots on the map, well apart, clear of the tokens and the panel
+    // free spots on the map, well apart, clear of the tokens and the panel (once the panel stands at its place)
+    await t.until(() => t.g(`document.getElementById('pop').getAnimations().every((a) => a.playState !== 'running')`), 3000, 'the panel to stand still');
     const spots = await t.g(`(() => {
       const v = Play.view(); const pop = document.getElementById('pop').getBoundingClientRect();
       const toClient = (p) => { const q = v.mapToTable(p.x, p.y); const d = document.createElement('div'); d.style.cssText = 'position:absolute;width:0;height:0;left:' + q.x * v.ppi + 'px;top:' + q.y * v.ppi + 'px'; v.marks.appendChild(d); const r = d.getBoundingClientRect(); d.remove(); return { x: r.x, y: r.y }; };
@@ -255,7 +259,7 @@ module.exports = (area) => {
     t.eq(await t.count('#pop .living-tiles, #pop .as-tools'), 0, 'no tiles and no Stamp or Scatter while one is picked');
     t.eq(await t.count('[data-tip="Mirror"]'), 0, 'no Mirror for a tree');
     t.ok(await t.g(`[...document.querySelectorAll('.as-look .ctl-label')].filter((x) => x.offsetParent && /^(Height|Shadow|Mirror)$/.test(x.textContent)).length === 0`), 'no Height, Shadow or Mirror in its look');
-    t.ok(await t.g(`['Hue', 'Darken', 'Turn'].every((k) => [...document.querySelectorAll('.as-look .ctl-label')].some((x) => x.offsetParent && x.textContent === k))`), 'Hue, Darken and Turn for it');
+    t.ok(await t.g(`['Hue', 'Brightness', 'Contrast', 'Saturation', 'Turn'].every((k) => [...document.querySelectorAll('.as-look .ctl-label')].some((x) => x.offsetParent && x.textContent === k))`), 'Hue, Brightness, Contrast, Saturation and Turn for it');
     t.eq(await t.count('.sv-gizmo.no-sides'), 1, 'its frame: corners and the knob');
     await t.clickText('#pop .as-look .btn', 'Another look');
     await t.until(() => trees(t).find((l) => l.id === id).tree.seed !== seed, 4000, 'another look');
@@ -348,7 +352,8 @@ module.exports = (area) => {
     await t.until(async () => { const d = (await t.tvDebug()).living; return d && d.on && d.blades > 0; }, 30000, 'blades on the TV');
     await t.cmd('fx.update', { mapId: own, id: 'grass1', hidden: true });
     await t.until(async () => { const d = (await t.tvDebug()).living; return d && !d.on; }, 15000, 'no blades on the TV once hidden');
-    t.ok((await t.g('Play.view().stats.living')).on, 'still on your screen');
+    await t.until(async () => { const l = await t.g('Play.view().stats.living'); return l && !l.on; }, 15000, 'nor on your screen (Glinn, 16 Dec 2026: hidden is gone on both)');
+    await t.cmd('fx.update', { mapId: own, id: 'grass1', hidden: false });
     // without a graphics card: the waves of light as before
     await noCard(t, true); t.handle('wind.set', { mapId: own, auto: false, dir: 25, strength: 1.6, lean: 0.4 }); await t.settle();
     await t.until(async () => (await t.g('Play.view().stats.regions')) === 1, 6000, 'the waves without a graphics card');

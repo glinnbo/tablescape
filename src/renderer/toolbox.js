@@ -133,7 +133,7 @@ const Toolbox = (() => {
         const fp = root.closest('.fp'); const host = fp && fp.parentNode;
         if (!fp || !host || !host.getBoundingClientRect) return;
         const r = fp.getBoundingClientRect(); const tc = document.getElementById('table-ctl'); const q = tc && tc.offsetWidth ? tc.getBoundingClientRect() : null;
-        fp.classList.toggle('tabs-left', r.right + 70 > host.getBoundingClientRect().right || (!!q && r.right + 70 > q.left && r.right < q.right && r.bottom > q.top && r.bottom - 250 < q.bottom));
+        fp.classList.toggle('tabs-left', r.left - 70 >= host.getBoundingClientRect().left && (r.right + 70 > host.getBoundingClientRect().right || (!!q && r.right + 70 > q.left && r.right < q.right && r.bottom > q.top && r.bottom - 250 < q.bottom))); // (no room at the left: they stay at the right, never outside the window)
       };
     }
     // Second Builder (second-conversation-stage): Conversation is a window of its own (O, or the rail), sized from the
@@ -234,7 +234,8 @@ const Toolbox = (() => {
         pick: (it) => bringIn(it),
         state: (it) => { const i = onStage(it.path); const t = S().talk; return { on: i >= 0, badge: i < 0 ? null : i === t.cast.length - 1 ? 'Speaking' : 'On', tip: tipFor(it, i, t) }; },
         ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('portraits').some((x) => x.path === p), toggle: (it, on) => (on ? readyAdd(it) : ctx.ready.remove('portraits', it.path)) },
-        extra: (it) => h('span', { class: 'talk-extras' }, ...tileBtns(it, onStage(it.path)), mirrorBtn(it), sizeBadge(it)), // (YK8: the same buttons as in Ready) extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
+        extra: (it) => h('span', { class: 'talk-extras' }, ...tileBtns(it, onStage(it.path)), mirrorBtn(it), sizeBadge(it)), // (YK8: the same buttons as in Ready)
+        extraSig: (it) => [!!((S().settings && S().settings.portraitMirror) || {})[it.path], sizeOf(it.path), offOf(it.path), fxOf(it.path)],
         dragCat: 'portraits',
         empty: 'No portraits yet: Add from PC brings pictures in.',
         foot: [c().btn('Add from PC', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'portraits' }); if (r && r.ok) { loadLib(true); toast(`${r.items.length} portrait${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Portraits' }),
@@ -402,11 +403,11 @@ const Toolbox = (() => {
       sound: ['Sounds play on the sound effects speaker (Tablescape settings → Sound).',
         'Right-click a sound: once or loop, its volume, star it (Ctrl + Shift + 1 to 9).', 'Sword hit 1, 2, 3 … are one pad: it plays one of them at random.', 'Subfolders of Audio/SFX become chips at the top.'],
       moments: ['Click to play one over the whole table.', 'Drag one with a target onto the map: it plays there.', 'Right-click: how strong, its colour, how long, its sound.', 'Until stopped: they stay until you click them again.', 'Shift + 1 to 9 play the starred ones.'],
-      spotify: ['Music plays in the Spotify app, through its speaker.', 'Ctrl + 1 to 9 play the first nine moods.', 'A chapter\'s fight music can be a mood (Ambience → Combat), and so can a snapshot\'s transition.',
+      spotify: ['Music plays in the Spotify app, through its speaker.', 'Ctrl + 1 to 9 play the first nine moods.', 'A chapter\'s fight music can be a mood (Ambience → Fight), and so can a snapshot\'s transition.',
         'A mood plays its songs, or one of its playlists or albums.', 'Smooth changes between songs: turn on Crossfade in the Spotify app (Settings → Playback).'],
       get dice() { return ['Dice: click a die to add it, right-click to take one out.', 'Wheel: more weight puts an entry on the reel more often.',
         ...(RL().dice.death === false ? [] : ['Death save: 10 or more is a success, below 10 a failure.'])]; },
-      handouts: ['Click a handout below to show it on the table; click it again to put it away. + adds it to what lies there. Up to 10 at once.',
+      handouts: ['Click a handout below to show it on the table; click it again to put it away. Up to 10 lie there at once; the small button on a picture shows only that one.',
         'The small TV is the table: drag a handout to where it should lie, or drag one up from the shelf. The TV follows as you drag. Each handout remembers how it lay.',
         'Pull a corner to make it bigger or smaller, far bigger than the TV if you like. Turn it with the knob to any angle; the two buttons below turn it a clean quarter.',
         'Ctrl + wheel: bigger or smaller around the pointer. Shift + wheel: turn the picked handout. Delete: put it away.',
@@ -748,7 +749,8 @@ const Toolbox = (() => {
     // Ctrl + wheel sizes it around the pointer, Shift + wheel turns it; the TV follows while you drag; the one you
     // touch lies on top). Under it one shelf of thumbnails; its groups stand at the window's side, as in Tokens: Ready
     // (this chapter), the Party bag, Shown today (this session) and All (the library's handout folders).
-    // A click shows a handout alone or puts it away, + adds it to what lies there, a drag onto the small TV lays it
+    // A click adds a handout to what lies there or puts it away (22 Dec 2026; it showed it alone), its small button shows
+    // only this one, a drag onto the small TV lays it
     // where it is dropped, a drag onto the Party bag group bags it.
     // The Party bag: the handouts the party has (main.js: meta.partyBag), per campaign. The players' phones show it.
     // Before: three windows (the Handouts panel, the Handout table, All handouts) and a phone button on every tile.
@@ -759,7 +761,7 @@ const Toolbox = (() => {
     const bagOf = (path) => bagList().find((x) => x.path === path) || null;
     const whoOf = (b) => (b.to === 'all' ? 'The party' : b.to.join(', '));
     const layout = (path, patch) => cmd('handout.layout', { path, patch });
-    const handToggle = async (it, add) => { const r = await cmd('handout.show', { path: it.path, add: !!add }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }; // (YK6)
+    const handToggle = async (it, only) => { const r = await cmd('handout.show', only ? { path: it.path, only: true } : { path: it.path, add: true }); if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.undo) toast(r.label, { undo: () => cmd(r.undo.type, r.undo.payload) }); }; // (YK6)
     // what a bag command answers: a word about it, with Undo
     const bagSaid = (r) => { if (r && r.error) toast(r.error, { kind: 'error' }); else if (r && r.ok && r.label && r.same) toast(r.label, { ms: 2000 }); else if (r && r.ok && r.label) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : {}); return r; }; // (audit YK15: already there: it says so, briefly)
     const bagIn = (it, to) => cmd('handout.bag', { path: it.path, to: to || 'all' }).then(bagSaid);
@@ -1022,7 +1024,7 @@ const Toolbox = (() => {
       const LOOK_TIPS = { holo: 'Hologram', up: 'Datapad upright', wide: 'Datapad wide', nomad: 'Datapad nomad' };
       const pageTo = (it, n) => { const pages = it.md.pages; n = clamp(Math.round(n), 0, pages - 1); if (n === it.md.page) return; it.md.set({ ...it.d, page: n }); drawBar(); cmd('handout.page', { path: it.d.path, page: n, pages }); };
       function drawTextBar(it) {
-        const sig = it && it.md ? JSON.stringify([it.d.path, it.md.look, it.md.page, it.md.pages]) : '';
+        const sig = it && it.md ? JSON.stringify([it.d.path, it.md.look, it.md.page, it.md.pages, it.md.z, it.md.zoom]) : '';
         if (textBar.dataset.sig === sig) return;
         textBar.dataset.sig = sig;
         textBar.classList.toggle('idle', !sig);
@@ -1031,7 +1033,12 @@ const Toolbox = (() => {
         const look = (v) => h('button', { class: `ho-look ${v} ${M.look === v ? 'on' : ''}`, dataset: { look: v }, 'aria-label': LOOK_TIPS[v], 'aria-pressed': String(M.look === v), 'data-tip': LOOK_TIPS[v],
           onclick: () => { if (M.look !== v) cmd('handout.look', { path: d.path, look: v }); } });
         const arrow = (by, icon, tip) => h('button', { class: 'icon-btn ho-pg', dataset: { by: String(by) }, 'aria-label': tip, 'data-tip': tip, disabled: by < 0 ? M.page <= 0 : M.page >= M.pages - 1, onclick: () => pageTo(it, M.page + by) }, iconEl(icon));
+        const size = (z) => cmd('handout.textSize', { path: d.path, size: z });
+        const step = (by, label, tip) => h('button', { class: 'icon-btn', dataset: { z: String(by) }, 'aria-label': tip, 'data-tip': tip, disabled: by < 0 ? M.z <= 0.5 : M.z >= 2, onclick: () => size(clamp(Math.round((M.z + by * 0.1) * 10) / 10, 0.5, 2)) }, label);
         textBar.replaceChildren(...[h('div', { class: 'ho-looks' }, ...MdHandout.LOOKS.map(look)),
+          h('div', { class: 'ho-size', role: 'group', 'aria-label': 'Text size' }, step(-1, 'A−', 'Smaller text'),
+            h('button', { class: `ho-z${M.zoom ? ' set' : ''}`, 'aria-label': 'Text size', 'data-tip': M.zoom ? 'Text size. Click: as big as it fits again' : 'Text size: as big as it fits', onclick: () => { if (M.zoom) size(null); } }, M.zoom ? `${Math.round(M.z * 100)}%` : 'Auto'),
+            step(1, 'A+', 'Bigger text')),
           M.pages > 1 ? h('div', { class: 'ho-pages' }, arrow(-1, 'chevron-left', 'Page back'), h('span', { class: 'muted hot-num' }, `${M.page + 1} / ${M.pages}`), arrow(1, 'chevron-right', 'Next page')) : null].filter(Boolean));
       }
       function drawBar() {
@@ -1078,7 +1085,8 @@ const Toolbox = (() => {
       if (!HO_GROUPS.some((g) => g.value === hoGroup) || (hoGroup !== 'all' && !listOf(hoGroup).length)) hoGroup = (['ready', 'bag', 'seen'].find((g) => listOf(g).length)) || 'all';
       const setGroup = (v) => { hoGroup = v; try { localStorage.setItem(HO_GROUP_KEY, v); } catch {} row.dataset.sig = ''; paintShelf(); };
       const asset = (it) => JSON.stringify({ path: it.path, name: it.name, cat: 'handouts', kind: it.kind || 'image' });
-      const plus = (it) => h('button', { class: 'icon-btn ho-add', 'aria-label': `Show ${it.name} beside what lies there`, 'data-tip': 'Add it to what lies on the table', onclick: (e) => { e.stopPropagation(); handToggle(it, true); } }, iconEl('plus'));
+      const onlyBtn = (it) => h('button', { class: 'icon-btn ho-only', 'aria-label': `Show only ${it.name}`, 'data-tip': 'Show only this one', onclick: (e) => { e.stopPropagation(); handToggle(it, true); } }, iconEl('focus-2'));
+      const others = (path) => handList().some((x) => x.path !== path);
       const tile = (it, g) => {
         const on = handOn(it.path); const b = bagOf(it.path);
         const gone = () => toast(g === 'bag' ? `${it.name} is no longer in the library: ✕ takes it out of the bag` : `${it.name} is no longer in the library: ✕ takes it off the Ready list`, { ms: 3500 });
@@ -1093,7 +1101,7 @@ const Toolbox = (() => {
           g === 'bag' ? h('button', { class: `ho-who ${it.to === 'all' ? '' : 'one'}`, 'aria-label': `Who has ${it.name}`, 'data-tip': 'Who has it: the party or one character', onkeydown: (e) => e.stopPropagation(),
             onclick: (e) => { e.stopPropagation(); bagMenu(e, it); } }, iconEl(it.to === 'all' ? 'users' : 'user'), h('span', {}, whoOf(it))) : null,
           on ? h('b', { class: 'talk-badge' }, 'On') : null,
-          !it.missing && !on && handList().length ? plus(it) : null,
+          !it.missing && others(it.path) ? onlyBtn(it) : null,
           g === 'seen' && !it.missing ? h('button', { class: `icon-btn ho-bag ${b ? 'on' : ''}`, 'aria-label': b ? `${it.name} is in the party bag` : `${it.name} into the party bag`, 'data-tip': b ? `In the party bag: ${whoOf(b)}` : 'Into the party bag',
             onclick: (e) => { e.stopPropagation(); if (b) bagMenu(e, it); else bagIn(it); } }, iconEl('backpack')) : null,
           g === 'ready' ? h('button', { class: 'icon-btn ready-x', 'aria-label': `Take ${it.name} off the Ready list`, 'data-tip': 'Take it off the Ready list', onclick: (e) => { e.stopPropagation(); ctx.ready.remove('handouts', it.path); } }, iconEl('x')) : null,
@@ -1112,7 +1120,7 @@ const Toolbox = (() => {
         shelves: [{ id: 'fav', label: 'Starred', icon: 'star', has: (it) => !!it.fav }],
         pick: (it) => handToggle(it),
         state: (it) => ({ on: handOn(it.path), badge: handOn(it.path) ? 'On' : null, tip: handOn(it.path) ? `${it.name}: on the table. Click to put it away` : `${it.name}: click to show it` }),
-        extra: (it) => (!handOn(it.path) && handList().length ? plus(it) : null), extraSig: () => handList().length > 0,
+        extra: (it) => (others(it.path) ? onlyBtn(it) : null), extraSig: () => handList().map((x) => x.path).join('|'),
         ready: { chapter: () => ctx.ready.chapter(), has: (p) => ctx.ready.list('handouts').some((x) => x.path === p), toggle: (it, on) => (on ? ctx.ready.add('handouts', [{ path: it.path, name: it.name }]) : ctx.ready.remove('handouts', it.path)) },
         dragCat: 'handouts',
         empty: 'No handouts yet: Add from PC brings pictures in.',
@@ -1296,7 +1304,7 @@ const Toolbox = (() => {
       // ---- toolbar ----
       const rollAll = c().btn('Roll enemies', 'dice', () => cmd('init.roll', {}).then((r) => { if (r && !r.ok && r.error) toast(r.error); else { if (r && r.ids) glowRolled(r.ids); iniUndo(r); } }), { kind: 'small', tip: `d${RL().turn.die} + bonus for every enemy without a number (a group rolls once)` });
       rollAll.disabled = !npcMissing;
-      const sortBtn = c().btn('Sort', 'sort-descending', () => cmd('init.sort').then((r) => iniUndo(r)), { kind: 'small', tip: 'Highest first. Ties: the higher bonus, then the players' });
+      const sortBtn = c().btn('Sort', 'sort-descending', () => cmd('init.sort').then((r) => iniUndo(r)), { kind: 'small', tip: RL().turn.tie === 'foe' ? 'Highest first. Ties: enemies before players, then the higher bonus' : 'Highest first. Ties: the higher bonus, then the players' });
       const tools = h('div', { class: 'ini-tools' },
         c().btn('Enemy', 'plus', () => enemyDialog(), { kind: 'small', tip: `Enemies without a token: name, how many, bonus, ${RL().card.ac} and HP` }),
         playerBtn(I),
@@ -1557,8 +1565,8 @@ const Toolbox = (() => {
       const field = (label, el) => h('label', { class: 'ini-field' }, h('span', {}, label), el);
       const name = h('input', { type: 'text', placeholder: RL().turn.foe, spellcheck: 'false', 'aria-label': 'Name', list: 'ini-foes' });
       const count = h('input', { type: 'number', min: 1, max: 20, value: 1, 'aria-label': 'How many' });
-      const bonus = h('input', { type: 'number', min: -10, max: 20, placeholder: '+0', 'aria-label': RL().turn.bonus });
-      const ac = h('input', { type: 'number', min: 0, max: 40, placeholder: '–', 'aria-label': RL().card.ac });
+      const bonus = h('input', { type: 'number', min: -20, max: 60, placeholder: '+0', 'aria-label': RL().turn.bonus });
+      const ac = h('input', { type: 'number', min: 0, max: 60, placeholder: '–', 'aria-label': RL().card.ac });
       const hp = h('input', { type: 'number', min: 0, max: 999, placeholder: '–', 'aria-label': 'HP' });
       const group = h('input', { type: 'checkbox', 'aria-label': 'They share one turn' });
       const hidden = h('input', { type: 'checkbox', 'aria-label': 'Hidden from the players' });

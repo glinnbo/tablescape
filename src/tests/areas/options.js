@@ -95,26 +95,33 @@ module.exports = (area) => {
     await t.g(`Play.Floats.hide('players')`);
   });
 
-  // G1 (open point): one Quality choice for the TV and your screen; the single settings under Advanced
-  area.quick('Performance → Quality sets the TV and your screen together; the single settings are under Advanced', async (t) => {
-    const s0 = { quality: t.settings.quality, gmAnim: t.settings.gmAnim, gmFx: t.settings.gmFx };
+  // G1 (open point): one Quality choice for the TV and your screen; 22 Dec 2026: four cards, a slider for each screen
+  area.quick('Performance → Quality sets the TV and your screen together; each screen has its slider; the single settings are under Advanced', async (t) => {
+    const s0 = { followAssets: t.settings.followAssets, basePreset: t.settings.basePreset, dmDetail: t.settings.dmDetail, tvDetail: t.settings.tvDetail, quality: t.settings.quality, gmAnim: t.settings.gmAnim, gmFx: t.settings.gmFx };
     await t.g(`App.openOptions('perf')`);
-    await t.until(() => t.findText('.opt-body', 'Quality'), 3000, 'the Quality switch');
-    const labels = await t.g(`[...document.querySelectorAll('.opt-body .ctl-label')].filter((e) => !e.closest('details')).map((e) => e.textContent)`);
-    t.ok(labels.includes('Quality') && !labels.includes('Effects quality') && !labels.includes('Load on this computer'), 'one quality choice on top', labels);
+    await t.until(() => t.count('.opt-body .perf-card'), 3000, 'the Quality cards');
+    t.eq(await t.g(`[...document.querySelectorAll('.opt-body .perf-card b')].map((e) => e.textContent)`), ['Best', 'Balanced', 'Light', 'Low'], 'four cards');
     const adv = await t.g(`[...document.querySelectorAll('.opt-body details.opt-adv .ctl-label')].map((e) => e.textContent)`);
-    for (const want of ['Effects on the TV', 'Animated assets on your screen', 'Effects on your screen', 'Who draws the animations']) t.has(adv, want, 'under Advanced');
-    const lit = () => t.g(`(() => { const c = [...document.querySelectorAll('.opt-body .ctl')].find((e) => !e.closest('details') && (e.querySelector('.ctl-label') || {}).textContent === 'Quality'); const b = c && c.querySelector('.on, [aria-checked="true"], [aria-pressed="true"]'); return b ? b.textContent.trim() : ''; })()`);
+    for (const want of ['Maximum TV FPS', 'Effects resolution', 'Preview FPS', 'Animated assets', 'Animation renderer', 'When the TV stutters']) t.has(adv, want, 'under Advanced');
+    const lit = () => t.g(`[...document.querySelectorAll('.opt-body .perf-card[aria-pressed="true"] b, .opt-body .perf-custom[aria-pressed="true"]')].map((e) => e.textContent).join()`);
     try {
-      for (const [name, q, v] of [['Light', 'medium', 'still'], ['Best', 'high', 'smooth'], ['Balanced', 'high', 'light']]) {
-        await t.clickText('.opt-body .seg button, .opt-body .seg-btn, .opt-body [role="radio"]', name);
-        await t.until(() => t.settings.quality === q && t.settings.gmAnim === v && t.settings.gmFx === v, 3000, `${name} to set the TV and your screen`);
-        await t.until(async () => (await lit()) === name, 2000, `${name} lit`);
+      await t.g(`window.ts.settings({ followAssets: true })`);
+      for (const [name, dm, tv, q, v] of [['Light', 0, 75, 'high', 'still'], ['Low', 0, 25, 'low', 'still'], ['Best', 100, 100, 'high', 'smooth'], ['Balanced', 25, 100, 'high', 'still']]) {
+        await t.clickText('.opt-body .perf-card', name);
+        await t.until(() => t.settings.dmDetail === dm && t.settings.tvDetail === tv && t.settings.quality === q && t.settings.gmAnim === v && t.settings.gmFx === v, 3000, `${name} to set the TV and your screen`).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify([t.settings.dmDetail, t.settings.tvDetail, t.settings.quality, t.settings.gmAnim, t.settings.gmFx])}`); });
+        await t.until(async () => (await lit()) === name, 2000, `${name} lit, and only that`);
       }
-      await t.g(`window.ts.settings({ quality: 'low' })`);
-      await t.until(async () => (await lit()) === '', 2000, 'a mix of its own: none lit');
-      const custom = await t.g(`(() => { const l = [...document.querySelectorAll('.opt-body .ctl-label')].find((e) => e.textContent === 'Quality'); return l ? l.dataset.custom : null; })()`);
-      t.eq(custom, 'Custom', 'and Quality says Custom (YQ24.1)');
+      await t.g(`window.ts.settings({ fxRes: 50 })`);
+      await t.until(async () => (await lit()) === 'Custom', 2000, 'one setting of its own: Custom (YQ24.1)');
+      await t.g(`window.ts.settings({ fxRes: 0 })`);
+      // the limit for the map on the TV: the app's own list, back to none
+      const mid = t.state.liveMapId; const cap = () => (t.settings.mapQuality || {})[mid] || null;
+      if (mid) {
+        await t.g(`(() => { const p = document.querySelector('.opt-body .perf-map .pick-btn'); p.value = 'low'; p.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await t.until(() => cap() === 'low', 3000, 'Low only for this map');
+        await t.g(`(() => { const p = document.querySelector('.opt-body .perf-map .pick-btn'); p.value = ''; p.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await t.until(() => cap() === null, 3000, 'the limit gone');
+      }
       const bench = await t.g(`(() => { const b = [...document.querySelectorAll('.opt-body .bench .btn')].find((x) => x.textContent.includes('Run benchmark')); const s = App.state.table; return b && { off: b.disabled, want: !s.open || !s.liveMapId || !!s.blackout, tip: b.dataset.tip }; })()`);
       t.ok(bench && bench.off === bench.want && (!bench.off || /first|Blackout/.test(bench.tip)), 'the benchmark is grey with the reason while there is nothing to measure (YQ24.2)', bench);
     } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); }
@@ -129,27 +136,27 @@ module.exports = (area) => {
   });
 
   // Beta 3.17: the demo a new install starts with, for anyone who wants the newest one (or deleted theirs)
-  area.quick('Library → Add the demo campaign brings the demo in next to the other campaigns', async (t) => {
+  area.quick('Library → Add the demo campaigns brings both demos in next to the other campaigns', async (t) => {
     const fs = require('fs'); const path = require('path');
     const root = require('../../library').root;
     const walk = (d) => fs.readdirSync(d, { withFileTypes: true }).flatMap((e) => (e.isDirectory() ? (e.name === 'Campaigns' ? [] : walk(path.join(d, e.name))) : [path.join(d, e.name)]));
     const before = new Set(walk(root));
     const ids0 = new Set(t.store.list().map((c) => c.id));
-    let added = null;
+    let added = [];
     try {
       await t.g(`App.openOptions('library')`);
-      await t.until(() => t.findText('.opt-body', 'Add the demo campaign'), 3000, 'the button');
-      await t.clickText('.opt-body button', 'Add the demo campaign');
+      await t.until(() => t.findText('.opt-body', 'Add the demo campaigns'), 3000, 'the button');
+      await t.clickText('.opt-body button', 'Add the demo campaigns');
       await t.until(() => t.g(`!!document.querySelector('.tr-back.done')`), 30000, 'the demo to be unpacked');
-      added = t.store.list().find((c) => !ids0.has(c.id));
-      t.ok(added && /^Demo: the maid's cottage/.test(added.name), 'a new demo campaign', added && added.name);
-      t.ok(/Imported/.test(await t.text('.tr-back .tr-title')) && /7 maps/.test(await t.text('.tr-back .tr-line')), 'it says so', await t.text('.tr-back'));
+      added = t.store.list().filter((c) => !ids0.has(c.id));
+      t.ok(added.length === 2 && /^Demo: the maid's cottage/.test(added[0].name) && /^Demo: the milk alley/.test(added[1].name), 'the two demos, the cottage first', added.map((c) => c.name));
+      t.ok(/Imported/.test(await t.text('.tr-back .tr-title')) && /10 maps/.test(await t.text('.tr-back .tr-line')), 'it says so', await t.text('.tr-back'));
       await t.clickText('.tr-back .tr-actions button', 'Done');
       await t.until(async () => !(await t.g(`!!document.querySelector('.tr-back')`)), 3000, 'the ring to close');
       t.ok(await t.g('App.optionsOpen()'), 'Options stay open');
     } finally {
       // what it brought goes again, so the later areas find the library as it was
-      if (added) { const dir = t.store.findDir(added.id); if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
+      for (const c of added) { const dir = t.store.findDir(c.id); if (dir) fs.rmSync(dir, { recursive: true, force: true }); }
       for (const f of walk(root)) if (!before.has(f)) fs.rmSync(f, { force: true });
       await t.g(`Home.refresh()`);
     }

@@ -120,32 +120,63 @@ module.exports = (area) => {
     } finally { fs.rmSync(dst, { force: true }); await t.g(`Play.Floats.hide('sound')`); }
   });
 
-  // F6 (open point): a row under the preview says what sounds on the table; ✕ stops a map's own sound
-  area.quick('a row under the preview shows what sounds on the table; its ✕ stops the map\'s sound', async (t) => {
+  // F6 (open point), 22 Dec 2026 (Glinn: the crowd's and the effects' noises below the preview too, with a small volume
+  // slider): a row for each sound of the table that goes on; its speaker mutes it and brings it back
+  area.quick('the rows under the preview: each sound on the table with its mute and its volume, the crowd too', async (t) => {
     const m = t.L();
-    const row = () => t.g(`(() => { const r = document.querySelector('#table-ctl .hud-sound'); if (!r) return null; const s = r.querySelector('[data-from]'); return { text: r.textContent, from: s && s.dataset.from, tip: s && s.dataset.tip, x: !!r.querySelector('.icon-btn[aria-label="Stop it"]'), green: r.classList.contains('c-green') }; })()`);
-    const ch = t.store.chapterOf(m.id);
+    const rows = () => t.g(`Object.fromEntries([...document.querySelectorAll('#table-ctl .hud-sound:not(.leave)')].map((r) => [r.dataset.hud, { name: r.querySelector('[data-from]').textContent, from: r.querySelector('[data-from]').dataset.from, tip: r.querySelector('[data-from]').dataset.tip, muted: r.classList.contains('muted'), vol: r.querySelector('.hud-vol') && Number(r.querySelector('.hud-vol').value), green: r.classList.contains('c-green') }]))`);
+    const has = (k, ok = () => true, what = k) => t.until(async () => { const r = (await rows())[k]; return r && ok(r) && r; }, 6000, what);
+    const press = (k) => t.g(`document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .icon-btn').click()`);
+    // the slider, moved as by hand: a few steps, then let go
+    const slide = (k, v) => t.g(`(async () => { const i = document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .hud-vol'); window.__sl = i; for (const x of [0.9, 0.5, ${v}]) { i.value = x; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 60)); } i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const ch = t.store.chapterOf(m.id); const before = ch && ch.ambience ? ch.ambience.volume : null;
     if (ch && ch.ambience) {
-      const a = await t.until(row, 6000, 'the chapter\'s ambience in a row');
-      t.ok(a.text.includes(ch.ambience.name) && a.from === 'chapter' && /chapter's ambience/.test(a.tip) && a.green && a.x, 'the chapter\'s ambience: its name, its volume, green, a ✕ (YL20)', a);
-      // (YL20) its ✕ silences it for this session, the chapter keeps it; unmuted it is back
-      await t.g(`document.querySelector('#table-ctl .hud-sound .icon-btn[aria-label="Stop it"]').click()`);
-      await t.until(() => !!(t.state.chMuted || {})[ch.id], 3000, '✕ silences the chapter\'s ambience');
-      await t.until(async () => !(await row()), 4000, 'nothing sounds: no row');
+      const r = await has('snd:chapter', undefined, 'the chapter\'s ambience in a row');
+      t.ok(r.name === ch.ambience.name && r.from === 'chapter' && /chapter's ambience/.test(r.tip) && r.green && !r.muted && Math.abs(r.vol - (ch.ambience.volume ?? 0.5)) < 0.011, 'its name, its volume, green', r);
+      await press('snd:chapter'); // (YL20: silenced for this session, the chapter keeps it)
+      await t.until(() => !!(t.state.chMuted || {})[ch.id], 3000, 'its speaker silences it');
+      await has('snd:chapter', (x) => x.muted, 'the row stays, muted');
       t.ok(!!t.store.chapterOf(m.id).ambience, 'the ambience stays in the chapter');
-      await t.cmd('chapter.mute', { id: ch.id, on: false });
-      await t.until(async () => { const x = await row(); return x && x.from === 'chapter'; }, 4000, 'unmuted, it is back');
+      await press('snd:chapter');
+      await has('snd:chapter', (x) => !x.muted, 'and brings it back');
+      await slide('snd:chapter', 0.3);
+      await t.until(() => Math.abs(t.store.chapterOf(m.id).ambience.volume - 0.3) < 0.001, 3000, 'its slider sets its volume');
     }
     const file = t.library.listLibrary().find((x) => x.kind === 'audio' && /Ambience/.test(x.path) && !(m.layers || []).some((l) => l.path === x.path)) || t.library.listLibrary().find((x) => x.kind === 'audio');
-    const id = (await t.cmd('layer.add', { mapId: m.id, path: file.path, role: 'audio' })).selected;
+    const id = (await t.cmd('layer.add', { mapId: m.id, path: file.path, role: 'audio' })).selected; const k = `snd:m:${id}`;
+    await t.cmd('fx.add', { mapId: m.id, preset: 'crowd', x: 5, y: 5, kind: 'region' });
     try {
-      const r = await t.until(async () => { const x = await row(); return x && x.from === 'map' && x.x && x; }, 6000, 'the map\'s sound in the row');
-      t.ok(/%/.test(r.text), 'with its volume', r);
-      await t.g(`document.querySelector('#table-ctl .hud-sound .icon-btn[aria-label="Stop it"]').click()`);
-      await t.until(() => (t.L().layers.find((l) => l.id === id) || {}).muted === true, 4000, '✕ mutes it');
-      if (ch && ch.ambience && !ch.ambience.missing) await t.until(async () => { const x = await row(); return x && x.from === 'chapter'; }, 4000, '(YL19) the map\'s sound muted: the chapter\'s ambience comes back');
-      else await t.until(async () => !(await row()), 4000, 'nothing sounds: no row');
-    } finally { await t.cmd('layer.remove', { mapId: m.id, id }); }
+      await has(k, (x) => x.from === 'map' && !x.muted, 'the map\'s sound in a row');
+      if (ch && ch.ambience) t.ok(!(await rows())['snd:chapter'], 'the map\'s own sound takes the ambience\'s place');
+      await slide(k, 0.25);
+      await t.until(() => (t.L().layers.find((l) => l.id === id) || {}).volume === 0.25, 3000, 'its slider sets its volume');
+      await t.sleep(700);
+      t.eq([(await rows())[k].vol, await t.g(`window.__sl === document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .hud-vol')`)], [0.25, true], 'the slider stays the same one, where it was let go');
+      await t.cmd('layer.update', { mapId: m.id, id, volume: 0.8 });
+      await has(k, (x) => x.vol === 0.8, 'a volume set elsewhere shows in the row');
+      await press(k);
+      await t.until(() => (t.L().layers.find((l) => l.id === id) || {}).muted === true, 4000, 'its speaker mutes it');
+      await has(k, (x) => x.muted, 'its row stays, muted');
+      if (ch && ch.ambience && !ch.ambience.missing) await has('snd:chapter', undefined, '(YL19) the map\'s sound muted: the chapter\'s ambience comes back');
+      // the crowd's murmur
+      const c = await has('snd:crowd', undefined, 'the crowd in a row');
+      t.eq([c.name, c.vol, c.muted], ['Crowd', 1, false], 'the crowd, at its full volume');
+      await slide('snd:crowd', 0.4);
+      await t.until(() => ((t.L().murmur || {}).crowd || {}).vol === 0.4, 3000, 'the crowd\'s slider');
+      await press('snd:crowd');
+      await t.until(() => ((t.L().murmur || {}).crowd || {}).muted === true, 3000, 'the crowd\'s speaker');
+      await has('snd:crowd', (x) => x.muted, 'muted');
+      // the big Mute: every row says so
+      await t.cmd('sound.quiet', { on: true });
+      await t.until(async () => Object.values(await rows()).every((x) => x.muted), 3000, 'all muted');
+      await t.cmd('sound.quiet', { on: false });
+    } finally {
+      await t.cmd('sound.quiet', { on: false });
+      await t.cmd('layer.remove', { mapId: m.id, id });
+      for (const f of t.L().fx.filter((x) => x.preset === 'crowd')) await t.cmd('fx.remove', { mapId: m.id, id: f.id });
+      if (ch && ch.ambience) await t.cmd('chapter.ambience', { id: ch.id, volume: before });
+    }
+    await t.until(async () => !(await rows())['snd:crowd'], 4000, 'no crowd: no row');
   });
 
   // YL5: the sound window says a chosen speaker is not connected: a red row under the preview says so, with Test, as long as it lasts

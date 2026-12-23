@@ -59,26 +59,8 @@ const Traffic = (() => {
   // small kink: a car that took its heading from the piece it was on snapped round by up to 48° in one frame. Now the
   // road is smoothed first (points every 0.25 squares, then a soft average over about a car's length; the ends stay),
   // the lanes run along it, and a car's heading is the line from its rear to its front: it steers through a bend.
-  const SMOOTH_H = 0.25;
-  const smoothed = new WeakMap(); // a way of Crowd.waysOf -> { R, way }
-  function mkWay(l, p) { const cum = [0]; for (let i = 2; i < p.length; i += 2) cum.push(cum[cum.length - 1] + Math.hypot(p[i] - p[i - 2], p[i + 1] - p[i - 1])); return { ...l, p, cum, L: cum[cum.length - 1] }; }
-  function smooth(l, R) {
-    const was = smoothed.get(l); if (was && was.R === R) return was.way;
-    let way = l;
-    if (l.L > 0.3 && l.p.length >= 4) {
-      const n = Math.max(2, Math.round(l.L / SMOOTH_H) + 1); const xs = new Float64Array(n); const ys = new Float64Array(n);
-      for (let i = 0; i < n; i++) { const q = wayAt(l, (i / (n - 1)) * l.L); xs[i] = q.x; ys[i] = q.y; }
-      const w = Math.max(1, Math.round(R / SMOOTH_H)); const out = new Array(n * 2);
-      for (let i = 0; i < n; i++) {
-        const m = Math.min(w, i, n - 1 - i); let sx = 0; let sy = 0; let sw = 0;
-        for (let j = -m; j <= m; j++) { const g = Math.exp(-((j / (w * 0.5)) ** 2)); sx += xs[i + j] * g; sy += ys[i + j] * g; sw += g; }
-        out[i * 2] = sx / sw; out[i * 2 + 1] = sy / sw;
-      }
-      way = mkWay(l, out);
-    }
-    smoothed.set(l, { R, way });
-    return way;
-  }
+  // (23 Dec 2026: the smoothing itself is in crowd.js, its walkers need it too)
+  const smooth = (l, R) => Crowd.smooth(l, R);
   const ways = (fx, R) => { const W = typeof Crowd === 'object' ? Crowd.waysOf(fx) : { list: [] }; return { ...W, list: W.list.map((l) => smooth(l, R)) }; };
   function wayAt(l, d) {
     d = clamp(d, 0, l.L); const cum = l.cum; let lo = 1; let hi = cum.length - 1; // (the first point at or past d)

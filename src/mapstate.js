@@ -17,6 +17,9 @@ const Travel = require('./renderer/travel'); // (16 Dec 2026: travel maps, the s
 
 let seq = 1;
 const FRAME0 = { a: 0, tx: 0, ty: 0 }; // no turn: a, degrees; tx, ty, map inches (x' = turn(a)·x + t)
+// a campaign.json that can be listed and opened (else it is shown as damaged: one bad file emptied the whole start screen)
+const okMeta = (m) => !!(m && m.id && (!m.chapters || (Array.isArray(m.chapters) && m.chapters.every((c) => c && typeof c === 'object' && (!c.maps || Array.isArray(c.maps)))))
+  && !(m.cover && m.cover.rel && typeof m.cover.rel !== 'string'));
 const newId =(p) => `${p}${Date.now().toString(36)}${(seq++).toString(36)}${Math.random().toString(36).slice(2, 5)}`;
 
 // outlines from the windows: rings of numbers, rounded, at least three points each
@@ -548,7 +551,10 @@ function normalize(m) {
     if (!f || typeof f !== 'object' || typeof f.stack !== 'string' || !f.stack) delete out.floor;
     else {
       const look = {};
-      for (const k of ['small', 'dim', 'blur', 'move']) if (f.look && Number.isFinite(Number(f.look[k]))) look[k] = Math.max(0, Math.min(k === 'blur' ? 8 : k === 'move' ? 6 : 0.6, Number(f.look[k])));
+      for (const k of ['dim', 'blur', 'move']) if (f.look && Number.isFinite(Number(f.look[k]))) look[k] = Math.max(0, Math.min(k === 'blur' ? 8 : k === 'move' ? 6 : 0.6, Number(f.look[k])));
+      if (['ascend', 'fade', 'instant'].includes(f.look?.style)) look.style = f.look.style;
+      if (/^#[a-f0-9]{6}$/i.test(f.look?.air)) look.air = f.look.air;
+      for (const k of ['shadow', 'lift', 'desat', 'tint']) if (Number.isFinite(f.look?.[k])) look[k] = Math.min(1, Math.max(0, f.look[k]));
       out.floor = { stack: f.stack, n: Number.isFinite(Number(f.n)) ? Number(f.n) : 0, look };
     }
   }
@@ -845,6 +851,8 @@ function updateLayer(l, p, map) {
   // (17 Dec 2026, travel maps) a travel asset's own look: over the effects (still under the grid), how it moves and
   // whether only while the map moves, its wake or dust
   if (l.role === 'asset') {
+    if ('saturation' in p) l.saturation = Math.min(1, Math.max(-1, Number(p.saturation) || 0));
+    if ('contrast' in p) l.contrast = Math.min(1, Math.max(-1, Number(p.contrast) || 0));
     if ('tlayer' in p) { if (p.tlayer === 'over') l.tlayer = 'over'; else delete l.tlayer; }
     if ('tmo' in p) { if (Travel.MOTIONS.includes(p.tmo)) l.tmo = p.tmo; else delete l.tmo; }
     if ('tmoAll' in p) { if (p.tmoAll) l.tmoAll = true; else delete l.tmoAll; }
@@ -879,7 +887,7 @@ function updateLayer(l, p, map) {
   // (17 Dec 2026, Glinn: "the token and where I'm putting it is not at the same point") on a travelling map a token or
   // asset moved by hand lies where it was put on the table now: on the ground from here (a new anchor), or on its boat
   if (map && Travel.active(map.travel) && (l.role === 'token' || l.role === 'asset') && (('x' in q && q.x !== ox) || ('y' in q && q.y !== oy))) travelMoved(map, l);
-  if (l.role === 'asset') { l.w = Math.max(0.05, Number(l.w) || 1); l.dark = Math.min(0.9, Math.max(0, Number(l.dark) || 0)); }
+  if (l.role === 'asset') { l.w = Math.max(0.05, Number(l.w) || 1); l.dark = Math.min(1, Math.max(-1, Number(l.dark) || 0)); }
   // Beta 3.10: an asset's shape: how tall it is drawn against its own picture (1: as the picture is; below: flat, above:
   // long). Its width stays "w", so Bigger and Smaller keep the shape. Only kept when it differs from the picture's own.
   fixStretch(l);
@@ -1298,6 +1306,41 @@ function travelMoved(map, l) {
   }
   travelPlace(map, l, { x: l.x, y: l.y });
 }
+// A continuous gesture may touch two edges or four corners. Translate its whole
+// footprint, never individual vertices. Only the picture mask needs stored edge copies.
+function routeOffsets(bounds, target, tile) {
+  if (!bounds || !target) return [];
+  const axis = (lo, hi, start, end, length) => {
+    if (!(length > 0.5 && Number.isFinite(length))) return [0];
+    const first = Math.ceil((start - hi) / length), last = Math.floor((end - lo) / length);
+    if (!Number.isSafeInteger(first) || last < first) return [];
+    return Array.from({ length: Math.min(7, last - first + 1) }, (_, i) => (first + i) * length);
+  };
+  const xs = axis(bounds.x0, bounds.x1, target.x0, target.x1, tile.dx);
+  const ys = axis(bounds.y0, bounds.y1, target.y0, target.y1, tile.dy);
+  return xs.flatMap((x) => ys.map((y) => [x, y]));
+}
+function routePaint(fx, made, p) {
+  const tile = p.tile;
+  if (!tile || !Travel.inBox(fx)) { fx.strokes.push(...made); return; }
+  for (const [x, y] of routeOffsets(strokesBox(made), tile, tile)) {
+    const shifted = Travel.shiftFx({ strokes: made }, x, y, r3);
+    for (const st of shifted.strokes) fx.strokes.push({ ...st, sid: st.sid + '@' + x + ',' + y });
+  }
+}
+function routeCut(map, cut, p, gs) {
+  let count = 0;
+  for (const f of [...map.fx]) {
+    if (f.kind !== 'region' || f.os) continue;
+    const base = Travel.inBox(f) ? gs : p.tile.ground;
+    const pts = base ? shiftPts(cut.pts, base) : cut.pts;
+    const target = strokesBox(f.strokes.filter((st) => !st.cut));
+    for (const d of routeOffsets(strokesBox([{ ...cut, pts }]), target, p.tile)) {
+      count += cutRegions(map, { ...cut, sid: cut.sid + '@' + d.join(','), pts: shiftPts(pts, d) }, (x) => x === f, p.roof !== false);
+    }
+  }
+  return count;
+}
 function apply(map, type, p, media) {
   const r = applyRaw(map, type, p, media);
   if (r && r.changed && map && /^(layer|fx|scene|history)\./.test(type)) foldFixtures(map);
@@ -1445,9 +1488,11 @@ function applyRaw(map, type, p, media) {
       }
       if (role === 'overlay') Object.assign(layer, OVERLAY_DEFAULTS, pick(p, ['blend', 'anchor']));
       if (role === 'audio') Object.assign(layer, AUDIO_DEFAULTS);
-      if (role === 'asset') Object.assign(layer, ASSET_DEFAULTS, { x: p.x ?? 0, y: p.y ?? 0, w: Math.max(0.05, p.w ?? 1) }, pick(p, ['rotation', 'flip', 'opacity', 'shadow', 'dark', 'stretch', 'hue']));
+      if (role === 'asset') Object.assign(layer, ASSET_DEFAULTS, { x: p.x ?? 0, y: p.y ?? 0, w: Math.max(0.05, p.w ?? 1) }, pick(p, ['rotation', 'flip', 'opacity', 'shadow', 'dark', 'stretch', 'hue', 'contrast', 'saturation']));
       // Beta 3.20: a living tree: a seed of its own (its look and its movement), above the tokens unless told otherwise,
       // and turned only as far as its kind allows (the pictures have a little light baked in from the top)
+      if (role === 'asset' && 'saturation' in p) layer.saturation = Math.min(1, Math.max(-1, Number(p.saturation) || 0));
+      if (role === 'asset' && 'contrast' in p) layer.contrast = Math.min(1, Math.max(-1, Number(p.contrast) || 0));
       const tk = role === 'asset' ? treeOf(layer) : null;
       if (tk) {
         layer.tree = cleanTree({ seed: p.seed }, layer);
@@ -1794,6 +1839,11 @@ function applyRaw(map, type, p, media) {
         sunFields(fx, p, true); // (review 14 Dec 2026: Sun through leaves, God rays)
         map.fx.push(fx);
       }
+      if (p.tile && Travel.inBox(fx)) {
+        const pts = p.tail ? [...shiftPts(p.tail, p.gs || [0, 0]), ...p.pts] : p.pts;
+        routePaint(fx, [{ sid: p.sid + '-' + p.part, r: p.r, pts, t0: Date.now() }], p);
+        return { changed: 'all' };
+      }
       let s = fx.strokes.find((x) => x.sid === p.sid);
       if (!s) { s = { sid: p.sid, r: p.r, pts: [], t0: Date.now() }; fx.strokes.push(s); }
       s.pts.push(...p.pts);
@@ -1858,7 +1908,7 @@ function applyRaw(map, type, p, media) {
       const horiz = w >= hh; const lr = Math.min(w, hh) / 2; const cx = x + w / 2; const cy = y + hh / 2;
       const half = Math.max((horiz ? w : hh) / 2 - lr, Math.max(w, hh) * 0.25) * ((horiz ? Number(p.dx) : Number(p.dy)) < 0 ? -1 : 1);
       made[0].line = (horiz ? [cx - half, cy, cx + half, cy] : [cx, cy - half, cx, cy + half]).map(r3); made[0].lr = r3(lr);
-      for (const st of made) fx.strokes.push({ ...st, sid: `${p.sid}-${st.sid}` });
+      routePaint(fx, made.map((st) => ({ ...st, sid: p.sid + '-' + st.sid })), p);
       return { changed: 'all', label: 'Effect painted' };
     }
     case 'fx.cut': { // Beta 3.41: Erase. A brush line (p.pts, piece p.n of the stroke p.sid) or a box or a round takes away
@@ -1878,7 +1928,7 @@ function applyRaw(map, type, p, media) {
       }
       // (travel maps, 17 Dec 2026) the picture's own painted effects lie in its frame: the cut goes there by the ground's shift
       const gs = travelGs(map, p, 'water');
-      const n = gs ? cutRegions(map, cut, (f) => !Travel.inBox(f), p.roof !== false) + cutRegions(map, { ...cut, pts: shiftPts(cut.pts, gs) }, (f) => Travel.inBox(f), p.roof !== false)
+      const n = p.tile ? routeCut(map, cut, p, gs) : gs ? cutRegions(map, cut, (f) => !Travel.inBox(f), p.roof !== false) + cutRegions(map, { ...cut, pts: shiftPts(cut.pts, gs) }, (f) => Travel.inBox(f), p.roof !== false)
         : cutRegions(map, cut, null, p.roof !== false); // (YF18: the Indoors roofs only while Indoors is in hand)
       const drawn = cutDrawn(map, cut, p); // (YH11: and what Draw → Style drew there)
       if (!n && !drawn) return { changed: null };
@@ -2048,6 +2098,7 @@ function applyRaw(map, type, p, media) {
       if (!sp) return { changed: null };
       Object.assign(sp, pick(p, ['x', 'y', 'angle', 'size', 'width', 'skin', 'mode', 'squares', 'attachTo', 'rounds', 'hidden', 'name', 'shape', 'color', 'muted']));
       if ('duration' in p) { sp.duration = Number.isFinite(p.duration) && p.duration > 0 ? Math.round(p.duration) : null; if (sp.duration && sp.rounds == null) sp.rounds = 1; }
+      if (sp.mode === 'burst' && !('mode' in p) && Number.isFinite(p.rounds)) { sp.mode = 'stay'; sp.expires = null; } // (YI4: an area that counts rounds stays)
       if ('mode' in p) sp.expires = sp.mode === 'stay' ? null : Date.now() + (p.hold ?? 8000);
       return { changed: 'all' };
     }
@@ -2381,7 +2432,9 @@ function applyRaw(map, type, p, media) {
       const w = map.walls.find((x) => x.id === p.id);
       if (!w) return { changed: null };
       if (wallEdit(p)) osCut(map, [w]); // (YH5)
+      const was = w.door;
       updateWall(w, p);
+      if (w.door && !was) doorThrough(map, w);
       return { changed: 'all' };
     }
     case 'wall.many': { // moving a corner moves every wall that meets there
@@ -2431,6 +2484,7 @@ function applyRaw(map, type, p, media) {
       if ((1 - t1) * L > 0.02) parts.push(Object.assign(wallOf([bx, by, w.x2, w.y2], 0, w.kind), w.shut ? { shut: true } : {}));
       if (w.file) for (const q of parts) if (q) q.file = true; // (bug hunt SV9, 30 Nov 2026: a wall that came with the picture's walls file still turns with the picture when a door is put into it)
       map.walls.splice(i, 1, ...parts.filter(Boolean));
+      doorThrough(map, d);
       return { changed: 'all', selected: d.id, label: p.door === 2 ? 'Secret door added' : 'Door added' };
     }
     case 'wall.import': // walls (and lights) from a file, already in map inches
@@ -2468,6 +2522,7 @@ function applyRaw(map, type, p, media) {
       if ('fight' in patch) patch.fight = !!patch.fight;
       if ('wide' in patch) patch.wide = !!patch.wide;
       if ('sq' in patch) patch.sq = Math.round(Math.min(120, Math.max(0, Number(patch.sq) || 0)) * 100) / 100;
+      if ((patch.sq ?? was?.sq) === 0) { patch.go = false; patch.fight = false; }
       if (p.geo) patch.geo = p.geo; // (the picture's length and the table's middle, for setting the scenery down)
       if (p.go && !map.travelStart) travelSnap(map); // (17 Dec 2026: what Reset to normal brings back)
       if (was) travelOwnAll(map, Travel.pos(was)); // (travel assets at their own speed: set down where they are, then on at the new pace)
@@ -2491,7 +2546,7 @@ function applyRaw(map, type, p, media) {
     // in squares; remove: by its path; w: one's width), how many, how big, the painted area. No undo step, as travel's
     case 'travel.spawn': {
       const was = Travel.spawn(map.spawn) || Travel.spawn(Travel.SPAWN);
-      const next = { ...was, ...pick(p, ['on', 'size', 'mixed', 'turn', 'shadow', 'seed', 'area', 'mask']) };
+      const next = { ...was, ...pick(p, ['on', 'size', 'mixed', 'turn', 'shadow', 'seed', 'area', 'mask', 'spread', 'density', 'every']) };
       let list = was.list.slice();
       if (p.add && typeof p.add.path === 'string' && kindOf(p.add.path) === 'image' && list.length < Travel.SPAWN_MAX) {
         const m = media(p.add.path);
@@ -2502,6 +2557,14 @@ function applyRaw(map, type, p, media) {
       if (typeof p.remove === 'string') list = list.filter((a) => a.path !== p.remove);
       if (p.w && typeof p.w.path === 'string' && Number.isFinite(Number(p.w.w))) list = list.map((a) => (a.path === p.w.path ? { ...a, w: Number(p.w.w) } : a));
       if (p.per && typeof p.per.path === 'string' && Number.isFinite(Number(p.per.per))) list = list.map((a) => (a.path === p.per.path ? { ...a, per: Number(p.per.per) } : a)); // (how many of it a minute)
+      if ('mixed' in p && !('spread' in p)) next.spread = p.mixed ? 0.35 : 0;
+      if ('spread' in p) next.mixed = Number(p.spread) > 0;
+      if (p.grade && typeof p.grade === 'object') {
+        const { path, change, reset } = p.grade;
+        const patch = (v) => Travel.grade(reset ? {} : { ...v, ...change });
+        if (typeof path === 'string') list = list.map((a) => a.path === path ? { ...a, grade: patch(a.grade) } : a);
+        else if (path === null) next.grade = patch(was.grade);
+      }
       next.list = list;
       const s = Travel.spawn(next);
       if (map.spawn && JSON.stringify(s) === JSON.stringify(was)) return { changed: null };
@@ -2529,6 +2592,10 @@ function applyRaw(map, type, p, media) {
     case 'travel.layer': {
       const l = map.layers.find((x) => x.id === p.id);
       if (!l || (l.role !== 'token' && l.role !== 'asset')) return { changed: null };
+      if (l.role === 'token' && 'mount' in p) {
+        if (p.mount && !map.layers.some((a) => a.id === p.mount && a.role === 'asset' && a.goes)) return { changed: null };
+        if (p.mount) l.ride = p.mount; else delete l.ride;
+      }
       if (p.goes === true || (p.goes === false && l.role === 'token')) l.goes = p.goes; else delete l.goes;
       travelPlace(map, l, p);
       const name = l.role === 'asset' ? 'Asset' : `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`;
@@ -2619,7 +2686,7 @@ function wallOf(q, door, kind) {
 function joinAt(map, x, y, skip) {
   for (let i = 0; i < map.walls.length; i++) {
     const w = map.walls[i];
-    if (w.door || skip.has(w.id)) continue;
+    if (w.door || w.os || skip.has(w.id)) continue;
     const ex = w.x2 - w.x1; const ey = w.y2 - w.y1; const L2 = ex * ex + ey * ey;
     if (!(L2 > 0)) continue;
     const t = ((x - w.x1) * ex + (y - w.y1) * ey) / L2;
@@ -2634,6 +2701,21 @@ function joinAt(map, x, y, skip) {
     return true;
   }
   return false;
+}
+// two rooms side by side have two walls on their shared line: a door goes through both, or the second one still stops sight
+function doorThrough(map, d) {
+  map.walls = map.walls.flatMap((w) => {
+    if (w === d || w.door) return [w];
+    const ex = w.x2 - w.x1; const ey = w.y2 - w.y1; const L = Math.hypot(ex, ey);
+    const off = (x, y) => Math.abs((x - w.x1) * ey - (y - w.y1) * ex) / L;
+    if (!(L > 0) || off(d.x1, d.y1) > 0.02 || off(d.x2, d.y2) > 0.02) return [w];
+    const along = (x, y) => Math.max(0, Math.min(L, ((x - w.x1) * ex + (y - w.y1) * ey) / L));
+    const a = Math.min(along(d.x1, d.y1), along(d.x2, d.y2)); const b = Math.max(along(d.x1, d.y1), along(d.x2, d.y2));
+    if (b - a < 0.02) return [w];
+    osCut(map, [w]);
+    const rest = (p, q) => (q - p > 0.02 ? wallOf([w.x1 + (ex * p) / L, w.y1 + (ey * p) / L, w.x1 + (ex * q) / L, w.y1 + (ey * q) / L], 0, w.kind) : null);
+    return [rest(0, a), rest(b, L)].filter(Boolean).map((q) => Object.assign(q, w.shut ? { shut: true } : {}, w.file ? { file: true } : {}));
+  });
 }
 function updateWall(w, p) {
   for (const k of ['x1', 'y1', 'x2', 'y2']) if (k in p && Number.isFinite(Number(p[k]))) w[k] = r3(Number(p[k]));
@@ -2840,7 +2922,7 @@ const STEP_WORDS = [
   [/^wall\.import/, 'Walls from a file'], [/^wall\.(door|split)/, 'Door'], [/^wall\./, 'Walls'], // (YT16: a door opened or put in says Door)
   // (audit YJ29: they sat inside the comment above, so a wall step said "Last change")
   [/^light\./, 'Light'], [/^weather\./, 'Weather'], [/^view\./, 'Moving the map'], [/^grid\./, 'Grid'], [/^bg\./, 'Background'],
-  [/^draw\./, 'Drawing'], [/^os\./, 'Drawing the map'], [/^mark\./, 'Marker'], [/^round\./, 'Round counter'], [/^vision\./, 'Line of sight'], [/^scene\./, 'Snapshot'],
+  [/^draw\./, 'Drawing'], [/^os\./, 'Drawing the map'], [/^mark\./, 'Marker'], [/^round\./, 'Round counter'], [/^vision\./, 'Line of sight'], [/^scene\./, 'Snapshot'], [/^travel\.spawn/, 'Spawning'],
 ];
 const cap1 = (s) => s.charAt(0).toUpperCase() + s.slice(1);
 // (audit YJ29) a mark step in words, after it was done: "Turret added", "Turret removed", "Turret changed", "Netrun"
@@ -2903,7 +2985,7 @@ class History {
     if (NO_HISTORY.has(type)) return false;
     const now = Date.now();
     if (key && key === this.lastKey && (hold || now - this.lastTime < 2500)) { this.lastTime = now; return false; }
-    const snap = snapshot(map); const size = stepSize(snap, this.undo[this.undo.length - 1]);
+    const snap = type === 'travel.spawn' ? { spawnOnly: true, spawn: map.spawn ?? null } : snapshot(map); const size = stepSize(snap, this.undo[this.undo.length - 1]);
     if (key) this.keyOf.set(snap, key);
     if (type === 'travel.reset') this.trv.add(snap);
     this.idOf.set(snap, this.nextId++);
@@ -2941,7 +3023,8 @@ class History {
     const fs_ = dir === 'undo' ? this.us : this.rs;
     const ts_ = dir === 'undo' ? this.rs : this.us;
     if (!from.length) return false;
-    const now = snapshot(map); const size = stepSize(now, to[to.length - 1]);
+    const spawnOnly = from[from.length - 1].spawnOnly;
+    const now = spawnOnly ? { spawnOnly: true, spawn: map.spawn ?? null } : snapshot(map); const size = stepSize(now, to[to.length - 1]);
     const id = this.idOf.get(from[from.length - 1]); if (id) this.idOf.set(now, id); // (YT1: a step undone and redone keeps its number)
     const moved = this.moved.has(from[from.length - 1]); if (moved) this.moved.add(now);
     const trv = this.trv.has(from[from.length - 1]); if (trv) this.trv.add(now);
@@ -2949,7 +3032,10 @@ class History {
     tl.push(fl.pop() || 'Last change');
     const when = ft.pop() || 1; tt.push(Date.now());
     const view = map.view;
-    restore(map, from.pop(), !trv); this.grow(-(fs_.pop() || 0));
+    if (spawnOnly) {
+      const saved = from.pop().spawn;
+      if (saved) map.spawn = saved; else delete map.spawn;
+    } else restore(map, from.pop(), !trv); this.grow(-(fs_.pop() || 0));
     if (!moved && view) map.view = view; // (YT5: moving the map is no undo step: the table stays where the GM looks now)
     this.lastKey = null; this.lastTime = Date.now();
     this.trim();
@@ -3028,4 +3114,4 @@ function restore(map, snap, keepTravel = false) {
   for (const k of SNAP_KEYS) if (k in snap) map[k] = snap[k];
   if (live) { map.travel = live.travel; map.travelStart = live.travelStart; travelRebase(map, snap.travel, live.travel); } if (snap.dropBelow && map.live && map.live.drop) map.live.drop = { ...map.live.drop, below: snap.dropBelow }; }
 
-module.exports = { CHANGE, markStep, layerStep, dropCovered, cleanLive, defaultOs, cleanOs, emptyMap, normalize, apply, expire, recordSeen, recordSight, newId, History, defaultGrid, sceneOf, sceneMatches, sceneStats, sightStats, sizeOf, OS_MAX, HIST_MAP_MAX, HIST_POOL_MAX };
+module.exports = { CHANGE, markStep, layerStep, dropCovered, cleanLive, defaultOs, cleanOs, emptyMap, normalize, apply, expire, recordSeen, recordSight, newId, History, defaultGrid, okMeta, sceneOf, sceneMatches, sceneStats, sightStats, sizeOf, OS_MAX, HIST_MAP_MAX, HIST_POOL_MAX };

@@ -1098,11 +1098,12 @@ const PlayTools = (() => {
       const join = s.players && s.players.join ? s.players : null;
       const unit = fight && I.cur >= 0 ? I.units[I.cur] : null;
       const downPc = unit && FXDATA.rulesOf((s.settings || {}).rules).dice.death !== false ? ((I.entries || []).find((e) => unit.ids.includes(e.id) && e.pc && e.down) || null) : null; // (YI18: a downed player's turn: their death save)
-      const snd = s.sound && s.sound.now; const quiet = !!(s.sound && s.sound.quiet);
+      const mix = (s.sound && s.sound.mix) || []; const quiet = !!(s.sound && s.sound.quiet);
+      const run = s.onTv || null; const pads = (s.settings || {}).soundPads || {};
       const lost = s.sound && s.sound.lost; // (YL5: a chosen speaker is not connected)
       const loops = [...new Set((s.board || []).filter((b) => b.loop && b.key).map((b) => b.key))]; // (YL2: looping Soundboard pads)
-      const sig = JSON.stringify([lost, loops, cb, t && [t.id, t.mode, !!t.endsAt], fight && [unit && unit.name, I.cur, downPc && downPc.name], talk && talk.cast.map((x) => x.name), hos.map((x) => x.path), s.brk && s.brk.id,
-        world && [world.id, world.name, A.world], sh && sh.ids, !!spotLast, !!join, snd, quiet, s.dice && s.dice.id]);
+      const sig = JSON.stringify([lost, loops.map((k) => [k, (pads[k] || {}).vol]), mix, run, cb, t && [t.id, t.mode, !!t.endsAt], fight && [unit && unit.name, I.cur, downPc && downPc.name], talk && talk.cast.map((x) => x.name), hos.map((x) => x.path), s.brk && s.brk.id,
+        world && [world.id, world.name, A.world], sh && sh.ids, !!spotLast, !!join, quiet, s.dice && s.dice.id]);
       if (box.dataset.sig !== sig) {
         box.dataset.sig = sig;
         // (audit YB4) the rows stay put: each is built new, then an old row of the same kind takes over its texts and
@@ -1111,6 +1112,21 @@ const PlayTools = (() => {
         const rows = [];
         const add = (key, colour, cls, ...kids) => { keys.add(key); rows.push(h('div', { class: `hud-row ${cls} c-${colour}${hudKeys.has(key) ? '' : ' arrive'}`, dataset: { hud: key } }, ...kids.filter(Boolean))); };
         const ib = (ic, label, tip, run) => { const b = h('button', { class: 'icon-btn', 'aria-label': label, 'data-tip': tip, onclick(e) { this.__run(e); } }, iconEl(ic)); b.__run = run; return b; };
+        // a sound's row: its speaker mutes it, its name opens where it lives, a small slider
+        const sound = (key, cls, o) => {
+          let vol = null;
+          if (o.volume != null) {
+            const pct = (v) => `${Math.round(v * 100)}%`;
+            vol = h('input', { type: 'range', class: 'hud-vol', min: 0, max: 1, step: 0.01, value: o.volume, 'aria-label': `Volume of ${o.name}`, 'data-tip': pct(o.volume),
+              oninput() { this.dataset.tip = pct(Number(this.value)); this.__held = performance.now(); this.__run(Number(this.value), false); }, onchange() { this.__run(Number(this.value), true); } });
+            vol.__run = o.set;
+          }
+          const off = !!o.muted || quiet;
+          add(key, 'green', `hud-sound ${cls}${off ? ' muted' : ''}`,
+            o.mute ? ib(off ? 'volume-off' : 'volume', o.muted ? `Unmute ${o.name}` : `Mute ${o.name}`, quiet && !o.muted ? 'The table is muted' : o.muted ? 'Unmute' : 'Mute', o.mute) : iconEl(o.icon),
+            h('span', { class: 'grow ellipsis', role: 'button', dataset: { from: o.kind }, 'data-tip': `${o.name}: ${o.from}${off ? ' (muted)' : ''}`, onclick: o.open }, o.name),
+            vol, o.stop ? ib('x', 'Stop it', o.stopTip, o.stop) : null);
+        };
         // ---- red: combat
         if (fight) {
           add('fight', 'red', 'hud-fight', iconEl('swords'),
@@ -1163,28 +1179,48 @@ const PlayTools = (() => {
             ib('user-circle', 'Conversation', 'Choose portraits', () => ctx.openPop('talk')),
             ib('player-stop', 'End the conversation', 'End the conversation', () => TalkStage.endTalk(cmd)));
         }
-        // F6 (open point): what sounds on the table: the map's, the chapter's or the fight music, its volume; ⚙ the
-        // Ambience panel; ✕ stops it where that is one sound's own switch (YL20: the chapter's ambience is muted for
-        // this session; a fight's music: the panel, or Mute under the preview)
-        if (snd) {
-          const from = { map: 'this map\'s sound', video: 'this map\'s video', chapter: 'the chapter\'s ambience', fight: 'the fight music' }[snd.kind] || '';
-          const stop = snd.kind === 'map' ? () => { for (const id of snd.ids || []) cmd('layer.update', { mapId: snd.mapId, id, muted: true }); }
-            : snd.kind === 'video' ? () => cmd('bg.update', { mapId: snd.mapId, volume: 0 })
-              : snd.kind === 'chapter' && snd.chapterId ? () => cmd('chapter.mute', { id: snd.chapterId, on: true }) // (YL20: silenced for this session, Ambience brings it back)
-                : snd.kind === 'fight' && snd.byHand ? () => cmd('sound.fight', { on: false }) : null;
-          add('sound', 'green', `hud-sound ${quiet ? 'muted' : ''}`, iconEl(quiet ? 'volume-off' : 'music'),
-            h('span', { class: 'grow ellipsis', dataset: { from: snd.kind }, 'data-tip': `${snd.name}: ${from}${snd.volume != null ? `, at ${Math.round(snd.volume * 100)} %` : ''}${quiet ? ' (muted)' : ''}` },
-              snd.name, quiet ? h('small', {}, ' · muted') : snd.volume != null ? h('small', {}, ` · ${Math.round(snd.volume * 100)} %`) : null),
-            ib('adjustments', 'Ambience', 'Open Ambience', () => ctx.openPop('sound')),
-            stop ? ib('x', 'Stop it', snd.kind === 'fight' ? 'Stop the fight music' : 'Stop this sound (Ambience brings it back)', stop) : null);
+        // (22 Dec 2026) the table's map travels: Go or Halt
+        if (run && run.travel) {
+          const T = run.travel;
+          add('travel', 'green', 'hud-travel', iconEl('route'), h('span', { class: 'grow ellipsis', 'data-tip': T.fight ? 'In a fight each round moves it' : null }, T.on ? 'On the way' : 'Travel'),
+            h('button', { class: `btn small${T.on ? '' : ' primary'}`, 'data-tip': T.on ? 'Halt the travelling map' : 'Go: the map travels on', onclick() { this.__run(); } }, iconEl(T.on ? 'hand-stop' : 'player-play'), T.on ? 'Halt' : 'Go'));
+          rows[rows.length - 1].lastChild.__run = () => ctx.travelGo(run.mapId, !T.on, T.fight);
         }
-        // YL2: a looping Soundboard pad plays on after its panel is closed: the row names it; ✕ stops the loops, ⚙ the Soundboard
-        if (loops.length) {
-          const padName = (k) => String(k).split('/').pop();
-          add('loops', 'green', 'hud-sound hud-loops', iconEl('repeat'),
-            h('span', { class: 'grow ellipsis', 'data-tip': loops.map(padName).join(', ') }, loops.length === 1 ? padName(loops[0]) : `${loops.length} loops`),
-            ib('adjustments', 'Soundboard', 'Open the Soundboard', () => ctx.openPanel('sound')),
-            ib('x', 'Stop the loops', loops.length === 1 ? 'Stop this loop' : 'Stop all loops', () => { for (const key of loops) cmd('sound.stopone', { key }); }));
+        // F6 (open point), 22 Dec 2026 (Glinn: with a small volume slider, the crowd's and the effects' noises too): a row for
+        // each sound that goes on (main: tableMix). Its speaker mutes it, a click on its name opens Ambience
+        for (const m of mix) {
+          const mapId = run && run.mapId; const amb = () => ctx.openPop('sound');
+          sound(`snd:${m.k}`, '', { name: m.name, kind: m.kind, volume: m.volume, muted: m.muted, icon: 'swords', open: amb,
+            from: { map: 'this map\'s sound', video: 'this map\'s video', chapter: 'the chapter\'s ambience', fight: 'the fight music', crowd: 'the crowds on this map', traffic: 'the traffic on this map' }[m.kind],
+            mute: m.kind === 'map' ? () => cmd('layer.update', { mapId, id: m.id, muted: !m.muted })
+              : m.kind === 'video' ? () => cmd('sound.video', { mapId, muted: !m.muted })
+                : m.kind === 'chapter' ? () => cmd('chapter.mute', { id: m.chapterId, on: !m.muted })
+                  : m.kind === 'fight' ? null : () => cmd('fx.murmur', { mapId, which: m.k, muted: !m.muted }),
+            set: (v) => (m.kind === 'map' ? ctx.send(`tsnd-${m.id}`, 'layer.update', { mapId, id: m.id, volume: v })
+              : m.kind === 'video' ? ctx.send('tbg-vol', 'sound.video', { mapId, volume: v })
+                : m.kind === 'chapter' ? ctx.send('tamb', 'chapter.ambience', { id: m.chapterId, volume: v })
+                  : m.kind === 'fight' ? ctx.send('tfight', 'chapter.fight', { id: m.chapterId, volume: v })
+                    : ctx.send(`mm-${m.k}`, 'fx.murmur', { mapId, which: m.k, volume: v })),
+            stopTip: 'Stop the fight music', stop: m.kind === 'fight' && m.byHand ? () => cmd('sound.fight', { on: false }) : null });
+        }
+        // YL2: a looping Soundboard pad plays on after its panel is closed: a row each; ✕ stops it, its name opens the Soundboard
+        for (const key of loops) {
+          const name = String(key).split('/').pop(); const set = pads[key] || {};
+          sound(`loop:${key}`, 'hud-loops', { name, kind: 'loop', from: 'loops on the Soundboard', icon: 'repeat', volume: set.vol ?? 1, open: () => ctx.openPanel('sound'),
+            set: (v, done) => { cmd('sound.vol', { key, vol: v }); if (done) ts.settings({ soundPad: { key, pad: { ...((S().settings.soundPads || {})[key] || {}), vol: v } } }); },
+            stopTip: 'Stop this loop', stop: () => cmd('sound.stopone', { key }) });
+        }
+        // (22 Dec 2026) the areas that count rounds on the table's map, the one that ends first on top
+        if (run && run.areas.length) {
+          const show = run.areas.length > 5 ? run.areas.slice(0, 4) : run.areas;
+          for (const a of show) {
+            const time = a.left == null ? `Round ${a.round}` : a.left === 1 ? 'Last round' : `${a.left} rounds left`;
+            add(`area:${a.id}`, 'pale', `hud-area${a.left === 1 ? ' last' : ''}`, iconEl(a.hidden ? 'eye-off' : 'hourglass'),
+              h('span', { class: 'grow hud-area-t', 'data-tip': `${a.name}: ${time.toLowerCase()}${a.hidden ? ', hidden from the players' : ''}` }, h('span', { class: 'ellipsis' }, a.name), h('small', {}, time)),
+              ib('x', `End ${a.name}`, 'End it now', () => ctx.undoable('spell.remove', { mapId: run.mapId, id: a.id }, `${a.name} ended`)));
+          }
+          const more = run.areas.slice(show.length);
+          if (more.length) add('areas', 'pale', 'hud-area', iconEl('hourglass'), h('span', { class: 'grow ellipsis', 'data-tip': more.map((a) => a.name).join(', ') }, `${more.length} more`));
         }
         // ---- pale orange: the rest
         if (sh) {
@@ -1240,6 +1276,7 @@ const PlayTools = (() => {
       for (const at of [...a.attributes]) if (!b.hasAttribute(at.name)) a.removeAttribute(at.name);
       for (const at of [...b.attributes]) if (a.getAttribute(at.name) !== at.value) a.setAttribute(at.name, at.value);
       if (b.__run) a.__run = b.__run;
+      if (a.type === 'range' && a.value !== b.value && performance.now() - (a.__held || -1e9) > 500) a.value = b.value; // (never the one in the hand)
       const ak = [...a.childNodes]; const bk = [...b.childNodes];
       if (ak.length !== bk.length) { a.replaceChildren(...bk); return true; }
       ak.forEach((x, i) => { if (!hudSync(x, bk[i])) a.replaceChild(bk[i], x); });

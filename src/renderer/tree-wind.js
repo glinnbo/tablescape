@@ -81,7 +81,8 @@ uniform vec2 uRustleOff;                           // how far the leaves' noise 
 uniform float uRustleAmt, uRustleScale, uLight;
 uniform float uBranchAmt, uLobes, uSeed, uTreeSeed;
 uniform float uShadow, uAlpha;
-uniform float uHue, uSat, uBright, uWarm, uPatchHue, uPatchBri;
+uniform vec3 uAssetTone;
+uniform float uHue, uSat, uBright, uWhite, uWarm, uPatchHue, uPatchBri;
 uniform mat3 uHueM;                                // (Tablescape: the asset's own Hue, turned as the browser turns it)
 uniform vec3 uTint; uniform float uTintAmt;
 uniform mat4 uLookM; uniform vec4 uLookO; uniform float uLookOn;  // the map's colours (Natural, Vivid, Muted...)
@@ -130,6 +131,14 @@ void main(){
   rgb *= uBright*(1.0 + pn*2.0*uPatchBri);
   rgb *= vec3(1.0 + uWarm*0.6, 1.0 + uWarm*0.25, 1.0 - uWarm*0.6);
   rgb = clamp(rgb, 0.0, col.a);                     // stay valid premultiplied colour
+  if (uAssetTone.z != 0.0) {
+    float grey = dot(rgb, vec3(0.213, 0.715, 0.072));
+    rgb = clamp(mix(vec3(grey), rgb, 1.0 + uAssetTone.z), 0.0, col.a);
+  }
+  if (uAssetTone.x != 0.0) {
+    rgb = clamp((rgb - 0.5*col.a)*(1.0 + uAssetTone.x) + 0.5*col.a, 0.0, col.a) * uAssetTone.y;
+  }
+  rgb = mix(rgb, vec3(col.a), uWhite);
   if (uLookOn > 0.5 && col.a > 0.002) {             // the map's colour matrix, on the colour itself (not premultiplied)
     vec4 u = uLookM*vec4(rgb/col.a, col.a) + uLookO;
     rgb = clamp(u.rgb, 0.0, 1.0)*col.a;
@@ -162,7 +171,7 @@ function hueMatrix(rad) {
 const DEBUG_TINTS = [[.95,.3,.3],[.95,.65,.2],[.9,.9,.25],[.3,.85,.4],[.3,.6,.95],[.75,.4,.95],[.95,.4,.7],[.4,.9,.9],[.6,.6,.6]];
 const UNIFORMS = ['uView','uCenter','uSize','uAnchor','uOffset','uScale','uTreeScale','uRot','uFlip','uTex','uRadius','uTime',
   'uRustleOff','uBranchT','uRustleAmt','uRustleScale','uLight','uBranchAmt','uLobes','uSeed','uTreeSeed','uShadow','uAlpha',
-  'uHue','uSat','uBright','uWarm','uPatchHue','uPatchBri','uHueM','uTint','uTintAmt','uLookM','uLookO','uLookOn'];
+  'uHue', 'uSat', 'uBright', 'uAssetTone', 'uWhite', 'uWarm', 'uPatchHue', 'uPatchBri', 'uHueM', 'uTint', 'uTintAmt', 'uLookM', 'uLookO', 'uLookOn'];
 const DEG = Math.PI/180;
 
 /* 1-D value noise for gusts */
@@ -413,7 +422,7 @@ class TreeWind {
       gl.uniform1f(U.uRot, rot);
       gl.uniform1f(U.uFlip, S.flip);
       gl.uniform1f(U.uScale, scale*S.scl);
-      if (this.shadows) {
+      if (this.shadows && (this.shadows !== 'ground' || i === fp)) {
         const isGround = i === fp;                    // the footprint layer shades the ground (and what lies under it)
         const dd = tree.size*(isGround ? sd.groundOffset : sd.layerOffset*(1 + (i - base)*0.25));
         const follow = isGround ? 0.6 : 1;
@@ -422,7 +431,7 @@ class TreeWind {
         gl.uniform2f(U.uAnchor, L.cx + L.sh.pad, L.cy + L.sh.pad);
         gl.uniform2f(U.uOffset, ox + m.x*follow + sun[0]*dd, oy + m.y*follow + sun[1]*dd);
         gl.uniform1f(U.uShadow, 1);
-        gl.uniform1f(U.uAlpha, (isGround ? sd.groundAlpha : sd.layerAlpha)*alpha);
+        gl.uniform1f(U.uAlpha, (isGround ? sd.groundAlpha : sd.layerAlpha * (1 - Math.max(0, (tree.bright ?? 1) - 1)) * (1 + Math.min(0, tree.contrast || 0))) * alpha);
         gl.uniform1f(U.uTintAmt, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
@@ -432,7 +441,9 @@ class TreeWind {
       gl.uniform2f(U.uOffset, ox + m.x, oy + m.y);
       gl.uniform1f(U.uShadow, 0);
       gl.uniform1f(U.uAlpha, alpha);
-      gl.uniform1f(U.uHue, S.hue); gl.uniformMatrix3fv(U.uHueM, false, hueMatrix(tree.hue || 0)); gl.uniform1f(U.uSat, S.sat); gl.uniform1f(U.uBright, S.bright*(tree.bright ?? 1)); gl.uniform1f(U.uWarm, S.warm); // (Tablescape: the asset's own colour turn and darkening)
+      const dim = Math.min(1, tree.bright ?? 1);
+      gl.uniform3f(U.uAssetTone, tree.contrast || 0, dim, tree.saturation || 0);
+      gl.uniform1f(U.uHue, S.hue); gl.uniformMatrix3fv(U.uHueM, false, hueMatrix(tree.hue || 0)); gl.uniform1f(U.uSat, S.sat); gl.uniform1f(U.uBright, S.bright * (tree.contrast ? 1 : dim)); gl.uniform1f(U.uWhite, Math.max(0, (tree.bright ?? 1) - 1)); gl.uniform1f(U.uWarm, S.warm); // (Tablescape: the asset's own colour turn and darkening)
       gl.uniform3fv(U.uTint, DEBUG_TINTS[(i - base) % DEBUG_TINTS.length]);
       gl.uniform1f(U.uTintAmt, this.debugLayers ? 0.38 : 0);
       gl.drawArrays(gl.TRIANGLES, 0, 6);

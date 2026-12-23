@@ -74,9 +74,13 @@ PARTS FROM OTHERS (under their own licenses)
    - Sound effects of the screen effects and the Soundboard, and the demo
      campaign's music: made with Suno by glinnbo, part of Tablescape's
      content
-   - Electron and Chromium, electron-updater, node-tradfri-client and
-     qrcode-generator: their licenses are in the installation folder and in
-     their packages.
+   - Electron and Chromium: their licenses are in the installation folder
+   - electron-updater and the packages it brings: their licenses are in
+     their packages
+   - node-tradfri-client, node-dtls-client, node-coap-client and
+     alcalzone-shared (AlCalzone), mdns-server, lazy-val and
+     qrcode-generator (Kazuhiko Arase): MIT License
+     (https://opensource.org/license/mit)
 
 OTHER SERVICES AND TRADEMARKS
    Spotify, IKEA and Govee features use your own accounts and are subject

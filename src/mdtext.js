@@ -28,8 +28,10 @@ function inline(src) {
   out.push(emph(s.slice(at)));
   return out.join('').replace(/\uE000(\d+)\uE001/g, (x, i) => esc(kept[Number(i)]));
 }
+// (22 Dec 2026) a wiki link of a note ([[Place]], [[Place|its words]], [[Place#part]]): its words; ![[a file]]: nothing
+const wiki = (s) => s.replace(/!\[\[[^\]]*\]\]/g, '').replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2').replace(/\[\[([^\]#]*)(?:#[^\]]*)?\]\]/g, '$1');
 function emph(s) {
-  let t = esc(s);
+  let t = wiki(esc(s));
   t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'); // a picture: its words only, nothing is loaded
   t = t.replace(/\[([^\]]+)\]\((?:[^)(]|\([^)]*\))*\)/g, '$1'); // a link: its words only, it goes nowhere
   t = t.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1');
@@ -44,7 +46,7 @@ function emph(s) {
 function plain(s) {
   const kept = [];
   let t = String(s).replace(/\\(.)/g, (m, c) => (kept.push(c), `\uE000${kept.length - 1}\uE001`));
-  t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
+  t = wiki(t).replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1').replace(/\[([^\]]+)\]\([^)]*\)/g, '$1').replace(/\*\*|__|~~|`/g, '')
     .replace(/(^|[^\w*])[*_](?=\S)/g, '$1').replace(/(\S)[*_](?=[^\w*]|$)/g, '$1');
   return t.replace(/\uE000(\d+)\uE001/g, (x, i) => kept[Number(i)]).replace(/\s+/g, ' ').trim();
 }
@@ -152,8 +154,12 @@ function render(text, kind = 'md') {
     const html = src.split(/\n\s*\n/).map((p) => p.replace(/^\n+|\n+$/g, '')).filter((p) => p.trim()).map((p) => `<p>${esc(p).replace(/\n/g, '<br>')}</p>`).join('');
     return { html, title: '' };
   }
+  // (22 Dec 2026, Glinn's notes as handouts) the block of a note's properties at its top (type, tags, where it came from)
+  // and its hidden comments (%% … %%) are the GM's own: they go to no TV and no phone
+  const body = src.replace(/^\s*---[ \t]*\n(?=[ \t]*[\w"'-][^\n:]*:(?:[ \t]|\n))(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\n|$)/, '')
+    .replace(/(^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\2[^\n]*$)|%%[\s\S]*?%%/gm, (m, code) => code || '');
   const ctx = { title: null };
-  const html = blocks(src.split('\n'), ctx);
+  const html = blocks(body.split('\n'), ctx);
   return { html, title: ctx.title || '' };
 }
 const kindOf = (file) => (/\.txt$/i.test(String(file)) ? 'txt' : 'md');

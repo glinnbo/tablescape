@@ -12,7 +12,7 @@ body:
     attributes:
       label: Version
       description: It is on the start screen and in Guide → About
-      placeholder: Beta 3.68
+      placeholder: "4.0"
     validations:
       required: true
   - type: textarea

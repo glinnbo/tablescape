@@ -1661,6 +1661,7 @@ module.exports = (area) => {
     await t.until(async () => (await t.count('.light-ask')) === 1, 3000, 'the question again');
     await t.clickText('.light-ask .btn', 'Yes');
     await t.until(() => fx1(torch.id).lit === false, 3000, 'the torch put out');
+    await t.until(() => t.g(`Play.state().map.fx.some((e) => e.id === ${JSON.stringify(torch.id)} && e.lit === false)`), 3000, 'the GM screen to know it is out');
     await t.click(a.x, a.y);
     await t.until(async () => (await t.count('.light-ask')) === 1, 3000, 'the question for the dark torch');
     t.eq(await t.text('.light-ask b'), 'Light the wall torch?', 'now it offers to light it');
@@ -2658,7 +2659,7 @@ module.exports = (area) => {
       const all = m.bg.sharp.tiles.length; const ts = m.bg.sharp.ts * m.grid.size; const ox = m.grid.ox || 0; const oy = m.grid.oy || 0;
       const inBox = (b) => (pos) => { const [c, r] = pos.split(',').map(Number); const x = ox + c * ts; const y = oy + r * ts; return x < b.x + b.w && x + ts > b.x && y < b.y + b.h && y + ts > b.y; };
       // zoomed in on the first room: only the tiles near it
-      const box = await viewOn(5 * k, 5 * k, 3);
+      const box = await viewOn(5 * k, 5 * k, 3 * Math.max(1, (await t.g('innerWidth')) / 1920)); // (a bigger window shows more squares at the same zoom)
       t.ok(box && box.w < 60 * k, 'zoomed in, the part that loads its tiles is smaller than the drawing', box);
       const z = await t.until(async () => { const x = await tiles(); return x.n > 0 && x.n < all && x; }, 15000, 'only the tiles near the view');
       t.ok(z.pos.every(inBox(z.box)), 'every tile loaded lies in that part', z);

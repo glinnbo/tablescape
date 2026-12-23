@@ -46,8 +46,8 @@ fs.mkdirSync(out, { recursive: true });
 function runArea(name, i) {
   return new Promise((done) => {
     const dir = path.join(out, name);
-    fs.rmSync(dir, { recursive: true, force: true });
-    const env = { ...process.env, TS_TEST_DIR: dir, TS_TEST_AREA: name, TS_TEST_LEVEL: level, TS_REMOTE_IP: '127.0.0.1', TS_REMOTE_PORT: String(47800 + i), TS_TEST_VOLUME: String(VOLUME) };
+    fs.rmSync(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }); // (the app of the run before may still hold a file for a moment)
+    const env = { ...process.env, TS_TEST_DIR: dir, TS_TEST_AREA: name, TS_TEST_LEVEL: level, TS_REMOTE_IP: '127.0.0.1', TS_REMOTE_PORT: String(48800 + i), TS_TEST_VOLUME: String(VOLUME) };
     if (match) env.TS_TEST_MATCH = String(match);
     delete env.TS_SCRIPT;
     const cmd = ownScreen ? 'xvfb-run' : app;
@@ -62,6 +62,7 @@ function runArea(name, i) {
       let r = null;
       try { r = JSON.parse(fs.readFileSync(path.join(dir, 'report.json'), 'utf8')); } catch {}
       if (!r) r = { area: name, title: name, results: [], finished: false, problem: 'The app wrote no report: it did not start.' };
+      if (r.finished && !r.problem && !r.results.length) r.problem = match ? `No check of this area matches "${match}"${level === 'deep' ? '' : ' at the quick level (try --deep)'}.` : 'The area has no checks.';
       if (!r.finished && !r.problem) r.problem = Date.now() - t0 >= LIMIT - 500 ? `Stopped after ${Math.round(LIMIT / 60000)} minutes.` : 'The app closed before the area was finished.';
       r.secs = Math.round((Date.now() - t0) / 1000);
       done(r);

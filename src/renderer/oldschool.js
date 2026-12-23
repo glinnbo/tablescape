@@ -774,7 +774,7 @@ in vec2 a; out vec2 v_uv; void main(){ v_uv = a * 0.5 + 0.5; gl_Position = vec4(
   // portion queued on top of another is done in one go, and one go that lasts too long makes the browser give up on
   // the graphics card (it happened on slow ones). The portion grows while the card keeps up easily.
   function pacer(gl) {
-    let budget = 260000; let since = 0; // heavy dots between waits
+    let budget = 260000; let since = 0; let best = 1e9; // heavy dots between waits; the quickest answer so far
     return {
       band: (w) => Math.max(8, Math.floor(budget / Math.max(1, w))),
       async add(n) {
@@ -791,7 +791,7 @@ in vec2 a; out vec2 v_uv; void main(){ v_uv = a * 0.5 + 0.5; gl_Position = vec4(
           }
         } finally { gl.deleteSync(f); }
         const ms = performance.now() - t0;
-        if (ms < 15) budget = Math.min(budget * 2, 64e6); else if (ms > 300) budget = Math.max(40000, budget / 2);
+        best = Math.min(best, ms); if (ms < 15 || ms < Math.min(150, best * 1.5)) budget = Math.min(budget * 2, 64e6); else if (ms > 300) budget = Math.max(40000, budget / 2);
       },
     };
   }

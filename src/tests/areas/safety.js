@@ -429,4 +429,51 @@ module.exports = (area) => {
       fs.rmSync(path.join(dir, name), { force: true });
     }
   });
+
+  area.quick('4.0: one map file that cannot be written does not stop the others from being saved', async (t) => {
+    const ch = t.store.cur.meta.chapters[0].id; const a = t.handle('map.add', { chapterId: ch, name: 'Locked cellar' }).id; const b = t.handle('map.add', { chapterId: ch, name: 'Free attic' }).id;
+    t.store.flush();
+    const file = (id) => path.join(t.store.cur.dir, 'maps', `${id}.json`);
+    fs.chmodSync(file(a), 0o444); // (as a sync tool or a rights problem: the file cannot be replaced)
+    try {
+      t.handle('map.rename', { id: a, name: 'Locked cellar 2' }); t.handle('map.rename', { id: b, name: 'Free attic 2' });
+      t.handle('note.set', { mapId: a, text: 'one' }); t.store.map(b).testMark = 7; t.store.touch(a); t.store.touch(b);
+      t.eq(t.store.flush(), false, 'it is said that one could not be saved');
+      t.eq(JSON.parse(fs.readFileSync(file(b), 'utf8')).name, 'Free attic 2', 'the other map is on the disk');
+    } finally { fs.chmodSync(file(a), 0o666); }
+    t.store.flush();
+    t.eq(JSON.parse(fs.readFileSync(file(a), 'utf8')).name, 'Locked cellar 2', 'and once the file can be written again, this one too');
+    delete t.store.map(b).testMark;
+  }, { allow: /save failed|EPERM/ }); // (the refusal is the check's own)
+
+  area.deep('4.0: the graphics card drops out: both screens come back by themselves, and what the fog hides is never seen on the TV', async (t) => {
+    const { BrowserWindow } = require('electron');
+    const id = await t.newMap('Graphics (test)', { tv: true }); const s = t.store.map(id).grid.size;
+    t.handle('fog.enabled', { mapId: id, enabled: true }); t.handle('fog.base', { mapId: id, base: 'cover' });
+    await t.settle(); await t.sleep(1200);
+    // the brightest spot of the whole TV: covered all over, it is black
+    const top = async () => { const b = (await t.tv().webContents.capturePage()).resize({ width: 96, height: 54 }).toBitmap(); let m = 0; for (let i = 0; i < b.length; i += 4) m = Math.max(m, (b[i] + b[i + 1] + b[i + 2]) / 3); return Math.round(m); };
+    const before = await top(); t.ok(before < 40, 'the covered map is dark on the TV', before);
+    const w = new BrowserWindow({ show: false }); w.loadURL('chrome://gpucrash').catch(() => {});
+    const seen = []; const t0 = Date.now(); let back = 0;
+    try {
+      while (Date.now() - t0 < 25000 && !(back && Date.now() - back > 1500 && seen.length > 5)) {
+        const m = await Promise.race([top(), t.sleep(1200).then(() => null)]).catch(() => null); if (m != null) seen.push(m);
+        const on = await Promise.race([t.t('!!(window.__table && window.__table.debug().liveId)'), t.sleep(500).then(() => false)]).catch(() => false);
+        if (Date.now() - t0 > 2500 && on && !back) back = Date.now();
+        await t.sleep(120);
+      }
+    } finally { if (!w.isDestroyed()) w.destroy(); }
+    t.ok(back, 'the TV shows its map again within 25 s');
+    t.ok(seen.length > 3 && Math.max(...seen) <= before + 8, 'the covered map never came through', seen);
+    await t.until(() => t.g('window.__tsReady === true && document.body.dataset.screen === "play"').catch(() => false), 15000, 'the GM screen back on the maps');
+    t.eq(t.store.map(id).fog.enabled, true, 'the fog is still on');
+  }, { ms: 90000, allow: /gone|crash|GPU|reload|graphics|context|not responding|aborted|destroyed/i });
+
+  area.quick('4.0: the place of the library is kept in a file of its own; no login goes in there', async (t) => {
+    t.handle('settings', {}); await t.g('window.ts.settings({ fpsWatch: false })'); await t.sleep(200);
+    const f = path.join(require('electron').app.getPath('userData'), 'library.json');
+    t.ok(fs.existsSync(f), 'library.json is there');
+    t.eq(Object.keys(JSON.parse(fs.readFileSync(f, 'utf8'))), ['root'], 'it holds the folder and nothing else');
+  });
 };

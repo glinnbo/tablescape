@@ -10,11 +10,14 @@
   &nbsp;·&nbsp;
   <a href="https://discord.gg/T99DRNKaSM">Discord</a>
   &nbsp;·&nbsp;
-  <a href="https://youtu.be/e0lHju0M7KY">Trailer</a>
+  <a href="https://youtu.be/YbSXBKNqB-c">Trailer</a>
 </p>
 
-<a href="https://youtu.be/e0lHju0M7KY"><img src="docs/trailer.jpg" alt="Watch the trailer" width="100%"></a>
-<p align="center"><sub>Four minutes. Easier than reading about it.</sub></p>
+<p align="center">
+  <a href="https://youtu.be/7nKd-Ipn_W0"><img src="docs/at-the-table.jpg" alt="Watch what Tablescape does, 38 seconds" width="49%"></a>
+  <a href="https://youtu.be/YbSXBKNqB-c"><img src="docs/trailer.jpg" alt="Watch the trailer, three minutes" width="49%"></a>
+</p>
+<p align="center"><sub>Left: what it does, in 38 seconds. Right: the trailer, three minutes, with flashing lights.</sub></p>
 
 ## The short version
 
@@ -68,7 +71,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 1. Download **Tablescape-Setup-….exe** from the [latest release](https://github.com/glinnbo/tablescape/releases/latest) (under **Assets**).
 2. Run it. The installer isn't signed yet, so Windows may say *"Windows protected your PC"*. Click **More info → Run anyway**.
-3. Tablescape opens on its home screen with a demo campaign. Under **Tablescape settings → TV**, pick the TV and hold a bank card against it once, so the grid fits your miniatures. Then **Prepare the maps**, pick one and press **T**. It's on the table.
+3. Tablescape opens on its home screen with two demo campaigns. Under **Tablescape settings → TV**, pick the TV and hold a bank card against it once, so the grid fits your miniatures. Then **Prepare the maps**, pick one and press **T**. It's on the table.
 
 ![The home screen: the campaign, its players, Play, Prepare the maps, the latest maps](docs/home.jpg)
 
@@ -84,7 +87,7 @@ Campaigns, maps, tokens and sounds are plain folders on your PC. A whole campaig
 
 Come to the [Tablescape Discord](https://discord.gg/T99DRNKaSM): **#help** for questions, **#bug-reports** for problems (Guide → Report a problem makes the file to attach), **#ideas** for wishes. Inside the app, **?** opens the Guide.
 
-It's a beta. Things will be rough in places. Tell me where.
+Something wrong or rough? Tell me where.
 
 ## Support
 

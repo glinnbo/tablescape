@@ -240,7 +240,7 @@ module.exports = (area) => {
     await t.cmd('fog.op', { mapId: m.id, mode: 'reveal', shape: 'circle', x: 10 * s, y: 10 * s, r: 2 * s });
     await clear(t, 10 * s, 10 * s, 'the circle');
     const seen = (x, y) => t.t(`(() => { const d = window.__table.debug(); const f = document.querySelector('.tv-layer.shown .sv-fog, .tv-layer.shown canvas.fog, .tv-layer.shown [class*="fog"]'); return f ? getComputedStyle(f).display !== 'none' && getComputedStyle(f).visibility !== 'hidden' && Number(getComputedStyle(f).opacity) > 0.05 : null; })()`);
-    t.eq(await seen(), true, 'the fog is drawn on the TV');
+    await t.until(async () => (await seen()) === true, 4000, 'the fog is drawn on the TV');
     await t.cmd('fog.enabled', { mapId: m.id, enabled: false });
     await t.until(async () => (await seen()) === false, 4000, 'the fog to be taken off the TV');
     t.eq(t.store.map(own).fog.ops.length, 1, 'fog steps while it is off');

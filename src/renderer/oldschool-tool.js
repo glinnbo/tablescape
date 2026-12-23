@@ -1554,7 +1554,7 @@ const OldschoolTool = (() => {
       loadLib();
       const m = map();
       sides = null;
-      if (!m || !m.os) return h('div', { class: 'stack' }, c().hint('Draw works on Oldschool maps: Add map → Oldschool map.'));
+      if (!m || !m.os) return h('div', { class: 'stack' }, c().hint('Draw works on drawn maps: Add map → Drawn map.'));
       const upd = () => { save(); ctx.refreshPop(); };
       // Beta 3.49: two columns of tabs. The first has the four groups; the second the picked group's painting tools
       // (Terrain, Texture, Style) or its things (Structure). A tab's data-v: g-<group>, a tool's id, tx-<shape>, fxs-<shape>.
@@ -1880,7 +1880,7 @@ const OldschoolTool = (() => {
     function useTile(it) { O.gTab = false; pickTile({ ...it }); ctx.setTool('oldschool'); ctx.openPop('oldschool'); }
     // a tile dragged from the library onto the map: it becomes the floor to draw with, and the floor it lands on gets it
     async function dropTile(a, pt) {
-      if (!map() || !map().os) { toast('Tiles are floors for Oldschool maps: Add map → Oldschool map', { ms: 3200 }); return; }
+      if (!map() || !map().os) { toast('Tiles are floors for drawn maps: Add map → Drawn map', { ms: 3200 }); return; }
       await loadLib(true);
       const it = lib.find((x) => x.path === a.path);
       if (!it) return;
@@ -1959,7 +1959,7 @@ const OldschoolTool = (() => {
     const dial = h('div', { class: 'os-sun-dial', role: 'slider', tabindex: '0', 'aria-label': 'Light from', 'data-tip': 'Drag the sun round' }, h('i', { class: 'os-sun-hub' }), knob);
     const out = h('output');
     const key = `os-sun-${Math.random().toString(36).slice(2, 6)}`;
-    let held = null; // (while it is dragged: the angle shown, before the map has it)
+    let held = null; let keyT = 0; // (while it is dragged: the angle shown, before the map has it)
     const paint = () => {
       const v = held ?? get(); const a = (v * Math.PI) / 180; const R = 25;
       knob.style.transform = `translate(${(Math.cos(a) * R).toFixed(1)}px, ${(-Math.sin(a) * R).toFixed(1)}px)`;
@@ -1968,11 +1968,11 @@ const OldschoolTool = (() => {
     // (Speed 1, WA6: only a new 5° step is sent: every mouse move on the dial sent the same value again, each a full state)
     const setSun = (v) => { v = (((Math.round(v / 5) * 5) % 360) + 360) % 360; if (v === (held ?? get())) return; held = v; paint(); if (sunHintTo) sunHintTo({ sun: v }); send(key, v); };
     const from = (e) => { const r = dial.getBoundingClientRect(); setSun((Math.atan2(-(e.clientY - (r.top + r.height / 2)), e.clientX - (r.left + r.width / 2)) * 180) / Math.PI); };
-    dial.addEventListener('pointerdown', (e) => { e.preventDefault(); dial.setPointerCapture(e.pointerId); if (sunHintTo) sunHintTo({ sun: held ?? get() }); from(e); dial.onpointermove = from; });
+    dial.addEventListener('pointerdown', (e) => { e.preventDefault(); clearTimeout(keyT); dial.setPointerCapture(e.pointerId); if (sunHintTo) sunHintTo({ sun: held ?? get() }); from(e); dial.onpointermove = from; });
     const done = () => { dial.onpointermove = null; held = null; if (sunHintTo) sunHintTo(null); };
     dial.addEventListener('pointerup', done); dial.addEventListener('pointercancel', done);
     // (YH34: all arrow keys, Shift for 45°, Home back to the start)
-    dial.addEventListener('keydown', (e) => { const back = e.key === 'ArrowLeft' || e.key === 'ArrowDown', on = e.key === 'ArrowRight' || e.key === 'ArrowUp'; if (!back && !on && e.key !== 'Home') return; e.preventDefault(); setSun(e.key === 'Home' ? 135 : get() + (back ? 1 : -1) * (e.shiftKey ? 45 : 15)); held = null; if (sunHintTo) sunHintTo({}, 900); });
+    dial.addEventListener('keydown', (e) => { const back = e.key === 'ArrowLeft' || e.key === 'ArrowDown', on = e.key === 'ArrowRight' || e.key === 'ArrowUp'; if (!back && !on && e.key !== 'Home') return; e.preventDefault(); setSun(e.key === 'Home' ? 135 : (held ?? get()) + (back ? 1 : -1) * (e.shiftKey ? 45 : 15)); clearTimeout(keyT); keyT = setTimeout(() => { held = null; paint(); }, 600); if (sunHintTo) sunHintTo({}, 900); }); // (held a moment: a second key counts on from the first, also before the map has it)
     bind(paint);
     return h('div', { class: 'ctl os-sun-row' }, h('span', { class: 'ctl-label' }, 'Light from'), dial, out);
   }
@@ -2124,7 +2124,7 @@ const OldschoolTool = (() => {
       grp('glow', sl('Glow', 'glow', 0, 2), [h('div', { class: 'ctl-label' }, 'Streaks'),
         h('div', { class: 'row wet-dir' }, seg({ options: [{ value: 'down', label: 'Down' }, { value: 'both', label: 'Both ways' }, { value: 'round', label: 'Round' }], get: () => now().streaks || 'down', set: (v) => cmd({ streaks: v }) })),
         sl('Moving bands', 'bands', 0, 1), sl('Streak length', 'len', 0.5, 3), sl('Streak width', 'width', 0.5, 2.5), sl('Grain', 'grain', 0, 1), sl('Broken', 'broken', 0, 1)]),
-      grp('drops', sl('Drops', 'drip', 0, 1, (v) => (v < 0.025 ? 'None' : v < 0.175 ? 'A few drips' : v < 0.325 ? 'Drips' : v < 0.525 ? 'Light rain' : v < 0.825 ? 'Rain' : 'Heavy rain')), [sl('Drop size', 'drop', 0.15, 0.9, (v) => `${Math.round(v * 50) / 10} ft`), sl('Drop strength', 'dropStr', 0, 2)]),
+      grp('drops', sl('Drops', 'drip', 0, 1, (v) => (v < 0.025 ? 'None' : v < 0.175 ? 'A few drips' : v < 0.325 ? 'Drips' : v < 0.525 ? 'Light rain' : v < 0.825 ? 'Rain' : 'Heavy rain')), [sl('Drop size', 'drop', 0.15, 0.9, (v) => (FXDATA.current().grid.unit === 'm' ? `${Math.round(v * 20) / 10} m` : `${Math.round(v * 50) / 10} ft`)), sl('Drop strength', 'dropStr', 0, 2)]),
     ];
     const paint = () => { for (const g of groups) { const on = wetOpen === g.id; g.el.classList.toggle('open', on); g.box.hidden = !on; g.chev.replaceChildren(iconEl(on ? 'chevron-up' : 'chevron-down')); g.chev.setAttribute('aria-expanded', on); } };
     paint();

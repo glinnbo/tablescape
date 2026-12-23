@@ -89,7 +89,7 @@ module.exports = (area) => {
     const top = await t.g(`Guide.NEWS[0] && (Guide.NEWS[0].title || Guide.NEWS[0].v || Guide.NEWS[0][0])`);
     t.ok(String(top).includes(LABEL), `the newest entry is ${LABEL}`, top);
     // G5: from Beta 3.67 on, every version has two or three highlights (the third part of its entry), short and plain
-    const bad = await t.g(`Guide.NEWS.filter(([v, , top]) => Number((v.match(/(\\d+)\\.(\\d+)/) || [0, 0, 0])[2]) >= 67 && Number((v.match(/(\\d+)\\./) || [0, 0])[1]) >= 3 && !(Array.isArray(top) && top.length >= 2 && top.length <= 3 && top.every((x) => x.length <= 70))).map((x) => x[0])`);
+    const bad = await t.g(`Guide.NEWS.filter(([v, , top]) => (([, a, b]) => a >= 4 || (a == 3 && b >= 67))((v.match(/^(?:Beta )?(\\d+)\\.(\\d+)/) || [0, 0, 0])) && !(Array.isArray(top) && top.length >= 2 && top.length <= 3 && top.every((x) => x.length <= 70))).map((x) => x[0])`);
     t.eq(bad, [], 'versions without two or three short highlights');
   });
 
@@ -106,7 +106,7 @@ module.exports = (area) => {
       await t.g('Guide.close()');
       await t.g('App.previewUpdateDone()');
       const card = await t.until(() => t.g(`(() => { const d = document.querySelector('.upd-done'); return d && { h: d.querySelector('h2').textContent, li: d.querySelectorAll('.upd-done-top li').length, btns: [...d.querySelectorAll('.modal-actions .btn')].map((b) => b.textContent.trim()) }; })()`), 3000, 'the card after an update');
-      t.eq(card, { h: `Now on ${LABEL}`, li: had ? card.li : 2, btns: ['All changes', 'OK'] }, 'the card: the version, its highlights, All changes and OK');
+      t.eq(card, { h: `Now on Tablescape ${LABEL}`, li: had ? card.li : 2, btns: ['All changes', 'OK'] }, 'the card: the version, its highlights, All changes and OK');
       await t.clickText('.upd-done .modal-actions .btn', 'All changes');
       await t.until(() => t.g(`Guide.isOpen() && Guide.tab === 'news'`), 3000, 'All changes opens What\'s new');
       await t.g('Guide.close()');

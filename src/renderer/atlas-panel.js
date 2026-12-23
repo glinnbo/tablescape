@@ -175,7 +175,7 @@ const AtlasPanel = (() => {
 
       // ---------- the editor follows the state ----------
       function layout() {
-        ui.w = clamp(ui.w, 420, Math.max(420, window.innerWidth - 400)); ui.h = clamp(ui.h, 280, Math.max(280, window.innerHeight - 190));
+        ui.w = clamp(ui.w, 420, Math.max(420, window.innerWidth - 440)); { const vp = document.getElementById('viewport'); const room = vp && vp.clientHeight ? vp.clientHeight - 164 : window.innerHeight - 282; ui.h = clamp(ui.h, 280, Math.max(280, room)); } // (the title bar, the tools' row and the map bar: on a small screen the window ran out of its frame)
         stage.style.width = `${ui.w}px`; stage.style.height = `${ui.h}px`;
         let w = ui.w; let hh = ui.h;
         if (ui.mode === 'tv') { const t = tIn(); const a = t.w / t.h; if (w / hh > a) w = hh * a; else hh = w / a; }
@@ -339,6 +339,17 @@ const AtlasPanel = (() => {
         }
         return null;
       }
+      // (YP8) a written label is picked by its letters, not only by its handle
+      const textCtx = document.createElement('canvas').getContext('2d');
+      function textAt(p) {
+        const q = toMap(p); const m = M(); if (!q || !m) return null;
+        for (let i = m.draw.length - 1; i >= 0; i--) {
+          const d = m.draw[i]; if (d.kind !== 'text' || !d.text) continue;
+          textCtx.font = '700 100px Alegreya, Georgia, serif';
+          if (Math.abs(q.y - d.y) <= d.size * 0.5 && Math.abs(q.x - d.x) <= (textCtx.measureText(d.text).width / 100) * d.size / 2) return d;
+        }
+        return null;
+      }
       // Second Builder (second-cartographer-polish): a route's name plate is pulled along its road (also when routes
       // are locked: the road itself stays where it is). Where the plate's foot stands is kept, not where it was grabbed.
       function dragPlate(e, p0, it, node) {
@@ -496,6 +507,7 @@ const AtlasPanel = (() => {
         // (with the Assets tool an asset under the pointer comes first, also under a marker that stands on it)
         if (t === 'assets') { const l = assetAt(p); if (l) { select({ kind: 'asset', id: l.id }); dragItem(e, p, itemOf(l.id)); return; } }
         if (node && PICK.includes(t)) { const it = itemOf(node.dataset.id); if (it) { pick(it, node); return; } }
+        if (t === 'move' || t === 'write') { const d = textAt(p); if (d) { pick(itemOf(d.id)); return; } } // (YP8)
         // a route is picked by its line too (not while a place is being set or a label written: those may go onto a road)
         if (PICK.includes(t) && t !== 'place' && t !== 'write') { const r = routeAt(p); if (r) { pick(itemOf(r.id)); return; } }
         if (t === 'move') { const l = assetAt(p); if (l) { select({ kind: 'asset', id: l.id }); dragItem(e, p, itemOf(l.id)); return; } } // (audit YP21: Move picks an asset too, as on the battlemap)
@@ -516,7 +528,7 @@ const AtlasPanel = (() => {
         const rh = e.target.closest('.mt-rh'); // (a point of the picked route: it is taken out)
         if (rh) { const it0 = selItem(); if (it0 && it0.o.kind === 'route') mcmd('mark.route', { id: it0.o.id, remove: Number(rh.dataset.i) }); return; }
         const p = pt(e); const q = toMap(p);
-        const node = e.target.closest('.atl-s'); const it = node ? itemOf(node.dataset.id) : (() => { const l = assetAt(p); return l ? itemOf(l.id) : null; })();
+        const node = e.target.closest('.atl-s'); const it = node ? itemOf(node.dataset.id) : (() => { const l = textAt(p) || assetAt(p); return l ? itemOf(l.id) : null; })();
         const items = [];
         if (it && it.sel.kind !== 'token') {
           const o = it.o; const upd = (patch) => mcmd(it.type, { id: o.id, ...patch });
@@ -934,7 +946,9 @@ const AtlasPanel = (() => {
         return [
           c().slider({ label: 'Size', min: 0.5, max: 100, step: 0.5, get: () => (cur().w / span()) * 100, set: (v, key) => upd({ w: r3((v / 100) * span()) }, key), fmt: (v) => `${Math.round(v * 10) / 10}%` }),
           c().slider({ label: 'Opacity', min: 0.1, max: 1, step: 0.05, def: 1, get: () => cur().opacity ?? 1, set: (v, key) => upd({ opacity: v }, key), fmt: pct }),
-          c().slider({ label: 'Darken', min: 0, max: 0.8, step: 0.05, def: 0, get: () => cur().dark || 0, set: (v, key) => upd({ dark: v }, key), fmt: (v) => (v < 0.01 ? 'Off' : pct(v)) }),
+          c().slider({ label: 'Brightness', def: 0, min: -1, max: 1, step: 0.01, fmt: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%', get: () => -(cur().dark || 0), set: (v, key) => upd({ dark: -v }, key) }),
+          c().slider({ label: 'Contrast', def: 0, min: -1, max: 1, step: 0.01, fmt: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%', get: () => cur().contrast || 0, set: (v, key) => upd({ contrast: v }, key) }),
+          c().slider({ label: 'Saturation', def: 0, min: -1, max: 1, step: 0.01, fmt: (v) => (v > 0 ? '+' : '') + Math.round(v * 100) + '%', get: () => cur().saturation || 0, set: (v, key) => upd({ saturation: v }, key) }),
           c().slider({ label: 'Hue', min: -180, max: 180, step: 5, def: 0, get: () => { const v = Number(cur().hue) || 0; return v > 180 ? v - 360 : v; }, set: (v, key) => upd({ hue: v }, key), fmt: (v) => (v ? `${v > 0 ? '+' : ''}${Math.round(v)}°` : 'Off') }),
           c().slider({ label: 'Turn', min: -180, max: 180, step: 1, def: 0, get: () => cur().rotation || 0, set: (v, key) => upd({ rotation: v }, key), fmt: (v) => `${Math.round(v)}°` }),
           c().slider({ label: 'Height', min: -2, max: 2, step: 0.05, def: 0, get: () => Math.round(Math.log2(clamp(cur().stretch || 1, 0.25, 4)) * 100) / 100, set: (u, key) => upd({ stretch: r3(st(u)) }, key), fmt: (u) => pct(st(u)),

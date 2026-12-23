@@ -168,9 +168,9 @@ const Characters = (() => {
           picSlot('sprite', 'Cut-out', ['party', 'portraits'], 'Stands in a Conversation on the table'),
           tokSlot())), // (11 Dec 2026: Normal and Fight)
         h('div', { class: 'ch-cols' },
-          h('div', { class: 'ch-sec' }, h('h3', {}, 'Combat'), h('div', { class: 'ch-row' }, field(K().ac || 'AC', num('ac', c.ac, 0, 40)), field('Max HP', num('hp', c.maxHp, 1, 999)))), // (5 Dec 2026, the review: Combat, a word every game has)
+          h('div', { class: 'ch-sec' }, h('h3', {}, 'Combat'), h('div', { class: 'ch-row' }, field(K().ac || 'AC', num('ac', c.ac, 0, 60)), field('Max HP', num('hp', c.maxHp, 1, 999)))), // (5 Dec 2026, the review: Combat, a word every game has)
           // (5 Dec 2026: the ruleset's: 5e the three passives; PF2 Perception alone, the modifier; Cyberpunk RED none)
-          (() => { const R = FXDATA.rulesOf(S().settings && S().settings.rules).card; const ps = PASSIVES.filter(([k]) => R.passives.includes(k)); return ps.length ? h('div', { class: 'ch-sec' }, h('h3', {}, ps.length > 1 ? 'Passives' : R.pp), h('div', { class: 'ch-row' }, ...ps.map(([k, l]) => field(ps.length > 1 ? l : 'DC (10 + the modifier)', num(k, c[k], 0, 40))))) : null; })()),
+          (() => { const R = FXDATA.rulesOf(S().settings && S().settings.rules).card; const ps = PASSIVES.filter(([k]) => R.passives.includes(k)); return ps.length ? h('div', { class: 'ch-sec' }, h('h3', {}, ps.length > 1 ? 'Passives' : R.pp), h('div', { class: 'ch-row' }, ...ps.map(([k, l]) => field(ps.length > 1 ? l : 'DC (10 + the modifier)', num(k, c[k], 0, 60))))) : null; })()),
         h('div', { class: 'ch-cols' },
           h('div', { class: 'ch-sec' }, h('h3', {}, 'Senses'), h('div', { class: 'ch-row' }, K().dark === false ? null : K().dark === 'switch' ? field('Sees in the dark', sw('dark', c.dark > 0, FXDATA.DARK_FAR)) : field('Darkvision', dist('dark', c.dark, 0, 300, '0'), unitShort(), 'The Party marker takes it'),
             field('How far they see', dist('sight', c.sight || null, 0, 600, 'to the walls'), unitShort()), field('Other senses', text('senses', c.senses, metres() ? 'Thermal sight, radar' : 'Blindsight 10 ft', 200)))), // (Beta 3.68: from the player panel, which is gone)

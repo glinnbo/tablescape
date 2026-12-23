@@ -284,10 +284,14 @@ module.exports = function createRoomLights(o) {
     if (!t) return { ok: false };
     const { TradfriClient, AccessoryTypes } = tradfriLib();
     if (tradfri) { try { tradfri.destroy(); } catch {} }
-    tradfri = new TradfriClient(t.host, { watchConnection: true });
+    const me = new TradfriClient(t.host, { watchConnection: true });
+    tradfri = me; ikeaLost = false; // (a new connection: the loss of the one before does not count)
+    // (the library tries again without end: the GM is told that the gateway does not answer)
+    me.on('connection failed', () => { if (me === tradfri) { st.ikea = { state: 'error', msg: ikeaWords('timeout') }; changed(); } });
     st.ikea = { state: 'searching', msg: 'Connecting …' }; changed();
     try {
-      await tradfri.connect(t.identity, t.psk);
+      await me.connect(t.identity, t.psk);
+      if (me !== tradfri) { try { me.destroy(); } catch {} return { ok: false }; } // (forgotten or paired anew meanwhile)
       tradfri.on('device updated', (d) => {
         if (d.type !== AccessoryTypes.lightbulb || !d.lightList || !d.lightList[0]) return;
         const light = d.lightList[0];
@@ -301,11 +305,12 @@ module.exports = function createRoomLights(o) {
       // still asked of it and given up a minute later, one after the other, with a line in the log each)
       tradfri.on('connection lost', () => { ikeaLost = true; st.ikea = { state: 'error', msg: 'Lost the gateway; trying again …' }; changed(); });
       tradfri.on('connection alive', () => { ikeaLost = false; for (const L of lamps.values()) if (L.kind === 'ikea') L.wantSig = ''; st.ikea = { state: 'ok', msg: '' }; changed(); });
-      await tradfri.observeDevices();
+      await me.observeDevices();
       st.ikea = { state: 'ok', msg: '' };
       changed();
       return { ok: true };
     } catch (err) {
+      if (me !== tradfri) return { ok: false };
       st.ikea = { state: 'error', msg: ikeaWords(err) };
       log(`roomlights ikea: ${err.message}`);
       changed();

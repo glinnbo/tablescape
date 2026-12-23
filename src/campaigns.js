@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const library = require('./library');
-const { emptyMap, normalize, newId, History, defaultOs } = require('./mapstate');
+const { emptyMap, normalize, newId, okMeta, History, defaultOs } = require('./mapstate');
 
 const backups = require('./backups');
 const BAD = Symbol('unreadable'); // readJson's answer for a file that is there but can't be read
@@ -23,11 +23,17 @@ function writeJson(file, data) {
   const tmp = `${file}.tmp`;
   const fd = fs.openSync(tmp, 'w');
   try { fs.writeSync(fd, JSON.stringify(data, (k, v) => (RUNTIME_KEYS.has(k) ? undefined : v), 1)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
-  fs.renameSync(tmp, file);
+  // (OneDrive or a virus scanner often holds the file for a moment: a few short tries before it counts as failed)
+  for (let i = 0; ; i++) {
+    try { fs.renameSync(tmp, file); return; } catch (err) {
+      if (i >= 4 || !['EPERM', 'EACCES', 'EBUSY'].includes(err.code)) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20 * (i + 1));
+    }
+  }
 }
 function safeName(name) {
   // (bug hunt SV8, 30 Nov 2026: no dots at its start either. A folder that starts with a dot is not listed: ".hack" was made and never seen again)
-  return String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').replace(/[. ]+$/, '').slice(0, 80) || 'Campaign';
+  return String(name || '').replace(/[\\/:*?"<>|\x00-\x1f]+/g, ' ').replace(/\s+/g, ' ').trim().replace(/^[. ]+/, '').slice(0, 80).replace(/[. ]+$/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=$|\.)/i, '$1 campaign') || 'Campaign';
 }
 const clampName = (s, fallback) => String(s || '').trim().slice(0, 120) || fallback;
 
@@ -68,7 +74,8 @@ class CampaignStore {
       if (!e.isDirectory() || e.name.startsWith('.')) continue;
       const dir = path.join(this.dir, e.name);
       const file = path.join(dir, 'campaign.json');
-      const meta = readJson(file);
+      let meta = readJson(file);
+      if (!okMeta(meta)) meta = null;
       // (bug hunt SV5, 30 Nov 2026) a campaign folder copied by hand: two folders with one id, and every action on
       // "the copy" found the first. The later folder becomes a campaign of its own (not the open one: that is the original)
       if (meta && meta.id && ids.has(meta.id) && !(this.cur && this.cur.dir === dir)) {
@@ -187,8 +194,9 @@ class CampaignStore {
       }
       const raw = readJson(path.join(mapDir, f), BAD);
       const m = normalize(raw === BAD ? null : raw);
-      if (raw === BAD) m.broken = true; // Beta 1: unreadable; shown as such, and never written over (flush)
+      if (raw === BAD) { m.broken = true; m.name = 'Damaged map'; } // Beta 1: unreadable; shown as such, and never written over (flush)
       m.id = mapId;
+      ownDrawn(m, path.basename(dir));
       hydrateMap(m);
       maps.set(mapId, m);
     }
@@ -242,11 +250,11 @@ class CampaignStore {
     const c = this.cur;
     if (!c) return true;
     try {
-      for (const id of c.dirty) {
+      let held = null; // a map file that cannot be written now: the others and the campaign file are saved all the same
+      for (const id of [...c.dirty]) {
         const m = c.maps.get(id);
-        if (m && !m.broken && !c.deletedMaps.has(id)) writeJson(path.join(c.dir, 'maps', `${id}.json`), m);
+        try { if (m && !m.broken && !c.deletedMaps.has(id)) writeJson(path.join(c.dir, 'maps', `${id}.json`), m); c.dirty.delete(id); } catch (err) { held = held || err; }
       }
-      c.dirty.clear();
       if (c.metaDirty) {
         c.meta.updated = Date.now();
         const firstWithBg = this.allMapIds().map((id) => c.maps.get(id)).find((m) => m && m.bg);
@@ -259,6 +267,7 @@ class CampaignStore {
         writeJson(path.join(c.dir, 'campaign.json'), c.meta);
         c.metaDirty = false;
       }
+      if (held) throw held;
       if (this.onSaved) this.onSaved();
       const was = this.lastError;
       this.lastError = null;
@@ -588,11 +597,27 @@ class CampaignStore {
   }
 }
 
+// a drawn map's pictures lie in its campaign's own folder: renamed or brought back under another name, they are looked for there
+function ownDrawn(m, folder) {
+  const at = path.join(library.root, 'Campaigns', folder, 'drawn');
+  const fix = (r) => {
+    const k = r && typeof r.rel === 'string' && /^Campaigns\/([^/]+)\/drawn\/([^/]+)$/.exec(r.rel);
+    if (k && k[1] !== folder && fs.existsSync(path.join(at, k[2]))) { r.rel = `Campaigns/${folder}/drawn/${k[2]}`; r.path = path.join(at, k[2]); }
+  };
+  for (const bg of [m.bg, ...(m.snaps || []).map((s) => s.data.bg)]) {
+    if (!bg) continue;
+    fix(bg); fix(bg.live);
+    if (bg.sharp && Array.isArray(bg.sharp.tiles)) bg.sharp.tiles.forEach(fix);
+  }
+}
 function hydrateMap(m) {
   if (m.bg) library.hydrate(m.bg);
   if (m.ground) library.hydrate(m.ground); // (9 Dec 2026: the Ground under the map)
   if (m.bg && m.bg.hm) delete m.bg.hm; // (the heights of the depth view, Beta 3.23; gone in 3.25)
-  if (m.bg && m.bg.sharp && Array.isArray(m.bg.sharp.tiles)) for (const t of m.bg.sharp.tiles) library.hydrate(t); // (Beta 3.25: an Oldschool map's sharp tiles)
+  for (const bg of [m.bg, ...(m.snaps || []).map((s) => s.data.bg)]) { // (Beta 3.25: an Oldschool map's sharp tiles; and where its living tiles lie: also in its snapshots)
+    if (bg && bg.sharp && Array.isArray(bg.sharp.tiles)) for (const t of bg.sharp.tiles) library.hydrate(t);
+    if (bg && bg.live) library.hydrate(bg.live);
+  }
   for (const l of m.layers) library.hydrate(l);
   for (const k of m.marks || []) if (k.ho) library.hydrate(k.ho); // (Beta 3.11: a place's handout)
   if (m.spawn && Array.isArray(m.spawn.list)) for (const a of m.spawn.list) library.hydrate(a); // (18 Dec 2026: the assets that spawn in)

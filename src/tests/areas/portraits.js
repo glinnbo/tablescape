@@ -220,17 +220,34 @@ module.exports = (area) => {
       // (near and far); it asks for no picture of the TV
       const drawn = await t.g(`(() => { const st = document.querySelector('.fp[data-id="talk"] .cs-stage'); return { tv: st.querySelectorAll('img.cs-tv').length, bg: st.querySelectorAll('.cs-bg-img').length, bands: st.querySelectorAll('.cs-layer:not([hidden]) .cs-band').length, npcs: st.querySelectorAll('.cs-layer:not([hidden]) .cs-npc').length, want: TalkStage.wantWidth() }; })()`);
       t.eq(drawn, { tv: 0, bg: 1, bands: 4, npcs: 4, want: 0 }, 'drawn: the map, both sides\' bands (each in two parts) and portraits; no picture of the TV asked for');
-      // drag the speaker sideways: the small TV follows at once, the TV only when let go
+      // Shift + drag moves them all (22 Dec 2026): the small TV follows at once, the TV only when let go
       const pos0 = (t.settings.talk || {}).pos;
       const frontLeft = () => t.g(`document.querySelector('.fp[data-id="talk"] .cs-frame.front').getBoundingClientRect().left`);
       const l0 = await frontLeft();
-      await t.g(`(() => { const f = [...document.querySelectorAll('.fp[data-id="talk"] .cs-frame')].find((x) => x.classList.contains('front')); const r = f.getBoundingClientRect(); window.__o = (dx) => ({ bubbles: true, clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2, button: 0, pointerId: 1 }); window.__f = f;
+      await t.g(`(() => { const f = [...document.querySelectorAll('.fp[data-id="talk"] .cs-frame')].find((x) => x.classList.contains('front')); const r = f.getBoundingClientRect(); window.__o = (dx) => ({ bubbles: true, clientX: r.left + r.width / 2 + dx, clientY: r.top + r.height / 2, button: 0, pointerId: 1, shiftKey: true }); window.__f = f;
         f.dispatchEvent(new PointerEvent('pointerdown', __o(0))); for (let k = 1; k <= 8; k++) f.dispatchEvent(new PointerEvent('pointermove', __o(-k * 12))); })()`);
       await t.sleep(400);
       t.ok((await frontLeft()) < l0 - 40, 'while dragging: the small TV follows');
       t.eq((t.settings.talk || {}).pos, pos0, 'and the TV not yet');
       await t.g(`__f.dispatchEvent(new PointerEvent('pointerup', __o(-96)))`);
       await t.until(() => (t.settings.talk || {}).pos < (pos0 == null ? 1 : pos0) - 0.05, 3000, 'let go: the TV has it, they stand further left');
+      // (22 Dec 2026, Glinn: "The square makes it kinda hard. I keep grabbing multiple ones") with the real mouse: only
+      // the figure takes hold, not its empty square; only the grabbed one moves, any way
+      const spots = await t.g(`(async () => { const st = document.querySelector('.fp[data-id="talk"] .cs-stage'); const out = {}; const box = st.getBoundingClientRect();
+        for (const f of st.querySelectorAll('.cs-frame')) { const r = f.getBoundingClientRect(); const front = f.classList.contains('front'); let on = null, off = null;
+          for (let j = 2; j < 20 && !(on && off); j++) for (let i = 2; i < 19; i++) { const x = r.left + r.width * i / 20, y = r.top + r.height * j / 20; if (y < box.top + 24 || y > box.bottom - 30 || x < box.left + 4 || x > box.right - 60) continue;
+            st.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: x, clientY: y })); const h = st.querySelector('.cs-frame.hot'); if (h === f && !on) on = [x, y]; if (!h && !off) off = [x, y]; }
+          out[front ? 'front' : 'back'] = { on, off, p: f.dataset.path }; }
+        return out; })()`);
+      t.ok(spots.front.on && spots.back.on && spots.front.off, 'a figure to grab on each, and an empty part of the square', spots);
+      const offs = () => JSON.stringify([(t.settings.portraitOffset || {})[spots.front.p] || null, (t.settings.portraitOffset || {})[spots.back.p] || null, (t.settings.talk || {}).pos]);
+      const o0 = offs(); const P2 = (q) => ({ x: Math.round(q[0]), y: Math.round(q[1]) });
+      await t.drag(P2(spots.front.off), { x: Math.round(spots.front.off[0]) - 40, y: Math.round(spots.front.off[1]) - 20 }); await t.sleep(300);
+      t.eq(offs(), o0, 'beside the figure nothing is grabbed');
+      await t.drag(P2(spots.front.on), { x: Math.round(spots.front.on[0]) - 40, y: Math.round(spots.front.on[1]) - 20 });
+      await t.until(() => { const v = (t.settings.portraitOffset || {})[spots.front.p]; return v && v.x < 0 && v.y > 0; }, 3000, 'the speaker alone moves, left and up in one go');
+      t.eq([(t.settings.portraitOffset || {})[spots.back.p] || null, (t.settings.talk || {}).pos], [JSON.parse(o0)[1], JSON.parse(o0)[2]], 'the other one and where they stand stay as they were');
+      await t.cmd('talk.offset', { path: spots.front.p, x: 0, y: 0 }); await t.sleep(300);
       // a top corner: the size, the same way
       const sz0 = ((t.settings.portraitSize || {})[cast()[1]]) || 1;
       await t.g(`(() => { const hd = document.querySelector('.fp[data-id="talk"] .cs-frame.front .cs-h.tr'); const f = hd.closest('.cs-frame'); const r = hd.getBoundingClientRect(); window.__o = (dy) => ({ bubbles: true, clientX: r.left + 4, clientY: r.top + 4 + dy, button: 0, pointerId: 1 }); window.__f = f;

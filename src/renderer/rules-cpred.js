@@ -47,7 +47,7 @@ const RULES_CPRED = (() => {
   const areas = { tool: 'Areas', one: 'area', many: 'areas', verb: 'place', verbed: 'placed', find: 'Find an area: grenade, cone, fire…', tip: 'Areas: bursts, cones, lines and squares',
     looks, recent: ['Grenade', 'Flamethrower', 'Autofire', 'Smoke grenade', 'Tear gas', 'EMP', 'Explosive charge'] };
   // (8 Dec 2026, Glinn) the Areas tool is Tactical: the areas and every piece of the map (gm-play.js TAC)
-  const tactical = { tool: 'Tactical', icon: 'crosshair', tip: 'Areas, devices, traps, cover, vehicles, drones and jack-in points' };
+  const tactical = { tool: 'Tactical', icon: 'tool-tactical', tip: 'Areas, devices, traps, cover, vehicles, drones and jack-in points' };
 
   // The conditions (5 Dec 2026, mock-up approved): states and critical injuries in our own words. Six keep the D&D drawing
   // (scene-view.js COND_FX); the rest are drawn here in the same way: a 100 x 100 box over the token, the token a circle

@@ -110,13 +110,17 @@ module.exports = (area) => {
     const far = await span(a.cam.cy - a.cam.S * 0.8); const near = await span(a.cam.cy + a.cam.S * 0.6);
     t.ok(far < near * 0.75, 'the far side is smaller than the near side', [far, near]);
     // the frame moved: the camera flies there
-    const v = M(t, world).view;
+    const v = { ...M(t, world).view };
     t.handle('view.update', { mapId: world, x: v.x - 3 * v.zoom, y: v.y, zoom: v.zoom });
     await t.until(async () => { const x = await tvA(t); return Math.abs(x.cam.cx - (a.cam.cx + 3)) < 0.02 && x; }, 6000, 'the camera to arrive three inches to the right');
     t.handle('view.update', { mapId: world, ...v });
     // turned a quarter: what lay toward the near side lies toward the left
     t.handle('atlas.look', { look: { turn: 90 } });
-    await t.until(async () => Math.abs((await tvA(t)).look.turn - 90) < 0.5, 6000, 'the view to turn');
+    await t.until(async () => {
+      const x = await tvA(t);
+      return Math.abs(x.look.turn - 90) < 0.01 && Math.abs(x.cam.cx - a.cam.cx) < 0.001 &&
+        Math.abs(x.cam.cx - x.camT.cx) < 0.001;
+    }, 6000, 'the view to turn and the return flight to finish');
     const b = await tvA(t);
     const p = await t.t(`window.__table.atlasProject(${b.cam.cx}, ${b.cam.cy + b.cam.S * 0.5})`);
     t.ok(p.x < size.w / 2 - 20 && Math.abs(p.y - size.h / 2) < 3, 'the near side faces the left of the TV', p);

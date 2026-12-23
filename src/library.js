@@ -727,7 +727,8 @@ async function importFilesSoonNow(files, { cat, folder } = {}) {
   for (const raw of files || []) {
     const src = path.resolve(String(raw));
     const kind = kindOf(src);
-    if (!kind || !fs.existsSync(src)) continue;
+    if (!fs.existsSync(src)) continue;
+    if (!kind) { if (!/\.json$/i.test(src)) failed.push({ name: path.basename(src), why: 'Tablescape cannot use this kind of file' }); continue; } // (a walls file dropped with its picture comes along by itself)
     if (kind === 'text' && cat !== 'handouts') continue; // (a text is a handout, nothing else)
     try {
       if (kind === 'text' && fs.statSync(src).size > TEXT_MAX) { failed.push({ name: path.basename(src), why: 'it is over 200 KB of text' }); continue; }

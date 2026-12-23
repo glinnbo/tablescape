@@ -210,9 +210,10 @@ module.exports = (area) => {
   });
 
   area.quick('a slot only shows its campaign (nothing opens); the others are greyed out; arrows move between them', async (t) => {
-    if (!t.store.list().some((c) => c.name === 'Test campaign')) t.handle('campaign.create', { name: 'Test campaign' });
+    if (!t.store.list().some((c) => c.name === 'Test campaign')) await t.cmd('campaign.create', { name: 'Test campaign' }); // (run alone: no check before it has made one; the windows see it open before it closes)
     const demo = await home(t);
     const other = t.store.list().find((c) => c.name === 'Test campaign');
+    await t.until(() => t.count(`.hm-slot[data-id="${other.id}"]`), 5000, 'its slot along the bottom');
     await t.clickSel(`.hm-slot[data-id="${other.id}"]`);
     await t.until(async () => (await t.text('.hm-name')) === 'Test campaign', 3000, 'the other campaign shown');
     t.ok(!t.store.cur, 'still nothing open');
@@ -238,9 +239,13 @@ module.exports = (area) => {
     // (audit YA14) the diamond follows the focus (Tab), and Enter runs the focused line, not the one marked before
     await t.key('Up'); await t.key('Up');
     t.eq(await marked(), ['play'], 'Play marked again');
-    await t.g(`document.querySelector('.hm-item[data-id="players"]').focus()`);
-    t.eq(await marked(), ['players'], 'the focus moves the diamond');
-    await t.key('Enter');
+    // (a page of a window that is not in front moves its focus without telling anyone, so another program in front
+    // would fail this: the page is told it is in front)
+    await t.focused(async () => {
+      await t.g(`document.querySelector('.hm-item[data-id="players"]').focus()`);
+      t.eq(await marked(), ['players'], 'the focus moves the diamond');
+      await t.key('Enter');
+    });
     await t.until(() => t.g('Home.isDrawerOpen()'), 3000, 'Enter on the focused Players: its drawer');
     t.ok(!t.state.session, 'no session started');
     await t.g('Home.closeDrawer()');
@@ -691,7 +696,7 @@ module.exports = (area) => {
       await t.until(async () => (await t.g('Home.motionInfo()')).look === 'cpred', 3000, 'Cyberpunk RED');
       await t.sleep(400);
       const r = await t.g(`(() => { const n = document.querySelector('.hm-name'); const cs = getComputedStyle(n); const a = n.getBoundingClientRect(); const b = document.querySelector('.hm-right').getBoundingClientRect();
-        return { size: parseFloat(cs.fontSize), over: n.scrollWidth > n.clientWidth + 1, ell: cs.textOverflow, right: Math.round(a.right), col: Math.round(b.left), lines: Math.round(a.height / parseFloat(cs.lineHeight)) }; })()`);
+        return { size: parseFloat(cs.fontSize), over: n.scrollWidth > n.clientWidth + 1, ell: cs.textOverflow, right: Math.round(a.right), col: Math.round(b.left), lines: Math.round(n.offsetHeight / parseFloat(cs.lineHeight)) }; })()`);
       t.ok(r.size < 88 && r.size >= 40, 'the name got smaller', r);
       t.ok((!r.over || r.ell === 'ellipsis') && r.right <= r.col && r.lines === 1, 'one line, inside its column (or an ellipsis)', r);
       t.ok(await t.g(`(() => { const l = document.querySelector('.hm-label'); return l.scrollHeight <= l.clientHeight + 2; })()`), '"connecting" with a long name stays on the label\'s line');

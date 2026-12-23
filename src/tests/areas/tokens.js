@@ -43,7 +43,7 @@ module.exports = (area) => {
     const s = t.L().grid.size;
     t.ok(Math.hypot(b.x - a.x, b.y - a.y) > 0.5, 'the token moved', [a.x, a.y, b.x, b.y]);
     const centred = (v) => Math.abs((((v / s) % 1) + 1) % 1 - 0.5) < 0.01;
-    t.ok(centred(b.x) && centred(b.y), 'the token sits in the middle of a square', [b.x / s, b.y / s]);
+    t.ok(centred(b.x - (t.L().grid.ox || 0)) && centred(b.y - (t.L().grid.oy || 0)), 'the token sits in the middle of a square', [b.x / s, b.y / s]);
     // (Glinn) its sheet opens on a click only, not when it is dragged
     await t.sleep(300);
     t.ok(!(await t.g(`!!document.querySelector('#token-sheet.on')`)), 'a drag leaves the sheet shut');
@@ -1365,5 +1365,24 @@ module.exports = (area) => {
       clear();
       t.handle('layer.remove', { mapId: m.id, id });
     }
+  });
+
+  area.quick('4.0: two tokens sent to another floor one after the other, then Undo twice: both are back, each once', async (t) => {
+    const home = t.store.cur.liveMapId || t.state.editMapId;
+    const a = await t.newMap('Floor A', { tv: false }); t.handle('edit.open', { id: a });
+    const path = t.pic('tokens', /Goblin/i);
+    const put = (m, x) => t.handle('layer.add', { mapId: m, path, role: 'token', x: x + 0.5, y: 3.5, size: 1 }).selected;
+    const g1 = put(a, 3); const g2 = put(a, 5); await t.sleep(40);
+    const b = t.handle('floor.add', { dir: 'above' }).id; t.handle('edit.open', { id: a });
+    t.handle('layer.update', { mapId: a, id: g1, x: 4.5 }); await t.sleep(40);
+    t.handle('token.floor', { ids: [g1], from: a, to: b }); await t.sleep(40);
+    t.handle('token.floor', { ids: [g2], from: a, to: b });
+    const at = (m) => t.store.map(m).layers.filter((l) => l.role === 'token').map((l) => l.id).sort();
+    t.eq(at(b), [g1, g2].sort(), 'both are on the floor above');
+    t.handle('history.undo', { mapId: a });
+    t.eq([at(a), at(b)], [[g2], [g1]], 'one Undo brings the last one back');
+    t.handle('history.undo', { mapId: a });
+    t.eq([at(a), at(b)], [[g1, g2].sort(), []], 'the next one the other; none is lost or stands twice');
+    if (home) t.handle('edit.open', { id: home });
   });
 };

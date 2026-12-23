@@ -103,6 +103,7 @@ module.exports = (area) => {
     const pad = await t.g(`(async () => { await Play.TB.loadLib(true); const p = Play.TB.boardPads()[0]; if (!p) return null; await window.ts.settings({ soundPad: { key: p.key, pad: { star: true } } }); return p.key; })()`); // (YR17: the pad's own star)
     await t.until(() => ((t.settings.soundPads || {})[pad] || {}).star, 3000, 'the pad is starred');
     t.ok(pad, 'a Soundboard sound to star');
+    await t.until(() => t.g(`Play.TB.starredPads().length > 0`), 3000, 'the GM screen knows the star'); // (22 Dec 2026: the key came before it in about every third run)
     const n0 = (await t.sound()).board.length;
     await t.key('1', ['control', 'shift']);
     await t.until(async () => (await t.sound()).board.length > n0, 4000, 'Ctrl + Shift + 1: the starred sound plays');
@@ -206,7 +207,7 @@ module.exports = (area) => {
       await t.sleep(450);
       const shown = await t.g(`[...document.querySelectorAll('.opt-body .ctl-label')].map(${own}).filter(Boolean)`);
       for (const l of shown) if (!lines.includes(`${s.id}|${l}`)) missing.push(`${s.id}: ${l}`);
-      const all = await t.g(`[...document.querySelectorAll('.opt-body *')].map(${own})`); // (any text of the section: which element carries a word may change with what is picked)
+      const all = await t.g(`[...document.querySelectorAll('.opt-body *')].flatMap((x) => [(${own})(x), x.dataset.flash])`); // (data-flash: a line whose words go on, as "Map limit · the live map", says there what the search calls it) (any text of the section: which element carries a word may change with what is picked)
       // (YV10: with the table in a window on this screen, as in the self-test, the button says Show table window)
       for (const l of lines.filter((x) => x.startsWith(`${s.id}|`))) if (!all.includes(l.slice(s.id.length + 1)) && !(l === 'tv|Close table window' && (all.includes('Show table window') || all.includes('Open table window')))) gone.push(l);
     }

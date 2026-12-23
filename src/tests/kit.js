@@ -117,6 +117,13 @@ exports.make = async (env, dir) => {
     await sleep(250);
     return r;
   };
+  // while fn runs the GM page takes itself for the one in front, whatever program Windows has in front (focus events come)
+  K.focused = async (fn) => {
+    const d = K.gm().webContents.debugger; const mine = !d.isAttached();
+    if (mine) d.attach('1.3');
+    try { await d.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: true }); return await fn(); }
+    finally { await d.sendCommand('Emulation.setFocusEmulationEnabled', { enabled: false }).catch(() => {}); if (mine) try { d.detach(); } catch {} }
+  };
   K.type = async (text) => { await K.gm().webContents.insertText(text); await sleep(120); };
   K.menu = () => K.g(`document.querySelector('#menu.on') ? [...document.querySelectorAll('#menu .menu-item')].map((x) => x.querySelector('.grow') ? x.querySelector('.grow').textContent : x.textContent) : null`);
   K.menuPick = async (text) => { await K.clickText('#menu.on .menu-item', text); await sleep(200); };
@@ -150,11 +157,12 @@ exports.make = async (env, dir) => {
 
   // ---------- a known starting point ----------
   K.ready = async () => {
-    await K.until(async () => { const w = K.gm(); return w && !w.webContents.isLoading() && await K.js(w, 'window.__tsReady === true'); }, 20000, 'the GM screen to start');
+    await K.until(async () => { const w = K.gm(); return w && !w.webContents.isLoading() && await K.js(w, 'window.__tsReady === true'); }, 60000, 'the GM screen to start');
     K.hookAll();
     await sleep(600);
     // the frame-rate watch would ask all the time on a slow test screen
-    await K.g(`window.ts.settings({ fpsWatch: false })`);
+    // (22 Dec 2026: and the GM screen drawn in full at 12 a second: the app's own start is Balanced, its effects flat)
+    await K.g(`window.ts.settings({ fpsWatch: false, basePreset: 'Custom', dmDetail: 100, gmFx: 'light', gmAnim: 'light' })`);
   };
   K.demo = () => store.list().find((c) => /Demo/.test(c.name));
   // the demo campaign open on the maps
@@ -163,16 +171,16 @@ exports.make = async (env, dir) => {
     if (!d) throw new Error('the demo campaign is missing');
     handle('campaign.open', { id: d.id });
     handle('campaign.play');
-    await K.until(() => K.g(`document.body.dataset.screen === 'play' && !!Play.state() && !!Play.state().map`), 10000, 'the maps to open');
+    await K.until(() => K.g(`document.body.dataset.screen === 'play' && !!Play.state() && !!Play.state().map`), 40000, 'the maps to open');
     await sleep(500);
     return d;
   };
   // the map being edited goes to the TV; waits until the TV really shows it
   K.send = async (id = state.editMapId) => {
     handle('table.send', { id });
-    await K.until(() => K.tv() && !K.tv().webContents.isLoading(), 10000, 'the TV window');
+    await K.until(() => K.tv() && !K.tv().webContents.isLoading(), 40000, 'the TV window');
     K.hookAll();
-    await K.until(() => K.t(`window.__table && window.__table.debug() && window.__table.debug().liveId === ${JSON.stringify(id)}`), 15000, 'the map on the TV');
+    await K.until(() => K.t(`window.__table && window.__table.debug() && window.__table.debug().liveId === ${JSON.stringify(id)}`), 40000, 'the map on the TV');
     await sleep(400);
   };
   // an empty map of the check's own (in the first chapter), opened for editing; with tv: true also on the TV
