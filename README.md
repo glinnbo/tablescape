@@ -21,7 +21,11 @@
 
 ## The short version
 
-Tablescape's goal is to make battle maps dynamic and immersive for in-person play. It is not an all-rounder tool in any way, just a displayer with some extras.
+Tablescape's goal is to make battle maps dynamic and immersive for in-person play. It is not a full virtual tabletop. Think PowerPoint on crack, for battle maps.
+
+<img src="docs/milk-alley.webp" alt="A rainy neon alley from above: signs flicker, steam rises, people walk by under umbrellas" width="100%">
+
+<img src="docs/town-square.webp" alt="A town square in the rain: a fountain, cloud shadows, people with umbrellas crossing" width="100%">
 
 ![The laptop and the tablet remote at the table](docs/setup-laptop-tablet.jpg)
 
@@ -75,7 +79,9 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 ![The home screen: the campaign, its players, Play, Prepare the maps, the latest maps](docs/home.jpg)
 
-New versions come by themselves; Tablescape asks before it installs one. It needs Windows 10 or 11 and a second screen. Phones and tablets join over your own Wi-Fi, no app to install.
+**What you need:** Windows 10 or 11 and about 600 MB of disk space (the download is about 300 MB). Try it on one screen, play on two: with a single screen the table opens as a small window. A graphics card of its own helps with the big effects; on a weaker PC pick **Light** or **Low** under **Tablescape settings → Performance**.
+
+New versions come by themselves; Tablescape asks before it installs one. Phones and tablets join over your own Wi-Fi, no app to install.
 
 ![A game night with Tablescape: the laptop runs the map, the TV in the table shows it under the miniatures, a tablet works as the remote](docs/setup-table.jpg)
 
