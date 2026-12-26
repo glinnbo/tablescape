@@ -10,7 +10,7 @@ The source pictures are seamless squares (Glinn's Midjourney tiles), named <id>.
 
 kind 'floor': a floor tile (Library → Tiles, the Draw panel's Floor). kind 'material': what walls, rock and cliffs are
 made of. squares: how many squares the picture spans (its blocks are usually one square each). An id and a label are
-permanent once released: maps point at them.
+permanent once released: maps point at them. A label that must change goes into NAMES with the one before.
 
 off (Beta 3.24): where the joints between the blocks lie, as a fraction of a square from the picture's left and top
 edge, measured here (the dark joints, folded over one square); the tile is shifted by it so its joints are the grid.
@@ -19,6 +19,7 @@ The GM can still adjust any tile (right-click a floor in the Draw panel → Adju
 import json
 import os
 import sys
+from concurrent.futures import ProcessPoolExecutor
 from PIL import Image, ImageFilter
 
 ROOT = os.path.join(os.path.dirname(os.path.abspath(__file__)), '..', 'src', 'renderer')
@@ -55,7 +56,7 @@ TILES = [
     ('lava_runes', 'Lava runes', 'floor', 8),
     # (Beta 3.30: Glinn's next set, to become a pack later)
     ('sandstone_tiles', 'Sandstone tiles', 'floor', 6),
-    ('white_stone', 'White stone', 'floor', 4),
+    ('white_stone', 'White snow', 'floor', 4),  # (26 Dec 2026, Glinn: "It should be snow"; NAMES)
     ('grey_ceramic_tiles', 'Grey ceramic tiles', 'floor', 8),  # (5 Dec 2026: Glinn's futuristic set)
     ('grey_mosaic', 'Grey mosaic', 'floor', 4),  # (5 Dec 2026: Glinn's futuristic set)
     ('worn_grey_tiles', 'Worn grey tiles', 'floor', 5),  # (5 Dec 2026: Glinn's futuristic set)
@@ -187,6 +188,35 @@ WALL_KITS = [
 # shows between the posts. Marked `fence` in tile-data.js: oldschool.js makes no wall where a piece shows nothing.
 FENCES = {'chainlink_wall', 'razorwire_wall', 'palisade_wall', 'spiked_palisade_wall'}
 # (Beta 3.43: no tile moves by itself any more; water, lava, grass and glow are drawn over any floor as effects)
+# (4.1) Floors of hexes, and the square floor each one stands for: a drawn map that changes between squares and hexes
+# swaps them. Every floor with blocks has one (hex_<id>), but for those in NO_HEX. The picture: 7 hexes across with a
+# point at the top, 8 rows (or 5 and 6: HEX_ACROSS), a hex's middle in its corner; it is laid 7 squares wide and 8 rows high (oldschool.js,
+# HEX_HIGH), for hex columns turned a quarter. HEX_MORE: a second one for the same floor (the first is the one swapped to).
+NO_HEX = {'wasteland_dirt', 'dead_marsh', 'trash_heap', 'littered_ground', 'clear_water', 'blue_pool', 'lagoon', 'deep_sea', 'deep_water', 'river_pebbles', 'river_stones', 'sandy_shallows',
+          'bog', 'lava_flow', 'lava_crust', 'glowing_cave', 'frozen_lake', 'tall_grass', 'dune_sand', 'hex_steel', 'hull_panels'}
+HEX_MORE = [('hex_patterned_carpet_torn', 'Torn carpet hexes', 'patterned_carpet'), ('hex_riveted_plates_plain', 'Plain riveted plate hexes', 'riveted_plates')]
+
+
+# a tile renamed after a release: maps go on pointing at the label it had
+NAMES = {'white_stone': 'White stone', 'hex_white_stone': 'White stone hexes'}
+
+
+def hex_label(label):
+    """Slate -> Slate hexes, Wood panels -> Wood panel hexes. Permanent once released, as every label."""
+    return (label[:-1] if label.endswith('s') and not label.endswith('ss') else label) + ' hexes'
+
+
+# how many hexes a picture has across, where it is not 7 (5 across: 6 rows); and the pictures made anew since maps were
+# drawn with them: a new number paints those maps again (oldschool.js, tileKeys)
+HEX_ACROSS = {'hex_grassy_flagstones': 5, 'hex_overgrown_flagstones': 5}
+HEX_V = {t: 2 for t in ('hex_mossy_cobbles', 'hex_grassy_flagstones', 'hex_grass_and_dirt', 'hex_mossy_flagstones', 'hex_overgrown_flagstones', 'hex_sandy_floor', 'hex_old_cobblestone', 'hex_cracked_black_tiles', 'hex_wood_panels')}
+HEXES = {f'hex_{t}': t for t, _, k, _ in TILES if k == 'floor' and t not in NO_HEX}
+HEXES.update({t: of for t, _, of in HEX_MORE})
+_at = next(i for i, t in enumerate(TILES) if t[2] == 'material')
+TILES[_at:_at] = [(f'hex_{t}', hex_label(l), 'floor', HEX_ACROSS.get(f'hex_{t}', 7)) for t, l, k, _ in TILES if k == 'floor' and t not in NO_HEX] + [(t, l, 'floor', 7) for t, l, _ in HEX_MORE]
+# (4.1) floors without square blocks: on a map of hexes the Draw panel offers them after the hex floors
+PLAIN = {'meadow', 'tall_grass', 'bog', 'dead_marsh', 'wasteland_dirt', 'sandy_floor', 'dune_sand', 'sandy_shallows', 'river_pebbles', 'river_stones', 'clear_water', 'blue_pool', 'lagoon', 'deep_sea', 'deep_water',
+         'frozen_lake', 'glowing_cave', 'lava_field', 'lava_flow', 'lava_crust', 'trash_heap', 'littered_ground', 'cable_wreckage', 'cable_nest'}
 BIG = 2048  # (Beta 3.25: their full size; the sharp tiles show up to 200 dots a square)
 SMALL = 256
 
@@ -215,6 +245,14 @@ def joints(path, n):
     return out
 
 
+def pack(job):
+    """One source picture as the tile and its small one."""
+    src, big, small = job
+    im = Image.open(src).convert('RGB')
+    im.resize((BIG, BIG), Image.LANCZOS).save(big, 'WEBP', quality=82, method=6)
+    im.resize((SMALL, SMALL), Image.LANCZOS).save(small, 'WEBP', quality=80, method=6)
+
+
 def main():
     src = sys.argv[1] if len(sys.argv) > 1 else None
     os.makedirs(OUT, exist_ok=True)
@@ -226,17 +264,17 @@ def main():
         was = {t['id']: t for t in json.loads(txt[txt.index('const TILE_DATA = ') + 18:txt.index(';\nif (typeof module')])['tiles']}
     except (OSError, ValueError):
         pass
-    fresh = set()
-    for tid, label, kind, squares in TILES:
-        big = os.path.join(OUT, f'{tid}.webp')
-        small = os.path.join(OUT, f'{tid}-small.webp')
-        if src and os.path.exists(os.path.join(src, f'{tid}.png')):  # (only those whose picture is given are made again)
-            im = Image.open(os.path.join(src, f'{tid}.png')).convert('RGB')
-            im.resize((BIG, BIG), Image.LANCZOS).save(big, 'WEBP', quality=82, method=6)
-            im.resize((SMALL, SMALL), Image.LANCZOS).save(small, 'WEBP', quality=80, method=6)
-            fresh.add(tid)
-        total += os.path.getsize(big) + os.path.getsize(small)
-    data = {'tiles': [{'id': t, 'label': l, 'kind': k, 'squares': s, 'off': was[t]['off'] if t in was and t not in fresh and was[t].get('squares') == s else joints(os.path.join(OUT, f'{t}.webp'), s), 'file': f'{t}.webp', 'small': f'{t}-small.webp'} for t, l, k, s in TILES]}
+    jobs = {}  # (only those whose picture is given are made again)
+    for tid, *_ in TILES:
+        if src and os.path.exists(os.path.join(src, f'{tid}.png')):
+            jobs[tid] = (os.path.join(src, f'{tid}.png'), os.path.join(OUT, f'{tid}.webp'), os.path.join(OUT, f'{tid}-small.webp'))
+    fresh = set(jobs)
+    if jobs:
+        with ProcessPoolExecutor(max(1, min(8, (os.cpu_count() or 2) // 2))) as pool:
+            list(pool.map(pack, jobs.values()))
+    for tid, *_ in TILES:
+        total += os.path.getsize(os.path.join(OUT, f'{tid}.webp')) + os.path.getsize(os.path.join(OUT, f'{tid}-small.webp'))
+    data = {'tiles': [{'id': t, 'label': l, **({'name': NAMES[t]} if t in NAMES else {}), 'kind': k, 'squares': s, 'off': [0, 0] if t in HEXES else was[t]['off'] if t in was and t not in fresh and was[t].get('squares') == s else joints(os.path.join(OUT, f'{t}.webp'), s), 'file': f'{t}.webp', 'small': f'{t}-small.webp', **({'hex': HEXES[t]} if t in HEXES else {}), **({'v': HEX_V[t]} if t in HEX_V else {}), **({'plain': True} if t in PLAIN else {})} for t, l, k, s in TILES]}
     # the wall kits: a small picture for the Draw panel, cut from the run (one stone and its joints), as dark as painted
     for kid, label, gain in WALL_KITS:
         run = Image.open(os.path.join(OUT, 'walls', kid, 'run.webp')).convert('RGBA')

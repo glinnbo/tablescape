@@ -823,11 +823,16 @@ void main() {
       root.classList.toggle('talk-on', !!s.talk);
       // the map softens behind talk, handouts and the break screen
       const soft = s.brk ? { blur: 10, dim: s.brk.look && s.brk.look.bg !== 'map' ? 0.2 : 0.45 } : s.handout ? { blur: 6, dim: 0.6 } : s.join ? { blur: 4, dim: 0.5 } : s.talk ? { blur: 1 + 7 * (s.talk.blur ?? 0.5), dim: 1 - 0.3 * (s.talk.blur ?? 0.5) } : null;
+      // (24 Dec 2026, the light versions) at 50 % and less the map is only darkened, a little more: the blur was made anew
+      // for every picture, over the whole TV
+      const back = s.perf && s.perf.backdrop; // (by hand: Options → Performance → Advanced)
+      const plain = back === 'dim' || (back !== 'blur' && (((s.perf && s.perf.tvDetail) ?? 100) <= 50 || (s.quality || 'high') !== 'high'));
+      stage.classList.toggle('plain', plain);
       stage.classList.toggle('soft', !!soft);
       if (soft) {
         const k = geom.tin / 50;
         stage.style.setProperty('--soft-blur', `${r3(soft.blur * k)}px`);
-        stage.style.setProperty('--soft-dim', String(soft.dim));
+        stage.style.setProperty('--soft-dim', (plain ? soft.dim * 0.8 : soft.dim).toFixed(3));
       }
     }
     addEventListener('resize', () => { geom.W = innerWidth; geom.H = innerHeight; if (talk) { drawInk(); layout(); } });

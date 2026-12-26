@@ -25,6 +25,14 @@ module.exports = (area) => {
     await K.g('Trees.allowSoft(true)'); await K.t('Trees.allowSoft(true)');
   });
 
+  area.quick('the living effects\' programs are built ahead once: after it a new layer has them at once', async (t) => {
+    await t.g('Living.warm()');
+    await t.until(() => t.g('Living.stats.warmMs > 0'), 25000, 'the programs built ahead');
+    const r = await t.g(`(async () => { const n0 = Living.stats.warmMs; Living.warm(); const L = Living.layer(document.createElement('canvas'), () => {}, () => {}); const t0 = performance.now();
+      while (!L.mainProgs() && L.ok && performance.now() - t0 < 5000) await new Promise((k) => setTimeout(k, 20)); const ms = Math.round(performance.now() - t0); const ok = L.ok && !L.mbuild; L.destroy(); return { ok, ms, once: Living.stats.warmMs === n0 }; })()`);
+    t.ok(r.ok && r.once && r.ms < 1500, 'a new layer draws at once', r);
+  });
+
   area.quick('the living kinds come with the app: sixteen of them in three groups, each in its sizes, known by name', async (t) => {
     const list = t.lib('assets').filter((x) => x.builtin);
     t.eq(list.length, 47, 'every kind in every size it has (the rust dead tree has no small one)');
@@ -85,6 +93,112 @@ module.exports = (area) => {
     t.eq((await gm(t)).n, 2, 'still on your screen');
     t.handle('layer.update', { id: a, hidden: false });
   }, { ms: 90000 });
+
+  // 24 Dec 2026 (Glinn's comparison films): the light trees and the light living layer (water, glows, grass) at 50 % and 25 %
+  area.quick('at 50 % and 25 % the TV draws the light trees and living effects, 20 times a second; at 100 % the full ones again', async (t) => {
+    await clear(t);
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]]));
+    const at = { x: 5, y: 5 };
+    const a = add(t, 'Oak (dark green) large', at); add(t, 'Autumn (orange) medium', { x: 11, y: 5 }, { over: false });
+    t.handle('fx.stroke', { id: 'litegrass', preset: 'grass', sid: 'lw1', r: 2, pts: [15, 9, 18, 9] });
+    await t.send();
+    await t.until(() => t.t(`window.__table.treeProbe(${JSON.stringify(at)})`), 8000, 'the map on the TV');
+    const look = () => t.t(`(() => { const v = Table.liveView(); const L = v.tcv.over && v.tcv.over.L; const s = v.stats.trees || {}; return { lite: v.lite, tree: !!(L && L.lite), stills: L && L.lite ? L.lite.stills.size : 0, taken: L && L.lite ? L.lite.taken : 0, drawn: s.drawn, px: s.px, time: s.time, q: v.lcv && v.lcv.res / v.tcv.over.res }; })()`);
+    try {
+      for (const d of [50, 25]) {
+        await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: ${d} })`);
+        const x = await t.until(async () => { const y = await look(); return y.lite && y.tree && y.stills === 1 && y.drawn === 2 && y.px && y.px[3] > 200 && y.q && y; }, 12000, `the light trees at ${d} %`).catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await look())}`); });
+        t.ok(x.px[1] > x.px[0] && x.px[1] > x.px[2], 'green leaves where the oak stands', x.px);
+        t.ok(Math.abs(x.q - 0.5 / 0.8) < 0.02, 'the living layer at half the dots', x.q);
+        const n = await t.t(`(async () => { const v = Table.liveView(); const f = v.drawTrees; let k = 0; v.drawTrees = function () { k++; return f.call(this); }; const t0 = performance.now(); await new Promise((r) => setTimeout(r, 1500)); delete v.drawTrees; return (k * 1000) / (performance.now() - t0); })()`);
+        t.ok(n < 24, 'at most about 20 a second', n);
+        const y = await look(); t.ok(y.time > x.time && y.taken === x.taken, 'the wind goes on, no picture is taken again', [x, y]);
+      }
+      const k0 = (await look()).taken; t.handle('layer.update', { id: a, hue: 90 });
+      await t.until(async () => (await look()).taken === k0 + 1, 5000, 'another colour: its picture taken anew');
+      { // (Glinn 26 Dec 2026) an even to and fro in strong wind: it leaned over, stayed there and snapped back
+        const e = await t.t(`(() => { const v = Table.liveView().tcv.over.L.tw.variants.values().next().value; const p = []; const tw = { time: 0, wind: { dir: 0, strength: 2.4 }, _lean: { x: 0.85, y: 0 } }; for (let i = 0; i < 1200; i++) { tw.time += 0.05; p.push(TreeLite.sway(tw, v, { seed: 3, size: 1, x: 2, y: 3 }).top.x); } const sp = p.slice(1).map((x, i) => Math.abs(x - p[i])); let still = 0; let long = 0; const mean = sp.reduce((a, b) => a + b) / sp.length; for (const x of sp) { still = x < mean * 0.35 ? still + 1 : 0; long = Math.max(long, still); } return { fast: Math.max(...sp) / mean, long: long / 20, far: Math.max(...p) }; })()`);
+        t.ok(e.fast < 2.2 && e.long < 0.7 && e.far < 0.1, 'no holding, no snapping back', e);
+      }
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 0 })`); // (sharp where they stand still)
+      await t.until(() => t.t(`(() => { const v = Table.liveView(); const c = v.tcv.over; return v.minimal && !!c.L.lite && v.stats.trees.drawn === 2 && c.L.lite.stills.size === 1 && v.resOf(c) === 1; })()`), 8000, 'at 0 % the trees as sharp pictures');
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100 })`);
+      await t.until(async () => { const y = await look(); return !y.lite && !y.tree && y.drawn === 2; }, 10000, 'the full trees again');
+    } finally { await t.g(`ts.settings(${JSON.stringify(s0)})`); t.handle('fx.remove', { id: 'litegrass' }); }
+  }, { ms: 90000 });
+
+  area.quick('at 50 % the TV\'s effects slide along as pictures while the map is dragged and go on when it rests; the darkness is drawn at every step; not with magical darkness, not at 100 %', async (t) => {
+    await clear(t);
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]]));
+    const v0 = { ...mapNow(t).view }; const l0 = mapNow(t).light.darkness;
+    add(t, 'Oak (dark green) large', { x: 5, y: 5 }); t.handle('light.update', { darkness: 0.4 });
+    await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 50 })`); await t.send();
+    await t.until(() => t.t('(() => { const v = Table.liveView(); return v.lite && !!v.tcv.over && v.stats.trees.drawn === 1; })()'), 10000, 'the tree on the TV');
+    // a drag of 30 steps in the TV's own page (the way every step of the GM's drag arrives), then the hand rests
+    const drag = () => t.t(`(async () => {
+      const V = Table.liveView(); const P = SceneView.prototype; const v = { ...V.map.view }; const n = { full: 0, light: 0, slid: 0, off: 0 };
+      V.drawFrame = function () { n.full++; return P.drawFrame.call(this); }; V.drawLight = function (x) { n.light++; return P.drawLight.call(this, x); };
+      const el = V.tcv.over.el;
+      for (let i = 1; i <= 30; i++) {
+        V.setViewLive({ x: v.x + i * 0.02, y: v.y, zoom: v.zoom });
+        if (el.style.transform) { n.slid++; const dx = new DOMMatrix(getComputedStyle(el).transform).e; const want = (V.map.view.x - V.rest.base.x) * V.ppi; if (Math.abs(dx - want) > 0.6) n.off++; }
+        await new Promise((r) => setTimeout(r, 16));
+      }
+      const steps = { ...n }; await new Promise((r) => setTimeout(r, 450));
+      const rest = { moved: !!(V.rest && V.rest.moved), tf: el.style.transform }; const a = n.full; await new Promise((r) => setTimeout(r, 300));
+      delete V.drawFrame; delete V.drawLight; V.setViewLive(v); return { ...steps, rest, on: n.full - a };
+    })()`);
+    const settle = async () => { t.handle('view.update', { ...v0 }); await t.until(() => t.t('(() => { const V = Table.liveView(); return !V.live && !V.rest && V.restEls().every((e) => !e.style.transform); })()'), 5000, 'the map at rest, every canvas in its place'); };
+    try {
+      const x = await drag();
+      t.ok(x.slid >= 20 && x.off === 0, 'the trees slide with the map, exactly', x);
+      t.ok(x.full <= 8, 'drawn anew only a few times', x); t.ok(x.light >= 30, 'the darkness at every step', x);
+      t.ok(!x.rest.moved && !x.rest.tf, 'the hand rests: drawn where the map is now', x);
+      await settle();
+      t.handle('fx.stroke', { id: 'restdark', preset: 'darkness', sid: 'rd1', r: 1, pts: [12, 9, 13, 9] }); await t.send();
+      await t.until(() => t.t("Table.liveView().map.fx.some((f) => f.id === 'restdark')"), 5000, 'the magical darkness on the TV');
+      const y = await drag(); t.eq(y.slid, 0, 'with magical darkness nothing slides'); await settle();
+      t.handle('fx.remove', { id: 'restdark' });
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100 })`); await t.until(() => t.t('!Table.liveView().lite'), 8000, '100 %');
+      const z = await drag(); t.eq(z.slid, 0, 'nor at 100 %'); await settle();
+    } finally { t.handle('fx.remove', { id: 'restdark' }); t.handle('light.update', { darkness: l0 }); t.handle('view.update', { ...v0 }); await t.g(`ts.settings(${JSON.stringify(s0)})`); }
+  }, { ms: 60000 });
+
+  area.quick('at 50 % the TV\'s glows are drawn small, conditions step 12 times a second, a crowd 20 times, and Talk darkens the map without a blur; not at 100 %', async (t) => {
+    await clear(t);
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]]));
+    const was = t.state.editMapId; const tok = mapNow(t).layers.find((l) => l.role === 'token' && !l.hidden);
+    const own = await t.newMap('Light versions (test)', { tv: true }); const k = t.store.map(own).grid.size || 1;
+    const pic = await t.g(`(() => { const c = document.createElement('canvas'); c.width = 800; c.height = 600; const g = c.getContext('2d'); g.fillStyle = 'rgb(60,56,64)'; g.fillRect(0, 0, 800, 600); g.fillStyle = 'rgb(220,40,230)'; g.fillRect(250, 200, 90, 90); return c.toDataURL('image/png'); })()`);
+    const file = path.join(L.root, 'Maps', 'Light versions (test).png'); fs.writeFileSync(file, Buffer.from(pic.split(',')[1], 'base64'));
+    const look = () => t.t(`(() => { const V = Table.liveView(); const L = V.lcv && V.lcv.L; const g = L && L.glowPart; const st = document.getElementById('table-stage');
+      const a = V.root.getAnimations({ subtree: true }).filter((x) => /^cd-/.test(x.animationName || '') && x.effect.getTiming().iterations === Infinity);
+      return { lite: !!V.lite, glow: g ? g.w / L.el.width : 0, n: a.length, run: a.filter((x) => x.playState === 'running').length, at: a.length ? Number(a[0].currentTime) : 0,
+        soft: st.classList.contains('soft'), filter: getComputedStyle(st).filter, sheet: getComputedStyle(st, '::after').content === 'none' ? 0 : Number(getComputedStyle(st, '::after').opacity) }; })()`);
+    try {
+      t.handle('bg.set', { mapId: own, path: file });
+      await t.until(() => { const m = t.store.map(own); return m.bg && (m.bg.scale != null || m.bg.span); }, 8000, 'the map picture to be placed');
+      const [bx, by, bw, bh] = await t.until(() => t.g('(() => { const b = Play.view().bgBox(); return b && b.w > 0 && [b.x, b.y, b.w, b.h]; })()'), 8000, 'where the picture lies');
+      t.handle('fx.shape', { mapId: own, id: 'liteglow', sid: 'lg1', preset: 'gsmoke', shape: 'rect', x: bx, y: by, w: bw, h: bh });
+      t.handle('fx.stroke', { mapId: own, id: 'litecrowd', preset: 'crowd', variant: 'walking', sid: 'lc1', r: 1.2 * k, pts: [4 * k, 10 * k, 16 * k, 10 * k] });
+      t.handle('layer.add', { mapId: own, path: tok.path, role: 'token', x: 8 * k, y: 8 * k, size: 1 });
+      t.handle('layer.update', { mapId: own, id: t.store.map(own).layers.at(-1).id, cond: ['Burning'] });
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 50 })`); await t.send();
+      let last; const x = await t.until(async () => { const y = last = await look(); return y.lite && y.glow > 0 && y.n > 0 && !y.run && y; }, 15000, 'the light versions on the TV').catch((e) => { throw new Error(`${e.message}: ${JSON.stringify(last)}`); });
+      t.ok(x.glow > 0.3 && x.glow < 0.7, 'the glow drawn small', x);
+      const measure = () => t.t(`(async () => { const V = Table.liveView(); const f = Crowd.scene; let k = 0; Crowd.scene = (o) => { k++; return f(o); }; const a = V.root.getAnimations({ subtree: true }).find((q) => /^cd-/.test(q.animationName || '') && q.effect.getTiming().iterations === Infinity);
+        const seen = new Set(); const t0 = performance.now(); const c0 = Number(a.currentTime); while (performance.now() - t0 < 1500) { seen.add(a.currentTime); await new Promise(requestAnimationFrame); } const s = (performance.now() - t0) / 1000; Crowd.scene = f; return { crowd: k / s, steps: seen.size / s, gone: a.currentTime == null, pace: (Number(a.currentTime) - c0) / 1000 / s }; })()`);
+      let n = await measure(); for (let i = 0; i < 2 && n.gone; i++) n = await measure(); // (the token's picture was just built anew: once more)
+      t.ok(n.crowd > 5 && n.crowd < 24, 'the crowd about 20 times a second', n);
+      t.ok(n.steps > 4 && n.steps < 15 && n.pace > 0.8 && n.pace < 1.2, 'the condition in steps, as fast as ever', n);
+      t.handle('talk.toggle', { path: t.lib('portraits')[0].path });
+      const y = await t.until(async () => { const q = await look(); return q.soft && q.sheet > 0.1 && q; }, 5000, 'the map darkened behind Talk');
+      t.eq(y.filter, 'none', 'no blur');
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100 })`);
+      const z = await t.until(async () => { const q = await look(); return !q.lite && !q.glow && q.run > 0 && /blur/.test(q.filter) && q; }, 10000, 'everything as ever at 100 %');
+      t.eq(z.sheet, 0, 'and no dark sheet');
+    } finally { t.handle('talk.off', {}); await t.g(`ts.settings(${JSON.stringify(s0)})`); t.handle('edit.open', { id: was }); await t.send(); await t.settle(); try { fs.unlinkSync(file); } catch { /* */ } }
+  }, { ms: 60000 });
 
   area.quick('on the TV a tree above the tokens opens where a token stands under it', async (t) => {
     await clear(t);

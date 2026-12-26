@@ -285,14 +285,14 @@
   function poly(map, x, y, R, sig = wallSig(map), back = null) {
     const key = `${map.id}|${sig}|${rockOf(map)}|${x.toFixed(3)}|${y.toFixed(3)}|${R ? R.toFixed(3) : 0}${back ? `|${back.map((v) => v.toFixed(3)).join(',')}` : ''}`;
     let p = polyCache.get(key);
-    if (p) return p;
+    if (p) { polyCache.delete(key); polyCache.set(key, p); return p; } // (the newest last)
     const box = R > 0 ? null : boundsFor(map, x, y);
     let segs = blockers(map, sig);
     if (back) { const s = new Float64Array(segs.length + 4); s.set(segs); s.set(back, segs.length); segs = s; }
     p = visibility(segs, x, y, R, box);
     p = widen(map, p, x, y, sig);
-    if (polyCache.size > 400) polyCache.clear();
     polyCache.set(key, p);
+    if (polyCache.size > 400) polyCache.delete(polyCache.keys().next().value); // (audit 25 Dec 2026: the one not asked for the longest goes. All went at once, and the next frame worked out every light of the map again)
     return p;
   }
 
@@ -473,14 +473,19 @@
     // the start: the clicked cell, or the nearest open one next to it
     let si = Math.floor((x - ox) / cell); let sj = Math.floor((y - oy) / cell);
     if (wall[sj * nx + si]) {
-      let found = false;
-      for (let r = 1; r <= 3 && !found; r++) {
-        for (let dj = -r; dj <= r && !found; dj++) for (let di = -r; di <= r && !found; di++) {
-          const i = si + di; const j = sj + dj;
-          if (i > 0 && j > 0 && i < nx - 1 && j < ny - 1 && !wall[j * nx + i]) { si = i; sj = j; found = true; }
-        }
+      // (audit 25 Dec 2026: the nearest one on the click's own side of the wall. It was the first in reading order, up and to
+      // the left: a click just right of a wall, or just below one, took the room on the other side)
+      const open = [];
+      for (let dj = -3; dj <= 3; dj++) for (let di = -3; di <= 3; di++) {
+        const i = si + di; const j = sj + dj;
+        if (i > 0 && j > 0 && i < nx - 1 && j < ny - 1 && !wall[j * nx + i]) { const cx = ox + (i + 0.5) * cell; const cy = oy + (j + 0.5) * cell; open.push({ i, j, cx, cy, d: Math.hypot(cx - x, cy - y) }); }
       }
-      if (!found) return null;
+      if (!open.length) return null;
+      open.sort((p, q) => p.d - q.d);
+      const side = (ax, ay, bx, by, px, py) => (bx - ax) * (py - ay) - (by - ay) * (px - ax);
+      const parted = (q) => walls.some((w) => side(w.x1, w.y1, w.x2, w.y2, x, y) * side(w.x1, w.y1, w.x2, w.y2, q.cx, q.cy) < 0 && side(x, y, q.cx, q.cy, w.x1, w.y1) * side(x, y, q.cx, q.cy, w.x2, w.y2) <= 0);
+      const at = open.find((q) => !parted(q)) || open[0];
+      si = at.i; sj = at.j;
     }
     // flood fill (four neighbours: a wall touching only at a corner still closes the room)
     const fill = new Uint8Array(N);
@@ -582,6 +587,24 @@
     for (let i = 0; i < n; i++) if (keep[i]) out.push(pts[i * 2], pts[i * 2 + 1]);
     return out;
   }
+  // ---------- fog that stops at walls (25 Dec 2026) ----------
+  // One dab of the Fog brush: the part of its circle that lies on this side of the walls and closed doors. The same
+  // rule as sight: open windows and invisible walls let it through, and the rock behind a wall shows with the wall.
+  function dab(map, x, y, r) {
+    const sig = wallSig(map);
+    const s = blockers(map, sig);
+    for (let i = 0; i < s.length; i += 4) if (segDist(x, y, s[i], s[i + 1], s[i + 2], s[i + 3]) < 1e-3) return null; // (audit 25 Dec 2026: right on a wall: visibility leaves that wall out, as for a torch on it, and the brush opened the room behind)
+    const p = widen(map, visibility(s, x, y, r, null), x, y, sig);
+    return dpRing(p, Math.max(0.005, r * 0.012)).map((v) => Math.round(v * 1000) / 1000);
+  }
+  // does the way from a to b run through a wall or a closed door?
+  function between(map, ax, ay, bx, by) {
+    const s = blockers(map); const L = Math.hypot(bx - ax, by - ay);
+    if (L < 1e-9) return false;
+    const dx = (bx - ax) / L; const dy = (by - ay) / L;
+    for (let i = 0; i < s.length; i += 4) { const u = raySeg(ax, ay, dx, dy, s[i], s[i + 1], s[i + 2], s[i + 3]); if (u >= 0 && u <= L) return true; }
+    return false;
+  }
   // is (x, y) inside these outlines (even-odd, so holes count as outside)
   function inRings(rings, x, y) {
     let inside = false;
@@ -607,7 +630,7 @@
   }
 
   const api = {
-    lightNow, room, inRings,
+    lightNow, room, inRings, dab, between, dpRing,
     visibility, poly, sight, sights, eyes, lights, lightPoly, offTable, blockers, movers, wallSig, wallAt, boundsFor,
     rockOf, ROCK, widen, on, isDark, markersIdle, idleMarker, segDist, raySeg, area, inPoly, bboxOf, simplify, DARK,
   };

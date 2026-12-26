@@ -235,6 +235,59 @@ module.exports = (area) => {
     t.ok(await fogAt(t, 20 * s + r + 1.5 * s, 8 * s) > 200, 'beyond its end it stays covered');
   });
 
+  area.quick('Stop at walls: the brush opens one side of a wall, a door lets it through once it is open; switched off, the wall counts for nothing. The lasso opens just what was drawn', async (t) => {
+    const V = require('../../renderer/vision');
+    const m = await ownMap(t); const s = m.grid.size; const shut = () => t.cmd('fog.base', { mapId: own, base: 'cover' });
+    // a room from 11 to 21 across and 4 to 12 down, cut in two at 16 by a wall with a door in the middle
+    t.handle('wall.add', { mapId: own, segs: [[11, 4, 21, 4], [21, 4, 21, 12], [21, 12, 11, 12], [11, 12, 11, 4], [16, 4, 16, 7], [16, 9, 16, 12]].map((w) => w.map((v) => v * s)) });
+    t.handle('wall.add', { mapId: own, segs: [[16 * s, 7 * s, 16 * s, 9 * s]], door: 1 });
+    const door = t.store.map(own).walls.find((w) => w.door).id;
+    const stroke = async (pts) => { const P = []; for (const [x, y] of pts) P.push(await t.scr(x * s, y * s)); await t.mouse('mouseMove', P[0].x, P[0].y); await t.mouse('mouseDown', P[0].x, P[0].y); for (let i = 1; i < P.length; i++) for (let k = 1; k <= 6; k++) await t.mouse('mouseMove', P[i - 1].x + ((P[i].x - P[i - 1].x) * k) / 6, P[i - 1].y + ((P[i].y - P[i - 1].y) * k) / 6, 'left', { modifiers: ['leftButtonDown'] }); const e = P[P.length - 1]; await t.mouse('mouseUp', e.x, e.y); };
+    try {
+      t.gm().webContents.focus(); await t.key('R');
+      await t.until(() => t.g(`Vision.blockers(Play.view().map).length === 28`), 3000, 'the walls on the GM screen');
+      const b0 = await t.g('Play.ui.brushIn'); await t.g(`Play.ui.brushIn = ${3 * s}`);
+      // ---------- the brush, along the wall one square away from it
+      await stroke([[15, 5.5], [15, 10.5]]);
+      await t.until(() => t.store.map(own).fog.ops.length === 1, 3000, 'the stroke');
+      t.eq(t.store.map(own).fog.ops[0].shape, 'dabs', 'a stroke cut by walls');
+      await clear(t, 15 * s, 8 * s, 'the middle of the stroke'); await clear(t, 15.7 * s, 8 * s, 'right up to the wall');
+      t.ok(await fogAt(t, 16.35 * s, 8 * s) > 200, 'behind the closed door it stays covered');
+      const seen = require('../../fogpoint').make(t.store.map(own));
+      t.eq([seen(15 * s, 8 * s), seen(16.35 * s, 8 * s)], [true, false], 'the phones and the turn order know it the same way');
+      { // (audit 25 Dec 2026) the brush's middle a hair from the wall: no dab, not one into the room behind; and a stroke that grows leaves the undo steps' copy alone
+        const W = { walls: [{ id: 'a', x1: 5, y1: 0, x2: 5, y2: 10 }], grid: { size: 1 } }; const far = (x) => { const p = V.dab(W, x, 5, 2); return p ? Math.max(...p.filter((v, i) => i % 2 === 0)) : null; };
+        t.eq([far(4.9995), far(5)], [null, null], 'right on the wall: nothing'); t.ok(far(4.99) < 5.05 && far(4.99) > 4.9, 'beside it: up to the wall', far(4.99));
+        const op = t.store.map(own).fog.ops[0]; const n = op.polys.length; t.handle('fog.stroke', { mapId: own, id: op.id, mode: op.mode, r: op.r, polys: [op.polys[0]] });
+        t.eq([op.polys.length, t.store.map(own).fog.ops[0].polys.length], [n, n + 1], 'the stroke grew in a new copy'); t.handle('history.undo', { mapId: own }); t.eq(t.store.map(own).fog.ops[0].polys.length, n, 'Undo: as it was');
+      }
+      await t.key('Z', ['control']); await t.until(() => t.store.map(own).fog.ops.length === 0, 3000, 'one Undo for the stroke');
+      t.handle('wall.update', { mapId: own, id: door, open: true });
+      await t.until(() => t.g(`Vision.blockers(Play.view().map).length === 24`), 3000, 'the open door on the GM screen');
+      await stroke([[15.6, 7.7], [15.6, 8.3]]);
+      await clear(t, 16.35 * s, 8 * s, 'through the open door');
+      t.handle('wall.update', { mapId: own, id: door, open: false });
+      // ---------- the lasso, from the left half well over the wall
+      await shut(); await t.g(`Play.hotRun({ kind: 'fog', ref: 'lasso' })`);
+      await stroke([[12, 5], [18, 5], [18, 11], [12, 11], [12, 5.2]]);
+      await t.until(() => t.store.map(own).fog.ops.length === 1, 3000, 'the lasso');
+      await clear(t, 13 * s, 8 * s, 'inside the lasso');
+      const rings = t.store.map(own).fog.ops[0].rings;
+      t.eq([V.inRings(rings, 15.8 * s, 8 * s), V.inRings(rings, 16.4 * s, 8 * s), V.inRings(rings, 11.5 * s, 8 * s)], [true, true, false], 'through the wall, nothing outside the line'); t.ok(rings.length === 1, 'one plain shape');
+      t.eq(await t.g(`document.querySelectorAll('.sv-areas-svg .room, .sv-areas-svg .draft').length`), 0, 'the outline is gone');
+      // ---------- switched off
+      const sw = `[...document.querySelectorAll('.fog-pop .ctl-toggle')].find((l) => l.textContent.includes('Stop at walls')).querySelector('input')`;
+      t.eq(await t.g(`${sw}.checked`), true, 'on by itself');
+      await t.g(`${sw}.click()`); await t.until(() => t.settings.fogWalls === false, 3000, 'the switch');
+      await shut(); await t.g(`Play.hotRun({ kind: 'fog', ref: 'brush' })`); await stroke([[15.6, 7.7], [15.6, 8.3]]);
+      await clear(t, 16.35 * s, 8 * s, 'the other side of the closed door with the switch off');
+      await t.g(`Play.ui.brushIn = ${b0}`);
+    } finally {
+      await t.g(`ts.settings({ fogWalls: true })`); await t.g(`Play.hotRun({ kind: 'fog', ref: 'brush' })`);
+      t.handle('wall.remove', { mapId: own, ids: t.store.map(own).walls.map((w) => w.id) }); await shut(); await t.key('V');
+    }
+  });
+
   area.deep('switching fog off shows the whole map on the TV without changing the fog; on again covers it as before', async (t) => {
     const m = await ownMap(t); const s = m.grid.size;
     await t.cmd('fog.op', { mapId: m.id, mode: 'reveal', shape: 'circle', x: 10 * s, y: 10 * s, r: 2 * s });

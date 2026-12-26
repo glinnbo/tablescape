@@ -31,6 +31,54 @@ module.exports = (area) => {
     await t.until(() => t.g(`Play.state() && Play.state().map && Play.state().map.id === ${JSON.stringify(id)}`), 8000, 'the GM back on the map on the TV');
   };
 
+  area.quick('Plain tokens: pick a colour, each click places the next number; a copy counts on, the TV shows it, its picture is made again when it is gone', async (t) => {
+    const fs = require('fs'); const n0 = t.L().layers.length;
+    t.gm().webContents.focus();
+    await t.g(`(() => { Play.ui.tok.group = 'plain'; Play.closePop(); Play.setTool('token'); Play.openPop('token'); })()`);
+    await t.until(() => t.g(`document.querySelectorAll('.tok-pop .tok-pick[data-hex]').length`).then((n) => n === 8), 3000, 'eight colours');
+    await t.clickSel('.tok-pop .tok-pick[data-hex="#c0392b"]');
+    const s = t.L().grid.size; const at = async (cx, cy) => { const p = await t.scr((cx + 0.5) * s, (cy + 0.5) * s); await t.click(p.x, p.y); };
+    const plains = () => t.L().layers.filter((l) => l.plain);
+    await at(2, 2); await t.until(() => plains().length === 1, 3000, 'the first one');
+    await at(2, 4); await t.until(() => plains().length === 2, 3000, 'the second one');
+    t.eq(plains().map((l) => `${l.name} ${l.n}`), ['Red 1', 'Red 2'], 'named by colour, numbered');
+    await t.until(() => t.g(`document.querySelector('.tok-ban .cap b').textContent`).then((x) => x === 'Red 3'), 3000, 'the banner says who comes next');
+    const m = t.L().id; t.handle('layer.duplicate', { mapId: m, id: plains()[1].id, dx: s, dy: 0 });
+    t.eq(plains().map((l) => l.n).sort(), [1, 2, 3], 'the copy counts on');
+    const b = t.handle('layer.add', { mapId: m, plain: '#2471b8', role: 'token', x: 6.5 * s, y: 6.5 * s, size: 1, name: 'Guard' });
+    const g = tok(t, b.selected); t.eq([g.name, g.n], ['Guard', 1], 'another colour counts for itself, with its name');
+    t.ok(fs.existsSync(g.path) && /^Plain tokens\/2471b8-1\.png$/.test(g.rel), 'its picture is there', [g.path, g.rel]);
+    await t.until(() => t.t(`(() => { const i = document.querySelector('.sv-token[data-id="${g.id}"] img'); return !!(i && i.complete && i.naturalWidth === 256); })()`), 5000, 'the TV shows its picture');
+    const lib = require('../../library'); fs.unlinkSync(g.path); t.eq(lib.resolveRef({ rel: g.rel, path: 'C:/elsewhere/x.png' }), g.path, 'found by its name on any PC'); t.ok(fs.existsSync(g.path), 'and drawn again');
+    t.handle('layer.remove', { mapId: m, id: plains()[0].id }); t.handle('layer.remove', { mapId: m, id: plains()[0].id });
+    t.eq(plains().filter((l) => l.plain === '#c0392b').map((l) => l.n), [3], 'the last one left keeps the number on its picture');
+    for (const l of plains()) t.handle('layer.remove', { mapId: m, id: l.id });
+    t.eq(t.L().layers.length, n0, 'cleaned up');
+  });
+
+  area.quick('Ctrl V asks what the picture is to be: a token lands under the pointer, a handout only in the library; Esc drops it', async (t) => {
+    const { nativeImage } = require('electron'); const fs = require('fs'); const S0 = 64;
+    const pic = nativeImage.createFromBitmap(Buffer.alloc(S0 * S0 * 4, 200), { width: S0, height: S0 }); const none = nativeImage.createEmpty(); let img = pic;
+    // (26 Dec 2026: the stand-in had functions the real clipboard has not, so this passed and Ctrl V did nothing) the app's own kind of entry, and only read(), which must be there
+    const { clipboard, ClipboardItem } = require('electron'); t.eq(typeof clipboard.read, 'function', 'the real clipboard can be read this way'); let file = null;
+    t.env.setClip({ read: async () => (file ? [new ClipboardItem({ 'text/uri-list': new Blob([require('url').pathToFileURL(file).href + '\r\n'], { type: 'text/uri-list' }) })] : img.isEmpty() ? [] : [new ClipboardItem({ 'image/png': new Blob([img.toPNG()], { type: 'image/png' }) })]) });
+    try {
+      t.gm().webContents.focus(); const n0 = t.L().layers.length; const s = t.L().grid.size;
+      const p = await t.scr(5.5 * s, 5.5 * s); await t.mouse('mouseMove', p.x, p.y); await t.sleep(100);
+      const ask = async () => { await t.key('V', ['control']); await t.until(() => t.rect('.paste-as'), 3000, 'the question'); };
+      await ask(); t.eq(await t.g(`[...document.querySelectorAll('.paste-as .btn')].map((b) => b.textContent)`), ['Map', 'Handout', 'Token', 'Asset'], 'four choices');
+      await t.key('Escape'); await t.until(async () => !(await t.g(`!!document.querySelector('.paste-as')`)), 3000, 'gone'); t.ok(t.L().layers.length === n0, 'nothing placed');
+      await t.mouse('mouseMove', p.x + 2, p.y); await t.sleep(100); await ask(); await t.clickSel('.paste-as [data-as="token"]');
+      await t.until(() => t.L().layers.length === n0 + 1, 5000, 'the token'); const l = t.L().layers[n0];
+      t.ok(l.role === 'token' && /^Tokens\/.*Pasted .*\.png$/.test(l.rel) && fs.existsSync(l.path) && Math.hypot(l.x - 5.5 * s, l.y - 5.5 * s) < s, 'under the pointer, kept in the library', [l.role, l.rel, l.x, l.y]);
+      await ask(); await t.clickSel('.paste-as [data-as="handout"]');
+      await t.until(() => t.library.listLibrary().some((x) => /^Handouts\/.*Pasted /.test(x.rel)), 5000, 'the handout is in the library'); t.ok(!(t.state.handouts || []).length, 'not on the table');
+      img = none; await t.key('V', ['control']); await t.sleep(400); t.ok(!(await t.g(`!!document.querySelector('.paste-as')`)), 'no picture, no question');
+      file = l.path; await ask(); t.ok(/Pasted/.test(await t.g(`document.querySelector('.paste-pic').src`)), 'a picture file from the Explorer'); await t.key('Escape'); await t.until(async () => !(await t.g(`!!document.querySelector('.paste-as')`)), 3000, 'gone again');
+      t.handle('layer.remove', { mapId: t.L().id, id: l.id }); fs.unlinkSync(l.path); for (const x of t.library.listLibrary().filter((q) => /^Handouts\/.*Pasted /.test(q.rel))) fs.unlinkSync(x.path); t.library.listDirty();
+    } finally { t.env.setClip(null); }
+  });
+
   area.quick('dragging a token moves it and snaps it to its square', async (t) => {
     const id = add(t);
     await t.until(() => t.rect(`.sv-token[data-id="${id}"]`), 3000, 'the token on the GM screen');
@@ -58,6 +106,30 @@ module.exports = (area) => {
     const r4 = await t.rect(`.sv-token[data-id="${id}"]`);
     await t.click(r4.cx, r4.cy);
     await t.until(() => t.g(`!!document.querySelector('#token-sheet.on')`), 3000, 'the next click opens it again');
+  });
+
+  area.quick('Shared square: two to four tokens of one size on one square lie beside each other at half size, on both screens; the last one alone is full size again', async (t) => {
+    const m = t.L(); const s = m.grid.size; const ids = [add(t, 7, 3), add(t, 7, 3), add(t, 7, 3)];
+    const wide = (id) => `(() => { const e = document.querySelector('.sv-token[data-id="${id}"]'); return e && e.style.display !== 'none' ? [e.offsetWidth, Math.round(parseFloat(e.style.left)), Math.round(parseFloat(e.style.top))] : null; })()`;
+    const both = async (list, k, what) => { for (const [w, js] of [['GM', (c) => t.g(c)], ['TV', (c) => t.t(c)]]) { const one = await js(wide(lone)); for (const id of list) await t.until(async () => { const r = await js(wide(id)); return !!r && Math.abs(r[0] - one[0] * k) <= 2; }, 3000, `${w}: ${what}`); } };
+    const lone = add(t, 10, 3); await t.until(() => t.g(wide(lone)), 3000, 'the lone one'); await t.until(() => t.t(wide(lone)), 3000, 'the lone one on the TV');
+    await both(ids, 0.5, 'three at half size');
+    const spots = await Promise.all(ids.map((id) => t.g(wide(id)))); t.ok(new Set(spots.map((r) => r.slice(1).join())).size === 3, 'each in its own place', spots);
+    t.ok(ids.every((id) => Math.abs(tok(t, id).x - 7.5 * s) < 0.01), 'where they stand is unchanged');
+    t.handle('layer.update', { mapId: m.id, id: ids[2], hidden: true });
+    await t.until(async () => { const r = await t.t(wide(ids[0])); return !!r && Math.abs(r[2] - (await t.t(wide(ids[1])))[2]) <= 1; }, 3000, 'the TV: the two it shows, side by side');
+    t.handle('layer.update', { mapId: m.id, id: ids[2], hidden: false, size: 2 }); await both(ids.slice(0, 2), 0.5, 'a bigger one does not share');
+    t.handle('layer.update', { mapId: m.id, id: ids[1], x: 8.5 * s }); await both(ids.slice(0, 2), 1, 'full size again');
+    // (audit 25 Dec 2026) one that leaves goes where it is by now: a glide with a fixed end held it for its 180 ms (here: stopped just before its end)
+    t.handle('layer.update', { mapId: m.id, id: ids[1], x: 7.5 * s }); await both(ids.slice(0, 2), 0.5, 'together again'); await t.sleep(400);
+    await t.g(`(() => { const a0 = Element.prototype.animate; window.__anim0 = a0; window.__held = []; Element.prototype.animate = function (k, o) { const a = a0.call(this, k, o); if (o && o.id === 'sv-share') { a.pause(); a.currentTime = 179; window.__held.push(a); } return a; }; })()`);
+    try {
+      t.handle('layer.update', { mapId: m.id, id: ids[1], x: 9.5 * s }); await t.until(() => t.g('window.__held.length > 0'), 3000, 'the glide out of the square');
+      t.handle('layer.update', { mapId: m.id, id: ids[1], x: 12.5 * s }); await t.sleep(600);
+      const at = await t.g(`(() => { const e = document.querySelector('.sv-token[data-id="${ids[1]}"]'); return [parseFloat(e.style.left), parseFloat(getComputedStyle(e).left), e.offsetWidth]; })()`);
+      t.ok(Math.abs(at[0] - at[1]) < at[2] * 0.2, 'it is drawn where it is, not where it was when the glide began', at);
+    } finally { await t.g('(() => { Element.prototype.animate = window.__anim0; for (const a of window.__held) a.cancel(); })()'); }
+    for (const id of [...ids, lone]) t.handle('layer.remove', { mapId: m.id, id });
   });
 
   area.quick('a click selects a token and shows its sheet; H, or the eye on its name line, hides it from the players only', async (t) => {
@@ -554,6 +626,29 @@ module.exports = (area) => {
       const c3 = await snapAt(t, 6.5 * s, 8.5 * s);
       t.ok(toks(t).filter((l) => l.id !== s0).every((l) => Math.hypot((l.x - c3.x) / s, (l.y - c3.y) / s) < 1.5), 'around the right-click', toks(t).map((l) => [(l.x - c3.x) / s, (l.y - c3.y) / s]));
     } finally { P.back(); await t.g(`Play.closePop(); Play.setTool('select')`); await backToLive(t); }
+  });
+
+  // (Glinn 25 Dec 2026) the party came onto the table seen by all, though the eye said Place hidden
+  area.quick('All here follows Place hidden: the party arrives hidden, one from another floor too; its Undo shows that one again', async (t) => {
+    const P = partyOf(t); const was = await t.g('!!Play.ui.tok.hidden'); let up = null;
+    try {
+      const id = await t.newMap('Party hidden (test)'); const s = t.E().grid.size;
+      up = t.handle('floor.add', { dir: 'above' }).id;
+      const h0 = t.handle('layer.add', { mapId: up, path: P.pics[0], role: 'token', x: 3.5 * s, y: 3.5 * s, size: 1 }).selected;
+      t.handle('edit.open', { id }); await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(id)}`), 5000, 'the floor below');
+      await t.g('Play.ui.tok.hidden = true; 0');
+      await tokOpen(t);
+      await t.clickSel('#pop .tg-all');
+      await t.until(async () => /a click places \d+ · hidden/.test(await t.text('#pop .tok-ban .cap')), 3000, 'the banner says hidden');
+      const p = await t.scr(10.5 * s, 6.5 * s); await t.click(p.x, p.y);
+      await t.until(() => toks(t).length === P.names.length, 4000, 'the whole party on the map');
+      t.ok(toks(t).every((l) => l.hidden), 'all hidden', toks(t).map((l) => l.hidden));
+      await t.until(() => t.g(`[...document.querySelectorAll('#toasts .toast')].some((x) => /The party is here, hidden/.test(x.textContent))`), 3000, 'the message says so');
+      await t.g(`[...document.querySelectorAll('#toasts .toast')].find((x) => /The party is here, hidden/.test(x.textContent)).querySelector('.toast-undo').click()`);
+      await t.until(() => toks(t).length === 0, 4000, 'its Undo');
+      const back = t.store.map(up).layers.find((l) => l.id === h0);
+      t.ok(back && !back.hidden, 'the one from the other floor is back there, and seen', back);
+    } finally { P.back(); await t.g(`Play.ui.tok.hidden = ${was}; Play.closePop(); Play.setTool('select')`); await backToLive(t); if (up) t.handle('map.remove', { id: up }); }
   });
 
   area.quick('YD4: the Party tray marks a hero on the map; picked again and clicked on the map: still one token, at the new spot', async (t) => {

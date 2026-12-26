@@ -7,6 +7,7 @@ const { pathToFileURL, fileURLToPath } = require('url');
 const library = require('./library');
 const MdText = require('./mdtext'); // (6 Dec 2026: text handouts)
 const mapstate = require('./mapstate');
+const Geom = require('./renderer/geom'); // (4.1)
 // (7 Dec 2026) the GM's own looks of a Wet floor: a name and the card's values (not Layout, which is the map's), twelve at most
 const cleanWetLooks = (list) => (Array.isArray(list) ? list : []).map((l) => { const name = String((l && l.name) || '').replace(/\s+/g, ' ').trim().slice(0, 18); if (!name || !l.v || typeof l.v !== 'object') return null; const { lies, ...v } = mapstate.cleanLive({ wet: l.v }).wet; return { name, v }; })
   .filter(Boolean).filter((l, i, a) => a.findIndex((x) => x.name === l.name) === i).slice(0, 12);
@@ -16,6 +17,7 @@ const applog = require('./applog');
 const backups = require('./backups');
 const missing = require('./missing');
 const animCache = require('./anim-cache');
+const ClearOut = require('./clear-out');
 const Moments = require('./renderer/moments');
 const SpotifyLink = require('./spotify');
 const createRoomLights = require('./roomlights');
@@ -43,6 +45,7 @@ const DEMO_DIR = app.isPackaged ? path.join(process.resourcesPath, 'demo') : pat
 // 4.0 (Glinn, 23 Dec 2026): and a small one for Cyberpunk RED, the milk alley and the towers (scripts/make_demo_extras.py).
 // The cottage comes last: the newest campaign stands first on the home screen
 const DEMO_PKGS = ['Demo Cyberpunk.tablescape', 'Demo.tablescape'].map((f) => path.join(DEMO_DIR, f)).filter((f) => fs.existsSync(f));
+const PcLoad = require('./pc-load');
 const MEM_GB = Math.round((require('os').totalmem() / 2 ** 30) * 10) / 10;
 const CARD_W_IN = 3.370; // ISO/IEC 7810 ID-1 card (bank card), used for calibration
 
@@ -90,6 +93,7 @@ let settings = {
   duck: true, // the ambience dips while a soundboard, spell or thunder sound plays
   fightAuto: true, // fight music starts with a fight (Initiative) and ends with it
   picture: {}, // per TV (tvKey): { brightness, contrast, gamma, saturation, warmth, black }
+  tvPpi: {}, // (Glinn 25 Dec 2026) the calibration, per TV (tvKey): { ppi, w (its width then), win (the number in a table window) }; ppi above is the one number of before, until a TV takes it (calClaim)
   fpsWatch: true, // ask to lower the effects when the TV stutters
   spellGpu: true, // Second Builder (second-spell-warmup): spell areas drawn by the graphics card (off: the simple drawing)
   mapQuality: {}, // map id -> 'medium' | 'low': lower effects for that map (remembered when the TV stuttered on it)
@@ -180,6 +184,7 @@ function campTableApply(c) {
   if (!t || typeof t !== 'object' || Array.isArray(t)) { c.meta.table = campTableNow(); store.touch(); campTableOf = c.meta.id; return; }
   const o = campTableClean(t);
   for (const k of CAMP_KEYS) { if (k in o) settings[k] = o[k]; else delete settings[k]; }
+  FXDATA.setRules(settings.rules); // (audit 25 Dec 2026: the undo steps' words stayed those of the campaign open before, "Spell area" in Cyberpunk RED)
   if (t.tokens && typeof t.tokens === 'object') settings.tokens = tokenLook({ ...tokenLook(), ...Object.fromEntries(CAMP_TOKENS.filter((k) => k in t.tokens).map((k) => [k, t.tokens[k]])) });
   if (o.phones) {
     if (!settings.players || typeof settings.players !== 'object') settings.players = {};
@@ -261,7 +266,7 @@ function keepRoot() {
 }
 function saveSettings() {
   try { campTableKeep(); } catch (err) { console.error('campaign settings', err); } // (Beta 3.18)
-  writeJson(userFile('settings.json'), settings);
+  writeJson(userFile('settings.json'), settings, 1);
   keepRoot();
 }
 missing.useSettings(() => settings, () => saveSettings()); // (YR11: spell and screen effect sounds are uses too)
@@ -318,18 +323,61 @@ function gmStartDisplay() {
 
 // a TV is remembered by its name and size (its picture settings go with it)
 const tvKeyOf = (d, windowed) => (windowed ? 'window' : `${d.label || 'Display'}|${d.size.width}x${d.size.height}`);
+// (Glinn 25 Dec 2026) the calibration belongs to a TV. The same TV at another resolution (or Windows scaling) is as wide as
+// before, so its number grows with the width; a TV not calibrated yet goes by its diagonal
+const calKeys = (d) => Object.keys(settings.tvPpi || {}).filter((k) => k === tvKeyOf(d, false) || (d.label && k.slice(0, k.lastIndexOf('|')) === d.label));
+function calOf(d, windowed) {
+  const keys = calKeys(d); const key = tvKeyOf(d, false);
+  const c = keys.length ? settings.tvPpi[keys.includes(key) ? key : keys[keys.length - 1]] : null; // (the last one set)
+  if (!c || !(c.ppi > 0) || !(c.w > 0)) return settings.ppi || null;
+  return windowed ? c.win || c.ppi * (1920 / c.w) : c.ppi * (d.size.width / c.w); // (a table window shows its display's whole table, smaller)
+}
+let calWas = null; // what "Use the diagonal" took, for its Undo
+function calSet(ppi) {
+  const { d, windowed } = tableAt(); const key = tvKeyOf(d, false);
+  const all = { ...(settings.tvPpi || {}) };
+  if (!ppi) {
+    if (calOf(d, windowed)) calWas = { tvPpi: Object.fromEntries(calKeys(d).map((k) => [k, all[k]])), ppi: settings.ppi };
+    for (const k of calKeys(d)) delete all[k];
+    settings.ppi = null;
+  } else {
+    delete all[key]; // (the one set last stands last)
+    all[key] = { ppi, w: d.size.width };
+    if (windowed) { // measured in the window: what an inch is on the display itself, and the window's own number
+      const b = player && !player.isDestroyed() ? player.getContentBounds() : tableWinBounds(d);
+      all[key] = { ppi: Math.max(5, ppi * Math.min(b.width / 1920, b.height / 1080)), w: d.size.width, win: ppi };
+    } else settings.ppi = null;
+  }
+  settings.tvPpi = all;
+}
+// the one number of before belongs to the TV the table opens on next; a table in a window leaves it for the TV
+function calClaim(d) {
+  if (!settings.ppi) return;
+  if (!calKeys(d).length) settings.tvPpi = { ...(settings.tvPpi || {}), [tvKeyOf(d, false)]: { ppi: settings.ppi, w: d.size.width } };
+  settings.ppi = null;
+  saveSettings();
+}
+// the display the table is on, or would open on
+function tableAt() {
+  // (audit 25 Dec 2026: an open table is where it is. With the GM window on the TV's screen too, dragged there or put
+  // there by Windows when the GM's own monitor goes off, the TV was taken for a window of 1920 x 1080: a calibrated map
+  // jumped in size and the TV's picture settings fell away)
+  const on = player && !player.isDestroyed() ? screen.getAllDisplays().find((x) => x.id === playerOnDisplay) : null;
+  const d = on || targetDisplay();
+  return { d, windowed: on ? playerWindowed : isWindowed(d) };
+}
 function view() {
-  const d = targetDisplay();
-  const windowed = isWindowed(d);
+  const { d, windowed } = tableAt();
   const world = windowed ? { w: 1920, h: 1080 } : { w: d.size.width, h: d.size.height };
-  const ppi = settings.ppi || Math.hypot(world.w, world.h) / Math.max(1, settings.diagonal);
+  const cal = calOf(d, windowed);
+  const ppi = cal || Math.hypot(world.w, world.h) / Math.max(1, settings.diagonal);
   const g = gmDisplay();
   return {
     world,
     ppi,
     inches: { w: world.w / ppi, h: world.h / ppi },
     diagonal: settings.diagonal,
-    calibrated: !!settings.ppi,
+    calibrated: !!cal,
     windowed,
     playerOpen: !!player,
     playerDisplayId: d.id,
@@ -360,7 +408,7 @@ const osSeen = new WeakMap(); let osRevNext = 1;
 function osRevOf(map) {
   const os = map.os; if (!os || !Array.isArray(os.items) || !Array.isArray(os.doors)) return 0;
   let e = osSeen.get(map);
-  const rest = `${os.sun}|${os.shadowLen}|${os.shadowAll}|${os.sight}|${os.shadows}|${os.v}`;
+  const rest = `${os.sun}|${os.shadowLen}|${os.shadowAll}|${os.sight}|${os.shadows}|${os.v}|${os.turn ? `${os.turn.q},${os.turn.x},${os.turn.y}` : ''}`; // (turn: a drawing of things that lie the same after a turn, a round pillar say, is another one all the same)
   const same = e && e.rest === rest && e.items.length === os.items.length && e.doors.length === os.doors.length && os.items.every((x, i) => x === e.items[i]) && os.doors.every((x, i) => x === e.doors[i]);
   if (!same) { e = { rev: osRevNext++, rest, items: os.items.slice(), doors: os.doors.slice() }; osSeen.set(map, e); }
   return e.rev;
@@ -472,20 +520,26 @@ const HO_LOOKS = ['holo', 'up', 'wide', 'nomad'];
 const hoIsText = (p) => library.kindOf(p) === 'text';
 const hoLook = (p) => { const v = (settings.handoutLook || {})[hoKey(p)]; return HO_LOOKS.includes(v) ? v : 'holo'; };
 const hoZoom = (p) => { const v = Number((settings.handoutZoom || {})[hoKey(p)]); return v > 0 ? v : null; }; // (22 Dec 2026) the text's size: none, by itself (md-handout.js)
-const hoTextMemo = new Map(); // path → { sig, size, html, title }
+const hoTextMemo = new Map(); // path → { sig, size, rev, html, title }
 function hoText(p) {
   let st = null;
   try { st = fs.statSync(p); } catch { return { error: 'The text is no longer in the library' }; }
-  if (st.size > MdText.MAX_BYTES) return { error: `That text is too long for a handout (${Math.round(st.size / 1024)} KB; 200 KB at most)` };
+  if (st.size > MdText.MAX_BYTES) return { long: true, error: `That text is too long for a handout (${Math.round(st.size / 1024)} KB; 200 KB at most)` };
   const sig = `${st.size}|${st.mtimeMs}`;
   const kept = hoTextMemo.get(p);
   if (kept && kept.sig === sig) return kept;
   let raw = '';
   try { raw = fs.readFileSync(p, 'utf8'); } catch (err) { return { error: `The text could not be read: ${err.message}` }; }
-  const r = { sig, size: st.size, ...MdText.render(raw, MdText.kindOf(p)) };
+  const T = MdText.render(raw, MdText.kindOf(p));
+  const r = { sig, size: st.size, rev: createHash('sha1').update(`${T.title}|${T.html}`).digest('base64url').slice(0, 8), ...T }; // (rev: another one when the words change, for the phones)
   hoTextMemo.set(p, r);
   if (hoTextMemo.size > 40) hoTextMemo.delete(hoTextMemo.keys().next().value);
   return r;
+}
+// a text for the phones: as hoText; one that can't be read for a moment (the GM is saving it) stays as it was
+function hoTextPhone(p) {
+  const T = hoText(p);
+  return T.error && !T.long ? hoTextMemo.get(p) || T : T;
 }
 // the TV's name for a handout: its path for a picture (whose address names the file anyway), a key for a text
 const hoTv = (p) => (hoIsText(p) ? `t${createHash('sha1').update(`tv|${p}`).digest('base64url').slice(0, 14)}` : p);
@@ -533,9 +587,11 @@ function handoutsFor(dev) {
     .map((x) => {
       // (audit YK11) pname: the name the GM gave it for the players (never the file's name); nothing when he gave none
       if (!hoIsText(x.path)) return { url: Remote ? Remote.faceUrl(x.path) : null, mine: x.to !== 'all', ...(x.pname ? { pname: x.pname } : {}) };
-      // (6 Dec 2026) a text: the rendered text and its look, under an id that says nothing (no file, nothing to fetch)
-      const T = hoText(x.path);
-      return T.error ? null : { id: `t${createHash('sha1').update(`ph|${x.path}|${T.sig}`).digest('base64url').slice(0, 14)}`, text: { html: T.html, title: T.title }, look: hoLook(x.path), mine: x.to !== 'all', ...(x.pname ? { pname: x.pname } : {}) };
+      // (6 Dec 2026) a text: its title and look, under an id that says nothing (no file's name)
+      // (Glinn 25 Dec 2026: id is the address the phone fetches the text from, once, and again when rev is another one. The whole
+      // text went out with every state, and its id was a new one with every correction: it closed on the phones and was New again)
+      const T = hoTextPhone(x.path);
+      return T.error ? null : { id: Remote ? Remote.textUrl(x.path) : null, rev: T.rev, text: { title: T.title }, look: hoLook(x.path), mine: x.to !== 'all', ...(x.pname ? { pname: x.pname } : {}) };
     }).filter(Boolean);
 }
 // the chapter of the map on the table (or the one being prepared): where a thing was found
@@ -689,7 +745,7 @@ function hotbarInfo(c) {
 // order on top, a grid of buttons (your own, or the hotbar's slots), pages up and down. The player screen (a tablet,
 // or a window on another screen of this PC) shows the party, and in a fight the turn order with pictures.
 // Buttons are hotbar items; tokens, spells and panels need the mouse on the map (greyed "PC" on the phone).
-const REMOTE_PC = (it) => ['token', 'asset', 'spell', 'tool'].includes(it.kind) || (it.kind === 'do' && /^(fit|sel-|page-)/.test(String(it.ref))) || (it.kind === 'fog' && typeof it.ref === 'string' && ['reveal', 'cover', 'brush', 'rect', 'room'].includes(it.ref));
+const REMOTE_PC = (it) => ['token', 'asset', 'spell', 'tool'].includes(it.kind) || (it.kind === 'do' && /^(fit|sel-|page-)/.test(String(it.ref))) || (it.kind === 'fog' && typeof it.ref === 'string' && ['reveal', 'cover', 'brush', 'lasso', 'rect', 'room'].includes(it.ref));
 const hotKey = (it) => `${it.kind}:${JSON.stringify(it.ref ?? null)}`;
 const isSfxRef = (r) => /^Audio\/SFX\//i.test((r && r.rel) || '') || /\bsfx\b/i.test((r && (r.rel || r.path)) || '');
 // what lights up on the phone (as hotLive in gm-play.js, for what a phone can press)
@@ -811,7 +867,7 @@ function remoteDeckView(hot, which, keepPc) {
 
 // faces for the turn order: a player's chosen portrait, the token on the map, a library portrait of that name
 const FACE_IMG = /\.(png|jpe?g|webp|gif|avif)$/i;
-const faceNorm = (s) => String(s || '').toLowerCase().replace(/\.[a-z0-9]+$/, '').replace(/\b(portrait|token|pc|art|face)\b/g, ' ').replace(/[^a-z0-9]+/g, '').replace(/\d+$/, '');
+const faceNorm = (s) => String(s || '').toLowerCase().replace(/\.[a-z0-9]+$/, '').normalize('NFC').replace(/(?<![\p{L}\p{N}_])(portrait|token|pc|art|face)(?![\p{L}\p{N}_])/gu, ' ').replace(/[^\p{L}\p{N}]+/gu, '').replace(/\d+$/, ''); // (audit 25 Dec 2026: letters of every script: "Jörg" and "Jürg" were one name and got one face, a name in Cyrillic none)
 let portraitIdx = { at: 0, map: new Map(), busy: false };
 // (4.2.2) the library's portraits and tokens by name: looked through in the background (only names, no thumbnails),
 // at most every 5 minutes; until then the last list
@@ -996,9 +1052,16 @@ function dressToks(map, layers) {
 // it with each token as ring: { cx, cy, r }; a fight picture is another file with its own. Never saved with the map.
 // the phones' copy of a picture with its own ring: the square round the ring (a PNG, see-through kept), w wide at most;
 // null without a ring, for a video, or when it cannot be read
+// (audit 25 Dec 2026: kept, by file, its time and its ring: every phone asks for every face again at every turn, and each
+// time the whole picture was read, cut and packed as a PNG in the main process, also for "not changed")
+const ringPics = new Map(); let ringPicsSize = 0; // "file|w" → { buf, sig }, the oldest out past 64 MB
 function ringPic(f, w) {
   const R = library.ringOf(f);
   if (!R || /\.mp4$/i.test(String(f))) return null;
+  let st; try { st = fs.statSync(f); } catch { return null; }
+  const sig = `${R.cx}_${R.cy}_${R.r}_${st.size.toString(36)}${Math.round(st.mtimeMs).toString(36)}`; const k = `${f}|${w}`;
+  const had = ringPics.get(k);
+  if (had && had.sig === sig) return had;
   const { nativeImage } = require('electron');
   const im = nativeImage.createFromPath(f);
   if (im.isEmpty()) return null;
@@ -1008,7 +1071,51 @@ function ringPic(f, w) {
   if (!(half >= 4)) return null;
   let out = im.crop({ x: Math.round(x - half), y: Math.round(y - half), width: Math.round(half * 2), height: Math.round(half * 2) });
   if (w > 0 && half * 2 > w) out = out.resize({ width: Math.round(w), quality: 'good' });
-  return { buf: out.toPNG(), sig: `${R.cx}_${R.cy}_${R.r}` };
+  const v = { buf: out.toPNG(), sig };
+  if (had) { ringPics.delete(k); ringPicsSize -= had.buf.length; }
+  ringPics.set(k, v); ringPicsSize += v.buf.length;
+  for (const [k0, x] of ringPics) { if (ringPicsSize <= 64 * 1024 * 1024 || k0 === k) break; ringPics.delete(k0); ringPicsSize -= x.buf.length; }
+  return v;
+}
+// (Glinn 25 Dec 2026: phones load less) a face for the phones: small, see-through edges kept. The Library's own small picture (320 px,
+// WebP) when there is one, else made here (its shorter side 200 px, PNG). null, and the file goes out as it is: one that moves,
+// one that is small already, one that can't be read here
+const facePics = new Map(); // file → { sig, buf, type, asIs }
+async function facePic(f) {
+  if (!FACE_IMG.test(f)) return null;
+  let st; try { st = await fs.promises.stat(f); } catch { return null; }
+  const sig = `${st.size.toString(36)}${Math.round(st.mtimeMs).toString(36)}`;
+  let v = facePics.get(f);
+  if (v && v.sig === sig && v.buf) return v;
+  if (!v || v.sig !== sig) v = { sig, buf: null, type: null, asIs: st.size <= 40 * 1024 || await picMoves(f), tried: false };
+  if (!v.asIs) {
+    const u = library.thumbUrl(f);
+    if (u) { try { v.buf = await fs.promises.readFile(fileURLToPath(u)); v.type = 'image/webp'; } catch { v.buf = null; } }
+    if (!v.buf && !v.tried) {
+      v.tried = true; // (a WebP can't be read here: it goes out whole until the Library has made its small picture)
+      const { nativeImage } = require('electron'); const im = nativeImage.createFromPath(f);
+      if (!im.isEmpty()) {
+        const { width, height } = im.getSize(); const jpg = /\.jpe?g$/i.test(f);
+        const out = Math.min(width, height) > 200 ? im.resize(width <= height ? { width: 200, quality: 'good' } : { height: 200, quality: 'good' }) : im;
+        v.buf = jpg ? out.toJPEG(82) : out.toPNG(); v.type = jpg ? 'image/jpeg' : 'image/png';
+      }
+    }
+  }
+  facePics.delete(f); facePics.set(f, v);
+  if (facePics.size > 200) facePics.delete(facePics.keys().next().value);
+  return v.buf ? v : null;
+}
+// does this picture move? A GIF is taken to; WebP, PNG and AVIF say so near their start
+async function picMoves(f) {
+  if (/\.gif$/i.test(f)) return true;
+  let h = null; const b = Buffer.alloc(65536);
+  try { h = await fs.promises.open(f, 'r'); const { bytesRead } = await h.read(b, 0, b.length, 0); return picMovesIn(b.subarray(0, bytesRead)); } catch { return false; } finally { if (h) await h.close().catch(() => {}); }
+}
+function picMovesIn(b) {
+  const at = (i, n) => b.toString('latin1', i, i + n);
+  if (at(0, 4) === 'RIFF' && at(8, 4) === 'WEBP') return at(12, 4) === 'VP8X' && !!(b[20] & 2);
+  if (at(1, 3) === 'PNG') { for (let i = 8; i + 8 <= b.length; i += 12 + b.readUInt32BE(i)) { const k = at(i + 4, 4); if (k === 'acTL') return true; if (k === 'IDAT') return false; } return false; }
+  return at(4, 4) === 'ftyp' && at(8, Math.max(0, Math.min(b.readUInt32BE(0), 64) - 8)).includes('avis');
 }
 function ringToks(layers) {
   let copy = null;
@@ -1031,7 +1138,7 @@ function clearLooks(mapId) { // Start fight, The fight is over: every token of t
   const m = store.map(mapId);
   if (!m) return;
   let hit = false;
-  for (const l of m.layers) if (l.look) { delete l.look; hit = true; }
+  for (const l of m.layers) if (l.look) { delete l.look; hit = true; looseNote(mapId, 'layer.update', { id: l.id, look: null }); }
   if (hit) store.touch(mapId);
 }
 // 4.7: the party's pictures (portrait, Talk sprite, map token) that are not in the library's Party folder yet
@@ -1064,7 +1171,7 @@ function partyGather() {
     let to = path.join(dir, p.base);
     for (let i = 2; fs.existsSync(to); i++) to = path.join(dir, `${p.name} (${i})${p.ext}`);
     try { fs.renameSync(f, to); } catch { try { fs.copyFileSync(f, to); fs.unlinkSync(f); } catch (err) { applog.log.warn(`party: could not move ${f}: ${err.message}`); continue; } }
-    moved.set(path.normalize(f).toLowerCase(), to);
+    moved.set(path.normalize(f).toLowerCase(), to); fileMoves.push({ from: library.toRef(f), to: library.toRef(to) });
   }
   const fix = (o) => {
     let hit = false;
@@ -1100,7 +1207,12 @@ function charCards(face = (f) => (f ? pathToFileURL(f).href : null)) {
   const cols = initCols();
   const hpc = cols.find((x) => x.kind === 'hp'); const acc = cols.find((x) => x.kind === 'ac'); const cdc = cols.find((x) => x.kind === 'cond');
   const pm = prepMap(); // (YD13) the open map: a hero's conditions there when no fight holds them
-  const tokConds = (name) => (pm ? [...new Set(pm.layers.filter((l) => l.role === 'token' && playerOf(pm.id, l) === name).flatMap((l) => l.cond || []))] : []);
+  let condBy = null; // (audit 25 Dec 2026: whose token is whose is asked once for all of them; it was asked again for each player: tokens × players × players, in every state)
+  const tokConds = (name) => {
+    if (!pm) return [];
+    if (!condBy) { condBy = new Map(); for (const l of pm.layers) { const n = l.role === 'token' && playerOf(pm.id, l); if (n) condBy.set(n, [...(condBy.get(n) || []), ...(l.cond || [])]); } }
+    return [...new Set(condBy.get(name) || [])];
+  };
   return (c.meta.party || []).map((name) => {
     const ch = charOf(name) || {};
     const st = pcStats(name) || {};
@@ -1142,10 +1254,13 @@ function renamePc(from, to0) {
   if (c.meta.away) c.meta.away = c.meta.away.map((n) => (n === from ? to : n));
   if (Array.isArray(c.meta.partyBag)) c.meta.partyBag = c.meta.partyBag.map((x) => (Array.isArray(x.to) && x.to.includes(from) ? { ...x, to: x.to.map((n) => (n === from ? to : n)) } : x)); // (the Party bag: what is this character's stays theirs)
   // (bug hunt MA7, 30 Nov 2026) and what else goes by the name: a token made "this player's token" (a familiar), and the phone that holds the character
-  for (const id of store.allMapIds()) { const mp = store.map(id); let hit = false; for (const l of (mp && mp.layers) || []) if (l.player === from) { l.player = to; hit = true; } if (hit) store.touch(id); }
+  // (audit 25 Dec 2026: in the undo steps and on the maps deleted this evening too: Ctrl Z after a rename left the familiar without its player)
+  const theirs = (ls) => { let hit = false; for (const l of ls || []) if (l.player === from) { l.player = to; hit = true; } return hit; };
+  for (const [id, mp] of c.maps) { const H = c.history.get(id); if (H) for (const s of [...H.undo, ...H.redo]) theirs(s.layers); if (theirs(mp && mp.layers)) store.touch(id); }
   let phones = false;
   for (const d of (settings.remote && settings.remote.devices) || []) if (d.char === from) { d.char = to; phones = true; }
   if (phones) saveSettings();
+  for (const P of initPrep.values()) for (const e of P.entries) if (e.pc && e.name === from) e.name = to;
   const I = state.init;
   if (I) {
     for (const e of I.entries) if (e.pc && e.name === from) e.name = to;
@@ -1168,8 +1283,9 @@ function charSet(name, patch, liveOnly = false) {
   // Prototype 17: what their token sees and carries
   if ('eye' in patch) ch.eye = !!patch.eye;
   if ('carry' in patch) ch.carry = CARRY_KEYS.includes(patch.carry) ? patch.carry : 'none';
-  if ('bright' in patch) ch.bright = num(patch.bright, [0, 120]) ?? 0;
-  if ('dim' in patch) ch.dim = num(patch.dim, [0, 240]) ?? 0;
+  // (audit 25 Dec 2026: emptied, the field shows 20 and 40 in grey and the light was 0: now it is what the field says)
+  if ('bright' in patch) { const v = num(patch.bright, [0, 120]); if (v == null) delete ch.bright; else ch.bright = v; }
+  if ('dim' in patch) { const v = num(patch.dim, [0, 240]); if (v == null) delete ch.dim; else ch.dim = v; }
   if ('sight' in patch) ch.sight = num(patch.sight, [0, 600]) ?? 0;
   if ('darkvision' in patch) ch.dark = num(patch.darkvision, CHAR_NUM.dark);
   if (!liveOnly) {
@@ -1280,7 +1396,7 @@ function remotePlayers() {
   const party = (c.meta.party || []).filter((x) => !away.has(x)).map((x) => ({ name: x, color: colorOf(x), face: Remote.faceUrl(faceFor({ name: x, pc: true, tokens: [] }, state.liveMapId)) }));
   const live = store.map(state.liveMapId);
   let fight = null;
-  const I = state.init && state.init.running && state.init.show ? initInfo(true) : null; // (4.2.2) hidden from the players on the TV: here too
+  const I = state.init && state.init.running && state.init.show && onTvMap(state.init.mapId) ? initInfo(true) : null; // (4.2.2) hidden from the players on the TV: here too (25 Dec 2026: another map on the TV too)
   if (I && I.cur >= 0) {
     const by = new Map(I.entries.map((e) => [e.id, e]));
     const rot = [...I.units.slice(I.cur), ...I.units.slice(0, I.cur)];
@@ -1299,7 +1415,7 @@ function remotePlayers() {
     fight = { round: (combatInfo() || {}).n ?? null, cards };
   }
   // (7 Dec 2026) rules: the game's id only ('cpred' …), for the phone's colours (app.css body[data-rules]); never its words
-  return { role: 'player', campaign: c.meta.name, party, fight, rules: FXDATA.rulesOf(settings.rules).id, icons: iconLook() }; // (Prototype 2: no map name here, it could be a spoiler)
+  return { role: 'player', campaign: c.meta.name, camp: c.meta.id /* (only told apart by it: what this phone has seen of its Party bag) */, party, fight, rules: FXDATA.rulesOf(settings.rules).id, icons: iconLook() }; // (Prototype 2: no map name here, it could be a spoiler)
 }
 // what every device sees alike, made once per change (and once a second at most otherwise: moments end on their own)
 let remoteGen = 0; let remoteMemo = null; let gmToasts = []; // (YV16)
@@ -1376,8 +1492,9 @@ async function remoteRun(op, a, dev) {
     const r = await Players.run(op, a, dev);
     if (op === 'pick' && r && r.ok && dev.char && dev.char !== was) { // (audit YM7: the GM hears who joined; the join card lights them)
       sendEvent({ kind: 'toast', text: `${dev.char} joined`, ms: 4000 });
-      if (state.join) { joinCheck(); broadcast(); }
+      if (state.join) joinCheck();
     }
+    if ((op === 'pick' || op === 'unpick') && r && r.ok) broadcast(); // (audit 25 Dec 2026: who holds whom: the Player phones panel stayed as it was until something else changed)
     return r;
   }
   switch (op) {
@@ -1632,17 +1749,34 @@ function notesInfo(c = store.cur) {
   // (YK31.3: changed only by lines the app writes itself, such as a handout shown, does not ask to export; typed since the last export does)
   return { text: n.text || '', changed: n.changed || 0, exported: n.exported || 0, dirty: !!(n.text && (n.typed || 0) > (n.exported || 0)), file: n.file || null };
 }
+// (Glinn 25 Dec 2026: the file was named by the day of the export: exported after midnight, it was written over by the next
+// evening's. Named by the day the evening began (its line in the log); a file of that name that holds another evening stays, and
+// this one gets "(2)". The same evening exported again: its own file, made new)
+const nightLine = (text) => String(text || '').split(/\r?\n/).find((l) => NIGHT_MARK.test(l)) || null;
+function sessionLogFile(dir, body, last) {
+  const mark = nightLine(body); const on = mark ? mark.replace(/^── | ──$/g, '') : '';
+  let d = /^\d{1,2} \p{L}+\.? \d{4}$/u.test(on) ? new Date(on) : null;
+  if (!d || Number.isNaN(d.getTime())) d = new Date(last || Date.now());
+  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const mine = (f) => {
+    let was; try { was = fs.readFileSync(f, 'utf8'); } catch (err) { return err.code !== 'EISDIR'; } // (not there: free; it cannot be read: writing it says why)
+    const m = nightLine(was); if (mark || m) return m === mark;
+    return body.includes(was.replace(/^[^\n]*\n\n_Exported [^\n]*_\n\n/, '').trim()); // (a log without an evening's line: nothing of that file is lost)
+  };
+  let file = path.join(dir, `${day}.md`);
+  for (let i = 2; i < 200 && !mine(file); i++) file = path.join(dir, `${day} (${i}).md`);
+  return file;
+}
 function exportNotes() {
   const c = store.cur;
   if (!c) return { ok: false };
   const n = c.meta.notes || {};
-  const d = new Date();
-  const day = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
-  const when = d.toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
-  const file = path.join(c.dir, 'Session logs', `${day}.md`); // (YK31.4: was 'Notes')
+  const when = new Date().toLocaleString('en-GB', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  const body = tonightOf(n.text);
+  const file = sessionLogFile(path.join(c.dir, 'Session logs'), body, c.meta.lastSession); // (YK31.4: was 'Notes')
   try {
     fs.mkdirSync(path.dirname(file), { recursive: true });
-    fs.writeFileSync(file, `# ${c.meta.name}: session log\n\n_Exported ${when}_\n\n${tonightOf(n.text)}\n`); // (audit YK12: tonight, not the whole campaign)
+    fs.writeFileSync(file, `# ${c.meta.name}: session log\n\n_Exported ${when}_\n\n${body}\n`); // (audit YK12: tonight, not the whole campaign)
   } catch (err) { return { ok: false, error: `The session log could not be exported: ${err && err.message ? err.message : err}` }; } // (YK31.5: says so)
   c.meta.notes = { ...n, exported: Date.now(), file };
   store.touch();
@@ -1687,10 +1821,12 @@ const pictureFor = (key) => ({ ...PIC_DEF, ...((settings.picture || {})[key] || 
 const QL = ['low', 'medium', 'high'];
 // a map can need lighter effects than the rest (it made the TV stutter): the lower of the two counts
 const perfOptions = {
-  tvFps: [0, 20, 30, 40, 60], fxRes: [0, 50, 75, 100], particles: [0, 25, 50, 75, 100],
+  tvFps: [0, 20, 30, 40, 60], fxRes: [0, 50, 60, 75, 80, 88, 100], particles: [0, 25, 45, 50, 70, 75, 85, 100],
+  fxLight: ['auto', 'light', 'full'], fxSteps: ['auto', 'steps', 'smooth'], backdrop: ['auto', 'dim', 'blur'], mapRest: ['auto', 'rest', 'move'], // (24 Dec 2026: the TV's light versions by hand; auto: as the slider says)
+  gmRes: [0, 50, 60, 80, 88, 100], gmParticles: [0, 25, 45, 70, 85, 100], gmTreeShade: ['auto', 'off', 'ground', 'full'], gmLight: ['auto', 'light', 'full'], gmSteps: ['auto', 'steps', 'smooth'], // (26 Dec 2026: the same rows for the GM screen)
   treeShade: ['auto', 'off', 'ground', 'full'], travelRate: ['auto', 'light', '20', '30', 'smooth'],
   preloadMap: ['auto', 'off', 'edit'], mapCache: ['normal', 'minimal', 'extended'], backgroundPrep: [true, false],
-  autoLower: [false, true], autoDraw: [false, true], dmDetail: [25, 0, 50, 75, 100], tvDetail: [100, 0, 25, 50, 75], basePreset: ['Balanced', 'Best', 'Light', 'Low', 'Custom'], followAssets: [true, false]
+  autoLower: [false, true], autoDraw: [false, true], dmDetail: [25, -25, 0, 50, 75, 100], tvDetail: [50, -25, 0, 25, 75, 100], basePreset: ['Balanced', 'Best', 'Light', 'Low', 'Potato PC', 'Custom'] /* (24 Dec 2026: -25 is Potato PC, left of 0 %) */, followAssets: [true, false]
 };
 function perfState() {
   const p = {};
@@ -1713,12 +1849,12 @@ function qualityFor(mapId) {
 }
 
 // ---------- screen moments: what plays with them ----------
-let sfxCache = { at: 0, list: [] };
+let sfxCache = { at: 0, list: [], hit: new Map() }; // (hit: a screen effect → the sound of that list whose name fits it)
 function sfxLibrary(fresh) {
   if (fresh || Date.now() - sfxCache.at > 10000) {
     let list = [];
-    try { list = library.listLibrary().filter((it) => it.cat === 'sounds' && (/^Audio\/SFX\//i.test(it.rel) || /\bsfx\b/i.test(it.rel))); } catch {}
-    sfxCache = { at: Date.now(), list };
+    try { list = library.listSounds().filter((it) => it.cat === 'sounds' && (/^Audio\/SFX\//i.test(it.rel) || /\bsfx\b/i.test(it.rel))); } catch {}
+    sfxCache = { at: Date.now(), list, hit: new Map() };
   }
   return sfxCache.list;
 }
@@ -1729,7 +1865,12 @@ function momentSound(id, fresh) {
   if (own === 'none') return { none: true, name: 'No sound' };
   if (own && fs.existsSync(own)) return { url: pathToFileURL(own).href, name: path.parse(own).name, path: own, own: true };
   const d = Moments.BY[id];
-  const hit = d && d.words.length ? sfxLibrary(fresh).find((it) => d.words.some((w) => it.name.toLowerCase().includes(w))) : null;
+  let hit = null;
+  if (d && d.words.length) { // (audit 25 Dec 2026: found once for a list, not for every screen effect in every state the app sends)
+    const list = sfxLibrary(fresh); const kept = sfxCache.hit;
+    if (!kept.has(id)) kept.set(id, list.find((it) => { const n = it.name.toLowerCase(); return d.words.some((w) => n.includes(w)); }) || null);
+    hit = kept.get(id);
+  }
   if (hit) return { url: pathToFileURL(hit.path).href, name: hit.name, path: hit.path, match: true };
   if (id === 'lightning') return { name: 'Thunder', builtin: true }; // the thunder comes with the flash
   return { url: `sfx/moment-${id}.${BUILT_WAV.has(id) ? 'wav' : 'ogg'}`, name: 'Built-in', builtin: true };
@@ -2014,16 +2155,51 @@ function spotifyState() {
   const sp = settings.spotify || {};
   return { ...i, moods: sp.moods || [], device: sp.device || '', deviceName: sp.deviceName || '', volume: sp.volume ?? null, duck: sp.duck ?? 0.4, playingMood: state.spotifyMood || null, fightMood: !!state.spotifyFight };
 }
+// (audit 25 Dec 2026) what Mute paused is played on at Unmute only while nothing else was asked of Spotify since: played or
+// stopped by hand, a fight over, home or the session ended. Unmute used to start the old music again after all of these
+function spotifyUnquiet() { state.spotifyQuieted = false; clearTimeout(spotifyQuietT); spotifyQuietT = null; spotifyWant = null; }
+// (Glinn 25 Dec 2026) a mood that starts by itself (a fight, a trigger, a cue, a snapshot) while the table is muted is only noted
+// and starts at Unmute: { id, fight, prev }, the last one wanted (prev: what a fight's mood took the place of, should the fight end
+// before). Anything asked of Spotify by hand meanwhile forgets it
+let spotifyWant = null;
+function spotifyAuto(id) {
+  if (!state.quiet) { spotifyPlay(id).catch(() => {}); return null; }
+  return (spotifyWant = { id, fight: false, prev: null, over: spotifyWant }); // (over: what it took the place of, should its trigger be taken back)
+}
+// a trigger taken back before Unmute: its note goes, and what it took the place of waits again
+function spotifyUnnote(notes) {
+  for (const n of notes || []) n.off = true;
+  if (!notes || !spotifyWant) return;
+  const under = (n) => { while (n && (n.off || n.fight)) n = n.fight ? n.prev : n.over; return n || null; }; // (a fight's note down there: that fight is over)
+  let w = spotifyWant; while (w && w.off) w = w.over;
+  if (!w || !w.fight) { spotifyWant = w || null; return; }
+  const prev = under(w.prev);
+  if (!fightSpotifyWas) { spotifyWant = prev; return; }
+  if (prev !== w.prev) fightSpotifyBefore = prev ? prev.id : state.spotifyQuieted && !state.spotifyFight ? state.spotifyMood : null; // (a fight's mood came on top of it)
+  spotifyWant = { id: fightSpotifyId, fight: true, prev };
+}
+// Unmute: what was noted, if its mood is still there
+function spotifyWanted() {
+  const w = spotifyWant; spotifyWant = null;
+  const mood = w && spotifyMood(w.id);
+  if (!mood) return false;
+  spotifyUnquiet();
+  if (w.fight) fightSpotifyStart(mood); else spotifyPlay(mood).catch(() => {});
+  return true;
+}
 async function spotifyPlay(id, o = {}) {
   const mood = typeof id === 'object' && id ? id : spotifyMood(id);
   if (!mood || !Spotify) return { ok: false, error: 'No such mood' };
   const sp = settings.spotify;
+  const paused = state.spotifyQuieted; spotifyWant = null;
   const r = await Spotify.play(mood, { device: sp.device || null, volume: sp.volume ?? undefined });
+  if (r.ok && paused) { const w = spotifyWant; spotifyUnquiet(); spotifyWant = w; } // (w: noted while this one was on its way)
   if (r.ok) { state.spotifyMood = mood.id || null; if (!o.fight) state.spotifyFight = false; broadcastGm(); }
   return r;
 }
 async function spotifyStop() {
   if (!Spotify) return { ok: false };
+  spotifyUnquiet();
   const r = await Spotify.stop();
   state.spotifyMood = null;
   state.spotifyFight = false;
@@ -2035,26 +2211,51 @@ let fightSpotifyWas = false;
 let fightSpotifyBefore = null; // YL24: the mood that played before the fight, played again after it
 let spotifyQuietT = null; // YL38: Spotify pauses when the Mute fade ends
 let fightSpotifyFailed = false; // YL34: Spotify could not play the fight's mood: the chapter's file plays instead
+let fightSpotifyId = null; let fightSpotifyCh = null; // (Glinn 25 Dec 2026) the fight's mood, and the chapter it came from
+function fightSpotifyStart(mood) {
+  state.spotifyFight = true; spotifyPlay(mood, { fight: true }).then((r) => {
+    if (r && r.ok) { state.spotifyFight = true; return; }
+    if (!fightSpotifyWas || fightSpotifyId !== mood.id) return;
+    // (YL34) Spotify closed, no device or an error: the GM hears why, and the chapter's fight file plays
+    fightSpotifyFailed = true; state.spotifyFight = false; fightSpotifyBefore = null;
+    if (gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'toast', text: (r && r.error) || 'Spotify could not play the fight music', ms: 6000, spotify: !!(r && r.noDevice) });
+    sendSound(); broadcastGm();
+  }).catch(() => {});
+}
 function syncSpotifyFight() {
   const mood = player ? fightMood() : null;
   const on = !!(mood && fighting());
-  if (on === fightSpotifyWas) return;
+  const ch = on ? fightMoodChapter() : null; const chId = ch ? ch.id : null;
+  if (on === fightSpotifyWas) {
+    // (Glinn 25 Dec 2026) the table's map changed to one of another chapter: its fight mood takes over. The same mood plays on;
+    // music picked or stopped by hand during the fight stays as it is
+    if (!on || chId === fightSpotifyCh) return;
+    fightSpotifyCh = chId;
+    if (mood.id === fightSpotifyId) return;
+    fightSpotifyId = mood.id;
+    if (!(spotifyWant ? spotifyWant.fight : state.spotifyFight || fightSpotifyFailed)) return;
+    fightSpotifyFailed = false;
+    if (state.quiet) spotifyWant = { id: mood.id, fight: true, prev: spotifyWant ? spotifyWant.prev : null }; else fightSpotifyStart(mood);
+    return;
+  }
   fightSpotifyWas = on;
   fightSpotifyFailed = false;
+  fightSpotifyId = on ? mood.id : null; fightSpotifyCh = chId;
   if (on) {
-    fightSpotifyBefore = !state.spotifyFight && state.spotifyMood && spotifyNow && spotifyNow.playing && spotifyMood(state.spotifyMood) ? state.spotifyMood : null;
-    state.spotifyFight = true; spotifyPlay(mood, { fight: true }).then((r) => {
-      if (r && r.ok) { state.spotifyFight = true; return; }
-      if (!fightSpotifyWas) return;
-      // (YL34) Spotify closed, no device or an error: the GM hears why, and the chapter's fight file plays
-      fightSpotifyFailed = true; state.spotifyFight = false; fightSpotifyBefore = null;
-      if (gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'toast', text: (r && r.error) || 'Spotify could not play the fight music', ms: 6000, spotify: !!(r && r.noDevice) });
-      sendSound(); broadcastGm();
-    }).catch(() => {});
-  } else if (state.spotifyFight) {
-    const back = fightSpotifyBefore; fightSpotifyBefore = null;
-    if (back) spotifyPlay(back); else spotifyStop();
-  } else fightSpotifyBefore = null; // (a mood picked by hand during the fight stays)
+    // (muted: what Mute paused, or what waits for Unmute, counts as playing)
+    const was = spotifyWant ? spotifyWant.id : !state.spotifyFight && ((spotifyNow && spotifyNow.playing) || state.spotifyQuieted) ? state.spotifyMood : null;
+    fightSpotifyBefore = was && spotifyMood(was) ? was : null;
+    if (state.quiet) spotifyWant = { id: mood.id, fight: true, prev: spotifyWant }; else fightSpotifyStart(mood);
+    return;
+  }
+  const back = fightSpotifyBefore; fightSpotifyBefore = null;
+  if (spotifyWant && spotifyWant.fight) spotifyWant = spotifyWant.prev; // (its music never started: over before Unmute)
+  if (!state.spotifyFight) return; // (a mood picked by hand during the fight stays)
+  if (!state.quiet) { if (back) spotifyPlay(back); else spotifyStop(); return; }
+  const low = back ? { id: back, fight: false, prev: null, over: null } : null; const next = spotifyWant || low;
+  if (low && spotifyWant) { let n = spotifyWant; for (let x; (x = n.fight ? n.prev : n.over);) n = x; n[n.fight ? 'prev' : 'over'] = low; } // (under a trigger's mood, should that be taken back)
+  // (muted: the fight's music does not come back at Unmute; what was there before it does)
+  spotifyStop(); spotifyWant = next;
 }
 
 // Speed 5 (WE1): the session log (up to half a million characters) went to the GM screen with every state. It goes
@@ -2120,7 +2321,7 @@ function gmState() {
       picture: pictureFor(v.tvKey), fpsWatch: settings.fpsWatch !== false, spellGpu: settings.spellGpu !== false, buildWide: settings.buildWide !== false, mapQuality: settings.mapQuality || {},
       liveQuality: qualityFor(state.liveMapId), editQuality: detailQuality(perfState().dmDetail),
       momentStars: settings.momentStars || [], momentSounds: momentSoundNames(), boardVolumeNow: settings.boardVolume ?? 0.8, momentLook: settings.momentLook || {}, soundPads: settings.soundPads || {}, padStarsKept: !!settings.padStarsKept,
-      tokens: tokenLook(),
+      tokens: tokenLook(), fogWalls: settings.fogWalls !== false,
       tokCols: tokColsOf(edit),
       videoPath: VIDEO_PATHS.includes(settings.videoPath) ? settings.videoPath : 'noOverlay', videoPathNow: VIDEO_PATH_NOW, // 4.11.3
     },
@@ -2198,12 +2399,12 @@ function tableSounds() {
   const own = live.layers.filter((l) => l.role === 'audio' && !l.hidden);
   return { mapId: live.id, name: live.name, sounds: own.map((l) => ({ id: l.id, name: l.name, volume: l.volume ?? 0.6, muted: !!l.muted, missing: !!l.missing })),
     video: live.bg && live.bg.kind === 'video' ? live.bg.volume || 0 : null,
-    ambience: !own.some((l) => !l.muted) && ch && ch.ambience ? { chapterId: ch.id, name: ch.ambience.name, volume: ch.ambience.volume ?? 0.5, missing: !!ch.ambience.missing } : null };
+    ambience: !own.some((l) => !l.muted && !l.missing) && ch && ch.ambience ? { chapterId: ch.id, name: ch.ambience.name, volume: ch.ambience.volume ?? 0.5, missing: !!ch.ambience.missing } : null };
 }
 
 function ambienceFor(liveMap) {
   if (!liveMap) return null;
-  const hasOwn = liveMap.layers.some((l) => l.role === 'audio' && !l.hidden && !l.muted); // (YL19: a muted map sound gives the chapter's ambience back)
+  const hasOwn = liveMap.layers.some((l) => l.role === 'audio' && !l.hidden && !l.muted && !l.missing); // (YL19: a muted map sound gives the chapter's ambience back) (audit 25 Dec 2026: one whose file is gone too; the table was silent)
   if (hasOwn) return null; // a map's own sounds replace the chapter ambience
   const ch = store.chapterOf(liveMap.id);
   if (!ch || !ch.ambience || ch.ambience.missing || state.chMuted[ch.id]) return null; // (YL20: silenced for a while)
@@ -2214,15 +2415,22 @@ function ambienceFor(liveMap) {
 function fightTrack() {
   const id = (state.init && state.init.running && state.init.mapId) || state.liveMapId || state.editMapId;
   const ch = id ? store.chapterOf(id) : null;
-  return ch && ch.fight && !ch.fight.missing && !(ch.fightMood && fightMood() && !fightSpotifyFailed) ? ch.fight : null; // (YL34: the file plays when Spotify is not linked or could not play)
+  return ch && ch.fight && !ch.fight.missing && !(fightMood() && !fightSpotifyFailed) ? ch.fight : null; // (YL34: the file plays when Spotify is not linked or could not play)
 }
 // a chapter's fight music can be a Spotify mood instead of a file
-function fightMood() {
-  const id = (state.init && state.init.running && state.init.mapId) || state.liveMapId || state.editMapId;
-  const ch = id ? store.chapterOf(id) : null;
-  return ch && ch.fightMood && Spotify && Spotify.linked() ? spotifyMood(ch.fightMood) : null;
+// (Glinn 25 Dec 2026: the chapter of the map on the table comes first; a turn order that runs on a map of another chapter kept its mood)
+function fightMoodChapter() {
+  if (!Spotify || !Spotify.linked()) return null;
+  for (const id of [state.liveMapId, (state.init && state.init.running && state.init.mapId) || state.liveMapId || state.editMapId]) {
+    const ch = id ? store.chapterOf(id) : null;
+    if (ch && ch.fightMood && spotifyMood(ch.fightMood)) return ch;
+  }
+  return null;
 }
+function fightMood() { const ch = fightMoodChapter(); return ch ? spotifyMood(ch.fightMood) : null; }
 const fighting = () => !!state.fightNow || (!!(state.init && state.init.running) && settings.fightAuto !== false);
+// (audit 25 Dec 2026) an area the TV does not show: hidden, or carried by a hidden token (scene-view.js shown). Its sound and the lamps' flash gave the token away
+const spellUnseen = (map, sp) => !!sp && (!!sp.hidden || !!(sp.attachTo && (map.layers.find((l) => l.id === sp.attachTo) || {}).hidden));
 function soundState() {
   const open = !!player;
   const live = open ? store.map(state.liveMapId) : null;
@@ -2244,7 +2452,7 @@ function soundState() {
       on: settings.sfxOn, volume: settings.sfxVolume,
       map: Object.fromEntries(Object.entries(settings.sfxMap || {}).filter(([, p]) => library.there(p)).map(([k, p]) => [k, pathToFileURL(p).href])),
     },
-    spells: live ? live.spells.map((sp) => ({ id: sp.id, t0: sp.t0, skin: sp.skin, name: sp.name, hidden: !!sp.hidden, muted: !!sp.muted })) : [],
+    spells: live ? live.spells.map((sp) => ({ id: sp.id, t0: sp.t0, skin: sp.skin, name: sp.name, hidden: spellUnseen(live, sp), muted: !!sp.muted })) : [],
     netrun: open ? netrunSound() : null, // (6 Dec 2026)
     crowd: open && live ? murmurOf(live, 'crowd', crowdSound(live)) : 0, // (Crowd, 6 Dec 2026)
     traffic: open && live ? murmurOf(live, 'traffic', trafficSound(live)) : 0, // (Traffic, 8 Dec 2026)
@@ -2452,7 +2660,7 @@ function tableState() {
     tokens: tokenLook(), // 4.10
     tokCols: tokColsOf(live),
     roundLook: roundLook(),
-    transition: state.quickSend && state.quickSend === state.liveMapId ? (state.floorGlide === state.liveMapId ? 'glide' : 'fade') : transitionOf(),
+    transition: settings.tvDetail < 0 ? 'fade' : state.quickSend && state.quickSend === state.liveMapId ? (state.floorGlide === state.liveMapId ? 'glide' : 'fade') : transitionOf(),
     styles: stylesNow(), // Prototype 7: the look and variant of a new map, Talk, the turn order, the round's banner
     perf, quality: qualityFor(state.liveMapId),
     spellGpu: settings.spellGpu !== false, // Second Builder (second-spell-warmup)
@@ -2536,10 +2744,53 @@ const talkSnap = (t) => { const key = `s${Date.now().toString(36)}${Math.random(
 let hoUndo = null; // (YK6) what lay on the table before a click alone, Clear or a spread, each in its place
 let initUndo = []; // YI1, YI7: the turn-order steps that can be taken back, newest last, each with its own id (its toast's Undo names it)
 let initUndoSeq = 0;
+// (Glinn 25 Dec 2026: another map opened while a fight is prepared: its enemies lost their numbers, names, groups and order) what
+// was prepared on each map left, brought back when that map is open again. Only in memory while the campaign is open, and only
+// until that fight starts or is cleared
+const initPrep = new Map(); // map id → { entries, groups, dropped }, the newest last
+const prepKeys = (mapId) => { const f = floorsOf(mapId) || []; return [...initPrep.keys()].filter((k) => k === mapId || f.includes(k)); }; // (the floors of a stack share one)
+const prepForget = (mapId) => { for (const k of prepKeys(mapId)) initPrep.delete(k); };
+function prepKeep(I) {
+  if (!I || I.running || !I.mapId) return;
+  prepForget(I.mapId);
+  initPrep.set(I.mapId, structuredClone({ entries: I.entries, groups: I.groups, dropped: I.dropped }));
+}
+// the list of a map open again: the enemies as they were left there; the players (and an enemy without a token that came along)
+// as they are now, in their old places. ids: the tokens on the map. Returns whose number changed meanwhile (autoSort puts them right)
+function prepBack(I, mapId, ids) {
+  const S = initPrep.get(prepKeys(mapId).pop());
+  if (!S) return null;
+  prepForget(mapId);
+  const live = I.entries.filter((e) => e.pc || !e.tokens.length);
+  const now = new Map(S.entries.map((s) => [s, s.pc || !s.tokens.length ? live.find((e) => e.id === s.id) || (s.pc && live.find((e) => e.pc && e.name === s.name)) || null : null]));
+  // players still in a group whose number changed: the enemies left behind go on as a group of their own, with their number
+  const split = new Map();
+  for (const [s, e] of now) if (e && s.group && e.group === s.group && e.init !== s.init && !split.has(s.group)) split.set(s.group, `g${Date.now().toString(36)}${(initSeq++).toString(36)}`);
+  const gid = (g) => split.get(g) || g;
+  for (const [a, b] of split) S.groups[b] = { ...S.groups[a] };
+  I.groups = { ...S.groups, ...I.groups };
+  const list = []; const fresh = new Set();
+  const own = [mapId, ...(floorsOf(mapId) || [])]; // (an enemy without a token comes along to other maps, but comes back by itself only on the map it was added on: Start over there brought it back from the others)
+  for (const [s, e] of now) {
+    if (!e) { if (!s.pc && (s.tokens.length || own.includes(s.home))) list.push({ ...s, group: s.group && gid(s.group) }); continue; }
+    if (e.init !== s.init) { if (e.init != null) fresh.add(e.id); } else if (s.group && !e.group) e.group = gid(s.group);
+    list.push(e);
+  }
+  const there = new Set([...S.entries.flatMap((s) => (s.pc ? [] : s.tokens)), ...S.dropped]);
+  for (const e of I.entries) {
+    if (list.includes(e) || (!e.pc && (e.tokens.some((id) => there.has(id)) || list.some((x) => x.id === e.id)))) continue; // (a copy of a map has the same tokens: here this map's list counts)
+    if (e.init != null && (!e.tokens.length || e.pc || e.tokens.some((id) => ids.has(id)))) fresh.add(e.id);
+    list.push(e);
+  }
+  I.entries = list;
+  I.dropped = [...new Set([...I.dropped.filter((d) => d.startsWith('pc:') || !ids.has(d)), ...S.dropped.filter((d) => !d.startsWith('pc:'))])];
+  return { fresh, open: S.entries.some((s) => s.init == null) };
+}
 const initCols = (c = store.cur) => ((c && c.meta.initCols) || []).filter((x) => INIT_COLS[x.kind]);
 const tokName = (t) => `${t.name}${t.n ? ` ${t.n}` : ''}`;
 const baseName = (n) => String(n).replace(/\s*\d+$/, '').trim() || String(n);
 const initNum = (v) => (v === '' || v == null || !Number.isFinite(Number(v)) ? null : Math.max(-99, Math.min(999, Math.round(Number(v)))));
+const turnNum = (v) => { const n = Number(v); return initNum(v) == null ? null : Math.max(-99, Math.min(999, Math.round(n * 10) / 10)); }; // (Glinn 26 Dec 2026: its number in the turn order keeps one decimal: 12.5 goes between 12 and 13)
 function hpOf(e) {
   const c = initCols().find((x) => x.kind === 'hp');
   const v = c && e.vals[c.id];
@@ -2573,7 +2824,7 @@ let initSeq = 0;
 function newEntry(o) {
   return {
     id: `e${Date.now().toString(36)}${(initSeq++).toString(36)}`, name: String(o.name || '?').trim().slice(0, 40) || '?', pc: !!o.pc,
-    init: initNum(o.init), bonus: initNum(o.bonus) || 0, roll: null, hidden: !!o.hidden, custom: !!o.custom,
+    init: turnNum(o.init), bonus: initNum(o.bonus) || 0, roll: null, hidden: !!o.hidden, custom: !!o.custom,
     tokens: Array.isArray(o.tokens) ? o.tokens.slice(0, 20) : [], group: o.group || null, vals: o.vals || {},
   };
 }
@@ -2610,6 +2861,7 @@ function trigBack(m, tr) {
   trigOn.delete(tr.id);
   if (!u) return { ok: false };
   u.stopped = true; trigUndo.delete(o.key); // (a run still waiting goes no further)
+  spotifyUnnote(u.noted);
   const key = `trb-${tr.id}-${Date.now()}`;
   const onMap = (type, q) => handle(type, { mapId: u.mapId, coalesce: key, stepLabel: `${tr.name} taken back`, ...q });
   for (const b of (u.back || []).slice().reverse()) { try { if (b.live()) b.undo(onMap); } catch (err) { applog.log.warn(`trigger ${tr.name}, taking back: ${err.message}`); } }
@@ -2638,11 +2890,14 @@ function withLook(s, onlyMissing) {
   return s;
 }
 const lookMissing = (s) => (s.kind === 'handout' && s.path && !s.lay) || (s.kind === 'talk' && s.cast.some((c) => !c.look));
+// (audit 25 Dec 2026) the session ended or home: a run still in a wait goes no further. Its sound, handout or portraits came minutes
+// later, on the campaign's page or in the next evening
+function trigHalt() { for (const u of trigUndo.values()) if (u.waiting || u.soon > 0) { u.stopped = true; u.waiting = false; u.soon = 0; } }
 // (bug hunt MA2, 30 Nov 2026: u0, the run's own record, handed on over a wait. Taking a run back marks it stopped and
 // forgets it, so looked up again after the wait it was not found, and the rest of the trigger ran all the same)
 function runTrigger(m, tr, key, from, alphas = {}, u0 = null) {
   const u = u0 || trigUndo.get(key);
-  const onMap = (type, q) => { const r = handle(type, { mapId: m.id, coalesce: key, stepLabel: tr.name, ...q }); if (r && r.ok !== false && u) u.map = true; return r; };
+  const onMap = (type, q) => { const hh = store.history(m.id); const top0 = hh.topId(); const r = handle(type, { mapId: m.id, coalesce: key, stepLabel: tr.name, ...q }); if (r && r.ok !== false && u) { u.map = true; if (hh.topId() !== top0 || hh.topKey() === key) (u.steps || (u.steps = new Set())).add(hh.topId()); } return r; }; // (audit 25 Dec 2026: steps, the undo steps this run took)
   // (XA2) how this step is taken back, and what stays whatever happens
   const back = (live, undo) => { if (u) (u.back || (u.back = [])).push({ live, undo }); }; // (live: is what it did still so? undo: put that back)
   if (u) u.waiting = false;
@@ -2709,7 +2964,7 @@ function runTrigger(m, tr, key, from, alphas = {}, u0 = null) {
         case 'room': if (s.scene && RoomLights) { RoomLights.action('mode', { mode: 'scene', sceneId: s.scene }).then(() => broadcastGm()).catch(() => {}); stays('the room lights'); } break;
         case 'sound': if (s.path) handle('sound.play', { path: s.path }); break;
         case 'music': { const was = !!state.fightNow; handle('sound.fight', { on: s.on }); if (was !== !!s.on) back(() => !!state.fightNow === !!s.on, () => handle('sound.fight', { on: was })); break; }
-        case 'spotify': if (s.mood && spotifyMood(s.mood)) { spotifyPlay(s.mood).catch(() => {}); stays('Spotify'); } break;
+        case 'spotify': if (s.mood && spotifyMood(s.mood)) { const w = spotifyAuto(s.mood); if (!w) stays('Spotify'); else if (u) (u.noted || (u.noted = [])).push(w); } break; // (muted: it waits for Unmute, and goes when the run is taken back)
         case 'doors': {
           const isOpen = (w) => (w.door ? !!w.open : !w.shut); const set = [];
           for (const id of s.ids) { const w = M().walls.find((x) => x.id === id); if (!w || isOpen(w) === !!s.open) continue; onMap('wall.door', { id, open: s.open }); set.push(id); }
@@ -2726,6 +2981,7 @@ function runTrigger(m, tr, key, from, alphas = {}, u0 = null) {
           break;
         }
         case 'fight': {
+          if (!(state.init && state.init.running)) handle('init.prepare', { mapId: m.id }); // (audit 25 Dec 2026: the fight is on the trigger's map, also when another one is open here: its tokens were refused, and the open map's enemies fought on this one)
           for (const id of s.ids) if (m.layers.some((l) => l.id === id)) handle('init.addToken', { id, mapId: m.id });
           if (state.init && !state.init.running) { handle('init.start', { mapId: m.id, roll: true }); const mine = state.init; back(() => !!state.init && state.init === mine && !!state.init.running, () => handle('init.end', {})); } // (a fight it started ends, if it is still that fight)
           break;
@@ -2822,9 +3078,9 @@ function sortInit(I) {
 const initMissing = (I) => I.entries.filter((e) => e.init == null).length;
 // the last number came in: sort (when auto-sort is on)
 // YI31: while the fight runs only the newcomers (fresh: the ids that just got their number) are slotted in by it; the rest keeps the GM's order
-function autoSort(I, missingBefore, fresh) {
+function autoSort(I, missingBefore, fresh, slot = I.running) {
   if (settings.initAutoSort === false || !missingBefore || initMissing(I) || !I.entries.length) return false;
-  if (I.running && fresh && fresh.size) {
+  if (slot && fresh && fresh.size) {
     const units = initUnits(I);
     const come = units.filter((u) => u.list.some((e) => fresh.has(e.id)));
     const rest = units.filter((u) => !come.includes(u));
@@ -2854,6 +3110,7 @@ function fightMap(m) {
   return { ...m, layers: f.flatMap((id) => (store.map(id) || {}).layers || []) };
 }
 const tokMapOf = (mapId, id) => [mapId, ...(floorsOf(mapId) || [])].map((x) => store.map(x)).find((m) => m && m.layers.some((l) => l.id === id)) || null; // the floor of the fight's stack a token stands on
+const onTvMap = (mapId) => !mapId || !state.liveMapId || onFightStack(mapId); // (Glinn 25 Dec 2026) a fight holds the phones only on its own map and that map's floors (nothing on the TV: as before)
 const onFightStack = (mapId) => !!mapId && (mapId === state.liveMapId || (floorsOf(mapId) || []).includes(state.liveMapId));
 function entryConds(e, m) {
   const toks = m && e.tokens.length ? e.tokens.map((id) => m.layers.find((l) => l.id === id)).filter(Boolean) : [];
@@ -2864,19 +3121,22 @@ function withConds(e, m) {
   const c = cdc ? entryConds(e, m) : null;
   return c ? { ...e.vals, [cdc.id]: c } : e.vals;
 }
-function syncInit(I) {
+function syncInit(I, at = null) { // (at: a trigger's own map, audit 25 Dec 2026)
   const c = store.cur;
   if (!c) return false;
   const sig = JSON.stringify([I.mapId, I.entries.map((e) => e.id)]);
-  const m = prepMap();
-  if (m) I.mapId = m.id;
+  const m = at || prepMap();
+  const to = m ? m.id : null; const other = to !== I.mapId && !(floorsOf(to) || []).includes(I.mapId); // (another floor of the stack is the same fight)
+  if (other) prepKeep(I);
+  I.mapId = to;
   const away = new Set(c.meta.away || []);
   const here = (c.meta.party || []).filter((n) => !away.has(n));
   const toks = m ? fightMap(m).layers.filter((l) => l.role === 'token') : []; // (S4: every floor of a stack: going to another floor drops nobody)
   const ids = new Set(toks.map((t) => t.id));
-  const before = I.entries;
-  I.entries = I.entries.filter((e) => (e.pc ? here.includes(e.name) : !e.tokens.length || e.tokens.some((id) => ids.has(id))));
+  const before = I.entries.slice();
   for (const n of here) if (!I.entries.some((e) => e.pc && e.name === n) && !I.dropped.includes(`pc:${n}`)) I.entries.push(newEntry({ name: n, pc: true, vals: knownVals(pcStats(n)) }));
+  const back = other && m ? prepBack(I, to, ids) : null; // (with the players in the list already: each goes back to its place)
+  I.entries = I.entries.filter((e) => (e.pc ? here.includes(e.name) : !e.tokens.length || e.tokens.some((id) => ids.has(id))));
   if (m) for (const e of I.entries) if (e.pc) e.tokens = e.tokens.filter((id) => ids.has(id)); // (4.2.2) tokens since deleted
   linkCharTokens(I, toks);
   const used = new Set(I.entries.flatMap((e) => e.tokens));
@@ -2887,6 +3147,7 @@ function syncInit(I) {
     I.entries.push(newEntry({ name: tokName(t), tokens: [t.id], bonus: foe && foe.bonus, vals: tokenVals(t, foe) }));
   }
   tidyInit(I);
+  if (back && back.fresh.size) autoSort(I, 1, back.fresh, !back.open); // (a player's number typed while the other map was open)
   keepTurn(I, before);
   return sig !== JSON.stringify([I.mapId, I.entries.map((e) => e.id)]);
 }
@@ -2920,6 +3181,7 @@ function freshTokens(I) {
 // 'order': only the order, the numbers and the groups go back (Sort, drag, Roll, group, a typed number). Returns the toast's undo.
 function snapInit(kind = 'all') {
   const s = { id: ++initUndoSeq, kind, init: JSON.parse(JSON.stringify(state.init)), round: (combatInfo() || {}).n ?? null };
+  { const m = store.map(state.init.mapId); s.travel = !!(m && m.travel && m.travel.fight); }
   initUndo.push(s);
   if (initUndo.length > 20) initUndo.shift();
   return { type: 'init.restore', payload: { snap: s.id } };
@@ -2928,7 +3190,7 @@ function snapInit(kind = 'all') {
 const initSeen = new Map(); // map id -> { sig, seen }
 function tokFogged(t, mapId) {
   const m = [mapId, ...(floorsOf(mapId) || [])].map((x) => store.map(x)).find((x) => x && x.layers.some((l) => l.id === t.id));
-  if (!m || !m.fog || !m.fog.enabled || m.travel) return false;
+  if (!m || !m.fog || !m.fog.enabled || (m.travel && m.travel.on)) return false; // (audit 25 Dec 2026: on, as the TV's fog: with only a direction or a speed picked the fog still lies there, and the turn order named who stood in it)
   const sig = `${fogRev.get(m.id) || 0}|${m.fog.base}|${m.fog.ops.length}`;
   let S = initSeen.get(m.id);
   if (!S || S.sig !== sig || S.fog !== m.fog) initSeen.set(m.id, S = { sig, fog: m.fog, seen: require('./fogpoint').make(m, fogMask) });
@@ -3112,7 +3374,21 @@ function logWindow(win, name) {
   win.on('responsive', () => applog.log.info(`[${name}] window responding again`));
 }
 const WHY = { crashed: 'crashed', killed: 'was stopped by Windows', oom: 'ran out of memory', 'launch-failed': 'could not start', 'integrity-failure': 'failed a check', abnormal: 'stopped' };
-function recoverWindow(win, name, reason) {
+// (Glinn 25 Dec 2026: the GM window was given up without a word and stayed blank) a page that is gone cannot ask, so Windows does
+const askGmStopped = () => dialog.showMessageBox(gm, { type: 'warning', buttons: ['Load it again', 'Quit'], defaultId: 0, cancelId: 0, noLink: true, title: 'Tablescape', message: 'The GM window keeps stopping', detail: 'Quit saves the campaign first.' });
+const quitForGood = () => { closing.ok = true; app.quit(); }; // (the page cannot show its own close question; 'before-quit' saves)
+let gmStopAsking = false;
+async function gmKeepsStopping(win, reason, { ask = askGmStopped, quit = quitForGood } = {}) {
+  if (gmStopAsking || (TEST_DIR && ask === askGmStopped)) return;
+  gmStopAsking = true;
+  try {
+    const r = await ask();
+    if (win.isDestroyed()) return;
+    if (r.response === 1 && await transferMayClose()) { quit(); return; } // (an export still running asks first; kept running: the window is loaded again)
+    win.restarts = 0; loadAgain(win, 'gm', reason);
+  } catch (err) { applog.log.error('[gm] could not ask', err); } finally { gmStopAsking = false; }
+}
+function recoverWindow(win, name, reason, o) {
   if (!win || win.isDestroyed()) return;
   if (Date.now() - (win.restartAt || 0) > 10 * 60e3) win.restarts = 0; // (4.0: three in a row, not three in an evening)
   win.restartAt = Date.now();
@@ -3120,8 +3396,12 @@ function recoverWindow(win, name, reason) {
   if (n > 3) {
     applog.log.error(`[${name}] window stopped ${n} times: giving up`);
     if (name === 'table') sendEvent({ kind: 'toast', text: 'The table window keeps stopping.', level: 'error', ms: 30000, reopen: true }); // (YT10.6: no longer given up in silence)
+    if (name === 'gm') gmKeepsStopping(win, reason, o);
     return;
   }
+  loadAgain(win, name, reason);
+}
+function loadAgain(win, name, reason) {
   setTimeout(() => {
     if (win.isDestroyed()) return;
     try { win.webContents.reload(); } catch (err) { applog.log.error(`[${name}] reload failed`, err); return; }
@@ -3140,6 +3420,8 @@ function applyUiScale() {
 }
 // (YT3) closing the GM window asks first, in the app's own look, while a session runs (or the session log changed)
 const closing = { ok: false, at: 0, shown: false, updating: false };
+const GM_SHOW_MS = 8000; // (the TV's window too)
+function showGm(win) { if (win && !win.isDestroyed() && !win.isVisible()) { win.maximize(); win.show(); } }
 function createGm() {
   // the self-test opens on a second screen where there is one (the TV as a window beside it, targetDisplay), so the main
   // screen stays free while it runs (TS_TEST_SCREEN=main: on the main screen); in play the screen of gmStartDisplay (YV20)
@@ -3151,11 +3433,18 @@ function createGm() {
     backgroundColor: '#121316', title: `Tablescape ${LABEL}`, icon: ICON, show: false, webPreferences,
   });
   gm.on('page-title-updated', (e) => e.preventDefault());
-  gm.on('session-end', () => { saveEverythingNow(); applog.log.info('Windows is shutting down: saved'); }); // (J4: no before-quit on shutdown)
+  gm.on('session-end', () => { if (store.onTheWay()) store.touch(); saveEverythingNow(); applog.log.info('Windows is shutting down: saved'); }); // (J4: no before-quit on shutdown)
   gm.webContents.on('did-finish-load', applyUiScale);
   logWindow(gm, 'gm');
   gm.loadFile(PAGE, { query: { role: 'gm' } });
-  gm.once('ready-to-show', () => { gm.maximize(); gm.show(); });
+  const win = gm;
+  win.once('ready-to-show', () => showGm(win));
+  // (24 Dec 2026, a player's report, seen once) 'ready-to-show' never came and Tablescape ran without a window: shown anyway
+  setTimeout(() => {
+    if (win.isDestroyed() || win.isVisible()) return;
+    applog.log.warn(`the GM window was not ready after ${GM_SHOW_MS / 1000} s (${win.webContents.isLoading() ? 'still loading' : 'loaded'}): shown anyway`);
+    showGm(win);
+  }, GM_SHOW_MS);
   // (YV20) remember the screen the GM screen is on, once it rests there
   let gmScreenT = null;
   gm.on('move', () => {
@@ -3200,7 +3489,7 @@ function openSound() {
   soundWin.loadFile(SOUND_PAGE, { query: { role: 'sound' } });
   soundWin.on('closed', () => { soundWin = null; });
   // should it ever stop, a new one takes over
-  soundWin.webContents.on('render-process-gone', () => setTimeout(() => { try { soundWin.destroy(); } catch {} soundWin = null; if (gm) openSound(); }, 800));
+  soundWin.webContents.on('render-process-gone', () => setTimeout(() => { try { soundWin.destroy(); } catch {} soundWin = null; if (gm) openSound(); if (state.board.length) { state.board = []; broadcastGm(); } }, 800)); // (audit 25 Dec 2026: the new one plays no Soundboard sound; their pads stayed lit)
 }
 function soundEvent(e) { if (soundWin && !soundWin.isDestroyed()) soundWin.webContents.send('sound:event', e); }
 
@@ -3213,6 +3502,8 @@ function openPlayer() {
   const windowed = isWindowed(d);
   playerWindowed = windowed;
   playerOnDisplay = d.id;
+  if (!windowed) calClaim(d);
+  if (!windowed) tvAway = false; // (audit 25 Dec 2026: the TV is there again; after more than two hours away a table closed by hand still read "TV not found")
   const opts = { backgroundColor: '#000000', title: 'Tablescape – Table', icon: ICON, show: false, webPreferences: { ...webPreferences, partition: 'persist:table' } }; // (its own session: the GM window's zoom stays there)
   if (windowed) Object.assign(opts, tableWinBounds(d)); // (on the GM's screen, not the main one)
   else Object.assign(opts, { x: d.bounds.x, y: d.bounds.y, width: d.bounds.width, height: d.bounds.height, frame: false });
@@ -3222,7 +3513,10 @@ function openPlayer() {
   logWindow(player, 'table');
   if (!windowed || TEST_DIR) tip('tv'); // Beta 1: the first step is done once the table really is on another screen
   player.loadFile(PAGE, { query: { role: 'table' } });
-  player.once('ready-to-show', () => {
+  // (24 Dec 2026) as the GM window: a TV window that never says it is ready is shown anyway
+  const win = player; let shown = false;
+  const showTv = () => {
+    if (shown || win.isDestroyed() || player !== win) return; shown = true;
     if (windowed) player.showInactive();
     else {
       player.setBounds(d.bounds); player.setFullScreen(true); player.showInactive();
@@ -3232,7 +3526,13 @@ function openPlayer() {
       if (process.platform === 'win32' && gm && !gm.isDestroyed() && gm.isFocused()) gm.moveTop();
     }
     broadcast();
-  });
+  };
+  player.once('ready-to-show', showTv);
+  setTimeout(() => {
+    if (shown || win.isDestroyed()) return;
+    applog.log.warn(`the TV window was not ready after ${GM_SHOW_MS / 1000} s (${win.webContents.isLoading() ? 'still loading' : 'loaded'}): shown anyway`);
+    showTv();
+  }, GM_SHOW_MS);
   player.webContents.on('before-input-event', (e, input) => {
     if (input.type !== 'keyDown' || input.key === 'F12') return;
     // UI audit VD6: on a real TV no key is meant for the table window (a click had landed there, Esc then closed the
@@ -3286,12 +3586,13 @@ function previewChanged(kind) {
   if (kind === 'fog') previewDue.fog = now + PREVIEW.fogEnd; // the brush stops: the stroke is done
   else previewDue.settle = now + PREVIEW.settle;
 }
+let previewOnce = false; // (Potato PC: "Look at the TV" was clicked)
 async function previewTake() {
-  previewBusy = true;
+  previewBusy = true; previewOnce = false;
   previewLast = Date.now();
   try {
-    const img = await player.webContents.capturePage();
-    if (!img.isEmpty() && gm && !gm.isDestroyed()) {
+    const img = await Promise.race([player.webContents.capturePage(), new Promise((r) => setTimeout(() => r(null), 5000))]); // (audit 25 Dec 2026: a window that is not painted may never answer, and no picture came after that one)
+    if (img && !img.isEmpty() && gm && !gm.isDestroyed()) {
       const small = img.resize({ width: preview.width, quality: 'good' });
       gm.webContents.send('table:preview', `data:image/jpeg;base64,${small.toJPEG(preview.width > 500 ? 80 : 72).toString('base64')}`);
     }
@@ -3306,8 +3607,9 @@ function startPreview() {
     if (!player || player.isDestroyed() || !gm || gm.isDestroyed() || gm.isMinimized() || state.screen !== 'play') { previewLast = 0; return; } // (one right away when it shows again)
     const now = Date.now();
     if (now < previewQuiet) return; // 4.8: not while the map moves (it costs the TV time)
-    let take = false;
-    if (preview.fast) take = now - previewLast >= PREVIEW.fast;
+    if (settings.dmDetail < 0 && !preview.on && !previewOnce) return; // (24 Dec 2026, Potato PC: the small TV picture comes on a click)
+    let take = previewOnce;
+    if (take) { /* now */ } else if (preview.fast) take = now - previewLast >= PREVIEW.fast;
     else {
       if (now - previewLast < 300) return; // never two right after another
       for (const k of Object.keys(previewDue)) if (previewDue[k] && previewDue[k] <= now) { previewDue[k] = 0; take = true; }
@@ -3360,7 +3662,7 @@ function importWalls(map, n, { fresh, add = false } = {}) {
   const pl = WallsImport.place(n, rect);
   const doors = pl.walls.filter((w) => w[4]).length;
   const label = `${pl.walls.length - doors} walls, ${doors} door${doors === 1 ? '' : 's'}${pl.lights.length ? ` and ${pl.lights.length} light${pl.lights.length === 1 ? '' : 's'}` : ''} loaded`;
-  return mapstate.apply(map, 'wall.import', { replace: !add, walls: pl.walls, lights: pl.lights, grid: add ? null : pl.grid, bg, label }); // (YC9: added to the walls there are, the grid stays)
+  return mapstate.apply(map, 'wall.import', { replace: !add, walls: pl.walls, lights: pl.lights, grid: add || Geom.isHex(map.grid) ? null : pl.grid, bg, label }); // (YC9: added to the walls there are, the grid stays; 26 Dec 2026: hexes the GM set stay too, a file knows squares only)
 }
 // A map picture that brings walls: a Universal VTT file, or a walls file with the same name next to it.
 function wallsForBg(map, p) {
@@ -3374,14 +3676,29 @@ function wallsForBg(map, p) {
   } catch (e) { console.error('walls', e.message); return null; }
 }
 
+// (Glinn 25 Dec 2026: a backup that could not be made was only in the log, and the GM believed there was one. Said once with its
+// reason, not at every opening: a full disk once for all, a locked file once for its campaign, until a backup is made again)
+const backupSaid = new Set();
+function backupFailed(err, c) {
+  const code = String((err && err.code) || '');
+  const full = /ENOSPC|EDQUOT/.test(code); const key = full ? 'full' : c.meta.id;
+  if (backupSaid.has(key)) return;
+  backupSaid.add(key);
+  const why = full ? 'the disk is full' : /EPERM|EACCES|EBUSY/.test(code) ? 'a file is locked (OneDrive or antivirus)' : 'a file could not be copied';
+  sendEvent({ kind: 'toast', text: `No backup of ${c.meta.name} could be made: ${why}`, level: 'error', ms: 12000 });
+}
 function openCampaign(id, { backup = true } = {}) {
+  if (libMoving) return LIB_MOVING();
   // a backup of the campaign as it was on disk, before this session changes anything (a brand-new one has nothing to keep)
   const dir = store.findDir(id);
-  if (dir && backup) { try { const b = backups.snapshot(dir); if (b) applog.log.info(`backup ${b.id} of ${b.name}`); } catch (err) { applog.log.error('backup failed', err); } }
+  let noBackup = null;
+  if (dir && backup) { try { const b = backups.snapshot(dir); if (b) { applog.log.info(`backup ${b.id} of ${b.name}`); backupSaid.delete('full'); } backupSaid.delete(id); } catch (err) { applog.log.error('backup failed', err); noBackup = err; } }
   const c = store.open(id);
+  lastDelete = null; floorSends = []; // (audit 25 Dec 2026: closed and opened again, the undo steps are gone and these were not: the first Ctrl Z took last time's new floor away)
   if (!c) return { ok: false, error: String(id).startsWith('broken:') ? 'This campaign\'s file is damaged: use Backups to bring one back.' : 'Campaign not found.' };
+  if (noBackup) backupFailed(noBackup, c);
   campTableApply(c); // (Beta 3.18: its looks, initiative, seats, phones, tokens on the table, remote buttons)
-  state.init = initFromCampaign(c.meta.init); initUndo = []; // (J5: the fight as it was left)
+  state.init = initFromCampaign(c.meta.init); initUndo = []; initPrep.clear(); // (J5: the fight as it was left)
   const ids = store.allMapIds();
   const broken = ids.filter((mid) => store.map(mid) && store.map(mid).broken);
   if (broken.length) applog.log.warn(`${broken.length} map file(s) of ${c.meta.name} could not be read or are not there: ${broken.map((mid) => (store.map(mid).absent ? `${mid} (not there)` : mid)).join(', ')}`);
@@ -3396,7 +3713,26 @@ function openCampaign(id, { backup = true } = {}) {
   for (const mid of ids) bumpFog(mid);
   settings.lastCampaignId = id;
   saveSettings();
+  if (!TEST_DIR) { clearTimeout(clearT); clearT = setTimeout(() => clearOld().catch((err) => applog.log.warn(`clearing out: ${err.message}`)), 4 * 60e3); if (clearT.unref) clearT.unref(); }
   return { ok: true };
+}
+// (Glinn 25 Dec 2026) four minutes after a campaign has opened: pictures of drawn maps and of snapshots, and baked
+// animations, that nothing uses any more go for good once they are 30 days old (clear-out.js, anim-cache.js). Not in the
+// self-test, which calls it itself. One line in the log, with counts and no names
+let clearT = null; let clearing = null;
+function clearOld(opt = {}) {
+  if (clearing) return clearing; // (never two)
+  const root = library.root;
+  clearing = (async () => {
+    const r = await ClearOut.campaign(store, { root, busy: () => libMoving, also: () => (snapKeep ? snapKeep.maps.map((x) => x.data) : []), ...opt });
+    if (!store.cur || library.root !== root) return { ...r, anim: 0 }; // (closed meanwhile)
+    const kept = await ClearOut.readList(root, 'animations');
+    const a = await animCache.sweep(animNeeds({ all: true }).map((w) => w.path), { seen: kept.seen, stop: () => libMoving || library.root !== root, ...opt });
+    if (a.seen && !libMoving && library.root === root) await ClearOut.writeList(root, 'animations', { at: Date.now(), seen: a.seen });
+    if (r.drawn || r.snaps || a.removed || r.why) applog.log.info(`cleared out: ${r.drawn} drawn pictures, ${r.snaps} snapshot pictures, ${a.removed} baked animations${r.why ? `; the campaign's pictures were left alone: ${r.why}` : ''}`);
+    return { ...r, anim: a.removed };
+  })().finally(() => { clearing = null; });
+  return clearing;
 }
 
 // (audit YA7) a campaign folder that could not be moved: the reason in plain words, the system's text in the log
@@ -3411,8 +3747,8 @@ function goHome({ force = false } = {}) {
   campTableOf = null;
   state.timer = null;
   state.talk = null; state.handouts = []; state.handoutSeen = []; state.talkSeen = []; state.brk = null; state.init = null;
-  initUndo = []; showDrop();
-  state.quiet = false; state.fightNow = false; state.dice = null;
+  initUndo = []; initPrep.clear(); showDrop();
+  state.quiet = false; state.fightNow = false; state.dice = null; spotifyUnquiet(); trigHalt();
   state.moments = []; state.testPicture = false;
   state.board = []; sendEvent({ kind: 'stop' }); // (bug hunt MA3, 30 Nov 2026: Dread's heartbeat and looping pads played on with nothing on screen that belonged to them)
   state.screen = 'home';
@@ -3737,6 +4073,9 @@ const dragSightAt = new Map(); // mapId → when the fog last followed a drag
 function osBaked(p) {
   const map = store.map(p.mapId);
   if (!map || !map.os || !store.cur) return { ok: false };
+  // (Glinn 25 Dec 2026) made of a drawing that is another one by now (turned while its picture was on its way, or a map that
+  // is not open any more changed meanwhile): not taken, or the old walls for sight would lie on the new drawing for a moment
+  if (p.rev && p.rev !== osRevOf(map)) return { ok: false, stale: true };
   let file = null; let sharp = null; let live = null; let liveKey = null;
   if (p.data && !p.empty) {
     const dir = path.join(store.cur.dir, 'drawn');
@@ -3801,8 +4140,62 @@ function osKept(mapId) {
 }
 
 let lastDelete = null; // (YT7) { camp, at, undo, label }: the newest map or chapter deleted, for Ctrl Z
+// (audit 25 Dec 2026) the files renamed or moved in this session, { from, to }: an undo step taken before still names the old place
+const fileMoves = [];
 let floorSends = []; // (newest last, 20 at most; one alone was kept, and the Undo after it doubled or lost a token) // (Glinn, 17 Dec 2026) { camp, at, maps, undo, label }: tokens sent to another floor, for Ctrl Z on either floor
 const phoneMoves = new Map(); // Prototype 14: mapId → Map(tokenId → when a phone last moved it)
+// (audit 25 Dec 2026) what a fight's turns and rounds did to a map is no undo step either: mapId → { at: when its round last
+// changed, ids: Map(area or counter → { at, end }) }. Undo and Redo of a map step leave it as it is now: a token's move
+// taken back three rounds later gave the areas those rounds again, brought the ended ones back, and after the fight its
+// round stood on the table once more
+const roundMoves = new Map();
+const roundVals = (map) => new Map([...map.spells.filter((s) => s.rounds != null).map((s) => [s.id, s.rounds]), ...map.marks.filter((m) => m.kind === 'counter' && m.auto).map((m) => [m.id, m.value])]);
+function roundKeep(map, type, was) {
+  if (!roundMoves.has(map.id)) roundMoves.set(map.id, { at: 0, ids: new Map() });
+  const rm = roundMoves.get(map.id); const at = Date.now(); const now = roundVals(map);
+  if (type !== 'spell.turn') rm.at = at;
+  for (const [id, v] of was) if (now.get(id) !== v) rm.ids.set(id, { at, end: !now.has(id) });
+}
+function roundPut(map, rm, vals, n, ok) {
+  const later = (id) => { const r = rm.ids.get(id); return r && r.at > ok ? r : null; };
+  if (rm.at > ok && map.round) map.round = { ...map.round, n };
+  map.spells = map.spells.filter((s) => { const r = later(s.id); return !(r && r.end); });
+  for (const s of map.spells) if (s.rounds != null && later(s.id) && vals.has(s.id)) s.rounds = vals.get(s.id);
+  for (const m of map.marks) if (m.kind === 'counter' && later(m.id) && vals.has(m.id)) m.value = vals.get(m.id);
+}
+// (audit 25 Dec 2026) a turn or a round of the fight for the areas of every floor of its stack: one cast upstairs never
+// counted. No undo step, as the round is none (a turn that counted an area was one: Ctrl Z took the count back, not the
+// move before it). r: what the fight's own floor said; ended: of all floors (round.next: far, the other floors')
+function fightRounds(mapId, type, p) {
+  const r = handle(type, { ...p, mapId, noHistory: true });
+  if (type !== 'spell.turn' && (!r || r.ok === false)) return r;
+  const far = [];
+  for (const id of floorsOf(mapId) || []) if (id !== mapId) { const x = handle(type, { ...p, mapId: id, noHistory: true, floor: true }); if (x && x.ended) far.push(...x.ended); }
+  return type === 'spell.turn' ? { ...r, ended: [...((r && r.ended) || []), ...far] } : { ...r, far };
+}
+// (audit 25 Dec 2026) which sights a folded fog holds (fog.bake: the picture's id → the steps folded into it). Undo keeps what
+// the party saw since the step; what had been folded meanwhile was not known any more, and the fog lay on it again
+const fogFolded = new Map();
+function fogSights(ops) { // the sights of a fog, those inside a folded picture too
+  return (ops || []).flatMap((o) => (o.shape === 'sight' ? [o] : o.shape === 'mask' && fogFolded.has(o.id) ? fogSights(fogFolded.get(o.id)) : []));
+}
+// (audit 25 Dec 2026) what else is written to a token without an undo step, each with its time: { move, turn, look, hp, ac, exh }.
+// A phone that only turned its token kept it where the GM's own drag had put it, and the turn itself went with any Undo
+const opAt = (o) => parseInt(String(o.id).slice(1, 9), 36) || 0; // (when a fog step was made: newId)
+const LOOSE = { move: ['x', 'y', 'at', 'ride'], turn: ['rotation'], look: ['look'], hp: ['hp'], ac: ['ac'] };
+function looseNote(mapId, type, p) {
+  const now = Date.now();
+  for (const q of type === 'layer.update' ? [p] : type === 'layer.many' && Array.isArray(p.patches) ? p.patches : []) {
+    if (!q || !q.id) continue;
+    if (!phoneMoves.has(mapId)) phoneMoves.set(mapId, new Map());
+    const at = phoneMoves.get(mapId); const e = at.get(q.id) || {};
+    if ('x' in q || 'y' in q) e.move = now;
+    if ('rotation' in q) e.turn = now;
+    for (const k of ['look', 'hp', 'ac']) if (k in q) e[k] = now;
+    if (p.exhSync) e.exh = now;
+    at.set(q.id, e);
+  }
+}
 // J5 (open point): the turn order is kept in the campaign (meta.init), so a crash, Update → Restart or a switch to
 // another campaign mid-fight loses nothing: after every init.* command what changed is written with the campaign
 function handle(type, p = {}) {
@@ -3825,6 +4218,7 @@ function initFromCampaign(v) {
     .map((e) => ({ ...e, tokens: Array.isArray(e.tokens) ? e.tokens.filter((t) => typeof t === 'string') : [], vals: e.vals && typeof e.vals === 'object' ? e.vals : {} }));
   const mapId = typeof v.mapId === 'string' && store.map(v.mapId) ? v.mapId : null;
   const running = !!v.running && !!mapId && entries.length > 0;
+  for (const e of entries) if (!e.pc && !e.tokens.length && !e.home) e.home = mapId; // (saved before 4.0.1)
   return { mapId, running, turn: running && entries.some((e) => e.id === v.turn) ? v.turn : (running ? entries[0].id : null), show: v.show !== false,
     entries, groups: v.groups && typeof v.groups === 'object' ? v.groups : {}, dropped: Array.isArray(v.dropped) ? v.dropped.filter((x) => typeof x === 'string') : [] };
 }
@@ -3836,7 +4230,8 @@ function handleCmd(type, p = {}) {
     const map = store.map(mapId);
     if (!map) return { ok: false };
     // (Floors) a floor's picture as big as another floor's lies exactly where that one lies, as big, with its grid
-    const lined = type === 'bg.pin' && p.nw && map.floor ? (floorsOf(map.id) || []).map((id) => store.map(id)).find((x) => x && x.id !== map.id && x.bg && x.bg.scale != null && x.bg.nw === p.nw && x.bg.nh === p.nh) : null;
+    // (audit 25 Dec 2026: not one placed by its own walls file: the picture moved to the other floor's place, its walls, doors and lights did not; nor a variant, which keeps its place)
+    const lined = type === 'bg.pin' && p.nw && map.floor && !(map.bg && (map.bg.vary || (map.bg.span && map.grid && map.grid.file))) ? (floorsOf(map.id) || []).map((id) => store.map(id)).find((x) => x && x.id !== map.id && x.bg && x.bg.scale != null && x.bg.nw === p.nw && x.bg.nh === p.nh) : null;
     if (lined) p = { ...p, x: lined.bg.x, y: lined.bg.y, scale: lined.bg.scale };
     if (type === 'view.update' && p.live) return liveView(map, p);
     if (type === 'view.update') { clearTimeout(liveViewEnd.get(mapId)); liveViewEnd.delete(mapId); if (previewQuiet) previewQuiet = Date.now() + 350; }
@@ -3844,16 +4239,24 @@ function handleCmd(type, p = {}) {
     const v0 = map.view ? `${map.view.x},${map.view.y},${map.view.zoom}` : ''; // (YT5)
     const vBefore = map.view ? { ...map.view } : null; // (Floors: a drag moves the whole stack, floorView)
     const pan = type === 'view.update' && !!p.pan; // (YT5: dragging the map is no undo step and keeps Redo; Fit to table and the Map tool's scaling still are)
-    const pushed = p.noHistory || pan || type === 'live.set' || (/^travel\./.test(type) && !['travel.reset', 'travel.spawn'].includes(type)) ? false : h.before(map, p.coalesce, type, p.stepLabel, !!p.held); // (UI audit VA6: `held` = a drag still in the hand: one step however long it rested) // (Prototype 14: the phones' moves are no undo steps; Beta 3.46: nor are the living effects' sliders, which Undo does not turn back)
+    // (Glinn 25 Dec 2026) the grid found in a new picture (pic: its path) belongs to that picture's own step, one Ctrl Z takes back both; a step of its own only when something else came after it. With the picture gone already there is no such grid
+    if (type === 'grid.update' && p.pic && (!map.bg || map.bg.path !== p.pic)) return { ok: false };
+    const joined = type === 'grid.update' && !!p.pic && h.isPic(p.pic); if (joined) h.noRedo();
+    const pushed = joined || p.noHistory || pan || type === 'live.set' || (/^travel\./.test(type) && !['travel.reset', 'travel.spawn'].includes(type)) ? false : h.before(map, p.coalesce, type, p.stepLabel, !!p.held); // (UI audit VA6: `held` = a drag still in the hand: one step however long it rested) // (Prototype 14: the phones' moves are no undo steps; Beta 3.46: nor are the living effects' sliders, which Undo does not turn back)
     if (type === 'spell.add' || type === 'spell.burst' || (type === 'spell.update' && 'mode' in p)) p.hold = settings.burstSeconds * 1000;
-    if (type === 'spell.add' && state.init && state.init.running && state.init.mapId === mapId && state.init.turn) p.turnOf = state.init.turn; // (YI12: whose turn it was)
+    if (type === 'spell.add' && state.init && state.init.running && (state.init.mapId === mapId || (floorsOf(state.init.mapId) || []).includes(mapId)) && state.init.turn) p.turnOf = state.init.turn; // (YI12: whose turn it was)
     const fogWasOn = !!(map.fog && map.fog.enabled);
     // (YD6) the conditions written to tokens now, and their Exhausted before
     const exhIds = !p.exhSync && exhLinked() ? (type === 'layer.update' && Array.isArray(p.cond) ? [p.id] : type === 'layer.many' && Array.isArray(p.patches) ? p.patches.filter((x) => x && Array.isArray(x.cond)).map((x) => x.id) : []) : [];
     const exhBefore = new Map(exhIds.map((id) => { const l = map.layers.find((x) => x.id === id); return [id, l ? exhOf(l.cond) : 0]; }));
     if (type === 'travel.set') p = { ...p, stacked: !!floorsOf(mapId) }; // (audit FLOOR-1: the field alone stays after its mates are gone)
     if (type === 'travel.set' && 'go' in p && state.init && state.init.running && state.init.mapId === mapId) p = { ...p, go: false, fight: !!(p.fight ?? p.go) }; // (D6: in a fight Go / Halt is whether the rounds move it; 22 Dec 2026: `fight` said outright wins, as the start of a fight says it: it was lost, and the rounds moved nothing)
+    const rounds0 = p.noHistory && /^(round\.|spell\.turn$)/.test(type) ? roundVals(map) : null;
+    const fold = type === 'fog.bake' && map.fog ? map.fog.ops : null;
     const res = mapstate.apply(map, type, p, library.media);
+    if (pushed && type === 'bg.set' && res.changed) h.markPic(map.bg.path);
+    if (rounds0 && res.changed) roundKeep(map, type, rounds0);
+    if (fold && res.changed) { fogFolded.set(map.fog.ops[0].id, fold.slice(0, Math.floor(Number(p.n))).filter((o) => o.shape === 'sight' || o.shape === 'mask')); if (fogFolded.size > 12) fogFolded.delete(fogFolded.keys().next().value); }
     if (lined && res.changed) { map.grid = { ...lined.grid }; map.view = { ...lined.view }; }
     if (map.floor && map.view && `${map.view.x},${map.view.y},${map.view.zoom}` !== v0) floorView(map, vBefore, type === 'view.update' ? p : null); // (Floors: one place on the table for the stack)
     if (pushed && map.view && `${map.view.x},${map.view.y},${map.view.zoom}` !== v0) h.markMoved(); // (YT5: this step's undo moves the map back)
@@ -3862,7 +4265,7 @@ function handleCmd(type, p = {}) {
     if (pushed && !p.stepLabel && /^mark\./.test(type)) h.name(mapstate.markStep(map, type, p, res));
     if (pushed && !p.stepLabel && /^layer\.(update|remove)$/.test(type)) h.name(mapstate.layerStep(map, type, p, res)); // (YT16: "Goblin moved", not "Token or asset change") // (audit YJ29: the undo arrow says "Turret added", not "Marker")
     if (res.changed === 'fog' && !fogWasOn && map.fog && map.fog.enabled) res.changed = 'all'; // (UI audit VF4: the fog was switched on by this: the whole state goes out, so the panel's switch follows)
-    if (RoomLights && (type === 'spell.add' || type === 'spell.burst') && !(type === 'spell.add' ? p.hidden : ((map.spells || []).find((x) => x.id === p.id) || {}).hidden) && mapId === state.liveMapId) { // a spell on the table: its colour flashes (YI26: not one placed hidden)
+    if (RoomLights && (type === 'spell.add' || type === 'spell.burst') && !spellUnseen(map, (map.spells || []).find((x) => x.id === (res.selected || p.id))) && mapId === state.liveMapId) { // a spell on the table: its colour flashes (YI26: not one placed hidden)
       const sk = FXDATA.SKINS[p.skin || ((map.spells || []).find((x) => x.id === (res.selected || p.id)) || {}).skin];
       if (sk) RoomLights.event('spell', sk.c);
     }
@@ -3871,7 +4274,7 @@ function handleCmd(type, p = {}) {
     if (softEnd.has(mapId)) { clearTimeout(softEnd.get(mapId)); softEnd.delete(mapId); } // (the whole state follows now)
     if (type === 'layer.update' && dragEnd.has(mapId)) { clearTimeout(dragEnd.get(mapId)); dragEnd.delete(mapId); } // let go: the full state follows now
     bumpRev(mapId);
-    if (p.byPhone && type === 'layer.update' && p.id) { if (!phoneMoves.has(mapId)) phoneMoves.set(mapId, new Map()); phoneMoves.get(mapId).set(p.id, Date.now()); } // (Prototype 14)
+    if (p.noHistory) looseNote(mapId, type, p); // (Prototype 14)
     const walled = type === 'bg.set' ? wallsForBg(map, p) : null;
     if (map.light.memory) mapstate.recordSeen(map);
     if (res.fog || res.changed === 'fog') bumpFog(mapId);
@@ -3881,7 +4284,7 @@ function handleCmd(type, p = {}) {
     else broadcast();
     // what the party sees now goes into the fog (party lights moved, doors opened ...)
     for (const op of mapstate.recordSight(map, lastSight(mapId), !!p.final)) { bumpFog(mapId); sendFogDelta(mapId, { op }); }
-    const step = pushed || (p.coalesce && h.topKey() === p.coalesce) ? h.topId() : null; // (YT1: the undo step this went into, for its toast's Undo)
+    const step = pushed || joined || (p.coalesce && h.topKey() === p.coalesce) ? h.topId() : null; // (YT1: the undo step this went into, for its toast's Undo)
     return { ok: true, lined: !!lined, selected: res.selected || null, label: (walled && walled.label) || res.label || null, undoable: true, mapId, step, ended: res.ended || null, walls: res.walls || null };
   }
 
@@ -3900,10 +4303,13 @@ function handleCmd(type, p = {}) {
           const r = handleCmd(d.undo.type, { ...d.undo.payload, back: true }); if (r && r.ok) return { ok: true, label: 'Undone', what: d.label }; }
       }
       // (YT7) Ctrl Z or the rail's Undo: a map or chapter deleted after the map's newest step comes back first
-      if (type === 'history.undo' && !p.step && lastDelete && store.cur && lastDelete.camp === store.cur.meta.id) {
+      if (type === 'history.undo' && !p.step && lastDelete && store.cur && lastDelete.camp === store.cur.meta.id && !store.isAtlas(p.mapId)) { // (audit 25 Dec 2026: not from the Map table: its Ctrl Z brought a deleted battlemap back)
         const m0 = store.map(p.mapId || state.editMapId); const h0 = m0 ? store.history(m0.id) : null;
         const top = h0 && h0.undo.length ? h0.ut[h0.ut.length - 1] || 0 : 0;
-        if (lastDelete.at > top) { const d = lastDelete; lastDelete = null; const r = handle(d.undo.type, d.undo.payload); if (r && r.ok) return { ok: true, label: 'Undone', what: d.label }; }
+        // (audit 25 Dec 2026: Ctrl Z on the ground floor took away the floor above with an hour's work on it, and nothing brought it back: only a floor still as it was added goes; else it is this map's own step)
+        const nf = lastDelete.undo.type === 'floor.unadd' ? store.map(lastDelete.undo.payload.id) : null;
+        if (nf && (nf.bg || nf.layers.length || store.history(nf.id).undo.length)) lastDelete = null;
+        else if (lastDelete.at > top) { const d = lastDelete; lastDelete = null; const r = handle(d.undo.type, d.undo.payload); if (r && r.ok) return { ok: true, label: 'Undone', what: d.label }; }
       }
       const map = store.map(p.mapId || state.editMapId);
       if (!map) return { ok: false };
@@ -3914,24 +4320,34 @@ function handleCmd(type, p = {}) {
         clearTimeout(liveViewEnd.get(map.id)); liveViewEnd.delete(map.id);
       }
       // (YT1) a toast's Undo names its own step: only that one is taken back, never a newer change in its place
-      if (p.step && type === 'history.undo') { const hh = store.history(map.id); if (hh.topId() !== p.step) return { ok: false, later: hh.hasId(p.step), gone: !hh.hasId(p.step) }; }
+      if (p.step && type === 'history.undo') { const hh = store.history(map.id); if (hh.topId() !== p.step) return { ok: false, later: hh.hasId(p.step), gone: !hh.hasId(p.step) }; if (floorSends.some((x) => x.camp === store.cur.meta.id && x.maps.includes(map.id) && x.at > hh.ut[hh.ut.length - 1])) return { ok: false, later: true }; } // (audit 25 Dec 2026: tokens sent to another floor since: this step put them on both)
       const what = store.history(map.id).state[type === 'history.redo' ? 'redoLabel' : 'undoLabel']; // (YT2: what it took back, in words)
       // Prototype 14: the tokens the phones moved since that copy was taken stay where they are now
       const moved = phoneMoves.get(map.id); const keep = new Map();
-      if (moved) for (const l of map.layers) if (moved.has(l.id)) keep.set(l.id, { x: l.x, y: l.y, t: moved.get(l.id) });
+      if (moved) for (const l of map.layers) if (moved.has(l.id)) keep.set(l.id, { l: { ...l }, t: moved.get(l.id) });
+      const exhWas = exhLinked() ? new Map(map.layers.filter((l) => l.role === 'token').map((l) => [l.id, exhOf(l.cond)])) : null;
       // the players' eyes (no undo steps) and what they saw stay too: undo never takes them away
       const eyes = (map.fx || []).filter((f) => f.eye);
       const eyeIds = new Set(eyes.map((f) => f.id));
-      const seen = ((map.fog && map.fog.ops) || []).filter((o) => o.shape === 'sight' && o.eye && eyeIds.has(o.eye));
+      const seen = fogSights(map.fog && map.fog.ops).filter((o) => o.eye && eyeIds.has(o.eye));
       const fightRound = state.init && state.init.running && state.init.mapId === map.id && map.round ? map.round.n : null; // (in a fight the round belongs to the turn order: Undo of a map step leaves it)
+      const rm = roundMoves.get(map.id); const rn = map.round ? map.round.n : null; const rv = rm ? roundVals(map) : null;
       const ok = store.history(map.id).step(map, type === 'history.redo' ? 'redo' : 'undo');
+      if (ok && fileMoves.length) { for (const f of fileMoves) if (!fs.existsSync(f.from.path)) followFile(f.from, f.to, map); hydrateMap(map); }
+      if (ok && rm) roundPut(map, rm, rv, rn, ok); // (audit 25 Dec 2026)
       if (ok && fightRound != null && map.round) map.round = { ...map.round, n: fightRound };
       if (ok && cancel) store.history(map.id).forget();
-      if (ok && keep.size) for (const l of map.layers) { const k = keep.get(l.id); if (k && k.t > ok) { l.x = k.x; l.y = k.y; } }
+      if (ok && keep.size) for (const l of map.layers) { const k = keep.get(l.id); if (k) for (const [g, keys] of Object.entries(LOOSE)) if (k.t[g] > ok) for (const f of keys) { if (k.l[f] === undefined) delete l[f]; else l[f] = k.l[f]; } }
+      // (YD6; audit 25 Dec 2026) Exhausted: the level the card was set to since stays on the token; one the step itself put on or took off goes to the card
+      if (ok && exhWas) {
+        const ids = [];
+        for (const l of map.layers) { if (!exhWas.has(l.id) || exhOf(l.cond) === exhWas.get(l.id)) continue; const k = keep.get(l.id); if (k && k.t.exh > ok) l.cond = exhSet(l.cond, exhWas.get(l.id)); else ids.push(l.id); }
+        if (ids.length) exhFromTokens(map, ids, exhWas);
+      }
       if (ok && eyes.length) {
         map.fx = map.fx.filter((f) => !f.eye && !eyeIds.has(f.id)).concat(eyes);
-        const have = new Set(map.fog.ops.map((o) => o.id));
-        for (const o of seen) if (!have.has(o.id)) map.fog.ops.push(o);
+        const have = new Set(fogSights(map.fog.ops).map((o) => o.id));
+        for (const o of seen) if (!have.has(o.id) && opAt(o) >= ok) map.fog.ops.push(o); // (audit 25 Dec 2026: only what was seen since that copy: Redo of Everything covered left all of it open)
       }
       // (bug hunt DR3, 30 Nov 2026) the picture of a drawing as it was many steps ago has been cleared away (osKept
       // keeps those of the last 24 steps): known as missing at once, so the Draw tool makes it again, instead of a
@@ -4008,7 +4424,7 @@ function handleCmd(type, p = {}) {
       store.history(map.id).before(map, null, 'wall.import');
       const g0 = JSON.stringify([map.grid.type, map.grid.size, map.grid.angle, map.grid.ox, map.grid.oy]);
       let res;
-      if (WallsImport.isVtt(p.path) && !map.bg && n.hasImage) {
+      if (WallsImport.isVtt(p.path) && !map.bg && !map.os && n.hasImage) { // (audit 25 Dec 2026: a drawn map's picture is its drawing's)
         mapstate.apply(map, 'bg.set', { path: p.path }, library.media);
         res = importWalls(map, n, { fresh: true });
       } else res = importWalls(map, n, { fresh: false, add: !!p.add });
@@ -4150,20 +4566,31 @@ function handleCmd(type, p = {}) {
       // (Glinn, 17 Dec 2026) a hero has one token on the whole stack: not onto a floor where theirs stands already
       const heroThere = ls.map((l) => charTokOwner(l, true)).find((n) => n && to.layers.some((x) => x.role === 'token' && x.player !== false && charTokOwner(x, true) === n));
       if (heroThere) return { ok: false, error: `${heroThere} is on ${to.name} already` };
+      store.history(from.id).noRedo(); store.history(to.id).noRedo(); // (audit 25 Dec 2026: a Redo from before put the tokens on both floors, or on none)
       const vf = from.view || { x: 0, y: 0, zoom: 1 }; const vt = to.view || { x: 0, y: 0, zoom: 1 };
       const sp = (x, y) => ({ x: (x * (vf.zoom || 1) + (vf.x || 0) - (vt.x || 0)) / (vt.zoom || 1), y: (y * (vf.zoom || 1) + (vf.y || 0) - (vt.y || 0)) / (vt.zoom || 1) });
-      const k = (vf.zoom || 1) / (vt.zoom || 1);
+      const k = (vf.zoom || 1) / (vt.zoom || 1); const wasAt = []; // (4.1: for the Undo, off a floor of hexes)
       for (const l of ls) {
         const copy = JSON.parse(JSON.stringify(l)); delete copy.at; delete copy.ride; delete copy.oref;
         const q = p.at && ls.length === 1 && Number.isFinite(p.at.x) && Number.isFinite(p.at.y) ? p.at : sp(l.x, l.y); copy.x = q.x; copy.y = q.y; // (at: placing a hero who stands on another floor: where the click was)
         copy.size = Math.max(0.25, (Number(l.size) || 1) * k);
+        // (4.1) hexes: a token that stood on its place, or was clicked onto one, stands on one here too, by its size, never past a
+        // wall; one that already does stays. An Undo puts it where it stood, unless it was moved since
+        const G = to.grid; const was = p.back && (p.was || []).find((w) => w.id === l.id && Math.hypot(w.sx - l.x, w.sy - l.y) < 2e-3);
+        if (was) { copy.x = was.x; copy.y = was.y; copy.size = Math.abs((l.size || 1) - was.ssize) < 1e-3 ? was.size || 1 : copy.size; }
+        else if (Geom.isHex(G)) {
+          const at = q === p.at ? mapstate.hexOn(G, q.x, q.y) && Geom.snap(G, q.x, q.y, copy.size) : Geom.isHex(from.grid) && mapstate.hexOn(from.grid, l.x, l.y) && !mapstate.hexOn(G, q.x, q.y) && mapstate.bigSnap(to, { x: q.x, y: q.y }, copy.size);
+          if (at) { copy.x = at.x; copy.y = at.y; }
+        }
+        if (p.hide) copy.hidden = true; else if (p.show && p.show.includes(l.id)) copy.hidden = false; // (Glinn 25 Dec 2026: the party placed hidden; its Undo shows who was seen before)
         if (to.layers.some((x) => x.id === copy.id)) copy.id = `${copy.id}f${Date.now().toString(36)}`;
         handle('layer.adopt', { mapId: to.id, layer: copy, noHistory: true });
+        if (Geom.isHex(from.grid)) wasAt.push({ id: copy.id, x: l.x, y: l.y, size: l.size, sx: copy.x, sy: copy.y, ssize: copy.size });
       }
       handle('layer.removeMany', { mapId: from.id, ids: ls.map((l) => l.id), noHistory: true }); // (two maps, no undo step on either: the toast's Undo sends them back)
       const name = ls.length > 1 ? `${ls.length} tokens` : `${ls[0].name}${ls[0].n ? ` ${ls[0].n}` : ''}`;
       const ids = ls.map((l) => (to.layers.some((x) => x.id === l.id) ? l.id : null)).filter(Boolean);
-      const undo = { type: 'token.floor', payload: { ids, to: from.id, from: to.id, back: true } }; // (back: an Undo, not itself undone by Ctrl Z) // (back to the floor they came from, also after a jump of several)
+      const undo = { type: 'token.floor', payload: { ids, to: from.id, from: to.id, back: true, ...(wasAt.length ? { was: wasAt } : {}), ...(p.hide ? { show: ls.filter((l) => !l.hidden).map((l) => l.id) } : {}) } }; // (back: an Undo, not itself undone by Ctrl Z) // (back to the floor they came from, also after a jump of several)
       if (p.back) floorSends = floorSends.filter((x) => !(x.undo.payload.from === from.id && x.undo.payload.ids.some((id) => (p.ids || []).includes(id)))); // (sent back: that step is done with)
       else floorSends = [...floorSends, { camp: store.cur.meta.id, at: Date.now(), maps: [from.id, to.id], undo, label: `${name} on ${to.name}` }].slice(-20);
       return { ok: true, label: `${name} on ${to.name}`, undo };
@@ -4174,7 +4601,7 @@ function handleCmd(type, p = {}) {
       for (const id of f) {
         if (id === here.id) continue; const m = store.map(id); if (!m) continue;
         const l = m.layers.find((x) => x.role === 'token' && x.player !== false && charTokOwner(x, true) === who); if (!l) continue;
-        const r = handleCmd('token.floor', { ids: [l.id], from: m.id, to: here.id, at: { x: p.x, y: p.y } });
+        const r = handleCmd('token.floor', { ids: [l.id], from: m.id, to: here.id, at: { x: p.x, y: p.y }, hide: !!p.hide });
         return r && r.ok ? { ...r, moved: true, id: l.id, label: `${who} came from ${m.name}` } : r;
       }
       return { ok: true, moved: false };
@@ -4575,7 +5002,7 @@ function handleCmd(type, p = {}) {
         handle('trigger.update', { mapId: m.id, id: tr.id, steps: tr.steps.map((s) => withLook(s, true)) });
         tr = (store.map(m.id).triggers || []).find((x) => x.id === p.id) || tr;
       }
-      trigUndo.set(key, { mapId: m.id, trig: tr.id, map: false, talk: structuredClone(state.talk || null), handouts: structuredClone(state.handouts || []), fightNow: state.fightNow, timer: structuredClone(state.timer || null), init: structuredClone(state.init || null) });
+      trigUndo.set(key, { mapId: m.id, trig: tr.id, map: false, talk: structuredClone(state.talk || null), handouts: structuredClone(state.handouts || []), fightNow: state.fightNow, timer: structuredClone(state.timer || null), init: structuredClone(state.init || null), prep: structuredClone(initPrep.get(prepKeys(m.id).pop()) || null) });
       while (trigUndo.size > 20) trigUndo.delete(trigUndo.keys().next().value);
       const waitsFor = tr.steps.some((s, i) => s.kind === 'wait' && tr.steps.slice(i + 1).some((x) => x.kind !== 'wait')); // (YG10: while it waits it is running: a second click stops the rest, it does not start it again)
       if (tr.steps.some(trigCanBack) || waitsFor) trigOn.set(tr.id, { key, sig: trigSig(tr), mapId: m.id }); else trigOn.delete(tr.id); // (XA2: on, until clicked again)
@@ -4594,11 +5021,20 @@ function handleCmd(type, p = {}) {
       trigUndo.delete(p.key);
       if (u.trig && trigOn.get(u.trig) && trigOn.get(u.trig).key === p.key) trigOn.delete(u.trig); // (XA2: undone: no longer on)
       u.stopped = true;
-      if (u.map) handle('history.undo', { mapId: u.mapId });
+      spotifyUnnote(u.noted); // (a mood that still waits for Unmute)
+      if (state.init && state.init.running && !(u.init && u.init.running)) { handle('init.end', {}); initUndo.pop(); } // (audit 25 Dec 2026: the fight it started ends as by hand: the round stayed on the table, and a travelling map in its fight)
+      // (audit 25 Dec 2026: every step of this run and no other. It took back the newest one, whatever it was: only the part after a Wait, or a token moved since)
+      let later = false;
+      if (u.map && u.steps && store.map(u.mapId)) {
+        const hh = store.history(u.mapId);
+        while (u.steps.has(hh.topId())) { const r = handle('history.undo', { mapId: u.mapId, step: hh.topId() }); if (!r || !r.ok) break; }
+        later = [...u.steps].some((x) => hh.hasId(x));
+      }
+      prepKeep(state.init); if (u.prep && !(u.init && u.init.running)) { prepForget(u.mapId); initPrep.set(u.mapId, u.prep); } if (u.init) prepForget(u.init.mapId); // (the fight it started was prepared: so it is again)
       state.talk = u.talk; state.handouts = u.handouts; state.fightNow = u.fightNow; state.timer = u.timer; state.init = u.init;
       keepInit(); // (bug hunt MA9, 30 Nov 2026: a fight the trigger started is gone in the campaign file too, or the next session opened with it)
       broadcast();
-      return { ok: true, label: 'Taken back' };
+      return { ok: true, label: 'Taken back', ...(later ? { later } : {}) };
     }
     case 'cue.play': {
       const c = cueList().find((x) => x.id === p.id || (p.slot && x.slot === p.slot));
@@ -4621,7 +5057,7 @@ function handleCmd(type, p = {}) {
       if (P.fight) state.fightNow = !!D.fight;
       if (P.sound && D.play) handle('sound.play', { path: D.play });
       if (P.moment && D.moment) handle('moment.play', { id: D.moment, toggle: false });
-      if (P.spotify && D.spotify && spotifyMood(D.spotify)) spotifyPlay(D.spotify);
+      if (P.spotify && D.spotify && spotifyMood(D.spotify)) spotifyAuto(D.spotify);
       broadcast();
       return { ok: true, label: c.name };
     }
@@ -4764,7 +5200,7 @@ function handleCmd(type, p = {}) {
         if (off.length) {
           snapKeep = { id: prev.id, maps: prevAll.map((x) => ({ mapId: x.map.id, data: mapstate.sceneOf(x.map) })) };
           const mine = snapKeep.maps.find((x) => x.mapId === off[0].map.id);
-          unsaved = { id: prev.id, name: prev.name, what: sceneChanges(off[0].s.data, mine.data) };
+          unsaved = { id: prev.id, name: prev.name, what: sceneChanges(off[0].s.data, off[0].map.os ? { ...mine.data, bg: off[0].s.data.bg } : mine.data) };
         }
       }
       // quiet: onto the map only (to look at it or change it), no transition, the table stays as it is.
@@ -4792,7 +5228,7 @@ function handleCmd(type, p = {}) {
         if (t.sound) handle('sound.play', { path: t.sound });
         if (t.music === 'fight') state.fightNow = true;
         else if (t.music === 'calm') state.fightNow = false;
-        else if (t.music === 'mood' && t.mood && spotifyMood(t.mood)) spotifyPlay(t.mood);
+        else if (t.music === 'mood' && t.mood && spotifyMood(t.mood)) spotifyAuto(t.mood);
       }
       for (const x of all) { x.map.snapAt = x.s.id; store.touch(x.map.id); }
       broadcast();
@@ -4956,6 +5392,7 @@ function handleCmd(type, p = {}) {
       const i = cast.findIndex((c) => c.path === p.path);
       // Prototype 12: one standing behind comes to the front again; the one in front leaves
       if (i >= 0 && i < cast.length - 1 && !p.out) { cast.push(cast.splice(i, 1)[0]); if (!player) openPlayer(); broadcast(); return { ok: true, on: true, front: true }; }
+      if (i >= 0 && p.in && !p.out) return { ok: true, on: true, front: true }; // (audit 25 Dec 2026: a click that brings in never takes out: the second click of a double click, sent before the first showed, took the portrait away again)
       const snap = (i >= 0 || cast.length >= 5) && !p.quiet ? talkSnap(state.talk) : null; // (audit YK14: Undo puts it back where it stood)
       let gone = null;
       if (i >= 0) gone = cast.splice(i, 1)[0];
@@ -5173,7 +5610,10 @@ function handleCmd(type, p = {}) {
     case 'handout.bag': {
       if (!store.cur || !p.path) return { ok: false };
       const party = store.cur.meta.party || [];
-      const names = [...new Set((Array.isArray(p.to) ? p.to : typeof p.to === 'string' && p.to !== 'all' ? [p.to] : []).map(String))].filter((n) => party.includes(n));
+      const asked = [...new Set((Array.isArray(p.to) ? p.to : typeof p.to === 'string' && p.to !== 'all' ? [p.to] : []).map(String).filter(Boolean))];
+      // (audit 25 Dec 2026: back, an Undo: meant for one who has left the party, it stays theirs. It went to everybody: one player's letter on every phone)
+      const here = asked.filter((n) => party.includes(n)); const names = here.length || !p.back ? here : asked;
+      if (asked.length && !names.length) return { ok: false, error: `${asked.join(', ')} ${asked.length === 1 ? 'is' : 'are'} no longer in the party` }; // (Glinn 25 Dec 2026: an old list, slot or key that names one who has left: nobody gets it. It went to everybody)
       const to = names.length ? names : 'all';
       const who = to === 'all' ? 'the party' : to.join(', ');
       const bag = bagRaw().slice(); const k = hoKey(p.path);
@@ -5186,7 +5626,7 @@ function handleCmd(type, p = {}) {
       } else {
         const ch = chapterNow();
         bag.push({ path: m.path, rel: m.rel || null, name: m.name, to, at: Number(p.at) > 0 ? Number(p.at) : Math.max(Date.now(), ...bag.map((x) => (x.at || 0) + 1)), // (the newest first, also for two put in at the same moment)
-          ch: typeof p.ch === 'string' ? p.ch.slice(0, 80) : ch ? ch.name : null });
+          ch: typeof p.ch === 'string' ? p.ch.slice(0, 80) : ch ? ch.name : null, ...(p.quiet && p.pname ? { pname: String(p.pname).slice(0, 60) } : {}) });
         bag.sort((a, b) => (b.at || 0) - (a.at || 0));
         if (bag.length > BAG_MAX) bag.length = BAG_MAX;
         if (!p.quiet) logLine(`Into the party bag: ${m.name}`);
@@ -5195,7 +5635,7 @@ function handleCmd(type, p = {}) {
       store.touch();
       broadcast();
       return { ok: true, label: was ? `${m.name}: ${who} has it` : `Into the party bag: ${m.name}`,
-        undo: was ? { type: 'handout.bag', payload: { path: m.path, to: was } } : { type: 'handout.unbag', payload: { path: m.path } } };
+        undo: was ? { type: 'handout.bag', payload: { path: m.path, to: was, back: true } } : { type: 'handout.unbag', payload: { path: m.path } } };
     }
     case 'handout.unbag': { // out of the Party bag (the phones lose it at once)
       if (!store.cur || !p.path) return { ok: false };
@@ -5206,7 +5646,7 @@ function handleCmd(type, p = {}) {
       store.touch();
       broadcast();
       const full = library.resolveKept(x) || p.path;
-      return { ok: true, label: `${x.name || 'It'} is out of the party bag`, undo: { type: 'handout.bag', payload: { path: full, to: x.to, at: x.at, ch: x.ch || '', quiet: true } } };
+      return { ok: true, label: `${x.name || 'It'} is out of the party bag`, undo: { type: 'handout.bag', payload: { path: full, to: x.to, at: x.at, ch: x.ch || '', pname: x.pname || '', quiet: true, back: true } } }; // (audit 25 Dec 2026: with the name the players see)
     }
     case 'handout.bagName': { // (audit YK11) a name for the players on a thing in the Party bag; empty: none
       if (!store.cur || !p.path) return { ok: false };
@@ -5291,7 +5731,9 @@ function handleCmd(type, p = {}) {
       state.quiet = 'on' in p ? !!p.on : !state.quiet;
       if (Spotify && Spotify.linked() && state.quiet !== was) {
         // (YL38) Spotify pauses at the end of the table's 1.2 s fade, not at the click; an Unmute before then leaves it playing
-        if (state.quiet && spotifyNow && spotifyNow.playing) { state.spotifyQuieted = true; clearTimeout(spotifyQuietT); spotifyQuietT = setTimeout(() => { spotifyQuietT = null; if (state.quiet && state.spotifyQuieted) Spotify.stop(); }, 1200); }
+        // (audit 25 Dec 2026: what was started a moment ago counts too, see spotify.js)
+        if (state.quiet && Spotify.sounding()) { state.spotifyQuieted = true; clearTimeout(spotifyQuietT); spotifyQuietT = setTimeout(() => { spotifyQuietT = null; if (state.quiet && state.spotifyQuieted) Spotify.stop().then((r) => { if (state.quiet && r && r.ok && !r.paused) state.spotifyQuieted = false; }); }, 1200); }
+        else if (!state.quiet && spotifyWanted()) { /* (Glinn 25 Dec 2026: what was to start meanwhile starts now, instead of what Mute paused) */ }
         else if (!state.quiet && state.spotifyQuieted) { state.spotifyQuieted = false; if (spotifyQuietT) { clearTimeout(spotifyQuietT); spotifyQuietT = null; } else Spotify.resume(); }
       }
       broadcast();
@@ -5332,20 +5774,23 @@ function handleCmd(type, p = {}) {
       broadcast();
       return r;
     }
-    case 'party.set':
+    case 'party.set': {
       if (!store.cur) return { ok: false };
-      store.cur.meta.party = [...new Set((p.names || []).map((n) => String(n).trim().slice(0, 40)).filter(Boolean))].slice(0, 12);
+      const names = [...new Set((p.names || []).map((n) => String(n).trim().slice(0, 40)).filter(Boolean))];
+      const over = names.splice(12); // (Glinn 25 Dec 2026: a 13th player was dropped without a word: the window says who did not fit)
+      store.cur.meta.party = names;
       if (store.cur.meta.away) store.cur.meta.away = store.cur.meta.away.filter((n) => store.cur.meta.party.includes(n));
       store.touch();
       broadcast();
-      return { ok: true };
+      return over.length ? { ok: true, over } : { ok: true };
+    }
     // ----- initiative (see initInfo) -----
     case 'init.prepare': {
       if (!store.cur) return { ok: false };
       let I = state.init;
       const fresh = !I;
       if (fresh) I = state.init = { mapId: null, running: false, turn: null, show: settings.initShow !== false, entries: [], groups: {}, dropped: [] };
-      const changed = !I.running && syncInit(I);
+      const changed = !I.running && syncInit(I, p.mapId ? store.map(p.mapId) : null);
       if (fresh || changed) broadcast();
       return { ok: true };
     }
@@ -5374,7 +5819,7 @@ function handleCmd(type, p = {}) {
         if (acCol) vals[acCol.id] = ac;
         if (hpCol) vals[hpCol.id] = { cur: hp, max: hp };
         const nm = count > 1 || same.length ? `${base} ${++k}` : name;
-        added.push(newEntry({ name: nm, pc: !!p.pc, bonus: p.bonus, hidden: !!p.hidden, group: gid, vals, custom: true }));
+        added.push(newEntry({ name: nm, pc: !!p.pc, bonus: p.bonus, hidden: !!p.hidden, group: gid, vals, custom: true })); added[i].home = I.mapId; // (home: prepKeep)
       }
       if (into) {
         const lead = I.entries.find((e) => e.group === into);
@@ -5487,7 +5932,7 @@ function handleCmd(type, p = {}) {
       // the initiative and the bonus belong to the whole group
       const all = group ? I.entries.filter((e) => e.group === group) : list;
       for (const e of all) {
-        if ('init' in p) { e.init = initNum(p.init); e.roll = null; }
+        if ('init' in p) { e.init = turnNum(p.init); e.roll = null; }
         if ('bonus' in p) e.bonus = initNum(p.bonus) || 0;
       }
       if ('bonus' in p && !list[0].pc) rememberFoe({ name: list[0].name, bonus: p.bonus });
@@ -5609,14 +6054,19 @@ function handleCmd(type, p = {}) {
       I.entries = I.entries.filter((e) => !gone.includes(e));
       // preparing: what was taken out by hand doesn't come back by itself
       for (const e of gone) { if (e.pc) I.dropped.push(`pc:${e.name}`); else I.dropped.push(...e.tokens); }
+      snap.prep = [...initPrep.values()].map((P) => [P, P.entries]);
+      for (const P of initPrep.values()) P.entries = P.entries.filter((e) => e.pc || e.tokens.length || !snap.gone.includes(e.id)); // (one that came along from another map)
       tidyInit(I);
       // the one whose turn it is goes: Next from the one before, so the round counts on and the defeated are skipped
       const ti = I.running ? before.findIndex((e) => e.id === I.turn) : -1; const its = ti >= 0 ? before[ti] : null;
       if (its && gone.includes(its) && I.entries.length) {
         const mate = its.group && I.entries.find((e) => e.group === its.group); const prev = before.slice(0, ti).reverse().find((e) => I.entries.includes(e));
         if (mate) I.turn = mate.id;
-        else if (prev) { I.turn = prev.id; handle('init.next', {}); }
-        else { I.turn = I.entries[0].id; if (unitOut(initUnits(I)[0])) handle('init.next', {}); }
+        else if (prev) { I.turn = prev.id; snap.aged = handle('init.next', {}).aged; }
+        else { // (audit 25 Dec 2026: the next one's turn begins here too: its areas count it. aged: whose turns began, for Undo)
+          const u0 = initUnits(I)[0]; I.turn = u0.list[0].id; snap.aged = u0.list.map((e) => e.id); fightRounds(I.mapId, 'spell.turn', { ids: snap.aged });
+          if (unitOut(u0)) snap.aged = [...snap.aged, ...(handle('init.next', {}).aged || [])];
+        }
       } else keepTurn(I, before);
       snap.turnAfter = I.turn;
       broadcast();
@@ -5650,9 +6100,12 @@ function handleCmd(type, p = {}) {
               for (const e of I.entries) if (old.has(e.id) && old.get(e.id).group === g.group) e.group = g.group;
             }
           }
+          // (the lists kept for other maps get it back too, in its place)
+          for (const [P, es] of u.prep || []) for (const e of es) if (u.gone.includes(e.id) && !P.entries.some((x) => x.id === e.id)) { const nx = es.slice(es.indexOf(e) + 1).find((x) => P.entries.includes(x)); P.entries.splice(nx ? P.entries.indexOf(nx) : P.entries.length, 0, e); }
           if (I.turn === u.turnAfter && u.gone.includes(u.init.turn)) {
             I.turn = u.init.turn; const rm = store.map(I.mapId);
-            if (rm && rm.round && u.round != null && rm.round.n === u.round + 1) handle('round.back', { mapId: I.mapId, turns: true, alive: I.entries.map((e) => e.id), noHistory: true });
+            if (u.aged) fightRounds(I.mapId, 'spell.turn', { ids: u.aged, back: true }); // (audit 25 Dec 2026: the turns that began with it are taken back, or Next counted them twice)
+            if (rm && rm.round && u.round != null && rm.round.n === u.round + 1) fightRounds(I.mapId, 'round.back', { turns: true, alive: I.entries.filter((e) => !u.gone.includes(e.id)).map((e) => e.id) });
           }
         } else { // 'order': the order, the numbers and the groups as they were; HP and the rest stay as they are now
           const now = new Map(I.entries.map((e) => [e.id, e]));
@@ -5666,8 +6119,11 @@ function handleCmd(type, p = {}) {
         return { ok: true, label: 'Turn order back' };
       }
       initUndo.splice(at, 1);
-      state.init = u.init;
+      if (I && I.running) return { ok: false, error: "Can't undo that any more" }; // (audit 25 Dec 2026: a newer fight runs: the old one took its place, without a way back)
+      prepKeep(I); // (what is being prepared on another map meanwhile)
+      state.init = u.init; prepForget(u.init.mapId);
       if (u.init.running && store.map(u.init.mapId)) handle('round.set', { mapId: u.init.mapId, n: u.round || 1, noHistory: true });
+      if (u.init.running && u.travel && store.map(u.init.mapId)) handle('travel.set', { mapId: u.init.mapId, go: false, fight: true }); // (audit 25 Dec 2026: the rounds move the ground again)
       broadcast();
       return { ok: true, label: 'Turn order back' };
     }
@@ -5675,6 +6131,7 @@ function handleCmd(type, p = {}) {
       // start over: the players and the tokens on the map again
       if (!state.init || state.init.running) return { ok: false };
       const undo = snapInit();
+      prepForget(state.init.mapId);
       state.init = null;
       handle('init.prepare', {});
       return { ok: true, label: 'A fresh turn order', undo };
@@ -5690,7 +6147,7 @@ function handleCmd(type, p = {}) {
       if (p.list) { // the whole list at once (scripts, tests)
         state.init = { mapId: null, running: false, turn: null, show: p.show !== false, entries: p.list.map((e) => newEntry(e)), groups: {}, dropped: [] };
         sortInit(state.init);
-      } else handle('init.prepare', {});
+      } else handle('init.prepare', { mapId: p.mapId });
       const I = state.init;
       if (!I) return { ok: false };
       // D4 (open point): enemies still without a number. ask: the GM screen asks first ({ ask: n } and nothing starts);
@@ -5707,6 +6164,7 @@ function handleCmd(type, p = {}) {
       if (!m || !I.entries.length) return { ok: false, error: 'Nobody in the turn order yet' };
       I.mapId = m.id;
       I.running = true;
+      prepForget(m.id);
       clearLooks(m.id); // (11 Dec 2026: every player token in its fight picture, whatever was set by hand)
       if ('show' in p) I.show = p.show !== false;
       const first = initUnits(I).find((u) => !unitOut(u)) || initUnits(I)[0];
@@ -5737,17 +6195,18 @@ function handleCmd(type, p = {}) {
       let label = null; let back = null; const ended = [];
       // YI12: spell areas cast on a fighter's turn age when that turn begins (a skipped turn counts too), and step back with it
       const ids = (u) => u.list.map((e) => e.id);
-      const age = (u, backward) => { const r = handle('spell.turn', { mapId: I.mapId, ids: ids(u), back: backward }); if (r && r.ended) ended.push(...r.ended); };
+      const aged = [];
+      const age = (u, backward) => { aged.push(...ids(u)); const r = fightRounds(I.mapId, 'spell.turn', { ids: ids(u), back: backward }); if (r && r.ended) ended.push(...r.ended); };
       // NPCs at 0 HP are skipped (unless that's everyone)
       for (let n = 0; n < units.length; n++) {
-        if (type === 'init.prev') { age(units[i], true); i -= 1; if (i < 0) { i = units.length - 1; const r = handle('round.back', { mapId: I.mapId, noHistory: true, turns: true, alive: I.entries.map((e) => e.id) }); if (r && r.ok !== false && r.label) back = r.label; } } // (bug hunt MA8: back across the start of the round: the round goes back too)
-        else { i += 1; if (i >= units.length) { i = 0; const r = handle('round.next', { mapId: I.mapId, noHistory: true, turns: true, alive: I.entries.map((e) => e.id) }); label = r.label; } age(units[i], false); }
+        if (type === 'init.prev') { age(units[i], true); i -= 1; if (i < 0) { i = units.length - 1; const r = fightRounds(I.mapId, 'round.back', { turns: true, alive: I.entries.map((e) => e.id) }); if (r && r.ok !== false && r.label) back = r.label; } } // (bug hunt MA8: back across the start of the round: the round goes back too)
+        else { i += 1; if (i >= units.length) { i = 0; const r = fightRounds(I.mapId, 'round.next', { turns: true, alive: I.entries.map((e) => e.id) }); label = r.label; ended.push(...(r.far || [])); } age(units[i], false); }
         if (!unitOut(units[i])) break;
       }
       const tail = ended.length ? ` · ${ended.join(', ')} ended` : '';
       I.turn = units[i].list[0].id;
       broadcast();
-      return { ok: true, label: (label || (back ? `${back}: ${unitName(I, units[i])}'s turn` : `${unitName(I, units[i])}'s turn`)) + tail, round: !!label, mapId: I.mapId };
+      return { ok: true, label: (label || (back ? `${back}: ${unitName(I, units[i])}'s turn` : `${unitName(I, units[i])}'s turn`)) + tail, round: !!label, ended, aged, mapId: I.mapId };
     }
     case 'init.end': {
       const I = state.init;
@@ -5861,6 +6320,7 @@ function handleCmd(type, p = {}) {
     case 'campaign.create': {
       // (bug hunt MA10, 30 Nov 2026; Glinn: close the open one first, as going Home does. Its portraits, handouts,
       // countdown and Mute came along into the new campaign; and when it could not be saved, "First map" was added to it)
+      if (libMoving) return LIB_MOVING();
       if (store.cur && goHome() === false) return saveStuck();
       // (audit YJ1: the dialog names the game; before, the new campaign took the one played last)
       if (FXDATA.RULES[p.rules]) { settings.rules = p.rules; FXDATA.setRules(p.rules); }
@@ -5931,7 +6391,7 @@ function handleCmd(type, p = {}) {
       state.blackout = false; state.blackoutPreview = false;
       state.timer = null; state.brk = null;
       state.talk = null; state.handouts = []; state.handoutSeen = []; state.talkSeen = [];
-      state.quiet = false; state.fightNow = false; state.dice = null; state.moments = [];
+      state.quiet = false; state.fightNow = false; state.dice = null; state.moments = []; spotifyUnquiet(); trigHalt();
       state.board = []; sendEvent({ kind: 'stop' });
       showDrop();
       state.screen = 'campaign';
@@ -6106,9 +6566,10 @@ const tookLine = (t) => {
   if (t.slow && t.slow.length) parts.push(`slow: ${t.slow.slice(0, 5).map(([n, ms]) => `${n} ${(ms / 1000).toFixed(1)} s`).join(', ')}`);
   return parts.join(', ');
 };
-const transferSummary = (P) => ({ name: P.name, kind: P.kind, chapter: P.chapter, maps: P.maps, files: P.files, bytes: P.bytes, missing: P.missing, chapters: P.chapters });
+const transferSummary = (P) => ({ name: P.name, kind: P.kind, chapter: P.chapter, maps: P.maps, files: P.files, bytes: P.bytes, missing: P.missing, lost: P.lost, chapters: P.chapters });
 ipcMain.handle('transfer', async (e, action, p = {}) => {
   try {
+    if (libMoving && ['export', 'import', 'demo'].includes(action)) return LIB_MOVING();
     switch (action) {
       case 'plan': case 'export': {
         const dir = store.findDir(p.id);
@@ -6128,8 +6589,8 @@ ipcMain.handle('transfer', async (e, action, p = {}) => {
         try {
           const out = await Transfer.exportTo(P, file, { version: LABEL, progress: transferProgress('export'), cancelled: () => job.cancel });
           const where = syncFolder(file);
-          applog.log.info(`export ${P.kind} "${P.name}": ${out.ok ? `${out.bytes} bytes` : 'cancelled'}, ${P.files} files, ${P.missing.length} missing; ${tookLine(out.took)}${where ? `; into a ${where} folder` : ''}`);
-          return { ...out, name: P.name, missing: P.missing };
+          applog.log.info(`export ${P.kind} "${P.name}": ${out.ok ? `${out.bytes} bytes` : 'cancelled'}, ${P.files} files, ${P.missing.length} missing${P.lost.length ? `, ${P.lost.length} map(s) left out` : ''}; ${tookLine(out.took)}${where ? `; into a ${where} folder` : ''}`);
+          return { ...out, name: P.name, missing: P.missing, lost: P.lost };
         } finally { transferJob = null; }
       }
       case 'pick': {
@@ -6174,12 +6635,15 @@ ipcMain.handle('cmd', (e, { type, payload }) => {
 });
 // the TV's frame rate, measured on the table, shown under the GM's table preview
 ipcMain.on('table:fps', (e, n) => { if (gm && !gm.isDestroyed()) gm.webContents.send('table:fps', n); });
+ipcMain.handle('pc:load', (e, on) => (on === false ? PcLoad.stop() : PcLoad.read())); // (the live display on the Performance page)
 ipcMain.on('preview:size', (e, o = {}) => {
   const width = Math.round(Math.min(1280, Math.max(200, Number(o.width) || 320)));
   const fast = !!o.fast;
-  if (width === preview.width && fast === preview.fast) return;
+  const on = !!o.on; // (a big preview or the Conversation window shows it)
+  if (o.now) previewOnce = true;
+  if (width === preview.width && fast === preview.fast && on === !!preview.on) return;
   const bigger = width > preview.width;
-  preview = { width, fast };
+  preview = { width, fast, on };
   if (bigger) previewChanged('size'); // a sharper one soon
 });
 ipcMain.on('app:error', (e, msg) => applog.log.error(String(msg).slice(0, 2000)));
@@ -6234,7 +6698,7 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
     case 'close.answer': { // (YT3) Close or Keep playing
       if (!gm || gm.isDestroyed() || e.sender !== gm.webContents) return { ok: false };
       closing.at = 0; closing.shown = false;
-      if (!arg || !arg.close) return { ok: true };
+      if (!arg || !arg.close) { closing.transferGo = false; return { ok: true }; } // (audit 25 Dec 2026: "Stop and close", then Cancel here: the next export is asked about again)
       if (arg.export) { // (YK31.5: a failed export says so before the window goes)
         let r = null; try { r = exportNotes(); } catch (err) { r = { ok: false, error: `The session log could not be exported: ${err && err.message ? err.message : err}` }; }
         if (r && !r.ok && r.error) { console.error('notes export failed', r.error); try { dialog.showMessageBoxSync(gm, { type: 'error', buttons: ['OK'], noLink: true, title: 'Tablescape', message: r.error }); } catch {} }
@@ -6247,6 +6711,7 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
     case 'about': return { version: PKG.version, label: LABEL, electron: process.versions.electron, log: applog.file, update: state.update, test: !!TEST_DIR, libraryLost };
     case 'library.retry': { // (YT15) the usual library back: Tablescape starts again with it; still away: it says so
       if (!libraryLost || !fs.existsSync(libraryLost)) return { ok: false };
+      if (transferJob && !(await transferMayClose())) return { ok: false, canceled: true }; // (audit 25 Dec 2026: as 'restart' below)
       saveSettings(); if (!TEST_DIR) { app.relaunch(); setTimeout(() => app.quit(), 100); }
       return { ok: true };
     }
@@ -6258,7 +6723,7 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
       if (TEST_DIR) return { show: false };
       if (prev === cur) return { show: false };
       settings.lastVersion = cur; saveSettings();
-      return { show: prev ? true : !!settings.demoCreated && !firstRun, from: prev || null, first: !prev && firstRun }; // (a copy from before Prototype 21 has no lastVersion yet; YA28: first = a new install, the Guide opens on First evening once)
+      return { show: prev ? true : !!settings.demoCreated && !firstRun, from: prev || null, first: !prev && firstRun, weak: !prev && firstRun && weakPc() }; // (a copy from before Prototype 21 has no lastVersion yet; YA28: first = a new install, the Guide opens on First evening once)
     }
     case 'update.download': { // Prototype 26: "Yes" to Install now?
       const u = state.update || {};
@@ -6286,15 +6751,15 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
     case 'update.install': { // restart now: Tablescape closes, the new version installs and starts
       if (!Updater || state.update.status !== 'ready') return { ok: false };
       applog.log.info(`update: installing ${state.update.label || state.update.version}`);
-      store.flush();
-      if (transferJob && !(await transferMayClose())) return { ok: false }; // (YT18: an export or import still running asks first)
+      if (transferJob && !(await transferMayClose())) return { ok: false, canceled: true }; // (YT18: an export or import still running asks first)
+      if (!store.flush()) return saveStuck(); // (audit 25 Dec 2026: the installer ends Tablescape after half a minute, also while the quit still asks about the unsaved changes)
       closing.updating = true; // (YT3: no question in the middle of Restart now)
       setImmediate(() => Updater.quitAndInstall(false, true)); // (4.0: the installer runs without a window, build/installer.nsh, then Tablescape starts again)
       return { ok: true };
     }
     case 'log.copy': {
       const head = `Tablescape ${LABEL} (${PKG.version}), Electron ${process.versions.electron}, ${process.platform} ${require('os').release()}\n`;
-      const text = head + applog.tail(250);
+      const text = head + reportCleaner().text(applog.tail(250)); // (cleaned as the report's: it is pasted into the same channel)
       clipboard.writeText(text);
       return { ok: true, lines: text.split('\n').length };
     }
@@ -6302,12 +6767,18 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
     case 'restart': { // 4.11.3: a setting that only takes effect when Tablescape starts again
       saveSettings();
       if (TEST_DIR) return { ok: true };
+      // (audit 25 Dec 2026: an export running hidden kept the GM window open, but by then the quit had closed the campaign and stopped the phones)
+      if (transferJob && !(await transferMayClose())) return { ok: false, canceled: true };
       app.relaunch();
       setTimeout(() => app.quit(), 100);
       return { ok: true };
     }
     case 'report.make': return makeReport(String(arg.note || ''));
-    case 'library.move': return moveLibrary();
+    case 'library.move':
+      if (transferJob) return { ok: false, error: `An ${transferJob.what} is running. Move the library when it is done.` };
+      if (libMoving) return LIB_MOVING();
+      libMoving = true;
+      try { return await moveLibrary(); } finally { libMoving = false; }
     case 'library.moveStop': moveStop = true; return { ok: true }; // (YR21)
     case 'folder.show': { // a folder inside the library (a damaged campaign's)
       const f = path.resolve(String(arg.path || ''));
@@ -6321,9 +6792,17 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
       if (store.cur && store.cur.meta.id === arg.id) goHome({ force: true }); // (a backup is brought back: what is open is given up)
       let r;
       try { r = backups.restore(dir, arg.backup); } catch (err) { r = fileBusy(err, 'restore'); }
+      if (r.ok) ClearOut.forget(library.root, (readJson(path.join(dir, 'campaign.json')) || {}).id); // (its pictures are wanted again)
       applog.log.info(`restored ${arg.backup} of ${arg.id}`, r);
       broadcast();
       return r;
+    }
+    case 'os.map': { // (Glinn 25 Dec 2026) a drawn map that is not open, for its picture (renderer/oldschool-tool.js, painting what was left)
+      const m = store.cur ? store.map(String((arg && arg.mapId) || '')) : null;
+      if (!m || !m.os || m.broken) return null;
+      const b = m.bg; const had = new Set((b && b.osIds) || []);
+      const owes = !b || !!b.missing || !!b.rotation || [...m.os.items, ...m.os.doors].some((x) => !had.has(x.id)); // (no picture, one of before a turn, or something drawn since)
+      return { id: m.id, owes, os: m.os, osRev: osRevOf(m), grid: m.grid, view: m.view, bg: b ? { os: b.os, scale: b.scale, rotation: b.rotation || 0, missing: !!b.missing, sharp: b.sharp ? { P: b.sharp.P, ts: b.sharp.ts, tiles: b.sharp.tiles.map((t) => ({ c: t.c, r: t.r, h: t.h })) } : null } : null };
     }
     case 'os.tiles': { // (Speed 1, WA8) the keys of a drawn map's sharp tiles that are still on the disk
       const id = String((arg && arg.mapId) || '');
@@ -6335,13 +6814,14 @@ ipcMain.handle('app', async (e, action, arg = {}) => {
       } catch { return []; }
     }
     case 'missing.list': { // 4.6.2: also after the campaign opened (a file renamed meanwhile): the maps learn it at once
+      await library.listSettle(); // (Glinn 25 Dec 2026: a file just put back is among the ones it offers)
       const list = missing.list(store);
       const sig = `${store.cur ? store.cur.meta.id : ''}|${list.map((x) => x.key).sort().join('|')}`;
       if (store.cur && sig !== lastMissingSig) {
         const first = !lastMissingSig || !lastMissingSig.startsWith(`${store.cur.meta.id}|`);
         lastMissingSig = sig;
         if (!first) {
-          for (const m of store.cur.maps.values()) hydrateMap(m);
+          library.oneGo(() => { for (const m of store.cur.maps.values()) hydrateMap(m); }); // (audit 25 Dec 2026: each file asked of the disk once)
           for (const ch of store.cur.meta.chapters) { if (ch.ambience) library.hydrate(ch.ambience); if (ch.fight) library.hydrate(ch.fight); }
           broadcast();
         }
@@ -6423,8 +6903,7 @@ function areasKeepSquares(from, to) {
   const a = FXDATA.rulesOf(from).grid; const b = FXDATA.rulesOf(to).grid;
   if (!store.cur || !(a.cell > 0) || !(b.cell > 0) || (a.cell === b.cell && a.unit === b.unit)) return;
   const k = b.cell / a.cell; const r = (v) => Math.max(1, Math.round(v * k * 100) / 100);
-  for (const mid of store.allMapIds()) {
-    const m = store.map(mid);
+  for (const [mid, m] of store.cur.maps) { // (audit 25 Dec 2026: the maps deleted this evening too: brought back by Undo, their 20 ft area was 20 m)
     if (!m || m.broken) continue;
     const scale = (list) => { for (const sp of Array.isArray(list) ? list : []) { if (Number(sp.size) > 0) sp.size = r(sp.size); if (Number(sp.width) > 0) sp.width = r(sp.width); } };
     const H = store.cur.history && store.cur.history.get(mid); // (and in its undo steps: Ctrl Z after the change brought a 20 ft area back as 20 m)
@@ -6436,10 +6915,12 @@ function areasKeepSquares(from, to) {
 }
 ipcMain.handle('settings', (e, patch) => {
   const reopen = player && 'playerDisplayId' in patch && patch.playerDisplayId !== settings.playerDisplayId;
-  if ('diagonal' in patch) { settings.diagonal = Math.min(300, Math.max(5, Number(patch.diagonal) || 43)); settings.ppi = null; }
-  if ('ppi' in patch) { settings.ppi = patch.ppi ? Math.min(400, Math.max(5, Number(patch.ppi))) : null; if (patch.ppi) tip('calib'); }
+  if ('diagonal' in patch) { settings.diagonal = Math.min(300, Math.max(5, Number(patch.diagonal) || 43)); calSet(null); }
+  if ('ppi' in patch) { calSet(patch.ppi ? Math.min(400, Math.max(5, Number(patch.ppi) || 5)) : null); if (patch.ppi) tip('calib'); }
+  if (patch.ppiBack && calWas) { settings.tvPpi = { ...(settings.tvPpi || {}), ...calWas.tvPpi }; settings.ppi = calWas.ppi; calWas = null; }
   if ('playerDisplayId' in patch) settings.playerDisplayId = patch.playerDisplayId;
   if ('sfxOn' in patch) settings.sfxOn = !!patch.sfxOn;
+  if ('fogWalls' in patch) settings.fogWalls = !!patch.fogWalls; // (25 Dec 2026: the Fog brush stops at walls)
   if ('sfxVolume' in patch) settings.sfxVolume = Math.min(1, Math.max(0, Number(patch.sfxVolume) || 0));
   if ('burstSeconds' in patch) settings.burstSeconds = Math.min(120, Math.max(2, Number(patch.burstSeconds) || 8));
   if (patch.seats) settings.seats = patch.seats === 'one' ? 'one' : 'both';
@@ -6455,7 +6936,7 @@ ipcMain.handle('settings', (e, patch) => {
       look: TALK_LOOKS.includes(t.look) ? t.look : 'ink', names: !!t.names }; // 4.4: ink, smoke, parchment, embers (Second Builder, second-conversation-stage: names: the speaker's name on the band)
   }
   if ('boardVolume' in patch) settings.boardVolume = Math.min(1, Math.max(0, Number(patch.boardVolume) || 0));
-  if (patch.weatherPresets) settings.weatherPresets = patch.weatherPresets.slice(0, 24);
+  if (patch.weatherPresets) settings.weatherPresets = patch.weatherPresets.slice(0, 100); // (Glinn 25 Dec 2026: it was 24; gm-play.js says so when they are full)
   if (patch.wetLooks) settings.wetLooks = cleanWetLooks(patch.wetLooks);
   if ('askNotes' in patch) settings.askNotes = !!patch.askNotes;
   if ('joinMsg' in patch) { settings.joinMsg = String(patch.joinMsg || '').replace(/\r/g, '').split('\n').map((s) => s.replace(/\s+/g, ' ').trim()).filter(Boolean).slice(0, 3).join('\n').slice(0, 160); if (state.join) state.join = { ...state.join, msg: joinMsg() }; } // (F1: the line on the join card, e.g. the Wi-Fi)
@@ -6482,7 +6963,7 @@ ipcMain.handle('settings', (e, patch) => {
     if (Object.hasOwn(patch, key) && choices.includes(patch[key])) settings[key] = patch[key];
   }
   if (Object.hasOwn(patch, 'dmDetail') && perfOptions.dmDetail.includes(patch.dmDetail)) {
-    settings.gmFx = patch.dmDetail === 100 ? 'smooth' : patch.dmDetail === 75 ? '30' : patch.dmDetail === 50 ? 'light' : 'still';
+    settings.gmFx = patch.dmDetail === 100 ? 'smooth' : patch.dmDetail === 75 ? '30' : patch.dmDetail >= 25 ? 'light' : 'still';
     if (settings.followAssets !== false) settings.gmAnim = settings.gmFx;
   }
   if (Object.hasOwn(patch, 'tvDetail') && perfOptions.tvDetail.includes(patch.tvDetail)) settings.quality = detailQuality(patch.tvDetail);
@@ -6574,7 +7055,7 @@ ipcMain.handle('settings', (e, patch) => {
     else delete settings.sfxMap[patch.sfxFor.skin];
   }
   saveSettings();
-  if (reopen) { closePlayer(); setTimeout(openPlayer, 250); }
+  if (reopen) { player.once('closed', () => { if (gm && !gm.isDestroyed()) openPlayer(); }); closePlayer(); } // (audit 25 Dec 2026: once it is closed, not 250 ms later: a busy TV takes longer, and the table then stayed closed)
   broadcast();
   return view();
 });
@@ -6598,26 +7079,35 @@ const IMPORT_FILTER = { maps: 'map', tokens: 'token', assets: 'token', overlays:
 // YR13: a whole folder or a zipped asset pack goes into Packs/<its name> as it comes; → { name, counts by category }
 async function importPack(src) {
   const isZip = /\.zip$/i.test(src);
-  const base = (isZip ? path.parse(src).name : path.basename(src)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/[. ]+$/, '').trim() || 'Pack';
+  const base = (isZip ? path.parse(src).name : path.basename(src)).replace(/[<>:"/\\|?*\u0000-\u001f]/g, ' ').replace(/[. ]+$/, '').replace(/^[. ]+/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=$|\.)/i, '$1 pack') || 'Pack'; // (audit 25 Dec 2026: ".Forest" was added and never listed: the library passes over names with a dot in front)
   if (library.owns(src) || path.resolve(src).toLowerCase().startsWith(path.resolve(library.root).toLowerCase() + path.sep)) return { ok: false, error: `${base} is already in the library` };
   const root = path.join(library.root, 'Packs');
   let name = base;
   for (let i = 2; fs.existsSync(path.join(root, name)) && i < 500; i++) name = `${base} (${i})`;
-  const dest = path.join(root, name);
+  const dest = path.join(root, name); let left = [];
   try {
     await fs.promises.mkdir(dest, { recursive: true });
-    if (isZip) await Transfer.unpackTo(src, dest);
+    if (isZip) left = (await Transfer.unpackTo(src, dest)).left;
     else await fs.promises.cp(src, dest, { recursive: true, force: false, errorOnExist: false });
   } catch (err) {
     applog.log.warn(`library: pack ${base}: ${(err && err.message) || err}`);
     await fs.promises.rm(dest, { recursive: true, force: true }).catch(() => {}); // (half a pack stayed, and the next try became "… (2)")
-    return { ok: false, error: `${base} could not be added: ${(err && err.message) || err}` };
+    return { ok: false, error: err && err.plain ? err.message : `${base} could not be added: ${(err && err.message) || err}` };
   }
   library.listDirty();
   const counts = {};
   for (const it of library.listLibrary()) if (it.rel && it.rel.startsWith(`Packs/${name}/`)) counts[it.cat] = (counts[it.cat] || 0) + 1;
-  applog.log.info(`library: pack ${name} added (${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'nothing usable'})`);
-  return { ok: true, name, counts };
+  applog.log.info(`library: pack ${name} added (${Object.entries(counts).map(([k, n]) => `${n} ${k}`).join(', ') || 'nothing usable'}${left.length ? `; ${left.length} left out` : ''})`);
+  // (Glinn 25 Dec 2026: the files whose names Windows refuses were left out without a word)
+  const short = (x) => { const b = x.split('/').pop() || x; return b.length > 40 ? `${b.slice(0, 39)}…` : b; };
+  const lost = left.length ? `${left.length === 1 ? '1 file' : `${left.length} files`} of ${name} left out, Windows refuses ${left.length === 1 ? 'its name' : 'their names'}: ${left.slice(0, 3).map(short).join(', ')}${left.length > 3 ? ` and ${left.length - 3} more` : ''}` : null;
+  return { ok: true, name, counts, lost };
+}
+const clip = require('./clip');
+let testClip = null; // (the self-test pastes its own picture and leaves the clipboard of this PC alone)
+async function pasteToLibrary({ cat }) {
+  const t = clip.take(); if (!t) return { ok: false, error: 'The picture is no longer there: press Ctrl V again.' };
+  try { return await importToLibrary({ files: [t.file], cat }); } finally { clip.drop(t); }
 }
 async function importToLibrary(arg) {
   let files = Array.isArray(arg.files) ? arg.files.filter((f) => typeof f === 'string') : null;
@@ -6630,12 +7120,12 @@ async function importToLibrary(arg) {
     files = r.filePaths;
   }
   const isPack = (f) => { try { return /\.zip$/i.test(f) || fs.statSync(f).isDirectory(); } catch { return false; } };
-  const packs = []; let packLost = null;
-  for (const f of files.filter(isPack)) { const p = await importPack(path.resolve(f)); if (p.ok) packs.push(p); else packLost = p.error; }
+  const packs = []; const packLost = [];
+  for (const f of files.filter(isPack)) { const p = await importPack(path.resolve(f)); if (p.ok) packs.push(p); if (!p.ok || p.lost) packLost.push(p.ok ? p.lost : p.error); }
   files = files.filter((f) => !isPack(f));
   const { done, failed } = await library.importFilesSoon(files, { cat: arg.cat === 'packFolder' ? null : arg.cat, folder: arg.folder }); // (UI audit VJ7)
   sfxCache.at = 0;
-  const lost = failed.length ? `${failed.length === 1 ? failed[0].name : `${failed.length} files`} could not be copied: ${failed[0].why}` : packLost;
+  const lost = [failed.length ? `${failed.length === 1 ? failed[0].name : `${failed.length} files`} could not be copied: ${failed[0].why}` : null, ...packLost].filter(Boolean).join('. ') || null;
   if (!done.length && packs.length) return { ok: true, items: [], copied: 0, walls: 0, lost, packs };
   if (!done.length) return { ok: false, error: lost || 'None of these files can be used here.' };
   const paths = new Set(done.map((d) => d.path));
@@ -6651,7 +7141,7 @@ async function spotifyAction(action, p = {}) {
   switch (action) {
     case 'link': return Spotify.link(p.clientId);
     case 'cancel': Spotify.cancelLink(); return { ok: true };
-    case 'unlink': state.spotifyMood = null; state.spotifyFight = false; return Spotify.unlink();
+    case 'unlink': state.spotifyMood = null; state.spotifyFight = false; spotifyUnquiet(); return Spotify.unlink();
     case 'devices': try { return { ok: true, devices: await Spotify.listDevices() }; } catch (err) { return { ok: false, error: err.message }; }
     case 'refresh': return { ok: true, now: await Spotify.refresh() };
     case 'play': return p.mood ? spotifyPlay(p.mood) : spotifyPlay({ id: null, name: p.name || '', items: p.items || [], shuffle: p.shuffle !== false });
@@ -6659,6 +7149,7 @@ async function spotifyAction(action, p = {}) {
     case 'control': {
       if (p.action === 'pause') { state.spotifyMood = null; state.spotifyFight = false; }
       const r = await Spotify.control(p.action, { ...p, device: settings.spotify.device || null });
+      if (r.ok && ['pause', 'resume'].includes(p.action)) spotifyUnquiet();
       if (p.action === 'transfer' && r.ok) { settings.spotify = { ...settings.spotify, device: p.device, deviceName: p.deviceName || '' }; saveSettings(); }
       broadcastGm();
       return r;
@@ -6744,6 +7235,7 @@ ipcMain.handle('players', async (e, action, p = {}) => {
     await remoteReady();
     const r = await joinCard(Date.now() + 90000);
     if (!r.ok) return r;
+    clearTimeout(joinT); // (audit 25 Dec 2026: pressed twice while the phones' server started: the first press's clock ran on, and took a card opened later away)
     joinT = setTimeout(() => { state.join = null; joinT = null; broadcast(); }, 90000);
     liftBlackout();
     broadcast();
@@ -6785,7 +7277,7 @@ ipcMain.handle('remote', async (e, action, p = {}) => {
       settings.remote.decks[w] = fx;
       saveSettings(); r = { ok: true, deck: settings.remote.decks[w] }; break;
     }
-    case 'catalog': r = { ok: true, groups: remoteCatalog(!!p.pc) }; break;
+    case 'catalog': await library.listSettle(); r = { ok: true, groups: remoteCatalog(!!p.pc) }; break;
     case 'deck.flags': { // (audit YN14) the buttons a phone greys (only at the PC) or strikes through (gone), for the deck editor
       const hot = store.cur ? hotbarInfo(store.cur) : []; const flags = {};
       for (const it of remoteDeckView(hot, p.which === 'tablet' ? 'tablet' : 'phone', true).pages.flat()) if (it && (it.pc || it.missing)) flags[hotKey(it)] = { pc: !!it.pc, missing: !!it.missing };
@@ -6797,6 +7289,7 @@ ipcMain.handle('remote', async (e, action, p = {}) => {
       break;
     default: r = await Remote.action(action, p);
   }
+  if (Players) Players.lines(); // (a phone forgotten: its Aim line goes)
   broadcastGm();
   return r;
 });
@@ -6838,7 +7331,9 @@ function perfLog() {
 const sameName = (a, b) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
 // every place the open campaign, the settings and what is on the table right now name the file: by its place in the
 // library (rel), by its full path, as a key (a handout's share) or as a bare path (a look's sound). → how many
-function followFile(from, to) {
+// only: that map alone (audit 25 Dec 2026: Undo to a copy from before the rename: the pictures were missing here and on the TV)
+function followFile(from, to, only = null) {
+  if (!only) fileMoves.push({ from, to });
   osRevNext += 1e6; // (Speed 3, WC8: what follows writes the new place into things as they are: no number of before is met again)
   const oldUrl = pathToFileURL(from.path).href; const newUrl = pathToFileURL(to.path).href;
   let n = 0;
@@ -6863,7 +7358,7 @@ function followFile(from, to) {
       if (k === 'path' || k === 'rel' || k === 'url') continue;
       const v = o[k];
       if (typeof v === 'string') {
-        if (sameName(v, from.path)) { o[k] = to.path; n++; hit = true; } else if (v === oldUrl) { o[k] = newUrl; hit = true; }
+        if (sameName(v, from.path)) { o[k] = to.path; n++; hit = true; } else if (k === 'key' && from.rel && to.rel && sameName(v, from.rel)) { o[k] = to.rel; n++; hit = true; /* (audit 25 Dec 2026: a handout in a saved spread) */ } else if (v === oldUrl) { o[k] = newUrl; hit = true; }
       } else if (typeof v === 'object' && walk(v, depth + 1)) hit = true;
     }
     for (const k of Object.keys(o)) { // (kept under the file's name: who a handout is for)
@@ -6872,6 +7367,7 @@ function followFile(from, to) {
     }
     return hit;
   };
+  if (only) { walk(only, 0); return n; }
   const c = store.cur;
   if (c) {
     for (const m of c.maps.values()) if (walk(m, 0)) { hydrateMap(m); store.touch(m.id); }
@@ -6890,7 +7386,7 @@ function whereUsed(full) {
   return out;
 }
 function libraryRelocate(action, arg) {
-  const r = action === 'rename' ? library.renameFile(arg.path, arg.name) : library.moveFile(arg.path, { folder: arg.folder, newFolder: arg.newFolder });
+  const r = action === 'rename' ? library.renameFile(arg.path, arg.name, !!arg.exact) : library.moveFile(arg.path, { folder: arg.folder, newFolder: arg.newFolder });
   if (!r.ok || r.same) return r;
   const uses = followFile(r.from, { path: r.path, rel: r.rel });
   applog.log.info(`library: ${action}, ${uses} place(s) in the campaign and the settings follow`);
@@ -6915,8 +7411,8 @@ async function libraryTrash(arg) {
     return { ok: false, error: 'Windows could not move it to the bin (is the file in use?)' };
   }
   if (side) { try { const to = path.join(dir, path.basename(side)); fs.renameSync(side, to); moves.push({ from: side, to }); } catch {} }
+  moves.known = library.forgetFile(rel); // (its star, ring and tile size, for the Undo)
   libHeld.set(id, moves);
-  library.forgetFile(rel);
   charFileCache.at = 0; portraitIdx.at = 0; sfxCache.at = 0; remoteGen++; library.thereForget();
   broadcast();
   return { ok: true, name: path.parse(p).name, used: uses.length, held: id };
@@ -6940,7 +7436,7 @@ function libraryUntrash(arg) {
     applog.log.warn(`library: back from the bin: ${(err && err.message) || err}`);
     return { ok: false, error: 'It could not be brought back' };
   }
-  libHeld.delete(id);
+  libHeld.delete(id); library.rememberFile(moves.known);
   try { fs.rmdirSync(path.join(libBinDir(), id)); } catch {}
   charFileCache.at = 0; portraitIdx.at = 0; sfxCache.at = 0; remoteGen++; library.thereForget();
   broadcast();
@@ -6962,11 +7458,11 @@ async function emptyLibraryBin() {
 ipcMain.handle('library', async (e, action, arg) => {
   const r = await libraryAct(action, arg);
   // YR18: whatever changed the library, every open panel of the GM screen reads it again at once (not after its own few seconds)
-  if (['rename', 'move', 'trash', 'untrash', 'fav', 'import', 'tileSquares', 'ring'].includes(action) && gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'library', action });
+  if (['rename', 'move', 'trash', 'untrash', 'fav', 'import', 'paste', 'tileSquares', 'ring'].includes(action) && gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'library', action });
   return r;
 });
 function libraryAct(action, arg) {
-  if (action !== 'list' && action !== 'open' && action !== 'reveal') library.listDirty(); // (Speed 4, WD1: whatever it does, the kept list is not trusted after it)
+  if (!['list', 'open', 'reveal', 'fav', 'touch', 'forget', 'ringOf', 'clip'].includes(action)) library.listDirty(); // (Speed 4, WD1: whatever it does, the kept list is not trusted after it; audit 25 Dec 2026: a star, a picture used and a look at a token's ring change no file: library.js puts the kept list right itself)
   if (action === 'rename' || action === 'move') return libraryRelocate(action, arg || {});
   if (action === 'trash') return libraryTrash(arg || {});
   if (action === 'untrash') return libraryUntrash(arg || {}); // (YR10)
@@ -6980,12 +7476,19 @@ function libraryAct(action, arg) {
   if (action === 'forget') { library.forgetRecent(arg && arg.paths); return null; }
   if (action === 'vttimg') { const f = library.vttImagePath(arg); return f ? pathToFileURL(f).href : null; }
   if (action === 'import') return importToLibrary(arg || {});
+  if (action === 'clip') { const { nativeImage } = require('electron'); return clip.look(testClip || clipboard, nativeImage); } // (25 Dec 2026, Ctrl V: what picture is in the clipboard)
+  if (action === 'paste') return pasteToLibrary(arg || {});
   if (action === 'tileSquares') return library.setTileSquares(arg.rel || arg.path, arg.squares, arg.off); // (Beta 3.22) set once per tile; 3.24: where its joints lie, any tile
   if (action === 'ringOf') return library.ringOf(arg && arg.path);
   if (action === 'ring') { const ok = library.setRing(arg.path, arg.ring); if (ok) broadcast(); return ok; } // (review 14 Dec, point 21: a token's own middle and ring)
-  const used = campaignFiles();
-  return library.listLibrary().map((it) => ({ ...it, inCampaign: used.has(it.path) }));
+  return library.listNow(!!(arg && arg.sure)).then((list) => { const used = campaignFiles(); return list.map((it) => ({ ...it, inCampaign: used.has(it.path) })); }); // (Glinn 25 Dec 2026: the kept list at once, or after the walk in the background when a file is known to have changed: library.js)
 }
+// (that walk found something: the open panels read the list again; every 5 s at most, while a big file is being copied in)
+let listToldAt = 0; let listTellT = null;
+library.listHear.onList = () => {
+  if (listTellT) return;
+  listTellT = setTimeout(() => { listTellT = null; listToldAt = Date.now(); if (gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'library', action: 'list' }); }, Math.min(5000, Math.max(0, 5000 - (Date.now() - listToldAt))));
+};
 // ---------- baked animations (2.3, anim-cache.js) ----------
 // Every animated asset the open campaign uses (its maps and their snapshots; the map on the table and the one open
 // here first), at the size it shows on the TV. The GM screen bakes them one by one (anim.js: AnimBaker) and shows
@@ -7269,6 +7772,8 @@ ipcMain.handle('thumb', (e, action, arg) => {
 // A new installation on a PC with 8 GB or less starts at Light (Glinn, 22 Dec 2026; before, always at Balanced: it stuttered
 // first and asked then). Windows says 7.7 to 7.9 for 8
 function firstPreset(gb) { return gb <= 8.5 ? 'Light' : 'Balanced'; }
+// (24 Dec 2026) such a PC, or one without a graphics card for the effects, is asked once whether it starts at Potato PC
+function weakPc(gb = MEM_GB, gl = (app.getGPUFeatureStatus() || {}).webgl) { return firstPreset(gb) === 'Light' || !/^enabled/.test(String(gl)); }
 // First start: demo campaign, and import of the 0.1 autosave
 // =====================================================================
 // Beta 3.1: the demo campaign comes in like any imported campaign; the start screen shows it once it is there
@@ -7377,6 +7882,9 @@ function import01() {
 // YR21: it counts and copies file by file, telling the GM screen how far it is ("3.1 of 28 GB"); Stop leaves the old library
 // where it was and takes away only what it had copied
 let moveStop = false;
+// (audit 25 Dec 2026: an import in the background wrote on into the old library, or a phone's Play opened a campaign there, while it was copied: what came after the count went with the old folder)
+let libMoving = false;
+const LIB_MOVING = () => ({ ok: false, error: 'The library is being moved.' });
 const moveSay = (o) => { if (gm && !gm.isDestroyed()) gm.webContents.send('event', { kind: 'libraryMove', ...o }); };
 async function moveLibrary() {
   if (TEST_DIR && !process.env.TS_TEST_MOVE) return { ok: false, error: 'not in the self-test' };
@@ -7414,6 +7922,10 @@ async function moveLibrary() {
     if (r.response !== 0) { moveSay({ phase: 'end' }); return { ok: false, canceled: true }; }
   }
   if (store.cur && goHome() === false) { moveSay({ phase: 'end' }); return saveStuck(); } // (J1: nothing is moved while changes are unsaved)
+  // (audit 25 Dec 2026) counted anew: closing the campaign renames its folder when it was renamed while open (its old path
+  // was gone: "Copying failed"), and what was saved or dropped in since the count was not copied, but removed with the old library
+  files.length = 0; dirs.length = 0; bytes = 0;
+  try { await walk(from); } catch (err) { applog.log.error('library move failed (count)', err); moveSay({ phase: 'end' }); return { ok: false, error: `A folder of the library could not be read: ${err.message}. Nothing was moved.` }; }
   // (UI audit VJ7: not in one blocking go; YR21: file by file, so it can say how far it is and stop)
   const made = []; const madeDirs = [];
   const undoCopy = () => {
@@ -7460,11 +7972,32 @@ async function moveLibrary() {
 
 // =====================================================================
 // Report a problem (Beta 1): one zip with the log, the settings and the benchmarks, and a few lines about this
-// computer, for whoever gave out Tablescape. No maps, no campaigns, no Spotify tokens.
+// computer. No maps, no pictures, no Spotify tokens. (24 Dec 2026) It is posted in a public Discord channel, so names,
+// folders and addresses are taken out too (report-clean.js); Copy log goes the same way.
 // =====================================================================
+function reportCleaner() {
+  const os = require('os');
+  let user = ''; try { user = os.userInfo().username; } catch {}
+  let list = []; try { list = store.list(); } catch {}
+  const cur = store.cur;
+  const names = list.map((c) => ['Campaign', c.name]); const ids = list.map((c) => c.id);
+  if (cur) {
+    names.push(['Campaign', cur.meta.name]); ids.push(cur.meta.id);
+    for (const ch of cur.meta.chapters) { names.push(['Chapter', ch.name]); for (const id of ch.maps) { ids.push(id); names.push(['Map', (store.map(id) || {}).name]); } }
+    for (const n of cur.meta.party || []) names.push(['Player', n]);
+  }
+  for (const { meta } of list) if (meta) { // the other campaigns: what is known of them without opening them
+    names.push(['Map', meta.lastMapName]);
+    for (const ch of meta.chapters || []) names.push(['Chapter', ch.name]);
+    for (const n of meta.party || []) names.push(['Player', n]);
+  }
+  for (const d of (settings.remote || {}).devices || []) names.push([d.kind === 'tablet' ? 'Tablet' : 'Phone', d.name]);
+  return require('./report-clean').make({ home: os.homedir(), user, host: os.hostname(), app: [app.getAppPath(), process.resourcesPath], library: library.root, names: names.filter((x) => typeof x[1] === 'string'), ids: ids.filter((x) => typeof x === 'string') });
+}
 async function makeReport(note) {
   const os = require('os');
   const { zip } = require('./zip');
+  const clean = reportCleaner();
   const files = [];
   const add = (name, data, mtime) => { if (data != null) files.push({ name, data, mtime }); };
   const readIf = (f) => { try { return fs.readFileSync(f); } catch { return null; } };
@@ -7482,24 +8015,25 @@ async function makeReport(note) {
     `graphics: ${g.length ? g.map((x) => `${x.vendorId ? `vendor ${x.vendorId.toString(16)}` : ''} device ${x.deviceId ? x.deviceId.toString(16) : '?'}${x.driverVersion ? ` driver ${x.driverVersion}` : ''}`).join('; ') : 'unknown'}`,
     `displays: ${displays.join(' | ') || 'none'}`,
     `table: ${v.windowed ? 'as a window' : `on ${v.world.w}×${v.world.h}`}, ${v.calibrated ? `calibrated ${v.ppi.toFixed(1)} ppi` : `from the ${v.diagonal}" diagonal`}, open ${v.playerOpen}`,
-    `library: ${library.root}${library.isPortable(app) ? ' (portable)' : settings.libraryRoot ? ' (chosen)' : ' (Documents)'}, free ${(() => { const f = libraryFree(); return f == null ? '?' : `${(f / 2 ** 30).toFixed(1)} GB`; })()}`,
-    `campaigns: ${camps.length}${camps.some((c) => c.broken) ? ` (${camps.filter((c) => c.broken).length} damaged)` : ''}; open: ${store.cur ? `"${store.cur.meta.name}", ${store.allMapIds().length} maps, editing ${state.editMapId || '-'}, live ${state.liveMapId || '-'}` : 'none'}; screen ${state.screen}`,
+    `library: on drive ${path.parse(library.root).root.replace(/[\\/]+$/, '').slice(0, 2)}${/onedrive/i.test(library.root) ? ', in OneDrive' : ''}${library.isPortable(app) ? ' (portable)' : settings.libraryRoot ? ' (chosen)' : ' (Documents)'}, free ${(() => { const f = libraryFree(); return f == null ? '?' : `${(f / 2 ** 30).toFixed(1)} GB`; })()}`,
+    `campaigns: ${camps.length}${camps.some((c) => c.broken) ? ` (${camps.filter((c) => c.broken).length} damaged)` : ''}; open: ${store.cur ? `${clean.name('Campaign', store.cur.meta.name)}, ${store.allMapIds().length} maps, editing ${state.editMapId || '-'}, live ${state.liveMapId || '-'}` : 'none'}; screen ${state.screen}`,
     `animations prepared: ${anim ? `${anim.sheets} (${Math.round(anim.bytes / 2 ** 20)} MB)` : '?'}; settings: quality ${settings.quality}, GM animations ${settings.gmAnim}, GM effects ${settings.gmFx || 'light'}, drawn by ${settings.animDraw}, fps watch ${settings.fpsWatch}`,
-    `sound: music on "${settings.soundOutLabel || 'system default'}", effects on "${settings.fxOutLabel || 'same'}"; Spotify ${Spotify && Spotify.linked() ? 'linked' : 'not linked'}`,
+    `sound: music on ${settings.soundOut ? 'a chosen output' : 'the system default'}, effects on ${settings.fxOut ? 'a chosen output' : 'the same'}; Spotify ${Spotify && Spotify.linked() ? 'linked' : 'not linked'}`,
     `uptime: ${Math.round(process.uptime() / 60)} min; windows: GM ${gm && !gm.isDestroyed() ? `${gm.restarts || 0} restarts` : 'closed'}, table ${player && !player.isDestroyed() ? `${player.restarts || 0} restarts` : 'closed'}`,
     '', note ? `What happened:\n${note}` : 'What happened: (not written)',
   ];
   add('about.txt', lines.join('\n'));
-  if (applog.file) { add('tablescape.log', readIf(applog.file), mtimeOf(applog.file)); add('tablescape.old.log', readIf(`${applog.file}.old`), mtimeOf(`${applog.file}.old`)); }
+  if (applog.file) { const logOf = (f) => { const b = readIf(f); return b == null ? null : clean.text(b.toString('utf8')); }; add('tablescape.log', logOf(applog.file), mtimeOf(applog.file)); add('tablescape.old.log', logOf(`${applog.file}.old`), mtimeOf(`${applog.file}.old`)); }
   // moods and device names: not needed, and no one else's business. Prototype 3: nor any key, token or code (the
   // room lights' keys, the phones' pairing keys and device tokens were in here): taken out by name, at any depth
   const SECRET = /key|token|psk|secret|identity|password|passwd|code|auth|credential/i;
   const scrub = (v) => (Array.isArray(v) ? v.map(scrub) : v && typeof v === 'object' ? Object.fromEntries(Object.entries(v).map(([k, x]) => [k, SECRET.test(k) && x != null && typeof x !== 'boolean' ? '(removed)' : scrub(x)])) : v);
   // (bug hunt MA5, 30 Nov 2026: the join card's message is where the GM writes the Wi-Fi and its password)
   const st = scrub({ ...settings, spotify: undefined, joinMsg: settings.joinMsg ? '(removed)' : '' });
-  add('settings.json', JSON.stringify(st, null, 1));
-  add('benchmarks.json', readIf(benchFile()), mtimeOf(benchFile()));
-  if (store.cur) add('campaign-structure.json', JSON.stringify({ name: store.cur.meta.name, chapters: store.cur.meta.chapters.map((ch) => ({ name: ch.name, maps: ch.maps.map((id) => { const m = store.map(id); return m ? { name: m.name, bg: m.bg ? `${m.bg.kind} ${m.bg.rel || ''}` : null, layers: m.layers.length, fx: m.fx.length, snaps: (m.snaps || []).length, broken: !!m.broken } : id; }) })) }, null, 1));
+  add('settings.json', JSON.stringify(clean.data(st, { keep: ['basePreset', 'lastVersion', 'videoPath'] }), null, 1));
+  const bench = readJson(benchFile());
+  if (bench) add('benchmarks.json', JSON.stringify(clean.data(bench, { keep: ['label', 'version'], named: { map: 'Map', campaign: 'Campaign' } }), null, 1), mtimeOf(benchFile()));
+  if (store.cur) add('campaign-structure.json', JSON.stringify({ name: clean.name('Campaign', store.cur.meta.name), chapters: store.cur.meta.chapters.map((ch) => ({ name: clean.name('Chapter', ch.name), maps: ch.maps.map((id) => { const m = store.map(id); return m ? { id, name: clean.name('Map', m.name), bg: m.bg ? `${m.bg.kind} ${m.bg.rel ? clean.file(m.bg.rel) : ''}` : null, layers: m.layers.length, fx: m.fx.length, snaps: (m.snaps || []).length, broken: !!m.broken } : id; }) })) }, null, 1));
   const dir = userFile('reports');
   fs.mkdirSync(dir, { recursive: true });
   const d = new Date();
@@ -7631,10 +8165,17 @@ function startApp() {
 
   if (!settings.demoCreated) {
     firstRun = true; // (Beta 3.1: a brand-new install, so no "Update successful" maid)
-    if (!TEST_DIR && !settings.basePreset && firstPreset(MEM_GB) === 'Light') Object.assign(settings, { basePreset: 'Light', dmDetail: 0, tvDetail: 75, quality: detailQuality(75), gmFx: 'still', gmAnim: 'still' });
+    if (!TEST_DIR && !settings.basePreset && firstPreset(MEM_GB) === 'Light') Object.assign(settings, { basePreset: 'Light', dmDetail: 25, tvDetail: 25, quality: detailQuality(25), gmFx: 'light', gmAnim: 'light' });
     if (!TEST_DIR && DEMO_PKGS.length) importDemo(); // (Beta 3.1: the maid's cottage; the self-test keeps the drawn goblin caves)
     else { try { createDemoCampaign(); } catch (err) { console.error('demo campaign failed', err); } }
     settings.demoCreated = true;
+  }
+  // (26 Dec 2026) once: 25 % on the GM screen moves now, 12 pictures a second, and the default has the TV at 50 %. Who stands
+  // on the default as it came (a new installation too) goes along; any other choice keeps its picture (its card may say Custom)
+  if (!settings.gmScale) {
+    const p = perfState();
+    if (p.dmDetail === 25 && p.followAssets && settings.gmFx === 'still' && settings.gmAnim === 'still') Object.assign(settings, { dmDetail: 25, gmFx: 'light', gmAnim: 'light', ...(p.basePreset === 'Balanced' && p.tvDetail === 100 ? { basePreset: 'Balanced', tvDetail: 50, quality: detailQuality(50) } : {}) });
+    settings.gmScale = 1;
   }
   if (!settings.migrated01) {
     try { import01(); } catch (err) { console.error('0.1 import failed', err); }
@@ -7646,12 +8187,12 @@ function startApp() {
   Spotify = SpotifyLink.create({
     file: userFile('spotify.json'), openExternal: (u) => shell.openExternal(u).catch(() => {}), safeStorage, test: !!TEST_DIR,
     log: (m) => applog.log.warn(m),
-    onChange: () => { const n = Spotify.info().now; const was = spotifyNow; spotifyNow = n; if (was && was.playing && n && !n.playing && !state.spotifyFight) state.spotifyMood = null; broadcastGm(); },
+    onChange: () => { const n = Spotify.info().now; const was = spotifyNow; spotifyNow = n; if (was && was.playing && n && !n.playing && !state.spotifyFight && !state.spotifyQuieted) state.spotifyMood = null; broadcastGm(); }, // (paused by Mute: it is still the mood that plays on at Unmute)
   });
   settings.spotify = { moods: [], device: '', deviceName: '', volume: null, duck: 0.4, ...(settings.spotify || {}) };
   delete settings.spotify.fade; // 1.7: no fades (they made the music stutter)
   // what Spotify plays, every five seconds while a campaign is open
-  setInterval(() => { if (Spotify.linked() && state.screen === 'play') Spotify.refresh(); }, 5000);
+  setInterval(() => { if (Spotify.linked() && state.screen === 'play') Spotify.poll(); }, 5000);
 
   // Beta 3: room lights (Toolbox → Room lights); silent until the GM opens the panel once
   settings.roomLights = { used: false, on: true, strength: 0.8, scene: 'auto', goveeKey: '', tradfri: null, roles: {}, manual: null, ...(settings.roomLights || {}) };
@@ -7699,14 +8240,18 @@ function startApp() {
     servable: (f) => /\.(png|jpe?g|webp|gif|avif|mp4)$/i.test(String(f)) && !!library.toRef(String(f)).rel,
     // (audit YM11) a small picture of a handout for the Party bag's tiles (JPEG; null when it cannot be read)
     thumb: async (f, w) => { const { nativeImage } = require('electron'); const im = nativeImage.createFromPath(f); if (im.isEmpty()) return null; const sz = im.getSize(); return (sz.width > w ? im.resize({ width: w, quality: 'good' }) : im).toJPEG(82); },
+    // (Glinn 25 Dec 2026) a face goes out small; a text handout's words when a phone asks (only one of the library, as the pictures)
+    face: (f) => facePic(f),
+    text: (f) => { if (!hoIsText(f) || !library.toRef(String(f)).rel) return null; const T = hoTextPhone(f); return T.error ? null : { rev: T.rev, html: T.html }; },
     // (review 14 Dec 2026, point 21) a token picture with its own ring goes to the phones cut to that ring (they show it round)
     ringPic: (f, w) => ringPic(f, w),
-    onChange: () => broadcastGm(),
+    // (audit 25 Dec 2026: a phone that comes back with its character lights it on the join card too, not only one that picks)
+    onChange: () => { if (Players) Players.lines(); if (state.join && joinParty().some((x, i) => x.held && !(state.join.party[i] || {}).held)) { joinCheck(); broadcast(); return; } broadcastGm(); },
   });
   Remote.start(); // listens only when switched on
   if (process.env.TS_PERF === '1') perfLog();
   Players = createPlayers({
-    store, state, settings: () => settings, save: saveSettings, handle, charOf, rules: () => FXDATA.rulesOf(settings.rules) /* (5 Dec 2026: the ruleset's unit and movement rule) */, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, combatRound: () => (combatInfo() || {}).n,
+    store, state, settings: () => settings, save: saveSettings, handle, charOf, rules: () => FXDATA.rulesOf(settings.rules) /* (5 Dec 2026: the ruleset's unit and movement rule) */, charFile, charTokOwner, ownerOf: playerTokOwner, charSet, sightOf, initInfo, fightHere: onTvMap, combatRound: () => (combatInfo() || {}).n,
     turnName: () => { const b = remoteBase(); if (!b.player) b.player = remotePlayers(); const f = b.player.fight; const c = f && f.cards.find((x) => x.cur); return c ? c.name : 'someone else'; }, // (Prototype 3: as the players' screen names it)
     say: (text) => sendEvent({ kind: 'toast', text, ms: 8000 }), // (a word on the GM screen: a character changed phones)
     changed: () => broadcast(), // (12 Dec 2026: a ghost's step, Undo, the end of a walk: the TV, the GM screen and the phones)
@@ -7821,7 +8366,7 @@ function startApp() {
     // (S3: the self-test is not in an installed copy: there, nothing runs and the app goes on)
     let runner = null;
     try { runner = process.env.TS_SCRIPT ? require(path.resolve(process.env.TS_SCRIPT)) : require('./tests'); } catch (err) { applog.log.warn(`self-test: not part of this copy (${err.message})`); }
-    if (runner) runner.run({ app, store, state, handle, getWindows: () => ({ gm, player, sound: soundWin }), library, settings, broadcast, saveForQuit: (ask) => { quitAnyway = false; const r = saveForQuit(ask); quitAnyway = false; return r; } });
+    if (runner) runner.run({ app, store, state, handle, getWindows: () => ({ gm, player, sound: soundWin }), library, settings, broadcast, setClip: (c) => { testClip = c; }, windowStopped: recoverWindow, saveForQuit: (ask) => { quitAnyway = false; const r = saveForQuit(ask); quitAnyway = false; return r; } });
   }
 }
 
@@ -7833,7 +8378,7 @@ function offerImport(file) {
   if (gm && !gm.isDestroyed() && !gm.webContents.isLoading()) gm.webContents.send('event', { kind: 'importFile', file });
   else pendingImport = file;
 }
-app.on('second-instance', (e, argv) => { if (gm) { if (gm.isMinimized()) gm.restore(); gm.focus(); } offerImport(tablescapeArg(argv)); });
+app.on('second-instance', (e, argv) => { if (gm) { showGm(gm); if (gm.isMinimized()) gm.restore(); gm.focus(); } offerImport(tablescapeArg(argv)); });
 app.on('open-file', (e, file) => { e.preventDefault(); if (/\.tablescape$/i.test(file)) offerImport(file); }); // (macOS)
 app.on('child-process-gone', (e, d) => { if (d.reason !== 'clean-exit') applog.log.error(`${d.type} process gone: ${d.reason} (${d.name || ''} exit code ${d.exitCode})`); if (d.type === 'GPU') graphicsReset(); });
 // (4.0) the graphics process stopped (a driver reset, waking from sleep): Chromium starts another one, but everything
@@ -7880,6 +8425,7 @@ app.on('before-quit', () => {
 });
 // Beta 3.3: the room lights go back to how they were before Tablescape (once, waiting at most 2.5 s), then the app ends
 let lightsBack = false;
+app.on('will-quit', () => PcLoad.stop());
 app.on('will-quit', (e) => {
   if (!RoomLights) return;
   if (lightsBack || !RoomLights.wantsRestore()) { RoomLights.stop(); return; }

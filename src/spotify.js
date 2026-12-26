@@ -29,6 +29,7 @@ const DASHBOARD = 'https://developer.spotify.com/dashboard';
 const GUIDE = 'https://developer.spotify.com/documentation/web-api/concepts/apps';
 
 const b64url = (buf) => buf.toString('base64').replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const WAIT_MS = 15000; // (audit 25 Dec 2026: no answer by then is no answer. After a change of Wi-Fi or a wake from sleep a call could hang for five minutes, and every later one waited behind it)
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 // a picture of about the size asked for (Spotify lists them biggest first)
@@ -58,6 +59,11 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
   let now = null; // what plays: { playing, track, artist, image, uri, context, device, volume, supportsVolume, at }
   let devices = [];
   let error = null; // the last thing that went wrong, in words
+  // (audit 25 Dec 2026) what was just started counts as playing before Spotify's next answer says so (it comes 0.6 s later, or on
+  // the next look): Stop, Mute and the end of a fight in that time used to do nothing, and the music went on
+  let inPlay = null; let inStop = null; let playedAt = 0; let playedOn = null;
+  const justPlayed = () => Date.now() - playedAt < 6000;
+  let slowUntil = 0; // (audit 25 Dec 2026) Spotify asked for a pause (429): the look every five seconds waits so long
   let lost = false; // YL25: Spotify itself ended the link (taken back, a new password): the panel offers Link again
   const calls = []; // the self-test reads what was asked of Spotify
 
@@ -145,7 +151,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     }
   }
   async function tokenCall(form) {
-    const r = await fetch(`${accounts()}/api/token`, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() });
+    const r = await fetch(`${accounts()}/api/token`, { signal: AbortSignal.timeout(WAIT_MS), method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams(form).toString() });
     const j = await r.json().catch(() => ({}));
     if (!r.ok) {
       const why = j.error_description || j.error || `HTTP ${r.status}`;
@@ -182,7 +188,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     cancelLink(); lost = false;
     saved = { clientId: saved.clientId };
     save();
-    now = null; devices = []; error = null;
+    now = null; devices = []; error = null; playedAt = 0;
     changed();
     return { ok: true };
   }
@@ -192,9 +198,11 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     const t = await token();
     calls.push(`${method} ${pathQ.split('?')[0]}`);
     if (calls.length > 200) calls.shift();
-    const r = await fetch(`${apiBase()}${pathQ}`, { method, headers: { Authorization: `Bearer ${t}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(`${apiBase()}${pathQ}`, { signal: AbortSignal.timeout(WAIT_MS), method, headers: { Authorization: `Bearer ${t}`, ...(body ? { 'Content-Type': 'application/json' } : {}) }, body: body ? JSON.stringify(body) : undefined })
+      .catch((e) => { throw Object.assign(new Error(`Spotify can't be reached right now (${(e && e.message) || e})`), { code: 'offline' }); });
     if (r.status === 204 || r.status === 202) return null;
     if (r.status === 401 && !retry) { saved.expires = 0; return api(method, pathQ, body, 1); }
+    if (r.status === 429) slowUntil = Date.now() + (Number(r.headers.get('retry-after')) || 1) * 1000;
     if (r.status === 429 && retry < 2) { await sleep(Math.min(5, Number(r.headers.get('retry-after')) || 1) * 1000); return api(method, pathQ, body, retry + 1); }
     const txt = await r.text();
     let j = null;
@@ -218,10 +226,14 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
   }
 
   // ---------- what plays, and where ----------
+  let asked = 0; let answered = 0; // (audit 25 Dec 2026: an older look that answers late does not count over a newer one)
   async function refresh() {
     if (!linked()) return null;
+    const mine = ++asked;
     try {
       const s = await api('GET', '/v1/me/player?additional_types=track');
+      if (mine < answered) return now;
+      answered = mine;
       // only a real change is news (not the position in the song)
       const sigOf = (n) => JSON.stringify(n && { ...n, progress: undefined, at: undefined });
       const before = sigOf(now);
@@ -235,13 +247,20 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
           supportsVolume: s.device ? s.device.supports_volume !== false : true, shuffle: !!s.shuffle_state, progress: s.progress_ms || 0, duration: it.duration_ms || 0, at: Date.now(),
         };
       }
-      if (error && Date.now() - error.at > 15000) error = null;
-      if (sigOf(now) !== before) changed();
+      const old = !!error && Date.now() - error.at > 15000; if (old) error = null;
+      if (old || sigOf(now) !== before) changed(); // (audit 25 Dec 2026: the error gone is news too; its red line stayed until something else changed)
       return now;
     } catch (e) {
       if (e.code === 'unlinked') { now = null; changed(); }
       return null;
     }
+  }
+  // (audit 25 Dec 2026) the look every five seconds: never two at once, and none while Spotify asked for a pause
+  let polling = false;
+  async function poll() {
+    if (polling || Date.now() < slowUntil) return;
+    polling = true;
+    try { await refresh(); } finally { polling = false; }
   }
   async function listDevices() {
     const r = await api('GET', '/v1/me/player/devices');
@@ -257,7 +276,13 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
   const q = (o) => `?${new URLSearchParams(Object.entries(o).filter(([, v]) => v != null && v !== ''))}`;
 
   // play a mood (or one thing): its songs, or one of its playlists or albums
-  async function play(what, o = {}) {
+  // (audit 25 Dec 2026: one start after the other: two moods clicked quickly sent their steps mixed, and the first could be the one that stayed)
+  function play(what, o = {}) {
+    const p = (inPlay ? inPlay.then(() => playNow(what, o)) : playNow(what, o)).finally(() => { if (inPlay === p) inPlay = null; });
+    inPlay = p;
+    return p;
+  }
+  async function playNow(what, o) {
     try {
       const dev = await target(o.device);
       if (!dev) { setError('No Spotify is open: start Spotify on this laptop (or the speaker) and try again.'); return { ok: false, error: error.msg, noDevice: true }; }
@@ -284,6 +309,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
         if (!body.offset || !body.offset.position || e.status !== 400 && e.status !== 404) throw e;
         await api('PUT', `/v1/me/player/play${q({ device_id: dev.id })}`, { ...body, offset: { position: 0 } }); // (the playlist got shorter)
       }
+      playedAt = Date.now(); playedOn = dev.id;
       if (body.uris) { try { await api('PUT', `/v1/me/player/shuffle${q({ state: false, device_id: dev.id })}`); } catch {} }
       error = null;
       setTimeout(() => refresh(), 600);
@@ -291,25 +317,45 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     } catch (e) { setError(e.message); return { ok: false, error: e.message, unlinked: e.code === 'unlinked' }; }
   }
   // play on where it was paused (after Quiet)
-  async function resume(o = {}) {
+  // (audit 25 Dec 2026: it counts as a start on its way, as a mood does: Mute right after Unmute saw nothing playing yet, and the
+  // music went on. The pause it waits for is the one there when it was asked for: one asked for later waits for this)
+  function resume(o = {}) {
+    const was = inStop; const p = (inPlay ? inPlay.then(() => resumeNow(o, was)) : resumeNow(o, was)).finally(() => { if (inPlay === p) inPlay = null; });
+    inPlay = p;
+    return p;
+  }
+  async function resumeNow(o, was) {
     try {
+      if (was) await was; // (audit 25 Dec 2026: Unmute while the pause was on its way: the pause could come last, and it stayed silent)
+      if (justPlayed()) return { ok: true }; // (started a moment ago and not paused since: it plays)
       const s = now && now.device ? now : await refresh();
       const devId = s && s.device ? s.device.id : null;
       const dev = devId ? { id: devId } : await target(o.device);
       if (!dev) return { ok: false, noDevice: true };
       await api('PUT', `/v1/me/player/play${q({ device_id: dev.id })}`);
+      playedAt = Date.now(); playedOn = dev.id;
       setTimeout(() => refresh(), 500);
       return { ok: true };
     } catch (e) { setError(e.message); return { ok: false, error: e.message }; }
   }
   // pause, right away
-  async function stop() {
+  function stop() {
+    const p = stopNow().finally(() => { if (inStop === p) inStop = null; });
+    inStop = p;
+    return p;
+  }
+  async function stopNow() {
     try {
+      if (inPlay) { // (audit 25 Dec 2026: a start on its way is waited for, or it would sound after the stop; one asked for meanwhile is newer than this stop)
+        const p = inPlay; await p;
+        if (inPlay && inPlay !== p) return { ok: true, paused: false };
+      }
       const s = now && now.device ? now : await refresh();
-      if (!s || !s.playing) return { ok: true };
-      await api('PUT', `/v1/me/player/pause${q({ device_id: s.device && s.device.id })}`);
+      if ((!s || !s.playing) && !justPlayed()) return { ok: true, paused: false };
+      await api('PUT', `/v1/me/player/pause${q({ device_id: justPlayed() ? playedOn : s.device && s.device.id })}`);
+      playedAt = 0;
       setTimeout(() => refresh(), 400);
-      return { ok: true };
+      return { ok: true, paused: true };
     } catch (e) { setError(e.message); return { ok: false, error: e.message }; }
   }
   async function control(action, p = {}) {
@@ -319,7 +365,8 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
         const t = dev ? { id: dev } : await target(p.device);
         if (!t) { setError('No Spotify is open: start Spotify on this laptop (or the speaker) and try again.'); return { ok: false, error: error.msg, noDevice: true }; }
         await api('PUT', `/v1/me/player/play${q({ device_id: t.id })}`);
-      } else if (action === 'pause') await api('PUT', `/v1/me/player/pause${q({ device_id: dev })}`);
+        playedAt = Date.now(); playedOn = t.id;
+      } else if (action === 'pause') { await api('PUT', `/v1/me/player/pause${q({ device_id: dev })}`); playedAt = 0; }
       else if (action === 'next') await api('POST', `/v1/me/player/next${q({ device_id: dev })}`);
       else if (action === 'previous') await api('POST', `/v1/me/player/previous${q({ device_id: dev })}`);
       else if (action === 'volume') { // 4.11.7: what plays now knows the new volume; one look at Spotify after the last change
@@ -330,7 +377,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
         clearTimeout(volRefT); volRefT = setTimeout(() => refresh(), 1500);
         return { ok: true };
       }
-      else if (action === 'transfer') await api('PUT', '/v1/me/player', { device_ids: [p.device], play: !!(now && now.playing) });
+      else if (action === 'transfer') { await api('PUT', '/v1/me/player', { device_ids: [p.device], play: !!(now && now.playing) }); playedOn = p.device; } // (audit 25 Dec 2026: a pause right after goes to the new speaker)
       error = null;
       setTimeout(() => refresh(), 350);
       return { ok: true };
@@ -343,15 +390,15 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
       const off = Math.max(0, Number(o.offset) || 0);
       if (kind === 'playlists') {
         const r = await api('GET', `/v1/me/playlists${q({ limit: 50, offset: off })}`);
-        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x, 'playlist')).filter(Boolean).map((x) => ({ ...x, own: !!(saved.user && x.owner === saved.user.id) })), next: !!(r && r.next), offset: off };
+        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x, 'playlist')).filter(Boolean).map((x) => ({ ...x, own: !!(saved.user && x.owner === saved.user.id) })), got: ((r && r.items) || []).length, next: !!(r && r.next), offset: off };
       }
       if (kind === 'liked') {
         const r = await api('GET', `/v1/me/tracks${q({ limit: 50, offset: off })}`);
-        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.track || x.item, 'track')).filter(Boolean), next: !!(r && r.next), offset: off };
+        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.track || x.item, 'track')).filter(Boolean), got: ((r && r.items) || []).length, next: !!(r && r.next), offset: off };
       }
       if (kind === 'albums') {
         const r = await api('GET', `/v1/me/albums${q({ limit: 50, offset: off })}`);
-        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.album, 'album')).filter(Boolean), next: !!(r && r.next), offset: off };
+        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.album, 'album')).filter(Boolean), got: ((r && r.items) || []).length, next: !!(r && r.next), offset: off };
       }
       if (kind === 'playlist') {
         // the songs of one playlist: Spotify only lists them for playlists you own or help edit
@@ -362,7 +409,7 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
           if (e.status === 403 || e.status === 404) return { ok: false, error: 'Spotify only lists the songs of your own playlists. Play this one whole, or use it in a mood.' };
           throw e;
         }
-        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.item || x.track, 'track')).filter(Boolean), next: !!(r && r.next), offset: off };
+        return { ok: true, items: ((r && r.items) || []).map((x) => itemOf(x.item || x.track, 'track')).filter(Boolean), got: ((r && r.items) || []).length, next: !!(r && r.next), offset: off };
       }
       if (kind === 'search') {
         const text = String(o.q || '').trim();
@@ -383,7 +430,9 @@ function create({ file, openExternal, safeStorage, onChange, log, test }) {
     };
   }
 
-  return { link, cancelLink, unlink, refresh, listDevices, play, stop, resume, control, library, info, linked, debug: () => ({ calls: calls.slice(), lastAuthUrl, saved: { clientId: saved.clientId, user: saved.user, hasRefresh: !!saved.refresh } }) };
+  const sounding = () => !!inPlay || justPlayed() || !!(now && now.playing); // (audit 25 Dec 2026: for Mute)
+
+  return { link, cancelLink, unlink, refresh, poll, sounding, listDevices, play, stop, resume, control, library, info, linked, debug: () => ({ calls: calls.slice(), lastAuthUrl, saved: { clientId: saved.clientId, user: saved.user, hasRefresh: !!saved.refresh } }) };
 }
 
 module.exports = { create, REDIRECT, PORT, DASHBOARD, GUIDE, itemOf };

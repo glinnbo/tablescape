@@ -80,6 +80,35 @@ module.exports = (area) => {
     } finally { try { fsx.unlinkSync(file); } catch {} }
   });
 
+  // (Glinn 25 Dec 2026: of two "Cellar" the first always came, a scene without a name brought the menu again)
+  area.quick('A Foundry file with scenes of one name or none: each has its number in the menu, and the one picked is loaded', async (t) => {
+    const fsx = require('fs'); const pathx = require('path'); const os = require('os');
+    const file = pathx.join(os.tmpdir(), `ts-scenes-${process.pid}.json`);
+    const scene = (name, n) => ({ name, width: 1200, height: 800, grid: 100, padding: 0, walls: Array.from({ length: n }, (_, i) => ({ c: [100, 100 * (i + 1), 900, 100 * (i + 1)] })) });
+    fsx.writeFileSync(file, JSON.stringify([scene('Cellar', 2), scene('Cellar', 5), scene(undefined, 3), scene('', 4), scene('Attic', 1)]));
+    try {
+      const n0 = M(t).walls.length;
+      const r = t.handle('walls.load', { mapId: own, path: file });
+      t.eq((r.choose || []).map((x) => x.name), ['Cellar 1', 'Cellar 2', 'Scene 1', 'Scene 2', 'Attic'], 'the menu: equal names with a number, a single one as it is');
+      for (const [i, n] of [[1, 5], [0, 2], [3, 4]]) {
+        const a = t.handle('walls.load', { mapId: own, path: file, scene: r.choose[i].at }); await t.settle();
+        t.eq([!!a.ok, M(t).walls.length], [true, n], `${r.choose[i].name}: its own walls`, a);
+        t.handle('history.undo', { mapId: own }); await t.settle();
+      }
+      t.eq(M(t).walls.length, n0, 'Undo: the walls as they were');
+    } finally { try { fsx.unlinkSync(file); } catch {} }
+  });
+  area.quick('A walls file that starts with a byte order mark is read (Universal VTT and Foundry)', async (t) => {
+    const W = require('../../walls-import'); const fsx = require('fs'); const pathx = require('path'); const os = require('os'); const at = (e) => pathx.join(os.tmpdir(), `ts-bom-${process.pid}${e}`);
+    const one = { name: 'Inn', width: 1200, height: 800, grid: 100, padding: 0, walls: [{ c: [100, 100, 900, 100] }] };
+    fsx.writeFileSync(at('.dd2vtt'), `\uFEFF${JSON.stringify({ resolution: { map_size: { x: 12, y: 8 } }, line_of_sight: [[{ x: 1, y: 1 }, { x: 6, y: 1 }]] })}`);
+    fsx.writeFileSync(at('.json'), `\uFEFF${JSON.stringify(one)}`); fsx.writeFileSync(at('.db'), `\uFEFF${JSON.stringify(one)}\n${JSON.stringify({ ...one, name: 'Yard' })}\n`);
+    try {
+      t.eq([W.vttBoth(at('.dd2vtt')).neutral.walls.length, W.read(at('.dd2vtt')).walls.length, W.read(at('.json')).walls.length], [1, 1, 1], 'their walls');
+      t.eq(W.read(at('.db')).choose.map((x) => x.name), ['Inn', 'Yard'], 'and the first scene of a compendium');
+    } finally { for (const e of ['.dd2vtt', '.json', '.db']) try { fsx.unlinkSync(at(e)); } catch {} }
+  });
+
   // bug hunt DR6 (30 Nov 2026)
   // YH5 (audit 12 Dec 2026): on a drawn map a sight wall removed or moved in Walls stays so when Draw paints the map anew
   area.quick('a drawn map: a drawn sight wall removed or moved by hand stays so after the next picture; Undo and a cleared drawing bring it back', async (t) => {
@@ -194,6 +223,23 @@ module.exports = (area) => {
     t.eq(await t.g('Play.ui.walls.sel'), null, 'Esc lets go of the wall');
     t.ok(await t.popTitle(), 'and the panel stays open');
     await t.g(`Play.ui.walls.mode = 'wall'`);
+    await t.key('Escape');
+  });
+
+  // (audit 25 Dec 2026) a pointer event counts no clicks: the line stayed in hand, and the next click drew one more wall
+  area.quick('a double-click ends a line of walls', async (t) => {
+    t.gm().webContents.focus();
+    if ((await t.tool()) !== 'walls') await t.key('W');
+    await t.g(`Play.ui.walls.mode = 'wall'`);
+    const n0 = M(t).walls.length;
+    const a = await t.scr(20 * k, 3 * k); const b = await t.scr(20 * k, 6 * k);
+    await t.click(a.x, a.y); await t.sleep(500);
+    t.ok(await t.g('!!Play.ui.walls.chain'), 'one click: a line in hand');
+    await t.click(b.x, b.y); await t.click(b.x, b.y);
+    await t.until(() => M(t).walls.length === n0 + 1, 3000, 'one wall');
+    t.eq(await t.g('Play.ui.walls.chain'), null, 'and no line in hand');
+    t.handle('history.undo', { mapId: own }); await t.settle();
+    t.eq(M(t).walls.length, n0, 'Undo takes it back');
     await t.key('Escape');
   });
 

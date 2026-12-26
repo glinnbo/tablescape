@@ -124,6 +124,74 @@ module.exports = (area) => {
     t.handle('history.undo', { mapId: own }); await t.settle();
     t.near(M(t).bg.scale, b.scale, 1e-9, 'Undo: the old placement back');
   });
+  // (audit 25 Dec 2026) the 4000 dot video of an 8000 dot picture came at half the size, off its grid, walls and fog
+  area.quick('a variant with half the dots lies where the picture lay, as wide', async (t) => {
+    await clean(t); const fs = require('fs'); const path = require('path');
+    await t.until(() => { const b = M(t).bg; return b && b.nw && b.scale != null; }, 6000, 'the picture placed');
+    const b = { ...M(t).bg }; const file = path.join(path.dirname(b.path), 'zz half (test).png');
+    fs.writeFileSync(file, await (async () => { // (half its dots)
+      const d = await t.g(`(async () => { const c = document.createElement('canvas'); c.width = ${Math.round(b.nw / 2)}; c.height = ${Math.round(b.nh / 2)}; const x = c.getContext('2d'); x.fillStyle = '#777'; x.fillRect(0, 0, c.width, c.height); return c.toDataURL('image/png'); })()`);
+      return Buffer.from(d.split(',')[1], 'base64');
+    })());
+    try {
+      t.handle('bg.set', { mapId: own, path: file, keep: true });
+      await t.until(() => { const n = M(t).bg; return n.path === file && n.nw === Math.round(b.nw / 2) && n.scale != null; }, 6000, 'the variant placed');
+      const n = M(t).bg; t.near(n.nw * n.scale, b.nw * b.scale, 0.01, 'as wide as before'); t.near(n.x || 0, b.x || 0, 0.001, 'where it lay');
+      // (two picked at once, and the first one's size comes late)
+      t.handle('bg.set', { mapId: own, path: b.path, keep: true }); t.handle('bg.set', { mapId: own, path: file, keep: true });
+      t.handle('bg.pin', { mapId: own, path: b.path, nw: b.nw, nh: b.nh });
+      await t.until(() => { const q = M(t).bg; return q.path === file && q.nw === Math.round(b.nw / 2) && q.scale != null; }, 6000, 'the later one has its own size');
+      t.near(M(t).bg.nw * M(t).bg.scale, b.nw * b.scale, 0.01, 'and the same width');
+      t.handle('bg.set', { mapId: own, path: b.path, keep: true });
+      await t.until(() => { const q = M(t).bg; return q.nw === b.nw && q.scale != null; }, 6000, 'and back'); t.near(M(t).bg.scale, b.scale, 1e-6, 'as at first');
+    } finally { fs.rmSync(file, { force: true }); }
+  });
+  // (Glinn 25 Dec 2026) the grid was an undo step of its own: one Ctrl Z took back only that, and the message's Token, Asset and Overlay were refused
+  area.quick('a picture for the map and the grid found in it are one undo step; something done between stays its own', async (t) => {
+    await clean(t); const fs = require('fs'); const path = require('path');
+    await t.until(() => { const b = M(t).bg; return b && b.nw && b.scale != null; }, 6000, 'the picture placed');
+    const old = M(t).bg.path; const g0 = { ...M(t).grid }; const file = path.join(path.dirname(old), 'zz found 12x9 (test).png');
+    fs.writeFileSync(file, Buffer.from((await t.g(`(() => { const c = document.createElement('canvas'); c.width = 1200; c.height = 900; const x = c.getContext('2d'); x.fillStyle = '#777'; x.fillRect(0, 0, 1200, 900); return c.toDataURL('image/png'); })()`)).split(',')[1], 'base64'));
+    const found = () => { const m = M(t); return m.bg.path === file && m.bg.scale != null && (m.grid.size !== g0.size || m.grid.ox !== g0.ox || m.grid.oy !== g0.oy); };
+    const same = () => ['size', 'ox', 'oy'].every((k) => Math.abs((M(t).grid[k] || 0) - (g0[k] || 0)) < 1e-6);
+    try {
+      t.handle('grid.update', { mapId: own, size: g0.size * 1.37 }); Object.assign(g0, M(t).grid); // (sure to differ from the one found)
+      const r = t.handle('bg.set', { mapId: own, path: file });
+      await t.until(found, 6000, 'the grid from its name'); await t.settle();
+      t.handle('history.undo', { mapId: own, step: r.step }); await t.settle();
+      t.eq(M(t).bg.path, old, 'one Undo: the old picture'); t.ok(same(), 'and its grid', [g0, M(t).grid]);
+      // a token placed before the grid was found
+      t.handle('bg.set', { mapId: own, path: file });
+      const tok = t.handle('layer.add', { mapId: own, path: t.pic('tokens'), role: 'token', x: 3, y: 3 }).selected;
+      await t.until(found, 6000, 'the grid again'); await t.settle();
+      t.handle('history.undo', { mapId: own }); await t.settle();
+      t.ok(same() && M(t).bg.path === file && M(t).layers.some((l) => l.id === tok), 'Undo takes back the grid only: the token and the picture stay');
+      t.handle('history.undo', { mapId: own });
+      t.ok(!M(t).layers.some((l) => l.id === tok) && M(t).bg.path === file, 'then the token');
+      t.handle('history.undo', { mapId: own });
+      t.eq(M(t).bg.path, old, 'then the picture');
+    } finally {
+      if (M(t).bg.path !== old) t.handle('bg.set', { mapId: own, path: old });
+      t.handle('grid.update', { mapId: own, size: g0.size / 1.37 }); await t.settle();
+      fs.rmSync(file, { force: true });
+    }
+  });
+  // (Glinn 25 Dec 2026)
+  area.quick('an open menu closes when another map opens; a map tile\'s own menu stays', async (t) => {
+    await clean(t);
+    const other = t.store.allMapIds().find((id) => id !== own && t.store.map(id) && !t.store.map(id).broken);
+    const go = async (id) => { t.handle('edit.open', { id }); await t.until(() => t.g(`Play.state().map && Play.state().map.id === ${JSON.stringify(id)}`), 8000, 'the other map'); await t.sleep(150); };
+    try {
+      await t.g(`UI.openMenu(innerWidth / 2, innerHeight / 2, [{ label: 'About this map (test)', action: () => {} }])`);
+      t.ok(await t.menu(), 'a menu on the map');
+      await go(other);
+      t.eq(await t.menu(), null, 'it went with its map');
+      await t.rightClickSel(`.map-tile[data-id="${own}"]`);
+      await t.until(() => t.menu(), 3000, 'the tile\'s menu');
+      await go(own);
+      t.ok((await t.menu() || []).some((x) => /Replace the picture/.test(x)), 'the tile\'s menu is still there');
+    } finally { await t.g('UI.closeMenu()'); if (t.state.editMapId !== own) await go(own); }
+  });
   // a tool picked from the Toolbox, as at the table
   const tile = async (t, label) => {
     await t.g(`document.querySelector('.rail-btn[data-id="toolbox"]').click()`);

@@ -411,7 +411,7 @@ const FX = (() => {
             const px = x + Math.cos(ang) * dist * e; const py = y + Math.sin(ang) * dist * e;
             if (a0 < fly) { dot(ctx, sprite('#ffffff', 0.5), px, py, r * 0.032, 0.95 * I); dot(ctx, sprite(col), px, py, r * 0.085, 0.4 * I); continue; }
             const lie = a0 - fly; const kk = lie < rest ? 1 : 1 - (lie - rest) / fade; const hot = Math.max(0, 1 - lie / (rest * 0.6));
-            dot(ctx, sprite(mix('#ff9a3c', '#ffffff', 0.7 * hot), 0.5), px, py, r * 0.028, (0.55 + 0.4 * hot) * kk * I);
+            dot(ctx, sprite(mix('#ff9a3c', '#ffffff', 0.7 * Math.round(hot * 8) / 8), 0.5), px, py, r * 0.028, (0.55 + 0.4 * hot) * kk * I);
             dot(ctx, sprite('#ff8a2a'), px, py, r * 0.075, 0.22 * kk * I);
           }
         }
@@ -3080,6 +3080,25 @@ const FX = (() => {
     return sp.color ? { ...base, c: sp.color, l: mix(sp.color, '#ffffff', 0.6), d: mix(sp.color, '#000000', 0.7) } : base;
   }
 
+  // the squares of an area as one path, and the line round them all (an edge two squares share is inside)
+  const cellPathCache = new WeakMap();
+  function cellPaths(cells) {
+    let p = cellPathCache.get(cells); if (p) return p;
+    const fill = new Path2D(); const rim = new Path2D(); const edges = new Map();
+    // (26 Dec 2026: a corner two hexes share is worked out from two middles, a hair apart: the one there already within a
+    // hair is it. Rounded alone, some fell to two sides, and lines showed inside the area)
+    const ids = new Map(); const spot = (x, y) => { const X = Math.round(x * 200); const Y = Math.round(y * 200); const k0 = `${X},${Y}`; if (ids.has(k0)) return k0; for (let i = -1; i < 2; i++) for (let j = -1; j < 2; j++) { const k = `${X + i},${Y + j}`; if (ids.has(k)) return k; } ids.set(k0, 1); return k0; };
+    for (const c of cells) {
+      const q = c.poly; const n = q.length;
+      fill.moveTo(q[0], q[1]); for (let i = 2; i < n; i += 2) fill.lineTo(q[i], q[i + 1]); fill.closePath();
+      for (let i = 0; i < n; i += 2) {
+        const j = (i + 2) % n; const a = spot(q[i], q[i + 1]); const b = spot(q[j], q[j + 1]); const k = a < b ? `${a}|${b}` : `${b}|${a}`;
+        if (edges.has(k)) edges.set(k, null); else edges.set(k, [q[i], q[i + 1], q[j], q[j + 1]]);
+      }
+    }
+    for (const e of edges.values()) if (e) { rim.moveTo(e[0], e[1]); rim.lineTo(e[2], e[3]); }
+    p = { fill, rim }; cellPathCache.set(cells, p); return p;
+  }
   function spell(ctx, sp, tpl, cells, now, opts = {}) {
     // (7 Dec 2026) a Cyberpunk RED area placed before its preset had a look of its own: drawn in the new one (a copy
     // only for such old areas)
@@ -3096,6 +3115,17 @@ const FX = (() => {
     const lw = opts.px || 0.02; // one screen pixel in inches
 
     // affected squares under everything
+    // (25 Dec 2026) "Squares only": the squares alone, clearer, with a line round them all; no effect, no outline
+    if (cells && cells.length && opts.squares === 'only') {
+      const p = cellPaths(cells); const a = env.A * (opts.alpha ?? 1);
+      ctx.fillStyle = rgba(sk.c, 0.36 * a); ctx.fill(p.fill);
+      ctx.strokeStyle = rgba(sk.l, 0.3 * a); ctx.lineWidth = lw * 1.2; ctx.stroke(p.fill);
+      ctx.lineJoin = 'round';
+      ctx.strokeStyle = rgba('#000000', 0.45 * a); ctx.lineWidth = lw * 5; ctx.stroke(p.rim);
+      ctx.strokeStyle = rgba(sk.l, 0.95 * a); ctx.lineWidth = lw * 2.5; ctx.stroke(p.rim);
+      if (opts.selected) { Geom.tracePath(ctx, tpl); ctx.strokeStyle = '#e3963e'; ctx.lineWidth = lw * 3; ctx.setLineDash([lw * 8, lw * 5]); ctx.stroke(); ctx.setLineDash([]); }
+      return;
+    }
     if (cells && cells.length && opts.squares) {
       ctx.beginPath();
       for (const c of cells) { ctx.moveTo(c.poly[0], c.poly[1]); for (let i = 2; i < c.poly.length; i += 2) ctx.lineTo(c.poly[i], c.poly[i + 1]); ctx.closePath(); }
@@ -3578,6 +3608,8 @@ const FX = (() => {
   function forget(keep) {
     for (const id of [...swaySrc.keys()]) if (!keep.has(id)) swaySrc.delete(id);
     for (const id of [...bloodCache.keys()]) if (!keep.has(id)) bloodCache.delete(id); // (bug hunt FX6, 30 Nov 2026: a layer-sized picture per blood area was kept for good)
+    for (const M of [maskSets.get(''), flatCache]) for (const id of [...M.keys()]) if (!keep.has(id.split('|')[0])) M.delete(id); // (audit 25 Dec 2026: and the soft masks and still pictures of its painted areas, up to 80 as large as the table)
+    if (typeof Neon === 'object') Neon.forget(keep); // (and its neon tubes)
   }
   function sway(ctx, fx, t, k, bg) {
     const el = bg && bg.el;
@@ -3659,7 +3691,8 @@ const FX = (() => {
 
   // What an effect looks like where it is not drawn (SceneView.flatPreview, standIn): one still tint. Its own colour
   // where it has one, else the colour of what it is
-  const FLAT_TINT = { drop: '#0d1018', rise: '#efd3a1', water: '#397d97', grass: '#588443', ember: '#e2571f', shimmer: '#cfe0ff', pulse: '#9db4ff', ripple: '#86cdf5', wet: '#4d7f9e', gsmoke: '#b9c4cf', wisps: '#a4e6c0', firelight: '#f0993c', flicker: '#cf6bff', void: '#5a3a8a', fire: '#ff8a2a', torch: '#ffae55', smoke: '#8d9399', lava: '#e2571f', acid: '#93c83e', blood: '#8c1d1d', ice: '#a9d8ea', oil: '#2b2630' };
+  const FLAT_TINT = { drop: '#0d1018', rise: '#efd3a1', water: '#397d97', grass: '#588443', ember: '#e2571f', shimmer: '#cfe0ff', pulse: '#9db4ff', ripple: '#86cdf5', wet: '#4d7f9e', gsmoke: '#b9c4cf', wisps: '#a4e6c0', firelight: '#f0993c', flicker: '#cf6bff', void: '#5a3a8a', fire: '#ff8a2a', torch: '#ffae55', smoke: '#8d9399', lava: '#e2571f', acid: '#93c83e', blood: '#8c1d1d', ice: '#a9d8ea', oil: '#2b2630',
+    campfire: '#ff9a3c', candle: '#ffc46b', barrel: '#ff8a2a', burning: '#ff7a2a', current: '#397d97', rapids: '#5b9db5', surf: '#5b9db5', whirl: '#397d97', falls: '#86cdf5', geyser: '#86cdf5', swamp: '#5f7042', bubbling: '#7a7352', mist: '#b9c4cc', vent: '#c9c2b8', arcs: '#9fc8ff', wire: '#9fc8ff' };
   const flatTint = (fx) => FLAT_TINT[fx.preset] || (/^#[0-9a-f]{6}$/i.test(String(fx.color || '')) ? fx.color : (FXDATA.EMITTERS.find((d) => d.id === fx.preset) || {}).color || '#9aa7b4');
   // (erase strokes stay local to their own painted area)
   function flatPreview(ctx, fx) {

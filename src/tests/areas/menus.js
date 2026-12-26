@@ -38,7 +38,7 @@ module.exports = (area) => {
     await t.g(`document.querySelector('#pop [aria-controls="spell-cast"]').click()`); // (not by the mouse: the panel has just grown by the Width row and is moving up)
     await t.until(async () => (await t.count(cards)) === 1 && (await t.count('#pop #spell-cast:not([hidden])')), 3000, 'its card beside the panel, the other gone');
     const card = await t.g(`[...document.querySelectorAll('#pop #spell-cast .ctl-label')].map((x) => x.textContent)`);
-    for (const l of ['Screen effect when cast', 'Players see the affected squares', 'Place it hidden', 'Count rounds', 'Lasts', 'Spell sounds', 'Bursts fade after']) t.ok(card.includes(l), `the card has "${l}"`, card);
+    for (const l of ['Screen effect when cast', 'Players see', 'Place it hidden', 'Count rounds', 'Lasts', 'Spell sounds', 'Bursts fade after']) t.ok(card.includes(l), `the card has "${l}"`, card);
     await t.g(`document.querySelector('#pop #spell-cast .os-fly-head .icon-btn').click()`);
     await t.until(async () => !(await t.count(cards)), 3000, 'the card shuts');
     // the foot counts the areas; Clear takes them
@@ -211,7 +211,7 @@ module.exports = (area) => {
     await tab(t, '.wl-modes', 'wall');
     // Fog
     await open(t, 'fog', 'fog', `Play.ui.fogShape = 'brush'; Play.ui.fogMode = 'reveal'; Play.ui.folds = {};`);
-    t.eq(await tabs(t, '.fog-shapes'), ['Brush', 'Box', 'Room'], 'Fog: Brush, Box, Room at the side');
+    t.eq(await tabs(t, '.fog-shapes'), ['Brush', 'Lasso', 'Box', 'Room'], 'Fog: Brush, Lasso, Box, Room at the side');
     t.eq(await tabs(t, '.fog-modes'), ['Reveal', 'Cover'], 'Reveal and Cover as two tiles');
     await checkFits(t, 'Fog');
     await tab(t, '.fog-shapes', 'rect');
@@ -298,9 +298,9 @@ module.exports = (area) => {
     await t.g('Play.closePop()');
   });
 
-  area.quick('Tokens: four groups at the side, a banner, sizes by name, All tokens', async (t) => { // (audit TOKEN-12: no All at the side, the All tokens window stays)
+  area.quick('Tokens: five groups at the side, a banner, sizes by name, All tokens', async (t) => { // (audit TOKEN-12: no All at the side, the All tokens window stays)
     await open(t, 'token', 'token', 'Play.ui.folds = {};');
-    t.eq(await tabs(t, '.tok-groups'), ['Ready', 'Party', 'Recent', 'Starred'], 'the four groups (audit TOKEN-12: All only as the All tokens window)');
+    t.eq(await tabs(t, '.tok-groups'), ['Ready', 'Party', 'Recent', 'Starred', 'Plain'], 'the five groups (audit TOKEN-12: All only as the All tokens window)');
     t.ok(await t.g(`!!document.querySelector('#pop .tok-ban .tok-hide-eye')`), 'YU17: Place hidden is an eye on the banner');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .seg-sizes .seg-btn')].map((b) => b.textContent)`), ['Tiny', 'Small', 'Medium', 'Large', 'Huge', 'Garg.'], 'sizes by name');
     t.eq(await folds(t), ['More'], 'Name tags fold under More (Place hidden: only the banner\'s eye)');

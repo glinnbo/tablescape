@@ -93,7 +93,8 @@ const Trees = (() => {
   class Level {
     constructor(el, onChange) {
       this.el = el; this.onChange = onChange; this.gl = null; this.tw = null; this.loading = new Set(); this.dead = false; this.drawn = false;
-      this.lost = (e) => { e.preventDefault(); this.tw = null; };
+      this.lite = null; this.liteOff = false; // (24 Dec 2026: the light trees, tree-lite.js)
+      this.lost = (e) => { e.preventDefault(); this.tw = null; this.lite = null; };
       this.back = () => { this.start(); this.onChange(); };
       el.addEventListener('webglcontextlost', this.lost);
       el.addEventListener('webglcontextrestored', this.back);
@@ -115,7 +116,7 @@ const Trees = (() => {
       }
     }
     // one frame: trees in drawing order; matrix: map inches → canvas pixels
-    frame(trees, { dt, wind, shadows, animate, matrix, look }) {
+    frame(trees, { dt, wind, shadows, animate, matrix, look, lite }) {
       const tw = this.tw; const gl = this.gl;
       if (!tw || gl.isContextLost()) return false;
       this.want(new Set(trees.map((t) => t.variant)));
@@ -123,7 +124,10 @@ const Trees = (() => {
       tw.update(dt, trees);
       gl.viewport(0, 0, this.el.width, this.el.height);
       gl.clearColor(0, 0, 0, 0); gl.clear(gl.COLOR_BUFFER_BIT);
-      tw.draw(trees, { width: this.el.width, height: this.el.height, matrix });
+      const view = { width: this.el.width, height: this.el.height, matrix };
+      if (!lite && this.lite) { this.lite.free(); this.lite = null; }
+      if (lite && !this.lite && !this.liteOff) { try { this.lite = new window.TreeLite.Lite(gl); } catch (err) { console.error(err); this.liteOff = true; } }
+      if (this.lite) this.lite.draw(tw, trees, view); else tw.draw(trees, view);
       this.drawn = true;
       return true;
     }
@@ -132,6 +136,7 @@ const Trees = (() => {
       this.gl.viewport(0, 0, this.el.width, this.el.height);
       this.gl.clearColor(0, 0, 0, 0); this.gl.clear(this.gl.COLOR_BUFFER_BIT);
       this.drawn = false;
+      if (this.lite) this.lite.clear();
       if (this.tw) this.want(new Set());
     }
     // the colour at a canvas pixel, right after frame() (the self-test: is a tree really drawn there)

@@ -787,9 +787,13 @@ const FloorBelow = (() => {
     if (!url) return;
     edge(sv, img); const P = img.getBoundingClientRect();
     const R = (x) => Math.round(x); // (whole pixels: a layer being scaled does not make a new signature every frame)
+    // (audit 25 Dec 2026: a layer with nothing on it is out of the picture (24 Dec) and has no box to measure: its hole came
+    // out at the wrong place and size, and stayed so when the layer was drawn on. Such a one is worked out from the world it lies in)
+    const w = sv.world.getBoundingClientRect(); const wx = w.width / (sv.world.offsetWidth || 1) || 1; const wy = w.height / (sv.world.offsetHeight || 1) || 1;
     const parts = els.map((el) => {
-      const r = el.getBoundingClientRect();
-      const kx = r.width / (el.offsetWidth || 1) || 1; const ky = r.height / (el.offsetHeight || 1) || 1;
+      const r0 = el.getBoundingClientRect(); const box = r0.width > 0 && r0.height > 0;
+      const r = box ? r0 : { left: w.left + (parseFloat(el.style.left) || 0) * wx, top: w.top + (parseFloat(el.style.top) || 0) * wy };
+      const kx = box ? r.width / (el.offsetWidth || 1) || 1 : wx; const ky = box ? r.height / (el.offsetHeight || 1) || 1 : wy;
       return [el, `${R((P.left - r.left) / kx)}px ${R((P.top - r.top) / ky)}px`, `${R(P.width / kx)}px ${R(P.height / ky)}px`];
     });
     const sig = url + parts.map((p) => p[1] + p[2]).join('|');

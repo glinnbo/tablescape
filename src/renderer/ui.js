@@ -201,14 +201,14 @@ const UI = (() => {
         e.preventDefault(); e.stopPropagation();
         const cur = Number(input.value);
         const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(round(T ? T.show(cur) : share ? cur * 100 : cur, 2)), 'aria-label': o.aria || o.label || input.getAttribute('aria-label') || '', spellcheck: 'false' });
-        let over = false; // (taking the field away blurs it: once is enough)
+        let over = false; const was = field.value; // (taking the field away blurs it: once is enough)
         const done = (take) => {
           if (over || !field.isConnected) return;
           over = true;
           const raw = String(field.value).replace(',', '.').replace(/[^0-9.-]/g, '');
           field.replaceWith(out);
           const n = Number(raw);
-          if (!take || raw === '' || !Number.isFinite(n)) return;
+          if (!take || raw === '' || !Number.isFinite(n) || field.value === was) return; // (audit 25 Dec 2026: nothing typed, nothing set: a click on the number and one beside it brought a value beyond the slider's ends to its end)
           const st = step();
           input.value = clamp(Math.round((T ? T.take(n) : share ? n / 100 : n) / st) * st, Number(input.min), Number(input.max));
           put(Number(input.value), 'typed');
@@ -257,9 +257,35 @@ const UI = (() => {
     if (!a || a === document.body || (from && from.contains(a))) el.focus({ preventScroll: true });
   }
   let menuFrom = null;
+  // (Glinn 25 Dec 2026: Move to … with every folder) o.find: the words in a field on top; typing there leaves only the lines
+  // marked "find" that hold every word, Enter takes the first of them, Esc closes the menu
+  function menuFind(label, hits) {
+    const fold = (s) => String(s).normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+    for (const x of hits) x.text = fold(x.text);
+    const none = h('div', { class: 'menu-head', hidden: true }, 'Nothing found');
+    const first = () => hits.find((x) => !x.el.hidden);
+    const input = h('input', { class: 'menu-find', type: 'search', placeholder: label, 'aria-label': label, spellcheck: 'false', autocomplete: 'off' });
+    const draw = () => {
+      const words = fold(input.value).split(/\s+/).filter(Boolean);
+      for (const x of hits) { x.el.hidden = !words.every((w) => x.text.includes(w)); x.el.classList.remove('next'); }
+      const f = first(); if (f) f.el.classList.add('next');
+      none.hidden = !!f; menu.scrollTop = 0;
+    };
+    input.addEventListener('input', draw);
+    input.addEventListener('keydown', (e) => {
+      if (['ArrowDown', 'ArrowUp', 'Tab'].includes(e.key)) return; // (the menu's own)
+      e.stopPropagation();
+      if (e.key === 'Escape') { e.preventDefault(); closeMenu(true); }
+      if (e.key === 'Enter') { e.preventDefault(); const f = first(); if (f && !e.repeat && !e.isComposing) f.el.click(); }
+    });
+    draw();
+    return [input, none];
+  }
   // (YS10) o.back: the button it drops from (a pick-one list): its current line gets the keyboard, and Esc or a pick
   // hands the keyboard back to the button; o.width: at least as wide as that button
   // (YC33) o.above: a button's rect; the menu ends 8 px above it, whatever its length
+  // (Glinn 25 Dec 2026) o.stays: about a map or a chapter in the list, not about what lies on the open map: another map
+  // opening does not close it (menuLeftMap)
   function openMenu(x, y, items, o = {}) {
     const { above } = o;
     if (skipOpen && skipOpen.el === downEl && performance.now() - skipOpen.t < 600) { skipOpen = null; return; } // (VH6: this click was on the button whose menu it just closed)
@@ -267,15 +293,16 @@ const UI = (() => {
     menuFrom = keyOpener() || (menuOpen() ? menuFrom : null);
     menu.innerHTML = '';
     menu.classList.remove('drop', 'off'); clearTimeout(menuOff); menu.style.minWidth = o.width ? `${Math.min(360, Math.round(o.width))}px` : ''; // (Beta 3.68: a menu dropping out of the token sheet's More sets these)
-    backTo = o.back || null;
+    backTo = o.back || null; stays = !!o.stays;
     // (YS14) a menu that holds a choice marks the current line with the same orange check, at the left, whatever its
     // icon; the line stays bright and can be picked
     const marks = items.some((it) => it && typeof it === 'object' && 'checked' in it && !it.header);
+    const hits = []; // (o.find)
     for (const it of items) {
       if (it === '-') { menu.append(h('div', { class: 'menu-sep' })); continue; }
       if (it.header) { menu.append(h('div', { class: 'menu-head' }, it.header)); continue; }
       if (it.el) { menu.append(it.el); continue; } // (17 Dec 2026: a row of its own, as travel's Catch up with its distance)
-      menu.append(h('button', {
+      const line = h('button', {
         class: `menu-item ${it.danger ? 'danger' : ''} ${it.checked ? 'checked' : ''}`,
         role: marks ? 'menuitemcheckbox' : 'menuitem',
         'aria-checked': marks ? String(!!it.checked) : null,
@@ -283,23 +310,31 @@ const UI = (() => {
         'data-tip': it.tip || null, // (audit YA39: a greyed line can say why)
         onclick: () => { closeMenu(true); it.action(); },
       }, marks ? h('span', { class: 'menu-ck' }, it.checked ? iconEl('check') : null) : null,
-      it.icon ? swatchIcon(it) : h('span', { class: 'menu-pad' }), h('span', { class: 'grow' }, it.label), it.key ? h('kbd', {}, it.key) : null));
+      it.icon ? swatchIcon(it) : h('span', { class: 'menu-pad' }), h('span', { class: 'grow' }, it.label), it.key ? h('kbd', {}, it.key) : null);
+      menu.append(line);
+      if (o.find && it.find) hits.push({ el: line, text: it.label });
     }
+    const field = hits.length ? menuFind(o.find, hits) : null;
+    if (field) { const head = menu.firstElementChild; if (head && head.classList.contains('menu-head')) head.after(...field); else menu.prepend(...field); }
     menu.classList.add('on');
     const r = menu.getBoundingClientRect();
+    if (field) menu.style.minWidth = `${Math.ceil(r.width)}px`; // (as wide as with every line)
     menu.style.left = `${clamp(x, 4, innerWidth - r.width - 4)}px`;
     menu.style.top = `${clamp(above ? above.top - 8 - r.height : y, 4, innerHeight - r.height - 4)}px`;
     const first = (o.back && menu.querySelector('.menu-item.checked:not([disabled])')) || menu.querySelector('.menu-item:not([disabled])');
-    if (first) first.focus({ preventScroll: true });
+    if (field) field[0].focus({ preventScroll: true });
+    else if (first) first.focus({ preventScroll: true });
     opener = downEl;
   }
   // UI audit VH6: a menu's own button closes it (the press closed it and the click opened it again); arrow keys walk
   // its lines; Esc closes it on every screen and inside every dialog
-  let downEl = null; let opener = null; let skipOpen = null; let backTo = null;
+  let downEl = null; let opener = null; let skipOpen = null; let backTo = null; let stays = false;
   menu.addEventListener('keydown', (e) => {
-    const list = [...menu.querySelectorAll('.menu-item:not([disabled])')];
+    const field = menu.querySelector('.menu-find'); // (the mouse is on a line: what is typed still goes into the field)
+    if (field && e.target !== field && !e.ctrlKey && !e.altKey && !e.metaKey && (e.key === 'Backspace' || (e.key.length === 1 && e.key !== ' '))) { e.stopPropagation(); field.focus({ preventScroll: true }); return; }
+    const list = [...menu.querySelectorAll('.menu-item:not([disabled]):not([hidden])')];
     const i = list.indexOf(document.activeElement);
-    const to = e.key === 'ArrowDown' ? (i + 1) % list.length : e.key === 'ArrowUp' ? (i - 1 + list.length) % list.length : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : -1;
+    const to = e.key === 'ArrowDown' ? (i + 1) % list.length : e.key === 'ArrowUp' ? (Math.max(i, 0) - 1 + list.length) % list.length : e.key === 'Home' ? 0 : e.key === 'End' ? list.length - 1 : -1;
     if (e.key === 'Tab') { e.preventDefault(); e.stopPropagation(); closeMenu(); return; } // (YS17: Tab closes it instead of walking out of it)
     if (to < 0 || !list.length) return;
     e.preventDefault(); e.stopPropagation();
@@ -308,6 +343,7 @@ const UI = (() => {
   // (YS22.2) the line under the mouse takes the keyboard, so Enter runs the line that is lit
   menu.addEventListener('pointermove', (e) => {
     const b = e.target && e.target.closest ? e.target.closest('.menu-item:not([disabled])') : null;
+    if (!e.movementX && !e.movementY && document.activeElement && document.activeElement.classList.contains('menu-find')) return; // (the lines moved under a resting mouse)
     if (b && document.activeElement !== b) b.focus({ preventScroll: true });
   });
   // (YS22.3) a menu does not stay floating when the map zooms, a list scrolls or the window changes size
@@ -340,6 +376,9 @@ const UI = (() => {
     else giveBack(from, menu); // (YS17)
   }
   const menuOpen = () => menu.classList.contains('on');
+  // (Glinn 25 Dec 2026) another map opened: a menu about the one before goes (in a copy of the map its lines changed the
+  // copy's thing). One of a dialog's own stays with it
+  function menuLeftMap() { if (menuOpen() && !stays && !document.querySelector('.modal-back')) closeMenu(); }
   document.addEventListener('pointerdown', (e) => {
     const el = e.target && e.target.closest ? e.target.closest('button, [role="button"]') : null;
     if (menuOpen() && !e.target.closest('#menu')) {
@@ -886,5 +925,5 @@ const UI = (() => {
     }
   }
 
-  return { slider, rangeKit, pick, colour, confirm, settingsSoon, colourName, $, $$, h, iconEl, wrapName, esc, clamp, round, toast, leave, openMenu, closeMenu, menuOpen, menuAt, keyOpener, giveBack, holdRepeat, askText, dialog, Thumbs, DragPic, pathToUrl, relTime, mount, hideTip, loader, withLoader, helpTip, segRove, segKeys };
+  return { slider, rangeKit, pick, colour, confirm, settingsSoon, colourName, $, $$, h, iconEl, wrapName, esc, clamp, round, toast, leave, openMenu, closeMenu, menuOpen, menuLeftMap, menuAt, keyOpener, giveBack, holdRepeat, askText, dialog, Thumbs, DragPic, pathToUrl, relTime, mount, hideTip, loader, withLoader, helpTip, segRove, segKeys };
 })();

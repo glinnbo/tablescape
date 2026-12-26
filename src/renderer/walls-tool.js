@@ -213,6 +213,7 @@ const WallsTool = (() => {
     }
 
     // ---------- pointer ----------
+    let lastDown = { t: -1e9, x: 0, y: 0 }; // (audit 25 Dec 2026: a pointer event does not count clicks (e.detail is 0): two presses close in time and place are a double click, as in the Map table)
     function pointerDown(e, pt) {
       const m = map();
       if (!m) return null;
@@ -222,7 +223,9 @@ const WallsTool = (() => {
       if (doorEl && W.mode !== 'edit' && W.mode !== 'erase' && !(W.chain && W.mode === 'wall')) { if (onTable()) askDoor(doorEl.dataset.id); else toggleDoor(doorEl.dataset.id); return null; }
       switch (W.mode) {
         case 'wall': {
-          if (e.detail >= 2 && W.chain) { endChain(); return null; } // double-click ends the line
+          const twice = e.timeStamp - lastDown.t < 400 && Math.hypot(e.clientX - lastDown.x, e.clientY - lastDown.y) < 6;
+          lastDown = twice ? { t: -1e9, x: 0, y: 0 } : { t: e.timeStamp, x: e.clientX, y: e.clientY };
+          if (twice && W.chain) { endChain(); return null; } // double-click ends the line
           // on a corner: a drag moves it, a click starts a new line there
           if (!W.chain) { const cn = cornerAt(pt); if (cn) return grabCorner(cn, e, 'wall'); }
           const p = snapPt(pt, e);
@@ -468,7 +471,7 @@ const WallsTool = (() => {
         // a Foundry file with several scenes: which one?
         const el = document.querySelector('#pop .wl-load');
         const rc = el ? el.getBoundingClientRect() : { left: innerWidth / 2, bottom: innerHeight / 2 };
-        openMenu(rc.left, rc.bottom + 4, [{ header: 'Which scene?' }, ...r.choose.map((x) => ({ label: `${x.name} (${x.walls} walls)`, icon: 'map-2', action: () => loadFile(path, x.name, how) }))]);
+        openMenu(rc.left, rc.bottom + 4, [{ header: 'Which scene?' }, ...r.choose.map((x) => ({ label: `${x.name} (${x.walls} walls)`, icon: 'map-2', action: () => loadFile(path, x.at, how) }))]);
         return r;
       }
       if (r && r.ok) toast(r.label || 'Walls loaded', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }), ms: 6000 });

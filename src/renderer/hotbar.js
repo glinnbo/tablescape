@@ -126,10 +126,9 @@ const Hotbar = (() => {
         const list = slots();
         const gone = list[from];
         if (!gone) return;
-        const before = list.slice();
         list[from] = null;
         save(list);
-        toast(`${gone.label} taken off the hotbar`, { undo: () => save(before), ms: 4000 });
+        toast(`${gone.label} taken off the hotbar`, { undo: () => putBack(from, gone), ms: 4000 });
       });
       el.addEventListener('drag', (e) => { if (dragFrom != null && (e.clientX || e.clientY)) el.classList.toggle('hb-going', farOff(e)); }); // (YB14: the slot shows it would go)
       el.draggable = true;
@@ -365,6 +364,7 @@ const Hotbar = (() => {
       ctx.run(it);
     }
     function press(n) { use(page * SLOTS + n); }
+    const putBack = (at, was) => { const list = slots(); list[at] = was; return save(list); }; // (audit 25 Dec 2026: a message's Undo puts back its own slot; it put back the whole bar and took away what was added since)
     function drop(at, dt) {
       dropped = true;
       const list = slots();
@@ -386,11 +386,10 @@ const Hotbar = (() => {
       if (!it) { try { it = fromAsset(JSON.parse(dt.getData('application/x-ts-asset') || 'null')); } catch {} }
       if (!it) { const id = dt.getData('application/x-ts-map'); if (id) it = ctx.mapItem(id); }
       if (!it || !it.kind) return;
-      const before = list.slice();
       const old = list[at];
       list[at] = it;
       save(list);
-      if (old) toast(`${it.label} in slot ${KEYS[at % SLOTS]} (instead of ${old.label})`, { undo: () => save(before), ms: 3500 });
+      if (old) toast(`${it.label} in slot ${KEYS[at % SLOTS]} (instead of ${old.label})`, { undo: () => putBack(at, old), ms: 3500 });
     }
     // right-click → Put on the hotbar: the first free slot, this page first
     function addItem(it) {
@@ -414,16 +413,16 @@ const Hotbar = (() => {
         ...(ctx.pick ? [{ icon: 'refresh', label: 'Change …', action: () => ctx.pick(at) }] : []),
         { icon: 'pencil', label: 'Rename …', action: async () => { const n = await askText('Name in the hotbar', it.label); if (!n) return; const list = slots(); list[at] = { ...it, label: n.slice(0, 40) }; save(list); } },
         '-',
-        { icon: 'trash', label: 'Take off the hotbar', danger: true, action: () => { const list = slots(); const before = list.slice(); list[at] = null; save(list); toast(`${it.label} taken off the hotbar`, { undo: () => save(before), ms: 4000 }); } },
+        { icon: 'trash', label: 'Take off the hotbar', danger: true, action: () => { const list = slots(); list[at] = null; save(list); toast(`${it.label} taken off the hotbar`, { undo: () => putBack(at, it), ms: 4000 }); } },
       ]);
     }
 
     applyShape();
     // (Prototype 25) put something into one slot, whatever was there (the picker)
     function setSlot(at, it) {
-      const list = slots(); const before = list.slice(); const old = list[at];
+      const list = slots(); const old = list[at];
       list[at] = it; save(list);
-      toast(old ? `${it.label} in slot ${KEYS[at % SLOTS]} (instead of ${old.label})` : `${it.label} is on the hotbar: ${KEYS[at % SLOTS]}`, { undo: old ? () => save(before) : undefined, ms: 2600 });
+      toast(old ? `${it.label} in slot ${KEYS[at % SLOTS]} (instead of ${old.label})` : `${it.label} is on the hotbar: ${KEYS[at % SLOTS]}`, { undo: old ? () => putBack(at, old) : undefined, ms: 2600 });
     }
     const api = { el: root, render, press, add: addItem, use, page: () => page, setPage, slots, place, pos: () => pos, shape: () => shape, setShape, setSlot, seat, dock: () => dock, setDock };
     active = api;

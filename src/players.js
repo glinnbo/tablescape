@@ -10,7 +10,7 @@
 //             player passes through the other players' tokens; Settings → Tokens on the table → "Tokens pass through each
 //             other": every token through every token, in and out of fights
 //   pace      free, or paused by the DM
-//   a fight   (a turn order is running, shown on the TV or not) only on your turn. (Glinn, 12 Dec 2026) The stick steers a
+//   a fight   (a turn order is running, shown on the TV or not; on another map on the TV: none) only on your turn. (Glinn, 12 Dec 2026) The stick steers a
 //             ghost; back onto its path's square before takes a step off, Undo one; Move walks the path (never ending on
 //             another token). No limits: a count of the turn's feet against the card's speed, every second diagonal 10 ft
 //             (5-10-5) or every square the same (Settings → Tokens on the table → Diagonals); the squares walked leave a trace
@@ -50,7 +50,7 @@ function cross(ax, ay, bx, by, cx, cy, dx, dy) {
 }
 
 function create(o) {
-  // o: { store, state, settings: () => settings, save, handle, charOf, charFile, charTokOwner, initInfo, faceUrl, faceFor, ping, calib, devices: () => [...], connected: (dev) => bool, log }
+  // o: { store, state, settings: () => settings, save, handle, charOf, charFile, charTokOwner, initInfo, fightHere: (mapId) => bool, faceUrl, faceFor, ping, calib, devices: () => [...], connected: (dev) => bool, log }
   const S = () => { const s = o.settings(); if (!s.players || typeof s.players !== 'object') s.players = {}; return s.players; };
   const opt = () => { const P = { ...DEFAULTS, ...S() }; P.pace = P.pace === 'paused' ? 'paused' : 'free'; return P; }; // (12 Dec 2026: Movement, the group pace, is gone)
   // 5 Dec 2026 (rulesets): the game's unit (5 ft or 2 m a square) and its movement rule (fx-data.js RULES.grid, .move)
@@ -132,9 +132,12 @@ function create(o) {
 
   // ---------- the fight: whose turn, how far they still may go ----------
   // Prototype 6: a fight is a turn order that is running, whether the TV shows it or not
-  function fight() {
+  // (Glinn 25 Dec 2026: only on its own map and that map's floors: on another map on the TV the players move as without a
+  // fight. any: wherever it is, for the squares walked on the GM screen)
+  function fight(any = false) {
     const I = o.initInfo(true);
     if (!I || !I.running || I.cur < 0) return null;
+    if (!any && o.fightHere && !o.fightHere(I.mapId)) return null;
     const unit = I.units[I.cur];
     if (!unit) return null;
     const ents = I.entries.filter((e) => unit.ids.includes(e.id));
@@ -148,7 +151,7 @@ function create(o) {
     for (let k = 1; k < I.units.length; k++) {
       const u = I.units[(I.cur + k) % I.units.length];
       const es = u.ids.map((id) => byId.get(id)).filter(Boolean);
-      if (u.out || !es.length || es.every((e) => e.hidden && !e.pc)) continue;
+      if (u.out || !es.length || es.every((e) => (e.hidden || e.unseen) && !e.pc)) continue; // (audit 25 Dec 2026: nor one under the fog, whom the TV's turn order leaves out too: no "You're next" meant that somebody was there)
       next = es.filter((e) => e.pc).map((e) => e.name);
       break;
     }
@@ -201,8 +204,8 @@ function create(o) {
   function legOf(map, tok, a, b, F) {
     const g = map.grid; const s = g.size || 1; const A = Geom.toLocal(g, a.x, a.y); const B = Geom.toLocal(g, b.x, b.y);
     const di = Math.round((B.u - A.u) / s); const dj = Math.round((B.v - A.v) / s);
-    const dir = Object.keys(DIRS).find((k) => DIRS[k][0] === di && DIRS[k][1] === dj);
-    return dir ? target(map, tok, dir, a, F) : { ok: true };
+    if (Geom.isHex(g)) return Math.abs(Math.hypot(b.x - a.x, b.y - a.y) - s) < 0.05 * s ? reach(map, tok, a, { x: b.x, y: b.y }, F, false) : { ok: true };
+    return Math.max(Math.abs(di), Math.abs(dj)) === 1 ? reach(map, tok, a, { x: b.x, y: b.y }, F, !!(di && dj)) : { ok: true };
   }
   function pathBlock(map, tok, P, F) {
     let a = { x: P.hx, y: P.hy };
@@ -221,8 +224,22 @@ function create(o) {
   const travels = (map) => !!(map && map.travel && map.travel.on);
   const NO_WALLS = new Float64Array(0);
   const feetOf = (map) => (travels(map) ? NO_WALLS : Vision.movers(map));
-  function wallBetween(map, g, a, b, cells, segs = feetOf(map)) { // (Prototype 14: windows and invisible walls stop feet too)
+  // (26 Dec 2026, on hexes) the middles of the hexes a token takes, from its own middle. Glinn: a token may stand on a hex a
+  // wall cuts as long as the hex's middle is inside; so every one of its hexes' middles has to get through
+  const hexMids = (g, p, cells) => Geom.hexesOf(g, p.x, p.y, cells).map((c) => { const m = Geom.hexCenter(g, c.q, c.r); return [m.x - p.x, m.y - p.y]; });
+  const offLine = (x, y, x1, y1, x2, y2) => { const dx = x2 - x1; const dy = y2 - y1; const t = Math.max(0, Math.min(1, ((x - x1) * dx + (y - y1) * dy) / (dx * dx + dy * dy || 1))); return Math.hypot(x - x1 - t * dx, y - y1 - t * dy); };
+  function wallAcross(g, p, q, mids, segs) {
+    const E = 0.02 * g.size; const dx = q.x - p.x; const dy = q.y - p.y; const k = E / (Math.hypot(dx, dy) || 1);
+    for (const [mx, my] of mids) for (let i = 0; i < segs.length; i += 4) {
+      // (a middle on the wall itself is not inside; a token the GM put on one may walk off it, to either side)
+      if (offLine(q.x + mx, q.y + my, segs[i], segs[i + 1], segs[i + 2], segs[i + 3]) < E) return true;
+      if (cross(p.x + mx + dx * k, p.y + my + dy * k, q.x + mx, q.y + my, segs[i], segs[i + 1], segs[i + 2], segs[i + 3])) return true;
+    }
+    return false;
+  }
+  function wallBetween(map, g, a, b, cells, segs = feetOf(map), mids = null) { // (Prototype 14: windows and invisible walls stop feet too)
     if (!segs.length) return false;
+    if (Geom.isHex(g)) { const p = Geom.fromLocal(g, a.u, a.v); return wallAcross(g, p, Geom.fromLocal(g, b.u, b.v), mids || hexMids(g, p, cells), segs); }
     const A = footprint(g, a.u, a.v, cells, 0.3 * g.size); const B = footprint(g, b.u, b.v, cells, 0.3 * g.size);
     const paths = [[Geom.fromLocal(g, a.u, a.v), Geom.fromLocal(g, b.u, b.v)]];
     for (let i = 0; i < 4; i++) paths.push([Geom.fromLocal(g, A[i][0], A[i][1]), Geom.fromLocal(g, B[i][0], B[i][1])]);
@@ -237,6 +254,17 @@ function create(o) {
     // (a GM's token wholly under the fog is not there either: a red arrow or "Someone is in the way" gave it away)
     const seen = seenOf(map);
     const covered = (l, r) => !!seen && !(o.ownerOf ? o.ownerOf(l) : o.charTokOwner(l, true)) && ![[0, 0], [-r, -r], [r, -r], [r, r], [-r, r]].some(([x, y]) => seen(l.x + x, l.y + y));
+    if (Geom.isHex(g)) { // (no hex of the one is a hex of the other)
+      const at = Geom.fromLocal(g, b.u, b.v); const w = Geom.tokenSpan(g, tok.size || 1); let own = null;
+      for (const l of map.layers) {
+        if (l.role !== 'token' || l.id === tok.id || l.hidden) continue;
+        const wl = Geom.tokenSpan(g, l.size || 1);
+        if (Math.hypot(l.x - at.x, l.y - at.y) > ((w + wl) / 2 + 1.2) * s) continue;
+        if (!own) own = new Set(Geom.hexesOf(g, at.x, at.y, tok.size || 1).map((c) => `${c.q},${c.r}`));
+        if (Geom.hexesOf(g, l.x, l.y, l.size || 1).some((c) => own.has(`${c.q},${c.r}`)) && !covered(l, (wl / 2 - 0.15) * s)) return l;
+      }
+      return null;
+    }
     for (const l of map.layers) {
       if (l.role !== 'token' || l.id === tok.id || l.hidden) continue;
       const p = Geom.toLocal(g, l.x, l.y);
@@ -264,14 +292,24 @@ function create(o) {
     const g = map.grid; const s = g.size || 1;
     const cells = tok.size || 1;
     const p0 = from ? { x: from.x, y: from.y } : Geom.snap(g, tok.x, tok.y, cells);
-    const a0 = Geom.toLocal(g, p0.x, p0.y);
-    const b0 = { u: a0.u + d[0] * s, v: a0.v + d[1] * s };
-    const to = Geom.fromLocal(g, b0.u, b0.v);
+    if (Geom.isHex(g)) return reach(map, tok, p0, Geom.hexGo(g, p0, dir, cells), F, false);
+    const v = turned(g, d[0] * s, d[1] * s);
+    return reach(map, tok, p0, { x: p0.x + v.x, y: p0.y + v.y }, F, !!(d[0] && d[1]));
+  }
+  // a way on the table (x right, y down) as the grid lies there: turned with a slanted grid, by 45 degrees at most (on hexes
+  // 15). (26 Dec 2026: a map turned by a quarter turns its grid by 90 degrees: up on the phone went to the side)
+  function turned(g, x, y) {
+    const a0 = g.angle || 0; const a = (Geom.isHex(g) ? Geom.hexUpright(g).angle : a0 - 90 * Math.round(a0 / 90)) * Math.PI / 180;
+    return { x: x * Math.cos(a) - y * Math.sin(a), y: x * Math.sin(a) + y * Math.cos(a) };
+  }
+  // may the token go from p0 to the place beside it?
+  function reach(map, tok, p0, to, F, diagonal) {
+    const g = map.grid; const cells = tok.size || 1; const a0 = Geom.toLocal(g, p0.x, p0.y); const b0 = Geom.toLocal(g, to.x, to.y);
     if (offMap(map, to.x, to.y)) return { ok: false, to, error: 'The map ends here' };
     if (wallBetween(map, g, a0, b0, cells)) return { ok: false, to, error: 'A wall is in the way' };
     const other = tokenAt(map, g, tok, b0);
     if (other && !passes(other, F)) { const who = o.charTokOwner(other, true); return { ok: false, to, error: who ? `${who} is standing there` : 'Someone is in the way' }; } // (no names of the DM's tokens)
-    return { ok: true, to, from: p0, diagonal: !!(d[0] && d[1]) };
+    return { ok: true, to, from: p0, diagonal };
   }
   // ---------- (Glinn, 12 Dec 2026) the cursor's route ----------
   // The shortest way from a square through the pins to the cursor's square, step by step as the stick would go (eight
@@ -286,7 +324,7 @@ function create(o) {
     const f = map.fog || {};
     if (!f.enabled || travels(map)) return null;
     const ops = f.ops || []; const last = ops[ops.length - 1];
-    const sig = `${f.base}|${ops.length}|${last ? last.id : ''}|${last && last.pts ? last.pts.length : 0}`;
+    const sig = `${f.base}|${ops.length}|${last ? last.id : ''}|${last ? (last.pts || last.polys || []).length : 0}`; // (audit 25 Dec 2026: polys, the brush that stops at walls: its stroke grew on and the way still went round it)
     const m = fogMemo.get(map.id);
     if (m && m.sig === sig) return m.seen;
     const seen = Fog.make(map, o.maskOf || null);
@@ -311,16 +349,20 @@ function create(o) {
     };
   }
   const DIR_LIST = Object.values(DIRS);
+  const HEX_LIST = [[1, 0], [0, 1], [-1, 0], [0, -1], [1, -1], [-1, 1]]; // (steps along the grid's two axes, geom.js hexBasis)
   // from: { x, y } the square it starts on (its centre, token-sized); par: diagonals before it, odd or even; goals: the
   // squares to reach in order. → { ok, pts: [{ x, y, d }], why }
   function route(map, tok, F, from, par0, goals) {
     const g = map.grid; const s = g.size || 1; const cells = tok.size || 1;
-    const dmg = diagRule() === 'dmg';
+    // (26 Dec 2026) on hexes the same search with six ways, all alike: counted from the start's place, so that a big token
+    // keeps to its own kind of corner
+    const hex = Geom.isHex(g); const G0 = hex ? { ...g, ox: from.x, oy: from.y } : null; const mids = hex ? hexMids(g, from, cells) : null; const LIST = hex ? HEX_LIST : DIR_LIST;
+    const dmg = !hex && diagRule() === 'dmg';
     const seen = seenOf(map);
     const near = wallIndex(map, g);
     const a0 = Geom.toLocal(g, from.x, from.y);
-    const loc = (i, j) => ({ u: a0.u + i * s, v: a0.v + j * s });
-    const ij = (p) => { const l = Geom.toLocal(g, p.x, p.y); return [Math.round((l.u - a0.u) / s), Math.round((l.v - a0.v) / s)]; };
+    const loc = (i, j) => { if (!hex) return { u: a0.u + i * s, v: a0.v + j * s }; const c = Geom.hexCenter(G0, i, j); return Geom.toLocal(g, c.x, c.y); };
+    const ij = (p) => { if (hex) { const c = Geom.hexAt(G0, p.x, p.y); return [c.q, c.r]; } const l = Geom.toLocal(g, p.x, p.y); return [Math.round((l.u - a0.u) / s), Math.round((l.v - a0.v) / s)]; };
     const G = goals.map(ij);
     const okSq = new Map(); // "i,j" → may stand there (seen, on the map, no token that blocks)
     const stand = (i, j) => {
@@ -341,20 +383,22 @@ function create(o) {
     const canStep = (i, j, n) => {
       const k = `${i},${j},${n}`;
       if (stepMemo.has(k)) return stepMemo.get(k);
-      const d = DIR_LIST[n]; const A = loc(i, j); const Bq = { u: A.u + d[0] * s, v: A.v + d[1] * s };
+      const d = LIST[n]; const A = loc(i, j); const Bq = loc(i + d[0], j + d[1]);
       let ok = stand(i + d[0], j + d[1]);
       if (ok) {
         const pa = Geom.fromLocal(g, A.u, A.v); const pb = Geom.fromLocal(g, Bq.u, Bq.v); const r = cells * s;
         const segs = near(Math.min(pa.x, pb.x) - r, Math.min(pa.y, pb.y) - r, Math.max(pa.x, pb.x) + r, Math.max(pa.y, pb.y) + r);
-        ok = !wallBetween(map, g, A, Bq, cells, segs);
+        ok = !wallBetween(map, g, A, Bq, cells, segs, mids);
       }
       stepMemo.set(k, ok);
       return ok;
     };
     // cost in cells (5-10-5: a diagonal costs 1, or 2 when an odd number came before); a hair more for a diagonal, so a
     // way of equal length keeps to straight lines
-    const lower = (a, b) => { const du = Math.abs(a[0] - b[0]); const dv = Math.abs(a[1] - b[1]); const dg = Math.min(du, dv); return Math.max(du, dv) + (dmg ? Math.floor(dg / 2) : 0); };
+    const lower = (a, b) => { if (hex) { const q = b[0] - a[0]; const r = b[1] - a[1]; return Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)); } const du = Math.abs(a[0] - b[0]); const dv = Math.abs(a[1] - b[1]); const dg = Math.min(du, dv); return Math.max(du, dv) + (dmg ? Math.floor(dg / 2) : 0); };
     const rest = G.map((_, k) => G.slice(k + 1).reduce((t, q, m) => t + lower(G[k + m], q), 0)); // (from goal k to the last one)
+    // (on hexes many ways are equally short: the one closest to the straight line of its leg)
+    const stray = (leg, i, j) => { const A = leg ? G[leg - 1] : [0, 0]; const B = G[leg]; const a = Geom.hexCenter(G0, A[0], A[1]); const b = Geom.hexCenter(G0, B[0], B[1]); const p = Geom.hexCenter(G0, i, j); return offLine(p.x, p.y, a.x, a.y, b.x, b.y) / s; };
     const h = (leg, i, j) => lower([i, j], G[leg]) + rest[leg];
     const heap = []; // [f, g, key, leg, i, j, par]
     const push = (e) => { heap.push(e); let c = heap.length - 1; while (c > 0) { const p = (c - 1) >> 1; if (heap[p][0] <= heap[c][0]) break; [heap[p], heap[c]] = [heap[c], heap[p]]; c = p; } };
@@ -372,12 +416,12 @@ function create(o) {
       if (gc > (best.get(key) ?? Infinity) + 1e-9) continue;
       if (++taken > ROUTE_CAP) return { ok: false, pts: [], why: 'far' };
       if (leg === G.length - 1 && i === G[leg][0] && j === G[leg][1]) { end = key; break; }
-      for (let n = 0; n < 8; n++) {
+      for (let n = 0; n < LIST.length; n++) {
         if (!canStep(i, j, n)) continue;
-        const d = DIR_LIST[n]; const diag = !!(d[0] && d[1]);
+        const d = LIST[n]; const diag = !hex && !!(d[0] && d[1]);
         const ni = i + d[0]; const nj = j + d[1];
         const np = dmg && diag ? 1 - par : par;
-        const c = (diag ? (dmg && par === 1 ? 2 : 1) + 0.001 : 1);
+        const c = (diag ? (dmg && par === 1 ? 2 : 1) + 0.001 : hex ? 1 + 0.0005 * Math.min(20, stray(leg, ni, nj)) : 1);
         let nl = leg; while (nl < G.length - 1 && ni === G[nl][0] && nj === G[nl][1]) nl += 1; // (a pin's square: on to the next leg)
         const nk = `${nl}|${ni}|${nj}|${np}`;
         const ng = gc + c;
@@ -413,7 +457,6 @@ function create(o) {
     if (o.state.blackout && !o.state.blackoutPreview) return { ok: false, why: 'paused', error: 'The table is dark' };
     if (o.state.brk && !o.state.brk.preview) return { ok: false, why: 'paused', error: 'Break' };
     if (o.state.title && !o.state.title.preview) return { ok: false, why: 'paused', error: 'The session\'s title is on the table' };
-    if (Geom.isHex(map.grid)) return { ok: false, why: 'hex', error: 'Moving works on square grids only' };
     const F = fight();
     if (F) {
       // (audit YM10) a handed token with its own entry moves on its own turn, counted under its own key
@@ -456,11 +499,16 @@ function create(o) {
   // route and the state at most every ROUTE_MS while the thumb moves, and once when it lifts.
   const ROUTE_MS = 125;
   let curSeq = 0;
-  const sqOf = (map, tok, p) => Geom.snap(map.grid, p.x, p.y, tok.size || 1);
+  // the place under a point. On hexes a whole number of hexes from where the token stands: a big one keeps to its kind of corner
+  function sqOf(map, tok, p) {
+    const g = map.grid; if (!Geom.isHex(g)) return Geom.snap(g, p.x, p.y, tok.size || 1);
+    const o = Geom.snap(g, tok.x, tok.y, tok.size || 1); const w = Geom.hexShift(g, p.x - o.x, p.y - o.y); return { x: o.x + w.x, y: o.y + w.y };
+  }
   function curOf(dev, map = live(), tok = tokenOf(dev, map)) {
     const m = M(dev); const C = m.cur;
     if (!C) return null;
     if (!map || !tok || C.mapId !== map.id || C.id !== tok.id || !opt().on) { m.cur = null; return null; }
+    if (C.mode === 'aim' && ['paused', 'world'].includes(allowed(dev, map, tok).why)) { m.cur = null; return null; } // (audit 25 Dec 2026: Paused, a dark table, a break: the Aim line goes too, see PHONE-8 below)
     if (C.mode === 'cursor') { const can = allowed(dev, map, tok); if (!can.ok || !can.F || can.F.key !== C.key) { m.cur = null; return null; } }
     return C;
   }
@@ -468,6 +516,7 @@ function create(o) {
   const rulerRule = () => { const r = S().ruler; return ['phb', 'dmg', 'real'].includes(r) ? r : (R().diag || 'phb'); };
   function aimText(map, tok, C) {
     const g = map.grid; const s = g.size || 1;
+    if (Geom.isHex(g)) return `${Geom.hexSteps(g, sqOf(map, tok, tok), sqOf(map, tok, C)) * cell()} ${R().grid.unit}`; // (audit 25 Dec 2026: hexes counted as the ruler counts them, not as squares; 4.1: from place to place of its size)
     const A = sqOf(map, tok, tok); const Bq = sqOf(map, tok, C);
     const a = Geom.toLocal(g, A.x, A.y); const b = Geom.toLocal(g, Bq.x, Bq.y);
     const du = Math.abs(b.u - a.u) / s; const dv = Math.abs(b.v - a.v) / s; const rule = rulerRule();
@@ -523,6 +572,34 @@ function create(o) {
     const far = ROUTE_FAR * (map.grid.size || 1);
     return { x: Math.min(tok.x + far, Math.max(tok.x - far, p.x)), y: Math.min(tok.y + far, Math.max(tok.y - far, p.y)) };
   }
+  // (Glinn 25 Dec 2026) an Aim line goes with its phone: at once when the phone left or was forgotten, AWAY_MS after its line
+  // closed otherwise (a short drop-out of the Wi-Fi does not show). A phone back with Aim still on shows it again.
+  // lines(): main.js calls it whenever a phone comes or goes
+  const AWAY_MS = 2500;
+  const devOf = (id) => o.devices().find((d) => d.id === id) || null;
+  const lineOff = (C) => ping({ kind: 'cursor', mapId: C.mapId, id: C.id, off: true, seq: ++curSeq });
+  function awaySoon(id, m) {
+    if (m.awayT) return;
+    m.awayT = setTimeout(() => {
+      m.awayT = null;
+      const C = m.cur; const dev = devOf(id);
+      if (!C || C.mode !== 'aim' || C.away || !dev || o.connected(dev)) return;
+      if (Date.now() - (m.heard || 0) < AWAY_MS) { awaySoon(id, m); return; } // (its slides still come in)
+      C.away = true; lineOff(C); changed();
+    }, AWAY_MS);
+  }
+  function lines() {
+    let hit = false;
+    for (const [id, m] of mem) {
+      const C = m.cur; if (!C || C.mode !== 'aim') continue;
+      const dev = devOf(id);
+      if (!dev) { m.cur = null; lineOff(C); hit = true; } else if (!o.connected(dev)) { if (!C.away) awaySoon(id, m); } else {
+        clearTimeout(m.awayT); m.awayT = null;
+        if (C.away) { C.away = false; C.seq = ++curSeq; const map = live(); const tok = tokenOf(dev, map); if (curOf(dev, map, tok)) ping(curMsg(dev, map, tok, C)); hit = true; }
+      }
+    }
+    if (hit) changed();
+  }
   // the cursor's ops (cursor, slide, pin; Undo in cursor mode): → a result, or null when the op is not one of them
   function curRun(op, a, dev, map, tok) {
     const m = M(dev);
@@ -555,8 +632,8 @@ function create(o) {
       if (!C) return { ok: false, error: 'Tap Cursor or Aim first' };
       const num = (v) => Math.max(-8, Math.min(8, Number(v) || 0)); // (squares, turned to the table by the phone)
       const g = map.grid; const s = g.size || 1;
-      const l = Geom.toLocal(g, C.x, C.y);
-      const p = curClamp(map, tok, Geom.fromLocal(g, l.u + num(a.dx) * s, l.v + num(a.dy) * s));
+      const v = turned(g, num(a.dx) * s, num(a.dy) * s);
+      const p = curClamp(map, tok, { x: C.x + v.x, y: C.y + v.y });
       C.x = p.x; C.y = p.y; C.seq = ++curSeq;
       ping(curMsg(dev, map, tok, C));
       curSoon(dev, !!a.end);
@@ -618,6 +695,7 @@ function create(o) {
       return { ok: true };
     }
     if (op === 'unpick') { delete dev.char; unhand(dev); o.save(); return { ok: true }; }
+    if (op === 'calib' && !a.on && !dev.char) { o.calib(false, dev); return { ok: true }; } // (audit 25 Dec 2026: "Change character" on the seat screen: the TV's edge glowed on for up to 45 s)
     if (!dev.char) return { ok: false, error: 'Pick your character first' };
     if (open() && !party().includes(dev.char)) { delete dev.char; o.save(); return { ok: false, error: 'Pick your character again' }; } // (left the party, or away tonight)
     const map = live();
@@ -629,7 +707,7 @@ function create(o) {
     } // the TV's top edge glows while this phone finds its seat (counted per phone, UI audit VE8)
     // (audit PHONE-8) the world map, Paused, a dark table, a break or the title: nothing of the phone's reaches the table
     // (Ping, Aim, the turn, the fight picture, the conditions), as no step does
-    if (['point', 'cond', 'look', 'turn'].includes(op) || (op === 'aim' && a.dir)) {
+    if (['point', 'cond', 'look', 'turn'].includes(op) || (op === 'aim' && a.dir) || (op === 'cursor' && a.mode)) { // (audit 25 Dec 2026: the Aim line is 'cursor' with the mode aim; 'aim' is only the stick's arrow)
       const can = allowed(dev, map, tok);
       if (!can.ok && (can.why === 'paused' || can.why === 'world')) return op === 'aim' ? { ok: true } : { ok: false, error: can.error, why: can.why };
     }
@@ -644,7 +722,12 @@ function create(o) {
       return { ok: true };
     }
     // (Glinn, 12 Dec 2026) the cursor, Aim, a pin, and Undo while the cursor is on
-    if (['cursor', 'slide', 'pin', 'undo'].includes(op)) { const r = curRun(op, a, dev, map, tok); if (r) return r; }
+    if (['cursor', 'slide', 'pin', 'undo'].includes(op)) {
+      const m = M(dev); m.heard = Date.now(); if (op === 'slide' && m.cur) m.cur.away = false; // (it is heard: its line shows, also before the phone's own line is back)
+      const r = curRun(op, a, dev, map, tok);
+      if (m.cur && m.cur.mode === 'aim' && !o.connected(dev)) awaySoon(dev.id, m);
+      if (r) return r;
+    }
     // (Glinn, 12 Dec 2026) End turn: the player's own turn ends, the turn order moves on as with the GM's Next
     if (op === 'end') {
       if (P.selfEnd === false) return { ok: false, error: 'The GM ends the turns' };
@@ -812,8 +895,10 @@ function create(o) {
       // (12 Dec 2026) the token's conditions (the chips under the name); the ruleset's list to switch them, when the GM lets them
       conds: tok ? (tok.cond || []).slice() : [], condList: tok && P.selfCond !== false ? FXDATA.condSelf(R()) : null, // (14 Dec 2026: only what the player does himself; the GM's show as chips)
       cursor: (() => { const C = curOf(dev, map, tok); return C ? { mode: C.mode, ok: C.mode === 'aim' || !C.noway, pins: C.pins.length, text: C.mode === 'aim' ? aimText(map, tok, C) : null } : null; })(),
+      hex: map && Geom.isHex(map.grid) ? (Geom.hexFlat(map.grid) ? 'cols' : 'rows') : null, // (26 Dec 2026: the stick has six ways then)
       can: can.ok, why: can.ok ? null : can.why, error: can.ok ? null : can.error,
       fight: F ? fightFor(F.me || turnKeyOf(dev, tok, F), F, map, tok) : null,
+      fightAway: F ? null : (fight(true) || {}).key || null, // (the turn's key while the fight runs on a map that is not on the TV: a path laid before is kept)
       rules: { pings: P.pings, unit: R().grid.unit, step: cell() }, // (5 Dec 2026: the phone reads no settings: the unit and one square's worth travel here; the second move's name rides in fight.again)
     };
     return out;
@@ -848,7 +933,7 @@ function create(o) {
     // Prototype 17: the player menu: how far each character walked this turn in a fight (12 Dec 2026: no limits), their speed
     const F = fight();
     const moves = Object.fromEntries(party().map((n) => [n, { speed: speedOf(n), moved: F && F.pcs.includes(n) ? turnOf(n, F).used : null }]));
-    return { ...P, hex: !!(map && Geom.isHex(map.grid)), map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: o.rules ? o.rules().light.carry.map((c) => c.id) : CARRIES, moves };
+    return { ...P, map: map ? map.name : null, fight: !!fight(), phones, party: party().map((n) => ({ name: n, color: col(n), holder: holderOf(n) ? labelOf(holderOf(n)) : null, holderId: (holderOf(n) || {}).id || null })), tokens, carries: o.rules ? o.rules().light.carry.map((c) => c.id) : CARRIES, moves };
   }
   async function action(a, p = {}) {
     const dev = p.id ? o.devices().find((d) => d.id === p.id) : null;
@@ -919,7 +1004,7 @@ function create(o) {
   // pts: [{ x, y, ft }], ghost: { pts: [{ x, y }], stop } | null }] (only the turn that is running has one). (Glinn, 12 Dec
   // 2026) with the ghost's path and the count, walked and planned, against the speed; the dots only with the trace on
   function trails(tv = false) { // (tv: for the TV, without the GM's hidden tokens, audit YM6)
-    const F = fight();
+    const F = fight(true);
     if (!tv) for (const [n, m] of turns) if (!F || m.turnKey !== F.key) dropped(n, m); // (audit YM14: the turn moved on)
     if (!opt().on) return [];
     if (!F) return [];
@@ -946,11 +1031,11 @@ function create(o) {
   function cursors(tv = false) {
     const map = live(); if (!map || !opt().on) return [];
     const out = [];
-    for (const d of holders()) { const tok = tokenOf(d, map); const C = curOf(d, map, tok); if (C && !(tv && tok.hidden)) out.push(curMsg(d, map, tok, C)); }
+    for (const d of holders()) { const tok = tokenOf(d, map); const C = curOf(d, map, tok); if (C && !C.away && !(tv && tok.hidden)) out.push(curMsg(d, map, tok, C)); }
     return out;
   }
 
-  return { run, forPhone, view, action, follow, trails, cursors, heldBy, route: (...a) => route(...a), OPS, DEFAULTS, ROUTE_CAP };
+  return { run, forPhone, view, action, follow, trails, cursors, lines, heldBy, route: (...a) => route(...a), OPS, DEFAULTS, ROUTE_CAP };
 }
 
 module.exports = { create, OPS, DEFAULTS };

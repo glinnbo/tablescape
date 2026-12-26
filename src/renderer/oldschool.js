@@ -20,7 +20,7 @@ const Oldschool = (() => {
   const EDGES = ['walls', 'rock', 'ledge', 'cliff', 'fade']; // (Beta 3.28: Fade, the floor fading into the dark. 10 Dec 2026, Glinn: Drop and Rise were edges for a day or two: Rise "not needed and unnecessarily complicated", Drop "We can remove that one too. Given we only draw with the effect": the Drop and Rise tiles (Effects → Nature) do it on a drawn map as on a picture; mapstate.js makes such a floor a ledge)
   const EDGE_CODE = { ledge: 1, walls: 2, rock: 3, cliff: 4, fade: 5 };
   const DEFAULT_MAT = { walls: 'stone_wall', rock: 'rock', cliff: 'cliff', ledge: 'stone_wall', fade: 'stone_wall' };
-  const relOf = (t) => `Tiles/Tablescape/${t.label}.webp`;
+  const relOf = (t) => `Tiles/Tablescape/${t.name || t.label}.webp`; // (name: what a renamed tile was called; maps keep it)
   const builtinByRel = new Map(DATA.tiles.filter((t) => t.kind === 'floor' || t.kind === 'material').map((t) => [relOf(t), t])); // (not the wall kits: one may be named as a floor is)
   // (25 Nov 2026) wall materials that are only a kit (tiles/walls/<id>/): no square picture, none of the light step's
   // five material places. gain: how much darker than rendered they are painted (scripts/make_tiles.py)
@@ -59,6 +59,10 @@ const Oldschool = (() => {
   // Speed 1 (WA2): the dots a square of the picture the map has now ({ P, sharpP }; the Draw tool sets it from the
   // state, null: none). boxOf stays with them while they are near enough to what it would pick afresh.
   let densHas = null;
+  // (Glinn 25 Dec 2026: the picture of a map that is not open) fn runs with the sharpness given (sharpNow; none: nothing known
+  // yet), and what the open map has is back after it: for the hash and the start of a bake, which read it at once
+  const sharpNow = () => [sharpWant, densHas];
+  function aside(fn, sharp) { const was = [sharpWant, densHas, gridG]; [sharpWant, densHas] = sharp || [0, null]; try { return fn(); } finally { [sharpWant, densHas, gridG] = was; } }
   function setHas(h) { densHas = h && h.P > 0 ? { P: h.P, sharpP: h.sharpP > 0 ? h.sharpP : 0 } : null; }
 
   // ---------- tiles ----------
@@ -70,12 +74,42 @@ const Oldschool = (() => {
     const b = builtinByRel.get(ref.rel);
     if (b) {
       const o = lib && lib.find((x) => x.builtin && x.rel === ref.rel);
-      return { url: DIR + b.file, small: DIR + b.small, squares: (o && o.squares) || b.squares, off: (o && o.off) || b.off || [0, 0], label: b.label, builtin: true, id: b.id };
+      if (b.hex) return { url: DIR + b.file, small: DIR + b.small, squares: b.squares, off: [0, 0], label: b.label, builtin: true, id: b.id, hex: b.hex, ...(b.v ? { v: b.v } : {}) }; // (4.1: its hexes are the grid's, there is nothing to adjust)
+      return { url: DIR + b.file, small: DIR + b.small, squares: (o && o.squares) || b.squares, off: (o && o.off) || b.off || [0, 0], label: b.label, builtin: true, id: b.id, ...(b.plain ? { plain: true } : {}) };
     }
     const it = lib && lib.find((x) => (ref.rel && x.rel === ref.rel) || (ref.path && x.path === ref.path));
     const p = (it && it.path) || ref.path;
     if (!p) return null;
     return { url: it ? it.url : UI.pathToUrl(p), small: it && it.thumb ? it.thumb : null, squares: it ? it.squares : null, off: (it && it.off) || [0, 0], label: it ? it.name : String(p).split(/[\\/]/).pop(), path: p };
+  }
+  // ---------- 4.1: floors of hexes (hex in tile-data.js: the square floor it stands for) ----------
+  // The picture spans 7 hexes across (points at the top) and 8 rows, or 5 and 6; the grid's origin is a hex's middle, and
+  // so is the picture's corner. The rows (as many as make it nearly square, an even number) are hexHigh of its width.
+  // On hex columns it lies turned a quarter
+  const hexHigh = (n) => (Math.round(n / Math.sqrt(3)) * Math.sqrt(3)) / n;
+  const flatOf = (map) => !!(map && map.grid && Geom.isHex(map.grid) && Geom.hexFlat(map.grid));
+  const hexTile = (it) => !!(it && it.tile && (builtinByRel.get(it.tile.rel) || {}).hex);
+  // the same floor for the other kind of grid (hex: for hexes); null: it has none, or is of that kind already
+  function twinOf(ref, hex) {
+    const b = ref && builtinByRel.get(ref.rel); if (!b || b.kind !== 'floor') return null;
+    const t = hex ? FLOORS.find((x) => x.hex === b.id) : b.hex ? byId.get(b.hex) : null;
+    return t ? { rel: relOf(t) } : null;
+  }
+  // a floor's picture scaled for P dots a square, and as a pattern to paint with; m: the grid's origin in dots
+  const tileHigh = (t) => (t.hex ? hexHigh(t.squares) : 1);
+  const scaledKey = (t, P) => { const S = (t.squares || 4) * P; return t.hex ? `${t.url}@${pxOf(S)}x${pxOf(S * tileHigh(t))}` : `${t.url}@${pxOf(S)}`; };
+  const scaledTile = (t, img, P) => { const S = (t.squares || 4) * P; return keptScaled(scaledKey(t, P), () => scaled(img, S, S * tileHigh(t))); };
+  function tilePat(ctx, cv, t, P, m, flat) {
+    const pat = ctx.createPattern(cv, 'repeat'); const off = t.off || [0, 0]; const S = (t.squares || 4) * P;
+    pat.setTransform(t.hex ? (flat ? m.rotate(90) : m).scale(S / cv.width, (S * tileHigh(t)) / cv.height) : m.translate(-off[0] * P, -off[1] * P)); // (its joints on the grid)
+    return pat;
+  }
+  // the same as an SVG pattern's attributes, for the previews: sq is a square in map inches
+  function svgPattern(t, map, sq) {
+    const G = map.grid || {}; const ox = G.ox || 0; const oy = G.oy || 0; const s = (t.squares || 4) * sq; const off = t.off || [0, 0];
+    const q = (map.os && map.os.turn && map.os.turn.q) || 0; // (Glinn 25 Dec 2026: a turned drawing's floors are turned with it)
+    const rot = (q + (t.hex && flatOf(upright(map)) ? 1 : 0)) % 4;
+    return { x: ox - off[0] * sq, y: oy - off[1] * sq, width: s, height: s * tileHigh(t), patternTransform: rot ? `rotate(${90 * rot} ${ox} ${oy})` : null };
   }
   // Beta 3.24: where the joints of a tile lie, for n squares across: the dark thin lines, folded over one square
   function findJoints(img, n) {
@@ -125,7 +159,6 @@ const Oldschool = (() => {
     return cv;
   }
   const pxOf = (px) => Math.max(8, Math.round(px));
-  const scaledAt = (url, img, px) => keptScaled(`${url}@${pxOf(px)}`, () => scaled(img, px));
   // A wall material's picture halved once (2048 → 1024) is kept as well: every size up to 975 dots is made from it,
   // dot for dot as from the picture itself (the first halving step is the same), and the 16 MB of the unpacked picture
   // are not needed again.
@@ -140,8 +173,8 @@ const Oldschool = (() => {
   }
   const scaledMat = (url, img, px) => ((img.naturalWidth || img.width) / 2 >= pxOf(px) * 1.05 ? scaled(halfOf(url, img), px) : scaled(img, px));
   // a tile scaled down well (halving steps) to the size it is painted at
-  function scaled(img, px) {
-    px = Math.max(8, Math.round(px));
+  function scaled(img, px, py = px) { // (4.1, py: a floor of hexes is a hair less high than wide)
+    px = Math.max(8, Math.round(px)); py = Math.max(8, Math.round(py));
     let src = img; let w = img.naturalWidth || img.width;
     while (w / 2 >= px * 1.05) {
       const c = document.createElement('canvas'); c.width = c.height = Math.round(w / 2);
@@ -149,11 +182,167 @@ const Oldschool = (() => {
       if (src !== img) src.width = src.height = 0; // (let go at once: a canvas can hold memory of the graphics card)
       src = c; w = c.width;
     }
-    const c = document.createElement('canvas'); c.width = c.height = px;
-    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, px, px);
+    const c = document.createElement('canvas'); c.width = px; c.height = py;
+    const g = c.getContext('2d'); g.imageSmoothingQuality = 'high'; g.drawImage(src, 0, 0, px, py);
     if (src !== img) src.width = src.height = 0;
     return c;
   }
+
+  // ---------- a drawing that was turned (Glinn 25 Dec 2026) ----------
+  // os.turn { q, x, y } (mapstate.js, turnOs): every point went q quarter turns clockwise round zero, then on by x, y. The
+  // picture is made of the drawing as it was drawn (upright) and turned at the very end, and so are the walls for sight:
+  // the floors' tiles, the rock, the jagged edges and the light turn with it to the dot, and the walls keep their keys.
+  const ROT = [(x, y) => [x, y], (x, y) => [-y, x], (x, y) => [-x, -y], (x, y) => [y, -x]];
+  const turnPt = (t, x, y) => { const p = ROT[t.q](x, y); return [p[0] + t.x, p[1] + t.y]; };
+  const turnBack = (t, x, y) => ROT[(4 - t.q) % 4](x - t.x, y - t.y);
+  const uprights = new WeakMap(); // a turned drawing → as it was drawn
+  function uprightOs(os) {
+    const t = os.turn; if (!t) return os;
+    let u = uprights.get(os); if (u) return u;
+    const r = (v) => Math.round(v * 1000) / 1000 || 0; const P = (x, y) => turnBack(t, x, y).map(r);
+    const { turn, ...rest } = os;
+    u = { ...rest, items: os.items.map((it) => ({ ...it, pts: it.pts.map(([x, y]) => P(x, y)), ...(it.kind === 'stairs' ? { dir: (it.dir + 4 - t.q) % 4 } : {}) })),
+      doors: os.doors.map((d) => { const [x1, y1] = P(d.x1, d.y1); const [x2, y2] = P(d.x2, d.y2); return { ...d, x1, y1, x2, y2 }; }),
+      sun: ((os.sun ?? 135) + 90 * t.q) % 360 };
+    uprights.set(os, u); return u;
+  }
+  // the map (drawing and grid) as it was drawn; q: how many quarters its picture is turned by at the end
+  function upright(map) {
+    const t = map && map.os && map.os.turn; if (!t) return wholeHexes(map);
+    const [ox, oy] = turnBack(t, map.grid.ox || 0, map.grid.oy || 0).map((v) => Math.round(v * 1e6) / 1e6 || 0);
+    return wholeHexes({ ...map, os: uprightOs(map.os), grid: { ...map.grid, ox, oy, angle: (map.grid.angle || 0) - 90 * t.q }, q: t.q }); // (4.1, angle: a grid of hexes turned with the map)
+  }
+  // ---------- whole hexes (Glinn 26 Dec 2026: "a toggle that makes it so sharp lines draw the hexes completely") ----------
+  // A floor, an erased box or a painted tile with `whole` keeps the shape it was dragged; on a map of hexes the picture is
+  // made of the hexes whose middles lie in it (or on its edge). Worked out here, from the drawing, each time it changes:
+  // so Fill, a turn and a map that goes to squares and back need to know nothing of it. What it turns into:
+  // - a floor with no wall round it (Ledge, Cliff): those hexes; where another floor ends at its line, that floor's
+  //   hexes are made whole too (a piece of it goes under the new one)
+  // - a floor with walls, rock or a fade: its shape stays (the walls stand straight). Where it meets a floor of its own
+  //   height there is no wall: there each hex takes the tile of the floor its middle lies in
+  // A soft edge (Blending) has no line to cut a hex: it stays as it is.
+  const wholes = new WeakMap(); // a drawing → { key, os }
+  const hexGrid = (grid) => ({ type: Geom.hexFlat(grid) ? 'hex-flat' : 'hex-pointy', size: grid.size || 1, ox: grid.ox || 0, oy: grid.oy || 0, angle: 0 });
+  const canWhole = (it) => !!it.whole && !(it.mixW > 0) && (it.kind === 'area' || it.kind === 'cut' || it.kind === 'paint') && (it.shape === 'rect' || it.shape === 'round' || it.shape === 'poly');
+  const WALLED = new Set(['walls', 'rock', 'fade']);
+  function wholeHexes(map) {
+    const os = map && map.os; if (!os || !map.grid || !Geom.isHex(map.grid) || !os.items.some(canWhole)) return map;
+    const G = hexGrid(map.grid); const key = `${G.type}|${G.size}|${G.ox}|${G.oy}`;
+    let e = wholes.get(os);
+    if (!e || e.key !== key) {
+      const items = [];
+      for (const it of os.items) { if (canWhole(it)) items.push(...wholeItem(it, { items: items.slice(), doors: [] }, G)); else items.push(it); }
+      e = { key, os: { ...os, items } }; wholes.set(os, e);
+    }
+    return { ...map, os: e.os };
+  }
+  // its corners as one line round it (a round one: 72 of them)
+  function cornersOf(it) {
+    if (it.shape === 'poly') return it.pts;
+    const [[x1, y1], [x2, y2]] = it.pts;
+    if (it.shape === 'rect') return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]];
+    return Array.from({ length: 72 }, (_, i) => { const a = (i / 36) * Math.PI; return [(x1 + x2) / 2 + (Math.abs(x2 - x1) / 2) * Math.cos(a), (y1 + y2) / 2 + (Math.abs(y2 - y1) / 2) * Math.sin(a)]; });
+  }
+  const pairs = (p) => { const o = []; for (let i = 0; i < p.length; i += 2) o.push([p[i], p[i + 1]]); return o; };
+  function inLine(L, x, y, near) { // inside, or nearer to it than near
+    let c = false;
+    for (let i = 0, j = L.length - 1; i < L.length; j = i++) {
+      const [ax, ay] = L[j]; const [bx, by] = L[i];
+      if ((ay > y) !== (by > y) && x < ((bx - ax) * (y - ay)) / (by - ay) + ax) c = !c;
+      if (near > 0) { const dx = bx - ax; const dy = by - ay; const q = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy || 1))); if (Math.hypot(x - ax - q * dx, y - ay - q * dy) <= near) return true; }
+    }
+    return c;
+  }
+  function cutTo(L, hex) { // the part of a shape that lies in a hex (its corners clockwise on the screen)
+    let out = L;
+    for (let i = 0; i < 6 && out.length; i++) {
+      const [ax, ay] = hex[i]; const [bx, by] = hex[(i + 1) % 6]; const side = (p) => (bx - ax) * (p[1] - ay) - (by - ay) * (p[0] - ax);
+      const was = out; out = [];
+      for (let k = 0; k < was.length; k++) {
+        const p = was[k]; const q = was[(k + 1) % was.length]; const a = side(p); const b = side(q);
+        if (a >= 0) out.push(p);
+        if ((a >= 0) !== (b >= 0)) { const t = a / (a - b); out.push([p[0] + (q[0] - p[0]) * t, p[1] + (q[1] - p[1]) * t]); }
+      }
+    }
+    return out;
+  }
+  const sizeOf = (L) => { let s = 0; for (let i = 0, j = L.length - 1; i < L.length; j = i++) s += L[j][0] * L[i][1] - L[i][0] * L[j][1]; return Math.abs(s) / 2; };
+  // the line round some hexes, as outlines ({ pts, rings }); a hole's runs the other way round
+  function hexRings(G, cells) {
+    const has = new Set(cells.map((c) => `${c.q},${c.r}`)); const O0 = hexGrid({ ...G, ox: 0, oy: 0 }); const h0 = pairs(Geom.hexCorners(O0, 0, 0));
+    const side = h0.map((p, i) => { const q = h0[(i + 1) % 6]; const n = Geom.hexAt(O0, p[0] + q[0], p[1] + q[1]); return [n.q, n.r]; }); // (the hex across each side)
+    const go = new Map();
+    for (const c of cells) {
+      let P = null;
+      for (let i = 0; i < 6; i++) {
+        if (has.has(`${c.q + side[i][0]},${c.r + side[i][1]}`)) continue;
+        const at = (k) => `${3 * c.q + side[(k + 5) % 6][0] + side[k % 6][0]},${3 * c.r + side[(k + 5) % 6][1] + side[k % 6][1]}`; // (a corner by its three hexes: whole numbers)
+        P = P || pairs(Geom.hexCorners(G, c.q, c.r)); go.set(at(i), [at(i + 1), P[i]]);
+      }
+    }
+    const pts = []; const rings = [];
+    for (const start of go.keys()) {
+      let n = 0;
+      for (let k = start; go.has(k); n++) { const [to, p] = go.get(k); go.delete(k); pts.push(p); k = to; }
+      if (n) rings.push(n);
+    }
+    return { pts, rings };
+  }
+  const roundPts = (r) => ({ shape: 'poly', pts: r.pts.map(([x, y]) => [Math.round(x * 1e5) / 1e5, Math.round(y * 1e5) / 1e5]), rings: r.rings });
+  const joined = (list) => ({ pts: list.flat(), rings: list.map((l) => l.length) });
+  // one thing, on what was drawn before it (os) → the things it is painted as. only: just the thing itself (Draw's preview)
+  function wholeItem(it, os, G, only) {
+    const L = cornersOf(it); const s = G.size; const b = itemBox({ ...it, r: 0 });
+    const inn = []; const rim = []; const cross = [];
+    Geom.eachCell(G, b[0] - s, b[1] - s, b[2] + s, b[3] + s, (c) => {
+      const [q, r] = c.key.split(',').map(Number); const h = { q, r, x: c.cx, y: c.cy, poly: c.poly };
+      if (inLine(L, c.cx, c.cy, 0.02 * s)) { inn.push(h); if (!pairs(c.poly).every(([x, y]) => inLine(L, x, y, 0))) rim.push(h); }
+      else if (c.cx > b[0] - s && c.cx < b[2] + s && c.cy > b[1] - s && c.cy < b[3] + s && sizeOf(cutTo(L, pairs(c.poly))) > 0.002 * s * s) cross.push(h);
+    });
+    if (!inn.length) return [it]; // (smaller than a hex, or far too many)
+    const made = () => ({ ...it, ...roundPts(hexRings(G, inn)) });
+    if (it.kind === 'paint') return [{ ...made(), crisp: true }];
+    if (it.kind === 'cut') return [...rim, ...cross].some((h) => { const a = areaAt(os, h.x, h.y); return a && WALLED.has(a.edge); }) ? [it] : [made()]; // (a hole in a floor with walls gets walls: straight ones)
+    const solid = WALLED.has(it.edge);
+    if (only) return [solid ? it : made()];
+    const under = new Map(); // the floors that end at its line → their hexes there
+    for (const h of cross) { const a = areaAt(os, h.x, h.y); if (a) { if (!under.has(a)) under.set(a, []); under.get(a).push(h); } }
+    const out = []; let n = 0; const lvl = it.level || 0;
+    // what lies at the corners and sides of a hex, a hair inside it: the floors there
+    const round = (h) => { const P = pairs(h.poly); return P.flatMap((p, i) => { const q = P[(i + 1) % 6]; return [p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]]; }).map(([x, y]) => { const X = h.x + (x - h.x) * 0.92; const Y = h.y + (y - h.y) * 0.92; return inLine(L, X, Y, 0) ? it : areaAt(os, X, Y); }); };
+    const flatHere = (h) => round(h).every((a) => !a || (a.level || 0) === lvl);
+    if (!solid) {
+      for (const [a, hs] of under) {
+        const whole = (h) => round(h).every((x) => x && (x.level || 0) === (a.level || 0)); // (all floor: the whole hex, so no seam shows)
+        const list = hs.map((h) => (whole(h) ? pairs(h.poly) : cutTo(L, pairs(h.poly))));
+        out.push({ id: `${it.id}:${n++}`, kind: 'area', ...roundPts(joined(list)), r: it.r, tile: tileOver(os, hs[0], a), edge: it.edge, mat: it.mat, level: a.level || 0, mixW: 0 });
+      }
+      out.push(made()); return out;
+    }
+    out.push(it);
+    const paint = (hs, tile) => { if (hs.length) out.push({ id: `${it.id}:${n++}`, kind: 'paint', ...roundPts(hexRings(G, hs)), r: it.r, tile, mixW: 0, crisp: true }); };
+    paint(rim.filter((h) => { const R = round(h); return R.some((a) => a && a !== it) && R.every((a) => !a || (a.level || 0) === lvl); }), it.tile);
+    for (const [a, hs] of under) {
+      if ((a.level || 0) !== lvl) continue;
+      const by = new Map(); for (const h of hs) if (flatHere(h)) { const t = tileOver(os, h, a); const k = JSON.stringify(t); if (!by.has(k)) by.set(k, [t, []]); by.get(k)[1].push(h); }
+      for (const [t, l] of by.values()) paint(l, t);
+    }
+    return out;
+  }
+  // the tile that shows at a hex's middle: the floor's, or one painted on it
+  function tileOver(os, h, a) {
+    for (let i = os.items.length - 1; i >= 0; i--) { const o = os.items[i]; if (o === a) break; if (o.kind === 'paint' && o.tile && holds(o, h.x, h.y)) return o.tile; }
+    return a.tile;
+  }
+  // a painting turned by q quarters clockwise, dot for dot
+  function turned(c, q) {
+    if (!q) return c;
+    const o = canvas(q % 2 ? c.height : c.width, q % 2 ? c.width : c.height); const g = o.getContext('2d'); g.imageSmoothingEnabled = false;
+    if (q === 1) g.setTransform(0, 1, -1, 0, o.width, 0); else if (q === 2) g.setTransform(-1, 0, 0, -1, o.width, o.height); else g.setTransform(0, -1, 1, 0, 0, o.height);
+    g.drawImage(c, 0, 0); return o;
+  }
+  const encodeTurned = (c, q, jpg) => { const o = turned(c, q); return encode(o, jpg).then((b) => { if (o !== c) o.width = o.height = 0; return b; }); };
+  const TILE_TO = [(c, r) => [c, r], (c, r) => [-r - 1, c], (c, r) => [-c - 1, -r - 1], (c, r) => [r, -c - 1]]; // where a sharp tile lies then
 
   // ---------- what was drawn: its box, and how to paint each thing ----------
   function itemBox(it) {
@@ -177,7 +366,7 @@ const Oldschool = (() => {
     const P = it.pts.map(([x, y]) => T(x, y));
     if (it.shape === 'rect') { const [a, b] = P; p.rect(Math.min(a[0], b[0]), Math.min(a[1], b[1]), Math.abs(b[0] - a[0]), Math.abs(b[1] - a[1])); }
     else if (it.shape === 'round') { const [a, b] = P; p.ellipse((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, Math.abs(b[0] - a[0]) / 2, Math.abs(b[1] - a[1]) / 2, 0, 0, Math.PI * 2); }
-    else if (it.shape === 'poly') { P.forEach(([x, y], i) => (i ? p.lineTo(x, y) : p.moveTo(x, y))); p.closePath(); }
+    else if (it.shape === 'poly') { let i = 0; for (const n of it.rings || [P.length]) { for (let j = 0; j < n; j++, i++) if (j) p.lineTo(P[i][0], P[i][1]); else p.moveTo(P[i][0], P[i][1]); p.closePath(); } } // (rings: several outlines in one, how many points each has: wholeHexes)
     return p;
   }
   // XA4 (Glinn, 26 Nov 2026: cave walls should not look so smooth): a brush stroke with a jagged edge (it.rough, 0 to
@@ -191,8 +380,11 @@ const Oldschool = (() => {
   // for sight follow the jagged line, since it can now lie a square from the smooth one.
   // how far the outline may move, in squares: [the lobes, the teeth]
   const roughAmps = (it, G) => { const q = Math.min(1, it.rough); const rs = (it.rr ?? it.r) / G; return [Math.min(1.5, 0.6 * rs) * q ** 1.2, Math.min(0.45 * rs, 0.16 + 0.2 * q)]; };
-  const roughReach = (it) => { if (!(it.shape === 'brush' && it.rough > 0)) return 0; const G = gridG || 1; const [a, b] = roughAmps(it, G); return (a + b) * G; }; // (map inches: how far beyond its radius a jagged stroke can reach)
+  const roughReach = (it) => { if (!(it.shape === 'brush' && it.rough > 0)) return 0; const G = gridFor(it); const [a, b] = roughAmps(it, G); return (a + b) * G; }; // (map inches: how far beyond its radius a jagged stroke can reach)
   let gridG = 1; // (the grid's size of the map being painted, in map inches: boxOf sets it)
+  // (Glinn 25 Dec 2026: a map that is not open is painted too, while the open one is looked at) each jagged stroke of a map
+  // that boxOf measured keeps the grid's size of its own map, by its points
+  const gridOf = new WeakMap(); const gridFor = (it) => gridOf.get(it.pts) || gridG || 1;
   const rhash = (ix, iy) => { let h = (Math.imul(ix, 374761393) + Math.imul(iy, 668265263)) | 0; h = Math.imul(h ^ (h >>> 13), 1274126177); return ((h ^ (h >>> 16)) >>> 0) / 4294967295; };
   const rnoise = (px, py) => { const ix = Math.floor(px); const iy = Math.floor(py); const fx = px - ix; const fy = py - iy; const a = rhash(ix, iy); const b = rhash(ix + 1, iy); const c = rhash(ix, iy + 1); const d = rhash(ix + 1, iy + 1); return a + (b - a) * fx + (c - a) * fy + (a - b - c + d) * fx * fy; };
   // (x, y in squares; the answer in squares. This noise keeps to its middle, so each part is stretched until it
@@ -207,7 +399,7 @@ const Oldschool = (() => {
   const roughKept = new Map(); // key → Path2D in map inches (the last 80 used)
   const roughPts = new WeakMap(); // a stroke's points → their text, made once
   function roughPath(it) {
-    const G = gridG || 1; const r = it.r; const rN = it.rr ?? it.r; const [aB, aF] = roughAmps(it, G);
+    const G = gridFor(it); const r = it.r; const rN = it.rr ?? it.r; const [aB, aF] = roughAmps(it, G);
     let pk = roughPts.get(it.pts); if (!pk) { pk = JSON.stringify(it.pts); roughPts.set(it.pts, pk); }
     const key = `${pk}|${r}|${rN}|${it.rough}|${G}|${it.coarse ? 1 : 0}`;
     const was = roughKept.get(key); if (was) { roughKept.delete(key); roughKept.set(key, was); return was; }
@@ -550,6 +742,7 @@ const Oldschool = (() => {
   function boxOf(map) {
     gridG = (map && map.grid && map.grid.size) || 1; // (XA4: a jagged stroke's teeth are measured in squares)
     const os = map.os; const grid = map.grid;
+    for (const it of os.items) if (it.rough > 0) gridOf.set(it.pts, gridG);
     const g = grid.size || 1; const ox = grid.ox || 0; const oy = grid.oy || 0;
     const b = bounds(os);
     if (!b) return null;
@@ -597,18 +790,20 @@ const Oldschool = (() => {
     for (let i = 0; i < s.length; i++) { const c = s.charCodeAt(i); h1 = Math.imul(h1 ^ c, 16777619); h2 = Math.imul(h2 + c, 2246822519) ^ (h2 >>> 13); }
     return (h1 >>> 0).toString(36) + (h2 >>> 0).toString(36);
   }
-  const tileKeys = (items, lib) => {
+  const tileKeys = (items, lib, flat) => { // (4.1, flat: a floor of hexes lies the other way on hex columns; no other floor asks)
     const tiles = new Set();
-    for (const it of items) if (it.tile) { const t = tileInfo(it.tile, lib); tiles.add(`${it.tile.rel || it.tile.path}=${t ? `${t.squares}@${t.off}` : '?'}`); }
+    for (const it of items) if (it.tile) { const t = tileInfo(it.tile, lib); tiles.add(`${it.tile.rel || it.tile.path}=${t ? `${t.squares}@${t.off}${t.hex ? (flat ? '|columns' : '|rows') : ''}${t.v ? `|v${t.v}` : ''}` : '?'}`); } // (v: its picture was made anew, so what is painted with it is too)
     // (9 Dec 2026) walls and the like made of a floor or an own tile: that tile's picture and size too
     for (const it of items) if (typeof it.mat === 'string' && (it.mat.startsWith('own:') || (byId.get(it.mat) || {}).kind === 'floor')) { const t = layerSrc(it.mat, lib); tiles.add(`mat:${it.mat}=${t ? `${t.url}@${t.squares}@${t.off}` : '?'}`); }
     return [...tiles].sort();
   };
+  const noWas = (k, v) => (k === 'was' ? undefined : v); // (which floor it was on the other kind of grid paints nothing)
   function hash(map, lib) {
     api.hashCount++; // (for the self-test)
+    const t = map.os.turn; map = upright(map);
     const os = map.os; const bx = boxOf(map);
     const sharp = bx && bx.sharp ? [bx.sharp.P, bx.sharp.ts] : 0;
-    return fingerprint(JSON.stringify([os.items, os.doors.map(noLeaf), os.sun, shadowKey(os), os.sight, map.grid.size, map.grid.ox, map.grid.oy, tileKeys(os.items, lib), sharp, VERSION, ...(map.hole ? ['hole'] : [])])); // (15 Dec 2026: a floor with a floor below has its own picture)
+    return fingerprint(JSON.stringify([os.items, os.doors.map(noLeaf), os.sun, shadowKey(os), os.sight, map.grid.size, map.grid.ox, map.grid.oy, tileKeys(os.items, lib, flatOf(map)), sharp, VERSION, ...(map.hole ? ['hole'] : []), ...(t ? [['turn', t.q, t.x, t.y]] : [])], noWas)); // (15 Dec 2026: a floor with a floor below has its own picture)
   }
   // Beta 3.31: how far a change of each thing can change the picture around it, in squares (it was 6.6 for every
   // floor). Outside a floor: what its edge builds there (any floor's edge may take the place: the widest counts) and
@@ -642,7 +837,7 @@ const Oldschool = (() => {
     return out;
   }
   const itemKeys = new WeakMap(); // (a thing's own fingerprint, worked out once: tiles ask for it again and again)
-  const itemKey = (it) => { let h = itemKeys.get(it); if (!h) { h = fingerprint(JSON.stringify(it)); itemKeys.set(it, h); } return h; };
+  const itemKey = (it) => { let h = itemKeys.get(it); if (!h) { h = fingerprint(JSON.stringify(it, noWas)); itemKeys.set(it, h); } return h; };
   // one sharp tile's key: what lies near it (in drawing order), the light, the grid, the dots a square
   const shadowKey = (os) => { const S = shadowOf(os); return [S.len, S.all]; };
   const noLeaf = (d) => { const { leaf, ...rest } = d; return rest; }; // (Beta 3.33: the leaf is drawn live)
@@ -663,7 +858,7 @@ const Oldschool = (() => {
     const nr = tileNear(map, bx, c, r);
     if (!nr.shows) return null; // (nothing shows here)
     const items = nr.items; const doors = nr.doors.map(noLeaf);
-    return fingerprint(JSON.stringify([items.map(itemKey), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(items, lib), bx.P, sharp.P, sharp.ts, c, r, VERSION, ...(map.hole ? ['hole'] : [])]));
+    return fingerprint(JSON.stringify([items.map(itemKey), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(items, lib, flatOf(map)), bx.P, sharp.P, sharp.ts, c, r, VERSION, ...(map.hole ? ['hole'] : []), ...(map.q ? [`q${map.q}`] : [])])); // (q: a turned drawing, see upright)
   }
 
   // ---------- WebGL 2 ----------
@@ -1275,7 +1470,7 @@ void main(){
       const W = fg.canvas.width; const H = fg.canvas.height;
       // (within one picture a floor is asked for again by every tile: its mask is at hand)
       let m0 = maskNow.get(it);
-      if (!m0 || m0.items !== before.items || m0.n !== before.n) { m0 = { items: before.items, n: before.n, M: maskOf(it, T, k, P, org, w, paintOnly, before) }; maskNow.set(it, m0); }
+      if (!m0 || m0.items !== before.items || m0.n !== before.n || m0.flat !== before.flat) { m0 = { items: before.items, n: before.n, flat: before.flat, M: maskOf(it, T, k, P, org, w, paintOnly, before) }; maskNow.set(it, m0); }
       const M = m0.M;
       const ds = P / M.dq; // (picture dots a mask dot)
       // what is worked on: the mask's own box (the floor and the room its soft line takes) within the picture
@@ -1347,7 +1542,8 @@ void main(){
       if (o.kind !== 'area' && o.kind !== 'ground' && o.kind !== 'cut') continue;
       const b = itemBox(o); if (b[0] < X1 && b[2] > X0 && b[1] < Y1 && b[3] > Y0) { prior.push(o); if (apart(o)) other = true; }
     }
-    const key = fingerprint(JSON.stringify([shapeKey(it), paintOnly ? 1 : 0, round4(w / P), prior.map(shapeKey), prior.map((o) => (apart(o) ? 1 : 0)), round4(g), round4(ox), round4(oy), DQ]));
+    const hexes = hexTile(it) || prior.some(hexTile); // (4.1: with a floor of hexes here the patches are hexes, not squares)
+    const key = fingerprint(JSON.stringify([shapeKey(it), paintOnly ? 1 : 0, round4(w / P), prior.map(shapeKey), prior.map((o) => (apart(o) ? 1 : 0)), round4(g), round4(ox), round4(oy), DQ, ...(hexes ? [before.flat ? 'columns' : 'rows'] : [])]));
     const had = MASKS.get(key);
     if (had) { MASKS.delete(key); MASKS.set(key, had); prof.maskKept++; return had; }
     prof.maskMade++;
@@ -1379,7 +1575,21 @@ void main(){
     const c0 = Math.floor(kx / DQ) - 1; const r0 = Math.floor(ky / DQ) - 1;
     const cols = Math.floor((kx + nw - 1) / DQ) + 1 - c0 + 1; const rows = Math.floor((ky + nh - 1) / DQ) + 1 - r0 + 1;
     const SA = new Float32Array(cols * rows).fill(1); const SS = new Float32Array(cols * rows);
-    if (T2 > 0) {
+    // one patch: how opaque it is and how far it reaches; sx, sy: its square or hex, X and Y its middle in squares
+    const patch = (sx, sy, X, Y) => {
+      const u = clamp(Math.floor(X * DQ) - kx, 0, nw - 1); const v = clamp(Math.floor(Y * DQ) - ky, 0, nh - 1);
+      const co = 1 - S0[v * nw + u];
+      const r1 = h2(sx + 0.37, sy + 0.71); const r2 = h2(sx + 0.91, sy + 0.17); const r3 = h2(sx + 0.13, sy + 0.29);
+      const sh = (r3 < 0.1 + 0.5 * Tl ? 0.3 + 0.35 * r1 : (r1 - 0.5) * 0.1) - clamp(waveAt(X, Y) * U * 0.25, -0.12, 0.12);
+      return { ps: clamp(sh, -0.08, 0.62), pa: 1 - (1 - ss(0.35, 0.6, co)) * clamp(1.4 * Tl * r2, 0, 1) };
+    };
+    const HX = hexes ? {} : null; const hexPatch = new Map();
+    const hexAt = (gx, gy) => { // (the patch of the hex a dot lies in; HX keeps the hex)
+      Geom.hexCell(gx, gy, before.flat, HX); const k2 = `${HX.q},${HX.r}`; let q = hexPatch.get(k2);
+      if (!q) { const a = HX.q + HX.r / 2; const b = (HX.r * Math.sqrt(3)) / 2; q = patch(HX.q, HX.r, before.flat ? b : a, before.flat ? a : b); hexPatch.set(k2, q); }
+      return q;
+    };
+    if (T2 > 0 && !hexes) {
       for (let cy = 0; cy < rows; cy++) for (let cx = 0; cx < cols; cx++) {
         const sx = c0 + cx; const sy = r0 + cy;
         const u = clamp(sx * DQ + DQ / 2 - kx, 0, nw - 1); const v = clamp(sy * DQ + DQ / 2 - ky, 0, nh - 1);
@@ -1408,7 +1618,7 @@ void main(){
             const nx = mx === 0 ? -1 : mx === DQ - 1 ? 1 : 0; const j0 = cy * cols + cx;
             let pa = SA[j0]; let ps = SS[j0];
             if (nx) { pa += (SA[j0 + nx] - pa) * EB; ps += (SS[j0 + nx] - ps) * EB; }
-            if (ny) {
+            if (hexes) { const q = hexAt(gx, gy); pa = q.pa; ps = q.ps; } else if (ny) {
               let qa = SA[j0 + ny * cols]; let qs = SS[j0 + ny * cols];
               if (nx) { qa += (SA[j0 + ny * cols + nx] - qa) * EB; qs += (SS[j0 + ny * cols + nx] - qs) * EB; }
               pa += (qa - pa) * EB; ps += (qs - ps) * EB;
@@ -1417,8 +1627,8 @@ void main(){
             let old = pa * ss(0.1 + ps, 0.3 + ps, o + (vnoise(gx / 0.3 + 5.1, gy / 0.3 + 2.3) - 0.5) * 0.05);
             if (old > 0.003) { // the new floor along the joints
               const rx = Math.round(gx); const dxj = Math.abs(gx - rx); let jl = 0;
-              if (dxj < 0.3) { const sv = ss(0.15, 0.55, vnoise(rx * 7.3 + 1.7, gy / 1.1 + rx * 3.1)); if (sv > 0) jl = sv * Math.exp(-((dxj / (JS * (0.8 + 0.6 * vnoise(rx * 3.3, gy / 1.7)))) ** 2)); }
-              if (dyj < 0.3) { const sv = ss(0.15, 0.55, vnoise(gx / 1.1 + ry * 3.1, ry * 7.3 + 1.7)); if (sv > 0) jl = Math.max(jl, sv * Math.exp(-((dyj / (JS * (0.8 + 0.6 * vnoise(gx / 1.7, ry * 3.3)))) ** 2))); }
+              if (hexes) { if (HX.de < 0.3) { const sv = ss(0.15, 0.55, vnoise(gx / 1.1 + 3.1, gy / 1.1 + 1.7)); if (sv > 0) jl = sv * Math.exp(-((HX.de / (JS * (0.8 + 0.6 * vnoise(gx / 1.7 + 5.3, gy / 1.7 + 2.9)))) ** 2)); } } else if (dxj < 0.3) { const sv = ss(0.15, 0.55, vnoise(rx * 7.3 + 1.7, gy / 1.1 + rx * 3.1)); if (sv > 0) jl = sv * Math.exp(-((dxj / (JS * (0.8 + 0.6 * vnoise(rx * 3.3, gy / 1.7)))) ** 2)); }
+              if (!hexes && dyj < 0.3) { const sv = ss(0.15, 0.55, vnoise(gx / 1.1 + ry * 3.1, ry * 7.3 + 1.7)); if (sv > 0) jl = Math.max(jl, sv * Math.exp(-((dyj / (JS * (0.8 + 0.6 * vnoise(gx / 1.7, ry * 3.3)))) ** 2))); }
               old *= 1 - jl * Math.min(1, 12 * o * (1 - o)) * (0.6 + 0.4 * Tl);
             }
             al = (1 - T2) * al + T2 * (1 - old);
@@ -1448,7 +1658,8 @@ void main(){
   // clear at one a square too: every other joint). Black glossy and grey ceramic tiles: one a square; worn grey
   // tiles and grey mosaic: four.
   const JOINTS = new Map();
-  function jointsOf(t, img) {
+  function jointsOf(t, img, flat) {
+    if (t.hex) return { hex: true, flat: !!flat, kx: 1, ky: 1, jx: 0, jy: 0, sx: 1, sy: 1, score: [1, 1] }; // (4.1: its joints are the edges of the hexes)
     const S = t.squares || 4; const off = t.off || [0, 0]; const key = `${t.url}|${S}|${off}`;
     let J = JOINTS.get(key); if (J) return J;
     J = { kx: 1, ky: 1, jx: 0, jy: 0, sx: 0, sy: 0, score: [0, 0] };
@@ -1519,7 +1730,7 @@ void main(){
       if (o.kind === 'line' || o.kind === 'pillar') solids.push(o); else prior.push(o);
     }
     const tileOf = (o) => (o.kind === 'cut' ? null : tileInfo(o.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) }));
-    const tkey = (t) => `${t.url}|${t.squares || 4}|${t.off || [0, 0]}`;
+    const tkey = (t) => `${t.url}|${t.squares || 4}|${t.off || [0, 0]}${t.hex ? (before.flat ? '|columns' : '|rows') : ''}`;
     const key = fil ? null : fingerprint(JSON.stringify(['wet1', shapeKey(it), prior.map((o) => [shapeKey(o), o.kind === 'cut' ? 0 : tkey(tileOf(o))]), solids.map((o) => [o.kind, o.pts, o.w, o.r, !!o.round]), round4(g), round4(ox), round4(oy), DQ]));
     const had = key && MASKS.get(key);
     if (had) { MASKS.delete(key); MASKS.set(key, had); prof.wetKept++; return had; }
@@ -1546,7 +1757,7 @@ void main(){
       for (const [k2, g2] of groups) { g2.g.filter = blur; paintArea(g2.g, o, Tl0, kq, '#fff', k2 !== tk); g2.g.filter = 'none'; }
     }
     if (solids.length) for (const gr of groups.values()) for (const o of solids) paintSolid(gr.g, o, Tl0, kq, '#000', true);
-    const G = [...groups.values()].map((gr) => { const a = gr.g.getImageData(0, 0, nw, nh).data; gr.c.width = gr.c.height = 0; const J = jointsOf(gr.t, loaded.get(gr.t.url)); return { a, J, js: Math.max(J.sx, J.sy) }; });
+    const G = [...groups.values()].map((gr) => { const a = gr.g.getImageData(0, 0, nw, nh).data; gr.c.width = gr.c.height = 0; const J = jointsOf(gr.t, loaded.get(gr.t.url), before.flat); return { a, J, js: Math.max(J.sx, J.sy) }; });
     for (const c of [Sc, Bc]) c.width = c.height = 0;
     const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
     const ss = (a0, b0, x) => { const t = clamp((x - a0) / (b0 - a0), 0, 1); return t * t * (3 - 2 * t); };
@@ -1568,6 +1779,7 @@ void main(){
     for (let b = 0; b < gh; b++) for (let a = 0; a < gw; a++) WG[b * gw + a] = waveAt((lx + a * WS + 0.5) / DQ, (ly + b * WS + 0.5) / DQ);
     const waveOf = (u, v) => { const a = u / WS; const b = v / WS; const a0 = Math.floor(a); const b0 = Math.floor(b); const fa = a - a0; const fb = b - b0; const i0 = b0 * gw + a0; return (WG[i0] * (1 - fa) + WG[i0 + 1] * fa) * (1 - fb) + (WG[i0 + gw] * (1 - fa) + WG[i0 + gw + 1] * fa) * fb; };
     const xj = G.map(() => ({ ru: NaN, tv: NaN, sv: 0, wd: 0 }));
+    const HC = {}; // (4.1: the hex a dot lies in)
     for (let v = 0; v < nh; v++) {
       const Y = (ly + v + 0.5) / DQ;
       for (let u = 0; u < nw; u++) {
@@ -1582,17 +1794,18 @@ void main(){
           const q = G[gi]; const w = q.a[i * 4 + 3] / 255; if (w < 0.004) continue;
           const J = q.J; let ht = 0; let hn = 0;
           if (q.js > 0) { // a tiled floor: its tiles and the grooves between them
-            const tu = X * J.kx - J.jx; const tv = Y * J.ky - J.jy; const tx = Math.floor(tu); const ty = Math.floor(tv); const mu = tu - tx - 0.5; const mv = tv - ty - 0.5;
+            const tu = X * J.kx - J.jx; const tv = Y * J.ky - J.jy; let tx = Math.floor(tu); let ty = Math.floor(tv); let mu = tu - tx - 0.5; let mv = tv - ty - 0.5;
+            let de = 0.5 - Math.max(Math.abs(mu), Math.abs(mv));
+            if (J.hex) { Geom.hexCell(X, Y, J.flat, HC); tx = HC.q; ty = HC.r; mu = HC.mu; mv = HC.mv; de = HC.de; }
             tileNums(tx, ty);
-            const de = 0.5 - Math.max(Math.abs(mu), Math.abs(mv));
             const blob = (vq(tu / 0.42 + 5.1, tv / 0.42 + 2.3) - 0.5) * 0.22 + (vq(tu / 0.16 + 1.1, tv / 0.16 + 8.3) - 0.5) * 0.05;
             const hT = 0.2 + wave * 0.13 + off0 + (mu * ca + mv * sa) * lean + 0.2 * ss(0, 0.34, de) + blob;
             const minW = (0.6 / DQ) * Math.max(J.kx, J.ky); // (a groove never thinner than about a dot of the living map)
             let gr = 0;
             const ru = Math.round(tu); const du = Math.abs(tu - ru);
-            if (J.sx > 0 && du < 0.35) { const c = xj[gi]; if (c.ru !== ru || c.tv !== tv) { c.ru = ru; c.tv = tv; c.sv = ss(0.25, 0.72, vq(ru * 7.3 + 1.7, tv / 1.1 + ru * 3.1)); c.wd = c.sv > 0 ? Math.max(minW, JS * (0.7 + 0.9 * vq(ru * 3.3, tv / 1.7))) : 1; } if (c.sv > 0) gr = J.sx * c.sv * Math.exp(-((du / c.wd) ** 2)); }
+            if (J.hex) { if (de < 0.35) { const sv = ss(0.25, 0.72, vq(X / 1.1 + 3.1, Y / 1.1 + 1.7)); if (sv > 0) gr = sv * Math.exp(-((de / Math.max(minW, JS * (0.7 + 0.9 * vq(X / 1.7 + 5.3, Y / 1.7 + 2.9)))) ** 2)); } } else if (J.sx > 0 && du < 0.35) { const c = xj[gi]; if (c.ru !== ru || c.tv !== tv) { c.ru = ru; c.tv = tv; c.sv = ss(0.25, 0.72, vq(ru * 7.3 + 1.7, tv / 1.1 + ru * 3.1)); c.wd = c.sv > 0 ? Math.max(minW, JS * (0.7 + 0.9 * vq(ru * 3.3, tv / 1.7))) : 1; } if (c.sv > 0) gr = J.sx * c.sv * Math.exp(-((du / c.wd) ** 2)); }
             const rv = Math.round(tv); const dv = Math.abs(tv - rv);
-            if (J.sy > 0 && dv < 0.35) { const sv = ss(0.25, 0.72, vq(tu / 1.1 + rv * 3.1, rv * 7.3 + 1.7)); if (sv > 0) gr = Math.max(gr, J.sy * sv * Math.exp(-((dv / Math.max(minW, JS * (0.7 + 0.9 * vq(tu / 1.7, rv * 3.3)))) ** 2))); }
+            if (!J.hex && J.sy > 0 && dv < 0.35) { const sv = ss(0.25, 0.72, vq(tu / 1.1 + rv * 3.1, rv * 7.3 + 1.7)); if (sv > 0) gr = Math.max(gr, J.sy * sv * Math.exp(-((dv / Math.max(minW, JS * (0.7 + 0.9 * vq(tu / 1.7, rv * 3.3)))) ** 2))); }
             const hJ = 0.3 + wave * 0.13 - 0.62 * gr;
             ht = Math.min(hT, hJ + (1 - gr) * 0.5);
           }
@@ -1630,7 +1843,7 @@ void main(){
   breatheCh.port1.onmessage = () => { const r = breatheQ.shift(); if (r) r(); };
   const nextTask = () => new Promise((r) => { breatheQ.push(r); breatheCh.port2.postMessage(0); });
   const SLICE_MS = 6;
-  async function paint(os, lib, T, k, P, org, loaded, cx, pats, clip) {
+  async function paint(os, lib, T, k, P, org, loaded, cx, pats, clip, flat) { // (4.1, flat: the grid is hex columns)
     let sliceAt = performance.now();
     const { fg, ag, sg, tg, hg, lv } = cx; // (hg: the Fade floors' tiles beyond their edge, Beta 3.29; lv: the living map, Beta 3.43)
     // Beta 3.43, effects drawn over the floors (kind 'live'): grass, water, lava, glow, pulse, ripple. They paint
@@ -1693,7 +1906,7 @@ void main(){
         return { rc, w, hh, mid: [(x0 + x1 + 1) / 2, (y0 + y1 + 1) / 2], k: LSk, box: [x0, y0, x1 + 1, y1 + 1] };
       };
     }
-    const wetMask = (it, n, fil) => wetMaskOf(it, { items: os.items, n }, T, k, P, org, lib, loaded, fil); // (6 Dec 2026)
+    const wetMask = (it, n, fil) => wetMaskOf(it, { items: os.items, n, flat }, T, k, P, org, lib, loaded, fil); // (6 Dec 2026)
     const liveOn = (it, n) => {
       if (!lv) return;
       const R = it.mixW > 0 ? LIVE_SOFT * P : 0;
@@ -1738,18 +1951,14 @@ void main(){
     };
     const patOf = (t) => {
       if (!t || !loaded.has(t.url)) return '#5a5650';
-      const off = t.off || [0, 0];
-      const key = `${t.url}@${t.squares || 4}@${off}@${P}`;
-      if (!pats.has(key)) pats.set(key, { cv: scaledAt(t.url, loaded.get(t.url), (t.squares || 4) * P), off });
-      const e = pats.get(key);
-      const pat = fg.createPattern(e.cv, 'repeat');
-      pat.setTransform(new DOMMatrix().translate(org[0] - e.off[0] * P, org[1] - e.off[1] * P)); // (its joints on the grid)
-      return pat;
+      const key = `${t.url}@${t.squares || 4}@${P}`;
+      if (!pats.has(key)) pats.set(key, { cv: scaledTile(t, loaded.get(t.url), P) });
+      return tilePat(fg, pats.get(key).cv, t, P, new DOMMatrix().translate(org[0], org[1]), flat);
     };
     const matCode = matCodeOf; // (25 Nov 2026: by the place the material has in this drawing, see slotsOf)
     for (let n = 0; n < os.items.length; n++) {
       if (!api.noBreathe && performance.now() - sliceAt > SLICE_MS) { await nextTask(); sliceAt = performance.now(); prof.breaths++; }
-      const it = os.items[n]; const before = { items: os.items, n }; // (what was drawn before it: for mixing)
+      const it = os.items[n]; const before = { items: os.items, n, flat }; // (what was drawn before it: for mixing)
       if (clip) { if (!clip.only.has(it)) continue; prof.tThings++; }
       if (it.kind === 'area') {
         const t = tileInfo(it.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) });
@@ -1768,7 +1977,8 @@ void main(){
         for (const g2 of lvAll) paintSolid(g2, it, T, k, '#000000', false);
       } else if (it.kind === 'paint') { // (Beta 3.26) a floor painted into the floors under the brush
         const t = tileInfo(it.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) });
-        mixArea(fg, it, T, k, P, org, patOf(t), it.mixW != null ? Math.max(0.05, it.mixW) * P : it.r * k, true, before); // (Beta 3.38: a soft edge of its own width; before: as wide as the brush)
+        if (it.crisp) { fg.save(); fg.globalCompositeOperation = 'source-atop'; paintArea(fg, it, T, k, patOf(t), false); fg.restore(); if (String(it.id).includes(':')) continue; } // (whole hexes: a sharp line; one that belongs to a floor leaves the effects alone)
+        else mixArea(fg, it, T, k, P, org, patOf(t), it.mixW != null ? Math.max(0.05, it.mixW) * P : it.r * k, true, before); // (Beta 3.38: a soft edge of its own width; before: as wide as the brush)
         liveOff(it, true);
       } else if (it.kind === 'live') { // (Beta 3.43) an effect: only the living map knows of it
         liveOn(it, n);
@@ -1888,6 +2098,7 @@ void main(){
   async function bakeNow(map, lib, prev, onProgress, opt) {
     const check = () => { if (opt.stale && opt.stale()) { const e = new Error('the drawing changed meanwhile'); e.stale = true; throw e; } };
     decorMemo = new WeakMap();
+    const turn = map.os.turn || null; const q = turn ? turn.q : 0; map = upright(map); // (from here on as it was drawn; its picture, tiles and walls are turned as they are done)
     const os = map.os;
     slotNow = slotsOf(os, lib);
     const bx = boxOf(map);
@@ -1915,7 +2126,7 @@ void main(){
     // unpacked one by one while painting)
     // Speed 2 (WB4): only those whose scaled pictures are not at hand yet (a 2048 picture unpacked is 16 MB)
     const sizes = [bx.P, bx.sharp ? bx.sharp.P : 0].filter(Boolean);
-    const fresh = [...loaded].filter(([url]) => { const t = want.get(url); return t.kit ? !kitKept.has(url) : sizes.some((p) => !SCALED.has(`${url}@${pxOf((t.squares || 4) * p)}`)); }).map(([, i]) => i);
+    const fresh = [...loaded].filter(([url]) => { const t = want.get(url); return t.kit ? !kitKept.has(url) : sizes.some((p) => !SCALED.has(scaledKey(t, p))); }).map(([, i]) => i);
     await Promise.all(fresh.map((i) => (i.decode ? i.decode().catch(() => {}) : null)));
     check();
     const pats = new Map(); // tile at a size → its scaled painting
@@ -1930,7 +2141,7 @@ void main(){
     // packed again with every picture of the drawing, also for a room drawn at the other end of the map. It depends
     // on the effects and on the shapes of what lies near them (all shapes, where an effect is poured: it runs over
     // every floor joined to its spot): with those unchanged, the bytes of the last one are handed on.
-    const liveKey = anyLive ? liveKeyOf(os, [X0, Y0, nsx, nsy, g, P, LS], lib) : null;
+    const liveKey = anyLive ? `${liveKeyOf(os, [X0, Y0, nsx, nsy, g, P, LS], lib, flatOf(map))}${q ? `q${q}` : ''}` : null;
     const liveWas = liveKey && liveMemo && liveMemo.key === liveKey ? liveMemo : null;
     let lv = null;
     if (anyLive && !liveWas) {
@@ -1938,7 +2149,7 @@ void main(){
       for (const n of ['a', 'b', 'c', 'd']) { const c2 = canvas(lw, lh); const g2 = c2.getContext('2d'); g2.fillStyle = '#000000'; g2.fillRect(0, 0, lw, lh); g2.setTransform(LS, 0, 0, LS, 0, 0); lv[n] = g2; lv.cvs.push(c2); }
       if (os.items.some((it) => it.kind === 'live' && it.fx === 'wet')) { const c2 = canvas(lw, lh); const g2 = c2.getContext('2d'); g2.fillStyle = '#000000'; g2.fillRect(0, 0, lw, lh); g2.setTransform(LS, 0, 0, LS, 0, 0); lv.w = g2; lv.wc = c2; } // (6 Dec 2026: the wet floor's own painting, see paint)
     }
-    await paint(os, lib, T, k, P, org, loaded, { lv, fg: floorC.getContext('2d'), ag: attrC.getContext('2d', CPU), sg: solidC.getContext('2d'), tg: stairsC.getContext('2d'), hg: anyFade ? haloC.getContext('2d') : null, kg: kits.size ? kitC.getContext('2d') : null }, pats);
+    await paint(os, lib, T, k, P, org, loaded, { lv, fg: floorC.getContext('2d'), ag: attrC.getContext('2d', CPU), sg: solidC.getContext('2d'), tg: stairsC.getContext('2d'), hg: anyFade ? haloC.getContext('2d') : null, kg: kits.size ? kitC.getContext('2d') : null }, pats, null, flatOf(map));
     const tm = { paint: Math.round(performance.now() - t0), mixBase: Math.round(prof.mix) }; let tl = performance.now();
     say(ph[0]);
     // ---- light and shadow (WebGL 2) ----
@@ -1951,8 +2162,8 @@ void main(){
           for (const c of [floorC, attrC, solidC, stairsC, haloC, kitC]) c.width = c.height = 0; // (let go before the tiles)
           tm.light = Math.round(performance.now() - tl); tl = performance.now();
           // (Beta 3.31) the base's file is made while the tiles are painted
-          drawDoors(R.outC.getContext('2d'), os, T, P, doorPaints(os, lib, P, org, loaded, pats, g)); saved = { cv: R.outC, blob: encode(R.outC) };
-          if (bx.sharp) sharp = await sharpTiles(C, R, { map, lib, bx, loaded, pats, W, Hh, org, prev, anyFade, stale: check, have: opt.have, say: (f) => say(ph[1] + (ph[2] - ph[1]) * f) });
+          drawDoors(R.outC.getContext('2d'), os, T, P, doorPaints(os, lib, P, org, loaded, pats, g, flatOf(map))); saved = { cv: R.outC, blob: encodeTurned(R.outC, q) };
+          if (bx.sharp) sharp = await sharpTiles(C, R, { map, q, lib, bx, loaded, pats, W, Hh, org, prev, anyFade, stale: check, have: opt.have, say: (f) => say(ph[1] + (ph[2] - ph[1]) * f) });
           tm.tiles = Math.round(performance.now() - tl); tl = performance.now();
         });
         out = r;
@@ -1973,7 +2184,7 @@ void main(){
       }
     }
     if (!out) { // no graphics card: the flat painting with simple dark edges
-      if (!floorC.width) { floorC.width = W; floorC.height = Hh; solidC.width = W; solidC.height = Hh; await paint(os, lib, T, k, P, org, loaded, { fg: floorC.getContext('2d'), sg: solidC.getContext('2d') }, pats); }
+      if (!floorC.width) { floorC.width = W; floorC.height = Hh; solidC.width = W; solidC.height = Hh; await paint(os, lib, T, k, P, org, loaded, { fg: floorC.getContext('2d'), sg: solidC.getContext('2d') }, pats, null, flatOf(map)); }
       out = canvas(W, Hh); const o = out.getContext('2d', CPU);
       o.save(); o.shadowColor = 'rgba(0,0,0,0.9)'; o.shadowBlur = P * 0.25; o.drawImage(floorC, 0, 0); o.restore();
       o.drawImage(solidC, 0, 0);
@@ -1981,7 +2192,7 @@ void main(){
     const base = out; const bk = 1; // (Beta 3.31: with sharp tiles the base is half size already, see boxOf)
     let blob = null;
     if (saved && saved.cv === out) blob = await saved.blob;
-    else { drawDoors(out.getContext('2d'), os, T, P, doorPaints(os, lib, P, org, loaded, pats, g)); blob = await encode(base); }
+    else { drawDoors(out.getContext('2d'), os, T, P, doorPaints(os, lib, P, org, loaded, pats, g, flatOf(map))); blob = await encodeTurned(base, q); }
     tm.base = Math.round(performance.now() - tl);
     // the big paintings are let go at once: canvases can hold memory of the graphics card until they are collected,
     // and a drawing session makes many pictures
@@ -1991,6 +2202,8 @@ void main(){
     if (api.slowBy) await new Promise((res) => setTimeout(res, api.slowBy)); // (the self-test: a picture that takes its time, as a big one does)
     const tw0 = performance.now();
     const sw = await sightKept(os, map, lib, { X0, Y0, nsx, nsy, g }); const walls = sw.walls;
+    if (turn) for (const w of walls) { const c = w.c; w.c = [...turnPt(turn, c[0], c[1]), ...turnPt(turn, c[2], c[3])]; } // (their keys and what lies left and right of them stay)
+    if (q && sharp) for (const t of sharp.tiles) [t.c, t.r] = TILE_TO[q](t.c, t.r);
     say((ph[2] + 1) / 2); // (the walls for sight are found: the pill stood still at its last number through this)
     tm.sight = Math.round(performance.now() - tw0); tm.sightKept = sw.kept;
     stats.last = { ms: Math.round(performance.now() - t0), ...tm, mix: Math.round(prof.mix), mixN: prof.mixN, maskMade: prof.maskMade, maskKept: prof.maskKept, wetMade: prof.wetMade, wetKept: prof.wetKept, wetMs: Math.round(prof.wetMs), tilePaint: Math.round(prof.tPaint), tileGl: Math.round(prof.tGl), tileEnc: Math.round(prof.tEnc), dots: W * Hh, P, sharpP: sharp ? sharp.P : 0, made: sharp ? sharp.tiles.filter((x) => x.blob).length : 0, kept: sharp ? sharp.tiles.filter((x) => !x.blob).length : 0, tileThings: prof.tThings, scaledMade: kept.scaledMade - kept0.scaledMade, scaledKept: kept.scaled - kept0.scaled, matsMade: kept.matsMade - kept0.matsMade, matsKept: kept.mats - kept0.mats };
@@ -2003,8 +2216,9 @@ void main(){
         lv.wc.width = lv.wc.height = 0;
       }
       if (lv.any) {
-        const all = canvas(lw * 2, lh * 2); const g2 = all.getContext('2d');
-        lv.cvs.forEach((c2, n) => g2.drawImage(c2, (n % 2) * lw, Math.floor(n / 2) * lh));
+        const tw = q % 2 ? lh : lw; const th = q % 2 ? lw : lh;
+        const all = canvas(tw * 2, th * 2); const g2 = all.getContext('2d');
+        lv.cvs.forEach((c2, n) => { const o = turned(c2, q); g2.drawImage(o, (n % 2) * tw, Math.floor(n / 2) * th); if (o !== c2) o.width = o.height = 0; });
         live = await new Promise((res) => all.toBlob(res, 'image/png'));
         all.width = all.height = 0;
       }
@@ -2013,7 +2227,8 @@ void main(){
     }
     if (stats.last) stats.last.liveKept = !!liveWas;
     if (stats.last) { stats.last.flat = flat; stats.last.rises = prof.rises; stats.last.breaths = prof.breaths; stats.last.gl = prof.gl || null; }
-    return { blob, x: X0, y: Y0, scale: (g / P) * bk, nw: Math.round(W / bk), nh: Math.round(Hh / bk), walls, sharp, live, flat };
+    let x = X0; let y = Y0; if (turn) { const [ax, ay] = turnPt(turn, X0, Y0); const [bx2, by2] = turnPt(turn, X0 + nsx * g, Y0 + nsy * g); x = Math.min(ax, bx2); y = Math.min(ay, by2); }
+    return { blob, x, y, scale: (g / P) * bk, nw: Math.round((q % 2 ? Hh : W) / bk), nh: Math.round((q % 2 ? W : Hh) / bk), walls, sharp, live, flat };
   }
 
   // the base's light and shadow; then (more) is given what the sharp tiles need while it is still on the card
@@ -2209,7 +2424,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
           const fc = canvas(TD, TD); const sc = canvas(TD, TD); const hc = anyFade ? canvas(TD, TD) : canvas(1, 1); const kc = kits ? canvas(TD, TD) : canvas(1, 1);
           const nr = tileNear(map, bx, c, r);
           const clip = api.noCull ? null : { only: new Set(nr.items), doors: new Set(nr.doors), box: nr.box, g };
-          await paint(os, lib, T, kH, PH, [(ox - tx0) * kH, (oy - ty0) * kH], loaded, { fg: fc.getContext('2d'), sg: sc.getContext('2d'), hg: anyFade ? hc.getContext('2d') : null, kg: kits ? kc.getContext('2d') : null }, pats, clip);
+          await paint(os, lib, T, kH, PH, [(ox - tx0) * kH, (oy - ty0) * kH], loaded, { fg: fc.getContext('2d'), sg: sc.getContext('2d'), hg: anyFade ? hc.getContext('2d') : null, kg: kits ? kc.getContext('2d') : null }, pats, clip, flatOf(map));
           const tF = tex(gl, TD, TD, fc, { nearest: true }); const tS = tex(gl, TD, TD, sc, { nearest: true }); const tH = tex(gl, hc.width, hc.height, hc, { nearest: true }); const tK = tex(gl, kc.width, kc.height, kc, { nearest: true });
           fc.width = fc.height = 0; sc.width = sc.height = 0; hc.width = hc.height = 0; kc.width = kc.height = 0;
           const tp1 = performance.now(); prof.tPaint += tp1 - tp0;
@@ -2220,12 +2435,12 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
           gl.deleteTexture(tF); gl.deleteTexture(tS); gl.deleteTexture(tH); gl.deleteTexture(tK); gl.deleteTexture(O.t); gl.deleteFramebuffer(O.fb);
           const oc = canvas(TD, TD); const o = oc.getContext('2d', CPU);
           o.putImageData(new ImageData(new Uint8ClampedArray(px.buffer), TD, TD), 0, 0);
-          drawDoors(o, os, T, PH, doorPaints(os, lib, PH, [(ox - tx0) * kH, (oy - ty0) * kH], loaded, pats, g), clip && clip.box);
+          drawDoors(o, os, T, PH, doorPaints(os, lib, PH, [(ox - tx0) * kH, (oy - ty0) * kH], loaded, pats, g, flatOf(map)), clip && clip.box);
           let jpg = true; for (let i = 3; i < px.length; i += 4) if (px[i] !== 255) { jpg = false; break; }
           const tp2 = performance.now(); prof.tGl += tp2 - tp1;
           // (Beta 3.31) its file is made while the next tiles are painted, a few at a time
           const tile = { c, r, h, jpg, blob: null };
-          const job = encode(oc, jpg).then((b) => { tile.blob = b; oc.width = oc.height = 0; });
+          const job = encodeTurned(oc, a.q, jpg).then((b) => { tile.blob = b; oc.width = oc.height = 0; });
           saving.push(job); tiles.push(tile);
           if (saving.length >= 6) await saving.shift();
           prof.tEnc += performance.now() - tp2;
@@ -2337,18 +2552,18 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     o.lineWidth = Math.max(1, P / 140); o.strokeStyle = 'rgba(10,9,8,0.55)'; o.stroke(niche);
   }
   // what drawDoors needs to paint with: the floors' tiles as patterns, on the grid
-  function doorPaints(os, lib, P, org, loaded, pats, g) {
-    const scaledOf = (url, squares) => {
-      const key = `${url}@${squares}@door@${P}`;
-      if (!pats.has(key)) { const im = loaded.get(url); if (!im) return null; pats.set(key, { cv: scaledAt(url, im, squares * P) }); }
+  function doorPaints(os, lib, P, org, loaded, pats, g, flat) {
+    const scaledOf = (t) => {
+      const key = `${t.url}@${t.squares || 4}@door@${P}`;
+      if (!pats.has(key)) { const im = loaded.get(t.url); if (!im) return null; pats.set(key, { cv: scaledTile(t, im, P) }); }
       return pats.get(key).cv;
     };
     return {
       g, org,
       floorPat: (o, area, m) => {
         const t = area.tile && tileInfo(area.tile, lib); if (!t) return null;
-        const cv = scaledOf(t.url, t.squares || 4); if (!cv) return null;
-        const p = o.createPattern(cv, 'repeat'); const off = t.off || [0, 0]; p.setTransform(m.translate(-off[0] * P, -off[1] * P)); return p;
+        const cv = scaledOf(t); if (!cv) return null;
+        return tilePat(o, cv, t, P, m, flat);
       },
     };
   }
@@ -2382,13 +2597,13 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     // (11 Dec 2026, Glinn's fronts) a set of fronts: a Building's walls take one of them for each building (fronts, with
     // what glows at night in each); any other Edge is made of the one named as its plain tile
     if (t.kind === 'fronts') return { url: DIR + t.file, squares: t.squares || 4, label: t.label, fronts: t.fronts.map((f) => ({ url: DIR + f.file, glow: f.glow ? DIR + f.glow : null, squares: f.squares, cells: f.cells, off: f.off, dark: f.dark })) };
-    return { url: DIR + t.file, squares: t.squares || 4, liquid: LIQUID[m] || 0, label: t.label };
+    return { url: DIR + t.file, squares: t.squares || 4, liquid: LIQUID[t.hex || m] || 0, label: t.label };
   }
   // (6 Dec 2026) A wet floor depends on the floors under it too: their pictures (where the joints lie) and how softly
   // they were drawn.
-  function liveKeyOf(os, box, lib) {
+  function liveKeyOf(os, box, lib, flat) {
     const fx = os.items.filter((it) => it.kind === 'live');
-    const wet = fx.some((it) => it.fx === 'wet'); const tl = (it) => { if (!wet || !(it.kind === 'area' || it.kind === 'paint')) return null; const t = tileInfo(it.tile, lib); return t ? [t.url, t.squares, t.off, it.mixW] : null; };
+    const wet = fx.some((it) => it.fx === 'wet'); const tl = (it) => { if (!wet || !(it.kind === 'area' || it.kind === 'paint')) return null; const t = tileInfo(it.tile, lib); return t ? [t.url, t.squares, t.off, it.mixW, ...(t.hex ? [flat ? 'columns' : 'rows'] : []), ...(t.v ? [t.v] : [])] : null; };
     const all = fx.some((it) => it.shape === 'fill'); const pad = 1.6 * box[4];
     const fb = fx.map(itemBox);
     const near = (it) => { const b = itemBox(it); return fb.some((q) => b[0] - pad < q[2] && b[2] + pad > q[0] && b[1] - pad < q[3] && b[3] + pad > q[1]); };
@@ -2571,14 +2786,17 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
       }
     }
     for (const comp of holes) {
-      const set = new Uint8Array(N); let x0 = W; let y0 = H; let x1 = 0; let y1 = 0;
-      for (const i of comp) { set[i] = 1; const x = i % W; const y = (i - x) / W; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      // (audit 25 Dec 2026: only the hole's own box is looked at. It was the whole map for every hole, and a brushed floor has many)
+      let x0 = W; let y0 = H; let x1 = 0; let y1 = 0;
+      for (const i of comp) { const x = i % W; const y = (i - x) / W; x0 = Math.min(x0, x); x1 = Math.max(x1, x); y0 = Math.min(y0, y); y1 = Math.max(y1, y); }
+      const bw = x1 - x0 + 1; const bh = y1 - y0 + 1; const set = new Uint8Array(bw * bh);
+      for (const i of comp) { const x = i % W; set[((i - x) / W - y0) * bw + x - x0] = 1; }
       const core = (x, y) => { // (two and a half dots in from its rim)
-        if (x < x0 || y < y0 || x > x1 || y > y1 || !set[y * W + x]) return false;
-        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx; const yy = y + dy; if (dx * dx + dy * dy > 6.5) continue; if (xx < 0 || yy < 0 || xx >= W || yy >= H || !set[yy * W + xx]) return false; }
+        if (x < 0 || y < 0 || x >= bw || y >= bh || !set[y * bw + x]) return false;
+        for (let dy = -2; dy <= 2; dy++) for (let dx = -2; dx <= 2; dx++) { const xx = x + dx; const yy = y + dy; if (dx * dx + dy * dy > 6.5) continue; if (xx < 0 || yy < 0 || xx >= bw || yy >= bh || !set[yy * bw + xx]) return false; }
         return true;
       };
-      for (const loop of contours(W, H, core)) addLine(simplify(loop, TOL));
+      for (const loop of contours(bw, bh, core)) addLine(simplify(loop, TOL).map(([x, y]) => [x + x0, y + y0]));
     }
     await rest();
     // Beta 3.36.1: everything snaps. The walls traced on the small painting lie a little off the lines the picture draws
@@ -2780,8 +2998,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // times for every door, four times for every corner). A passage's box is wide: its mitred bends reach far.
   const hitBoxes = new WeakMap();
   function areaAt(os, x, y) {
-    hitC = hitC || document.createElement('canvas').getContext('2d');
-    const T = (px, py) => [px, py];
+    if (os.turn) { const u = uprightOs(os); const p = turnBack(os.turn, x, y); const a = areaAt(u, p[0], p[1]); return a ? os.items[u.items.indexOf(a)] : null; } // (a turned drawing: its jagged edges are where they were drawn)
     let boxes = hitBoxes.get(os);
     if (!boxes || boxes.length !== os.items.length) {
       boxes = os.items.map((it) => { if (it.kind !== 'area' && it.kind !== 'cut') return null; const b = itemBox(it); const pad = (it.shape === 'path' ? 10 * (it.r || 0) : 0) + 1e-6; return [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]; });
@@ -2791,26 +3008,31 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
       const it = os.items[i];
       if (it.kind !== 'area' && it.kind !== 'cut') continue;
       const q = boxes[i]; if (!api.noHitBox && (x < q[0] || x > q[2] || y < q[1] || y > q[3])) continue;
-      let hit;
-      if (it.shape === 'brush' && it.rough > 0) hit = hitC.isPointInPath(roughPath(it), x, y, 'nonzero'); // (XA4)
-      else if (it.shape === 'path' || it.shape === 'brush') {
-        const p = new Path2D(); it.pts.forEach(([px, py], j) => (j ? p.lineTo(px, py) : p.moveTo(px, py)));
-        if (it.pts.length === 1) p.lineTo(it.pts[0][0] + 0.001, it.pts[0][1]);
-        hitC.lineWidth = it.r * 2; hitC.lineCap = it.shape === 'path' ? 'square' : 'round'; hitC.lineJoin = it.shape === 'path' ? 'miter' : 'round';
-        hit = hitC.isPointInStroke(p, x, y);
-      } else hit = hitC.isPointInPath(shapePath(it, T), x, y);
-      if (hit) return it.kind === 'area' ? it : null;
+      if (holds(it, x, y)) return it.kind === 'area' ? it : null;
     }
     return null;
+  }
+  const asIs = (px, py) => [px, py];
+  function holds(it, x, y) { // does the point lie in it?
+    hitC = hitC || document.createElement('canvas').getContext('2d');
+    if (it.shape === 'brush' && it.rough > 0) return hitC.isPointInPath(roughPath(it), x, y, 'nonzero'); // (XA4)
+    if (it.shape === 'path' || it.shape === 'brush') {
+      const p = new Path2D(); it.pts.forEach(([px, py], j) => (j ? p.lineTo(px, py) : p.moveTo(px, py)));
+      if (it.pts.length === 1) p.lineTo(it.pts[0][0] + 0.001, it.pts[0][1]);
+      hitC.lineWidth = it.r * 2; hitC.lineCap = it.shape === 'path' ? 'square' : 'round'; hitC.lineJoin = it.shape === 'path' ? 'miter' : 'round';
+      return hitC.isPointInStroke(p, x, y);
+    }
+    return hitC.isPointInPath(shapePath(it, asIs), x, y);
   }
 
   // (noSharp: the self-test's software graphics are slow; it switches the sharp tiles off where they are not the point.
   // noPill: and the progress pill, whose running maid would keep its window drawing all the while)
-  const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, findJoints, jointsOf, matInfo, bounds, hash, bake, areaAt, doorPlace, WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
+  const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, twinOf, flatOf, svgPattern, findJoints, jointsOf, matInfo, bounds, hash, bake, areaAt, doorPlace, canWhole, wholeShape: (it, map) => (canWhole(it) && Geom.isHex(map.grid) ? wholeItem(it, map.os, hexGrid(map.grid), true)[0] : it), WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
     // (Speed 2, WB9) what a door's place depends on: the floors, the cuts and the wall lines, not the picture
-    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(map); return b && b.sharp; }, supported: () => !!gl2(), DEFAULT_MAT, DROP_FACES, RISE_FT, LIQUID, wallTex,
+    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(upright(map)); return b && b.sharp; }, upright, aside, sharpNow, supported: () => !!gl2(), DEFAULT_MAT, DROP_FACES, RISE_FT, LIQUID, wallTex,
     // (for the self-test: the key of every sharp tile of a drawing, without making a picture)
     tileKeysOf: (map, lib) => {
+      map = upright(map);
       const bx = boxOf(map); if (!bx || !bx.sharp) return null;
       const ts = bx.sharp.ts; const keys = {};
       for (let r = Math.floor(bx.sy0 / ts); r <= Math.floor((bx.sy1 - 1) / ts); r++) for (let c = Math.floor(bx.sx0 / ts); c <= Math.floor((bx.sx1 - 1) / ts); c++) { const h = tileKey(map, lib, bx, c, r); if (h) keys[`${c},${r}`] = h; }

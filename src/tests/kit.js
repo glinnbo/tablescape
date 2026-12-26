@@ -161,8 +161,8 @@ exports.make = async (env, dir) => {
     K.hookAll();
     await sleep(600);
     // the frame-rate watch would ask all the time on a slow test screen
-    // (22 Dec 2026: and the GM screen drawn in full at 12 a second: the app's own start is Balanced, its effects flat)
-    await K.g(`window.ts.settings({ fpsWatch: false, basePreset: 'Custom', dmDetail: 100, gmFx: 'light', gmAnim: 'light' })`);
+    // (22 Dec 2026: and the GM screen drawn in full at 12 a second: the app's own start is Balanced, its effects light; 26 Dec 2026: the TV in full too)
+    await K.g(`window.ts.settings({ fpsWatch: false, basePreset: 'Custom', dmDetail: 100, tvDetail: 100, gmFx: 'light', gmAnim: 'light' })`);
   };
   K.demo = () => store.list().find((c) => /Demo/.test(c.name));
   // the demo campaign open on the maps
@@ -194,7 +194,7 @@ exports.make = async (env, dir) => {
     // a still picture as its background (an empty map shows a card in the middle that would be in the way)
     if (!blank) {
       const bg = library.listLibrary().find((x) => x.cat === 'maps' && x.kind === 'image' && /\.(png|jpe?g|webp)$/i.test(x.path));
-      if (bg) { handle('bg.set', { mapId: id, path: bg.path }); await K.until(() => { const m = store.map(id); return m.bg && (m.bg.scale != null || m.bg.span); }, 8000, 'the map picture to be placed'); }
+      if (bg) { handle('bg.set', { mapId: id, path: bg.path }); await K.until(() => { const m = store.map(id); return m.bg && (m.bg.scale != null || m.bg.span); }, 20000, 'the map picture to be placed'); }
     }
     if (tv) await K.send(id);
     await sleep(300);

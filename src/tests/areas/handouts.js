@@ -310,8 +310,8 @@ module.exports = (area) => {
     t.eq(bag(t).length, 1, 'still once');
     t.handle('handout.bag', { path: A, to: 'Mira' });
     t.eq(bag(t)[0].to, ['Mira'], 'one character has it');
-    t.handle('handout.bag', { path: A, to: 'Nobody' });
-    t.eq(bag(t)[0].to, 'all', 'a name that is not in the party: the party has it');
+    t.handle('handout.bag', { path: A, to: 'all' });
+    t.eq(bag(t)[0].to, 'all', 'the party has it again');
     t.handle('handout.bag', { path: B, to: 'Thorin' });
     t.eq(bag(t).map((x) => x.name), ['Old map', path.parse(A).name], 'the newest first');
     await t.settle();
@@ -330,6 +330,25 @@ module.exports = (area) => {
     const e = (t.state.init.entries || []).find((x) => x.pc && x.name === 'Mira');
     if (e) { t.handle('init.set', { id: e.id, name: 'Mirabel' }); t.eq(bag(t).find((x) => x.name === path.parse(A).name).to, ['Mirabel'], 'a renamed player keeps their thing'); }
     t.store.cur.meta.partyBag = []; t.handle('party.set', { names: [] });
+    await away(t);
+  });
+
+  // 09-3 (Glinn, 25 Dec 2026): it went to the whole party
+  area.quick('a handout for a player who has left the party goes to nobody, and the GM is told', async (t) => {
+    forget(t); await away(t);
+    t.store.cur.meta.partyBag = [];
+    t.handle('party.set', { names: ['Mira', 'Thorin'] });
+    try {
+      t.handle('handout.bag', { path: B, to: 'Thorin' });
+      t.handle('party.set', { names: ['Thorin'] });
+      const r = t.handle('handout.bag', { path: A, to: 'Mira' });
+      t.eq([r.ok, r.error, bag(t).length], [false, 'Mira is no longer in the party', 1], 'nobody has it, and the word for the GM');
+      t.eq(t.handle('handout.share', { path: B, to: ['Mira'] }).ok, false, 'the command of an old slot too');
+      t.eq(bag(t).map((x) => x.to), [['Thorin']], 'what Thorin has stays his');
+      t.handle('handout.bag', { path: B, to: ['Mira', 'Thorin'] });
+      t.eq(bag(t).map((x) => x.to), [['Thorin']], 'for two, one of them gone: the other has it');
+      t.ok(t.handle('handout.bag', { path: A }).ok && bag(t)[0].to === 'all', 'for the party as before');
+    } finally { t.store.cur.meta.partyBag = []; t.handle('party.set', { names: [] }); }
     await away(t);
   });
 
@@ -724,6 +743,16 @@ Typed while it was shown`, base });
     await away(t); await closeTable(t);
   });
 
+  // (Glinn 25 Dec 2026: a comment whose end was forgotten, and a property block with a blank line on top, went to the players)
+  area.quick('a note\'s open comment hides the rest of it; "100 %%" is text; a property block with a blank line on top stays with the GM, a letter between two rules does not', async (t) => {
+    const Md = require('../../mdtext'); const text = (s) => Md.render(s).html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+    t.eq(text('The mayor is kind. %% he lies\n\nThe key is in the well.'), 'The mayor is kind.', 'from an open %% to the end nothing shows');
+    t.eq([text('Rent is up 100 %% now.\n\nPay %%or run%% soon.'), text('Up 100%%'), text('Room 12 %%a trap%% is dark. DC 15 %%he forgot')], ['Rent is up 100 %% now. Pay soon.', 'Up 100%%', 'Room 12 is dark. DC 15'], 'after a number it is text, but not where a comment begins');
+    t.eq(text('```\n%% code\n```\n\nThe end.'), '%% code The end.', 'in a code block it is text');
+    t.eq([text('---\n\ntype: npc\ntags:\n  - spy\n---\nHello.'), text('---\ntype: npc\n---\nHello.')], ['Hello.', 'Hello.'], 'the properties, with and without the blank line');
+    t.eq([text('---\n\nDear Anna:\n\nCome at 12:30.\n\n---\n\nBob'), text('---\n\nTo buy:\n- rope\n---\nBob')], ['Dear Anna: Come at 12:30. Bob', 'To buy: rope Bob'], 'a letter or a list between two rules stays');
+  });
+
   area.quick('the file\'s name reaches neither the TV nor the phones; the phones get the text and its look, no address', async (t) => {
     forget(t); await away(t);
     const P = await textOf(t, 'sample', SAMPLE);
@@ -746,9 +775,11 @@ Typed while it was shown`, base });
       t.handle('handout.bag', { path: P });
       const hs = await t.until(() => s.last && (s.last.handouts || []).some((h) => h.text) && s.last.handouts, 5000, 'the text in the bag on the phone');
       const h = hs.find((x) => x.text);
-      t.eq([Object.keys(h).sort(), h.look, h.text.title, h.url], [['id', 'look', 'mine', 'text'], 'wide', 'Data Shard 7-Delta', undefined], 'the phone gets the text, its title and look, no address');
-      const all = JSON.stringify(s.last);
-      t.ok(!all.includes(WORD) && !/\.md\b/.test(all) && !/<script/i.test(h.text.html), 'no file name in all a phone gets, no markup that runs', all.slice(0, 200));
+      t.eq([Object.keys(h).sort(), h.look, h.text, h.url], [['id', 'look', 'mine', 'rev', 'text'], 'wide', { title: 'Data Shard 7-Delta' }, undefined], 'the phone hears of the text: its title and look, not its words');
+      const w = await ph.get(`${h.id}?t=${encodeURIComponent(C.token)}`); // (Glinn 25 Dec 2026: the words when it asks)
+      t.ok(w.status === 200 && w.rev === h.rev && /Courier manifest/.test(w.html), 'its words when it asks', w);
+      const all = JSON.stringify(s.last) + JSON.stringify(w);
+      t.ok(!all.includes(WORD) && !/\.md\b/.test(all) && !/<script/i.test(w.html), 'no file name in all a phone gets, no markup that runs', all.slice(0, 200));
     } finally { s.close(); t.handle('handout.unbag', { path: P }); t.handle('handout.look', { path: P, look: 'holo' }); }
     await away(t);
   });
@@ -847,7 +878,7 @@ Typed while it was shown`, base });
       // (audit YM28) the bag always opens as its list, with one thing in it too: a tap on the tile opens the text
       await t.until(() => js(`!!document.querySelector('.ho-list .ho-tile-text')`), 4000, 'the Party bag\'s list on the phone');
       await js(`document.querySelector('.ho-list .ho-tile-text').click()`);
-      const v = await t.until(() => js(`(() => { const d = document.querySelector('.ho-textview .ho-doc'); return d && { h1: d.querySelector('h1').textContent, look: d.className, bad: d.querySelectorAll('script, img, a').length, all: document.body.textContent }; })()`), 4000, 'the text on the phone');
+      const v = await t.until(() => js(`(() => { const d = document.querySelector('.ho-textview .ho-doc'); return d && d.querySelector('h1') && { h1: d.querySelector('h1').textContent, look: d.className, bad: d.querySelectorAll('script, img, a').length, all: document.body.textContent }; })()`), 4000, 'the text on the phone');
       t.ok(v.h1 === 'Data Shard 7-Delta' && /look-wide/.test(v.look) && !v.bad && !v.all.includes('Zq7'), 'the phone shows the text, in the look\'s colours, without the file name', v.look);
       await t.sleep(400);
       const img = await w.webContents.capturePage();

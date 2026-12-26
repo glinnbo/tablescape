@@ -2,6 +2,7 @@
 'use strict';
 const path = require('path');
 const fs = require('fs');
+const Geom = require('../../renderer/geom');
 
 module.exports = (area) => {
   area.title('Phones');
@@ -386,6 +387,54 @@ module.exports = (area) => {
     }
   });
 
+  // 03-12, 16-14 (Glinn, 25 Dec 2026)
+  area.quick('a text handout: its words go only to its phone, when it asks; corrected it keeps its id and says that it changed; taken back it can\'t be fetched', async (t) => {
+    const src = path.join(t.dir, 'Zq8 the traitor (test).md'); fs.writeFileSync(src, '# A letter\n\nThe raod is closed.');
+    const r = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [src], cat: 'handouts' })})`);
+    const it = ((r && r.items) || []).find((x) => x.kind === 'text'); t.ok(it, 'the text in the library', r);
+    const as = (id, tok) => ph.get(`${id}?t=${encodeURIComponent(tok)}`);
+    await ph.run(A.token, 'pick', { name: 'Mira' }); await ph.run(B.token, 'pick', { name: 'Thorin' });
+    const mine = () => (sa.last.handouts || []).find((x) => x.text);
+    try {
+      t.handle('handout.bag', { path: it.path, to: 'Mira' });
+      const h = await t.until(mine, 4000, 'the text on Mira\'s phone');
+      const all = JSON.stringify(sa.last);
+      t.ok(!all.includes('raod') && !all.includes('Zq8'), 'neither its words nor its file\'s name in what the phone is sent', h);
+      const w = await as(h.id, A.token);
+      t.ok(w.status === 200 && /raod/.test(w.html) && w.rev === h.rev, 'Mira\'s phone gets the words', w);
+      t.eq([(await as(h.id, B.token)).status, (await ph.get(h.id)).status, (await as(h.id.replace('/text/', '/face/'), A.token)).status], [404, 404, 404], 'not Thorin\'s phone, not without a pass, not the file itself');
+      fs.writeFileSync(it.path, '# A letter\n\nThe road is closed.');
+      const h2 = await t.until(() => { const x = mine(); return x && x.rev !== h.rev && x; }, 5000, 'the correction on the phone');
+      t.eq(h2.id, h.id, 'the same handout as before');
+      t.ok(/The road/.test((await as(h2.id, A.token)).html), 'the corrected words');
+      t.handle('handout.unbag', { path: it.path });
+      await t.until(() => !mine(), 4000, 'taken back');
+      await t.until(async () => (await as(h.id, A.token)).status === 404, 4000, 'its words can\'t be fetched once taken back');
+    } finally { t.handle('handout.unbag', { path: it.path }); await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {}); }
+  });
+
+  // 03-13 (Glinn, 25 Dec 2026)
+  area.quick('a face goes to a phone small, a moving one as it is', async (t) => {
+    const { nativeImage } = require('electron');
+    const n = 700; const px = Buffer.alloc(n * n * 4); let sd = 7; const rnd = () => { sd = (Math.imul(sd, 1103515245) + 12345) >>> 0; return sd >>> 24; }; for (let i = 0; i < px.length; i += 4) { const on = (i / 4) % n > n / 2; px[i] = rnd(); px[i + 1] = rnd(); px[i + 2] = 90; px[i + 3] = on ? 255 : 0; if (!on) { px[i] = 0; px[i + 1] = 0; px[i + 2] = 0; } }
+    const png = nativeImage.createFromBitmap(px, { width: n, height: n }).toPNG();
+    const dir = path.dirname(t.pic('portraits')); const one = path.join(dir, 'Phone face (test).png'); const two = path.join(dir, 'Phone face moving (test).png');
+    fs.writeFileSync(one, png);
+    fs.writeFileSync(two, Buffer.concat([png.subarray(0, 33), Buffer.from([0, 0, 0, 8]), Buffer.from('acTL'), Buffer.from([0, 0, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0]), png.subarray(33)])); // (the mark of a PNG that moves)
+    const faceOf = async (f, not) => { t.handle('char.set', { name: 'Thorin', patch: { portrait: f } }); return (await t.until(() => (sb.last.party || []).find((p) => p.name === 'Thorin' && p.face && p.face !== not), 8000, 'Thorin\'s new face named on the phone')).face; };
+    try {
+      const u0 = ((sb.last.party || []).find((p) => p.name === 'Thorin') || {}).face; const tok = encodeURIComponent(B.token);
+      const u = await faceOf(one, u0);
+      const small = await ph.get(`${u}?t=${tok}&w=200&face=1`); const whole = await ph.get(`${u}?t=${tok}`);
+      t.eq([small.status, /^image\/(png|webp)$/.test(small.type), whole.bytes], [200, true, png.length], 'the small one in a kind that keeps see-through edges, the whole one as before');
+      t.ok(small.bytes < whole.bytes / 4, 'far smaller', [small.bytes, whole.bytes]);
+      const m = await faceOf(two, u);
+      t.eq((await ph.get(`${m}?t=${tok}&w=200&face=1`)).bytes, fs.statSync(two).size, 'one that moves: as it is');
+      fs.unlinkSync(two);
+      t.ok((await ph.get(`${m}?t=${tok}&w=200&face=1`)).status >= 400, 'one that is gone: nothing (the phone shows the letter)');
+    } finally { t.handle('char.set', { name: 'Thorin', patch: { portrait: null } }); for (const f of [one, two]) { try { fs.unlinkSync(f); } catch { /* */ } } }
+  });
+
   // L2/L3 (open points): a handout's picture can be fetched only by the phones it is shown to, and only while it is
   // shown; a forgotten phone is shut out; a picture outside the library is never given out (L1)
   area.quick('a handout\'s picture: only for its phones, gone once taken back; a forgotten phone is shut out; nothing outside the library', async (t) => {
@@ -481,6 +530,123 @@ module.exports = (area) => {
 
   // O1/O4/O5 (open points): the real phone page as a player holds it sideways: pick a character, the seat set-up survives
   // moving being switched off and on, every button on the screen, still connected after the map changes
+  // (Glinn, 26 Dec 2026: "Anything that involves the hex system needs to be looked at") phones on hexes
+  const HEXWAYS = { 'hex-pointy': ['ne', 'e', 'se', 'sw', 'w', 'nw'], 'hex-flat': ['n', 'ne', 'se', 's', 'sw', 'nw'] };
+  const AWAY = { n: [0, -1], ne: [1, -1], e: [1, 0], se: [1, 1], s: [0, 1], sw: [-1, 1], w: [-1, 0], nw: [-1, -1] };
+  const hexMap = async (t, type, angle = 0) => {
+    const id = await t.newMap(`Phones ${type}`, { tv: true }); t.handle('fog.enabled', { mapId: id, enabled: false });
+    t.handle('grid.update', { mapId: id, type, angle, show: true }); await t.settle();
+    const m = t.store.map(id); const g = m.grid; const c = Geom.snap(g, (g.ox || 0) + 12 * g.size, (g.oy || 0) + 10 * g.size, 1);
+    const k = t.handle('layer.add', { mapId: id, path: t.pic('tokens', /Hero/i), role: 'token', x: c.x, y: c.y, size: 1 }).selected;
+    await t.until(() => meA().token && meA().token.id === k, 4000, 'her token on this map, on her phone');
+    return { id, g, c, k, tok: () => t.store.map(id).layers.find((l) => l.id === k), put: (p, size) => t.handle('layer.update', { mapId: id, id: k, x: p.x, y: p.y, ...(size ? { size } : {}), final: true, noHistory: true }) };
+  };
+  const hexGone = async (t, H) => { t.handle('init.end', {}); t.handle('edit.open', { id: mapId }); t.handle('table.send', { id: mapId }); t.handle('map.remove', { id: H.id }); await t.settle(); };
+  const stepH = async (t, dir) => { await t.sleep(160); return ph.run(A.token, 'move', { dir }); };
+
+  area.quick('on hexes the stick has the grid\'s six ways, in rows, in columns and on a slanted grid; a token of every size goes one hex on and stays on whole hexes', async (t) => {
+    await only(t, A, 'Mira');
+    for (const [type, angle] of [['hex-pointy', 0], ['hex-flat', 0], ['hex-pointy', 90], ['hex-flat', 10]]) {
+      const H = await hexMap(t, type, angle); const g = H.g; const flat = Geom.hexFlat(t.store.map(H.id).grid);
+      try {
+        await t.until(() => meA().hex === (flat ? 'cols' : 'rows') && meA().can, 3000, `${type} ${angle}: the phone knows the hexes and may move`);
+        for (const size of [1, 2, 3, 4]) {
+          const at0 = Geom.snap(g, H.c.x, H.c.y, size); H.put(at0, size);
+          for (const w of HEXWAYS[flat ? 'hex-flat' : 'hex-pointy']) {
+            const a = { x: H.tok().x, y: H.tok().y }; const r = await stepH(t, w); t.ok(r.ok, `${type} ${angle}, size ${size}: ${w}`, r);
+            const b = H.tok(); const dx = b.x - a.x; const dy = b.y - a.y; const on = Geom.snap(g, b.x, b.y, size);
+            t.ok(Math.abs(Math.hypot(dx, dy) - g.size) < 0.01 * g.size && Math.hypot(on.x - b.x, on.y - b.y) < 0.01 * g.size, `${type} ${angle}, size ${size}, ${w}: one hex on, on whole hexes`, { dx, dy });
+            const [wx, wy] = AWAY[w]; t.ok((dx * wx + dy * wy) / (Math.hypot(dx, dy) * Math.hypot(wx, wy)) > 0.85, `${type} ${angle}, size ${size}, ${w}: the way it points`, { dx, dy });
+          }
+          t.ok(Math.hypot(H.tok().x - at0.x, H.tok().y - at0.y) < 0.02 * g.size, `${type} ${angle}, size ${size}: once round, back at its start`, [H.tok().x - at0.x, H.tok().y - at0.y]);
+        }
+        // the ways the hexes have not (a phone page's arrow keys): left and right in turn, so straight on
+        H.put(H.c, 1); const [there, back] = flat ? ['e', 'w'] : ['n', 's'];
+        for (const w of [there, there, back, back]) t.ok((await stepH(t, w)).ok, `${type}: ${w}`);
+        t.ok(Math.hypot(H.tok().x - H.c.x, H.tok().y - H.c.y) < 0.02 * g.size, `${type}: two ${there} and two ${back} end where they began`);
+      } finally { await hexGone(t, H); }
+    }
+  }, { ms: 90000 });
+
+  area.quick('on hexes a wall, a closed door and another token stop a step, an open door lets it through; a hex cut by the wall is free while its middle is; a big token needs room for all its hexes', async (t) => {
+    await only(t, A, 'Mira'); const H = await hexMap(t, 'hex-pointy'); const g = H.g; const s1 = g.size; const row = s1 * Math.sqrt(3) / 2;
+    try {
+      const wall = (segs) => t.handle('wall.add', { mapId: H.id, segs });
+      // a wall along the rows, just above her; a door in it a hex wide, to the right
+      const y = H.c.y - row / 2;
+      wall([[H.c.x - 6 * s1, y, H.c.x + 2 * s1, y]]);
+      const n0 = t.store.map(H.id).walls.length; wall([[H.c.x + 2 * s1, y, H.c.x + 3 * s1, y]]); const door = t.store.map(H.id).walls[n0]; t.handle('wall.update', { mapId: H.id, id: door.id, door: 1, open: false });
+      wall([[H.c.x + 3 * s1, y, H.c.x + 9 * s1, y]]);
+      const no = await stepH(t, 'ne'); t.ok(!no.ok && /wall/.test(no.error || ''), 'the wall stops her', no);
+      H.put(Geom.snap(g, H.c.x + 2 * s1, H.c.y, 1)); t.ok(!(await stepH(t, 'ne')).ok, 'the closed door too');
+      t.handle('wall.update', { mapId: H.id, id: door.id, open: true }); t.ok((await stepH(t, 'ne')).ok, 'the open door lets her through'); t.ok((await stepH(t, 'sw')).ok, 'and back');
+      const big = Geom.snap(g, H.c.x + 2.5 * s1, H.c.y + 0.4 * s1, 2); H.put(big, 2);
+      let up = 0; for (let i = 0; i < 4; i++) { for (const w of ['ne', 'nw']) if ((await stepH(t, w)).ok) up++; }
+      t.ok(Geom.hexesOf(g, H.tok().x, H.tok().y, 2).every((c) => Geom.hexCenter(g, c.q, c.r).y > y), 'a Large token does not fit through a door one hex wide', { up, at: [H.tok().x, H.tok().y] });
+      // a wall across the rows, through the edge of her hex: she may stand on the cut hex, not beyond
+      H.put(H.c, 1); wall([[H.c.x + 1.3 * s1, H.c.y - 0.2 * s1, H.c.x + 1.3 * s1, H.c.y + 4 * s1]]);
+      t.ok((await stepH(t, 'e')).ok, 'onto the hex the wall cuts, its middle inside'); const b = await stepH(t, 'e'); t.ok(!b.ok && /wall/.test(b.error || ''), 'not through the wall', b);
+      // another token
+      const o = Geom.hexGo(g, H.tok(), 'sw', 1); const ogre = t.handle('layer.add', { mapId: H.id, path: t.pic('tokens', /Ogre/i), role: 'token', x: o.x, y: o.y, size: 1 }).selected;
+      const m = await stepH(t, 'sw'); t.ok(!m.ok && /in the way/.test(m.error || ''), 'a monster on the hex stops her', m); t.ok((await stepH(t, 'w')).ok, 'past it she goes');
+      t.handle('layer.remove', { mapId: H.id, id: ogre });
+    } finally { await hexGone(t, H); }
+  }, { ms: 60000 });
+
+  area.quick('a fight on hexes: the cursor finds the way round a wall, every hex counts the same, the TV shows the hexes; a big token keeps to whole hexes; Move walks it', async (t) => {
+    await only(t, A, 'Mira'); const H = await hexMap(t, 'hex-flat'); const g = H.g; const s1 = g.size;
+    try {
+      const wx = H.c.x + 2 * s1 * Math.sqrt(3) / 2 + 0.43 * s1; t.handle('wall.add', { mapId: H.id, segs: [[wx, H.c.y - 2 * s1, wx, H.c.y + 2 * s1]] });
+      t.handle('init.start', { mapId: H.id, list: [{ name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] }); await t.until(() => FA().mine, 4000, 'her turn');
+      const path = () => t.t(`(() => { const p = document.querySelector('.sv-ghost-path polyline'); return p ? p.getAttribute('points').split(' ').length - 1 : 0; })()`);
+      for (const size of [1, 2]) {
+        const at0 = Geom.snap(g, H.c.x, H.c.y, size); H.put(at0, size); await t.settle();
+        t.ok((await ph.run(A.token, 'cursor', { mode: 'cursor' })).ok, 'Cursor on'); await t.sleep(150);
+        t.ok((await ph.run(A.token, 'slide', { dx: 5, dy: 0, end: true })).ok, 'a slide of five to the right');
+        const total = await t.until(() => meA().cursor && meA().cursor.ok && FA().ghost && FA().total, 3000, `size ${size}: a way round the wall`).catch(() => t.ok(false, `size ${size}: a way round the wall`, [meA().cursor, FA()]));
+        const n = await t.until(path, 3000, 'the way on the TV'); t.eq(total, n * Geom.unit().cell, `size ${size}: every hex counts one`); t.ok(n > 5 && n < 14, `size ${size}: round the wall, by a short way`, n);
+        const mark = await t.until(() => t.t(`(() => { const p = document.querySelector('.sv-cur-hex path'); return p ? { sides: p.getAttribute('d').split('L').length - 1, no: p.parentNode.classList.contains('no') } : null; })()`), 3000, 'the cursor on the TV');
+        t.eq(mark, { sides: size === 1 ? 6 : 12, no: false }, `size ${size}: the line round its hexes`);
+        const go = await ph.run(A.token, 'go', {}); t.ok(go.ok && go.steps === n, `size ${size}: Move walks it`, go);
+        await t.until(() => !FA().walking && H.tok().x > wx + 0.5 * s1, 6000, `size ${size}: beyond the wall`);
+        const on = Geom.snap(g, H.tok().x, H.tok().y, size); t.ok(Math.hypot(on.x - H.tok().x, on.y - H.tok().y) < 0.02 * s1 && Math.abs(Geom.hexSteps(g, at0, H.tok()) - 5) <= 1, `size ${size}: on whole hexes, about five on`, Geom.hexSteps(g, at0, H.tok()));
+        await ph.run(A.token, 'cursor', { mode: null }); t.handle('init.next', {}); t.handle('init.next', {}); await t.until(() => FA().mine && !FA().total, 4000, 'her next turn');
+      }
+      // free of walls the way is the straight one: no hex of it is farther from the line than a hex
+      const T = H.tok(); H.put(Geom.snap(g, H.c.x - 3 * s1, H.c.y + 6 * s1, 1), 1); await t.settle(); void T;
+      await ph.run(A.token, 'cursor', { mode: 'cursor' }); await t.sleep(150); await ph.run(A.token, 'slide', { dx: 7, dy: 1.5, end: true });
+      const P = await t.until(() => t.t(`(() => { const p = document.querySelector('.sv-ghost-path polyline'); return p && p.getAttribute('points').split(' ').length > 5 ? p.getAttribute('points').split(' ').map((q) => q.split(',').map(Number)) : null; })()`), 3000, 'the free way');
+      const [a, b] = [P[0], P[P.length - 1]]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); const px = L / Math.hypot(...[0, 1].map((i) => (b[i] - a[i]) / L)) / (P.length - 1);
+      t.ok(P.every((q) => Math.abs((b[0] - a[0]) * (q[1] - a[1]) - (b[1] - a[1]) * (q[0] - a[0])) / L < 0.75 * px), 'it keeps to the straight line', P);
+      const no = await stepH(t, 'n'); t.ok(no.ok && no.skipped, 'the stick rests while the pad is out', no);
+    } finally { await ph.run(A.token, 'cursor', { mode: null }).catch(() => {}); await hexGone(t, H); }
+  }, { ms: 60000 });
+
+  area.quick('a map turned by a quarter: up on the stick is still up on the TV', async (t) => {
+    await only(t, A, 'Mira'); const H = await hexMap(t, 'square', 90);
+    try {
+      for (const [w, x, y] of [['n', 0, -1], ['e', 1, 0], ['se', 1, 1], ['s', 0, 1]]) { const a = { ...H.tok() }; t.ok((await stepH(t, w)).ok, w); t.eq([Math.round((H.tok().x - a.x) / H.g.size), Math.round((H.tok().y - a.y) / H.g.size)], [x, y], `${w}: the way it points`); }
+    } finally { await hexGone(t, H); }
+  });
+
+  area.deep('the real phone page on hexes: the stick shows six ways and steps the one it is pushed; eight again on squares', async (t) => {
+    const { BrowserWindow } = require('electron'); await only(t, A, 'Mira'); const H = await hexMap(t, 'hex-pointy');
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-hex', offscreen: true } }); const js = (code) => w.webContents.executeJavaScript(code);
+    const push = (deg) => js(`(async () => { const e = document.querySelector('.stick:not(.pad)'); const r = e.getBoundingClientRect(); const x = r.left + r.width / 2, y = r.top + r.height / 2; const a = ${deg} * Math.PI / 180; const ev = (k, X, Y) => e.dispatchEvent(new PointerEvent(k, { bubbles: true, pointerId: 1, clientX: X, clientY: Y })); e.setPointerCapture = () => {}; e.hasPointerCapture = () => true; ev('pointerdown', x, y); ev('pointermove', x + Math.sin(a) * r.width * 0.3, y - Math.cos(a) * r.width * 0.3); await new Promise((q) => setTimeout(q, 120)); const on = [...document.querySelectorAll('.stick-tick.on')].map((i) => i.style.getPropertyValue('--a')).join(); ev('pointerup', x, y); return on; })()`);
+    try {
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${A.token}`);
+      await t.until(() => js(`!!document.querySelector('.ctl.calib, .ctl.drive')`), 8000, 'the page'); if (await js(`!!document.querySelector('.ctl.calib')`)) await js(`[...document.querySelectorAll('.ctl.calib .pbtn')].pop().click()`);
+      const ticks = () => js(`[...document.querySelectorAll('.stick-tick')].map((i) => i.style.getPropertyValue('--a')).join()`);
+      await t.until(async () => (await ticks()) === '30deg,90deg,150deg,210deg,270deg,330deg', 5000, 'six ways').catch(async () => t.ok(false, 'six ways', await ticks()));
+      for (const [deg, tick, way] of [[40, '30deg', 'ne'], [100, '90deg', 'e'], [200, '210deg', 'sw']]) {
+        await t.sleep(250); const a = { x: H.tok().x, y: H.tok().y }; const want = Geom.hexGo(H.g, a, way, 1); t.eq(await push(deg), tick, `pushed to ${deg}°`);
+        await t.until(() => Math.hypot(H.tok().x - want.x, H.tok().y - want.y) < 0.02 * H.g.size, 3000, `${way}`);
+      }
+      w.webContents.invalidate(); await t.sleep(300); const png = (await w.webContents.capturePage(undefined, { stayHidden: true })).toPNG(); const dir = path.join(__dirname, '..', '..', '..', 'selftest-out', 'look'); fs.mkdirSync(dir, { recursive: true }); fs.writeFileSync(path.join(dir, 'phone-hex.png'), png);
+      t.handle('grid.update', { mapId: H.id, type: 'square', angle: 0 }); await t.until(async () => (await ticks()).split(',').length === 8, 4000, 'eight ways on squares');
+    } finally { w.destroy(); if (t.settings.players) delete t.settings.players.seats; await hexGone(t, H); } // (no seat kept with Mira: the next page asks for it)
+  }, { ms: 60000 });
+
   area.deep('the real phone page sideways: pick, a seat set-up that can\'t get stuck, every button on screen, still on after a map change', async (t) => {
     const { BrowserWindow } = require('electron');
     await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {});
@@ -1061,6 +1227,62 @@ module.exports = (area) => {
     }
   });
 
+  // (Glinn 25 Dec 2026) an Aim line goes with its phone, and comes back with it
+  area.quick('Aim: the line leaves the TV when its phone is gone, and is back when the phone is back', async (t) => {
+    await only(t, A, 'Mira');
+    homeSq(t);
+    const line = () => t.t(`!!document.querySelector('.sv-cur-line')`); let off = false;
+    try {
+      t.ok((await ph.run(A.token, 'cursor', { mode: 'aim' })).ok, 'Aim on');
+      await slideTo(t, 3, 1);
+      await t.until(line, 3000, 'the line on the TV');
+      sa.close(); off = true;
+      await t.sleep(900);
+      t.ok(await line(), 'a moment without the phone: the line stays');
+      await t.until(async () => !(await line()), 6000, 'the line to go with the phone');
+      sa = ph.stream(A.token); off = false;
+      await t.until(line, 4000, 'the line back with the phone');
+      await t.until(() => meA().cursor && meA().cursor.mode === 'aim', 3000, 'Aim still on on the phone');
+    } finally {
+      if (off) { sa = ph.stream(A.token); await t.until(() => sa.last, 5000, 'the phone connected again'); }
+      await ph.run(A.token, 'cursor', { mode: null }).catch(() => {});
+    }
+  });
+
+  // (Glinn 25 Dec 2026) a fight holds the phones only on its own map
+  area.quick('a fight holds the phones only on its own map: on another map on the TV they walk freely, back on it the turn counts again', async (t) => {
+    await only(t, A, 'Mira');
+    homeSq(t);
+    t.handle('init.start', { mapId, list: [{ name: 'Thorin', init: 20, pc: true }, { name: 'Mira', init: 18, pc: true }] });
+    let other = null;
+    try {
+      await t.until(() => meA().why === 'turn' && FA().who === 'Thorin', 4000, 'not her turn');
+      other = await t.newMap('Elsewhere (test)', { tv: true, blank: true });
+      const g = t.store.map(other).grid; const u = g.size || 1; const x = (g.ox || 0) + 5.5 * u; const y = (g.oy || 0) + 5.5 * u;
+      const tok = t.handle('layer.add', { mapId: other, path: t.pic('tokens', /Hero/i), role: 'token', x, y, size: 1 }).selected;
+      await t.until(() => meA().can && meA().token && meA().token.id === tok, 4000, 'Mira may walk there');
+      t.eq([meA().fight, sa.last.fight], [null, null], 'no turn and no turn order on the phone');
+      const r = await ph.run(A.token, 'move', { dir: 'e' });
+      t.ok(r.ok && !r.ghost, 'a step, at once', r);
+      t.near((t.store.map(other).layers.find((l) => l.id === tok).x - x) / u, 1, 0.01, 'one square east');
+      t.ok(!(await ph.run(A.token, 'end', {})).ok, 'no turn to end there');
+      t.ok(t.state.init && t.state.init.running, 'the fight still runs');
+      await t.send(mapId);
+      await t.until(() => meA().why === 'turn' && FA().who === 'Thorin' && sa.last.fight, 5000, 'back on its map: not her turn again');
+      // (review 25 Dec 2026) a path laid and not walked is kept while another map is on the TV: the phone knows the turn's key, and says nothing of a dropped path
+      t.handle('init.next', {}); await t.until(() => FA() && FA().mine, 4000, 'Mira\'s turn');
+      t.ok((await ph.run(A.token, 'move', { dir: 'e' })).ok, 'a path'); await t.until(() => FA().ghost, 3000, 'its ghost'); const key = FA().key;
+      await t.send(other); await t.until(() => !meA().fight, 4000, 'the other map'); t.eq(meA().fightAway, key, 'the same turn, elsewhere');
+      await t.send(mapId); await t.until(() => FA() && FA().ghost, 5000, 'back: the path is there'); t.eq([FA().key, meA().fightAway], [key, null], 'the same turn');
+    } finally {
+      t.handle('init.end', {});
+      if (t.state.liveMapId !== mapId) await t.send(mapId);
+      t.handle('edit.open', { id: mapId });
+      if (other) t.handle('map.remove', { id: other });
+      await t.settle();
+    }
+  });
+
   area.quick('End turn: the turn order moves on; refused when it is not her turn and when the GM switched it off; "You\'re next" and nothing of the hidden ones', async (t) => {
     await only(t, A, 'Mira');
     t.handle('init.start', { mapId, list: [{ name: 'Thorin', init: 20, pc: true }, { name: 'Assassin', init: 19, hidden: true }, { name: 'Mira', init: 18, pc: true }, { name: 'Ogre', init: 9 }] });
@@ -1509,6 +1731,55 @@ module.exports = (area) => {
       t.handle('handout.unbag', { path: HO });
       if (txt) t.handle('handout.unbag', { path: txt.path });
       try { fs.unlinkSync(md); } catch { /* */ }
+      await ph.run(Y.token, 'unpick', {}).catch(() => {});
+    }
+  });
+
+  // 16-13, 16-14, 16-15 (Glinn, 25 Dec 2026)
+  area.deep('the real phone page: a text corrected while it is open changes in place and is not New; what was seen stays seen after another character; an old join code on a paired phone goes on', async (t) => {
+    const { BrowserWindow } = require('electron');
+    await ph.run(A.token, 'unpick', {}); await ph.run(B.token, 'unpick', {});
+    const Y = await ph.pair(t.settings.remote.playerKey, 'st-p', 'Phone P'); // (Phone P again: no more than 8 new devices from one address in 10 minutes)
+    const w = new BrowserWindow({ show: false, width: 390, height: 780, webPreferences: { partition: 'phone-test-seen' } });
+    const js = (code) => w.webContents.executeJavaScript(code);
+    const src = path.join(t.dir, 'Zq9 note (test).md'); fs.writeFileSync(src, '# A letter\n\nThe raod is closed.');
+    const r = await t.g(`window.ts.library('import', ${JSON.stringify({ files: [src], cat: 'handouts' })})`);
+    const it = ((r && r.items) || []).find((x) => x.kind === 'text');
+    const key0 = t.settings.remote.playerKey;
+    const isNew = () => js(`document.querySelector('.pl-ho').classList.contains('new')`);
+    const inBag = (n) => t.until(() => js(`document.querySelector('.pl-ho').hidden === ${!n}`), 5000, n ? 'the letter on the phone' : 'no letter on the phone');
+    try {
+      t.ok(it, 'the text in the library', r);
+      await w.loadURL(`http://127.0.0.1:${ph.port}/#t=${Y.token}`);
+      await t.until(() => js(`!!document.querySelector('.pl-ho')`), 8000, 'the player view on the phone');
+      await ph.run(Y.token, 'pick', { name: 'Mira' });
+      t.handle('handout.bag', { path: it.path, to: 'Mira' });
+      await inBag(1); t.eq(await isNew(), true, 'a new letter is New');
+      await js(`document.querySelector('.pl-ho').click(); 0`);
+      await t.until(() => js(`!!document.querySelector('.ho-list .ho-tile-text')`), 4000, 'the bag as a list');
+      await js(`document.querySelector('.ho-list .ho-tile-text').click(); 0`);
+      const text = () => js(`(() => { const d = document.querySelector('.ho-textview:not(.closing) .ho-doc'); return d ? d.textContent : ''; })()`);
+      await t.until(async () => /raod/.test(await text()), 5000, 'the letter open');
+      await js(`window.__open = document.querySelector('.ho-textview'); 0`);
+      fs.writeFileSync(it.path, '# A letter\n\nThe road is closed.');
+      await t.until(async () => /The road/.test(await text()), 6000, 'the corrected words');
+      t.eq([await js(`document.querySelector('.ho-textview:not(.closing)') === window.__open`), await isNew()], [true, false], 'in the same letter, still open; not New');
+      await js(`document.querySelectorAll('.ho-view, .ho-list').forEach((v) => v._close()); 0`);
+      await ph.run(Y.token, 'unpick', {}); await inBag(0);
+      await ph.run(Y.token, 'pick', { name: 'Thorin' }); await t.sleep(300);
+      await ph.run(Y.token, 'unpick', {}); await ph.run(Y.token, 'pick', { name: 'Mira' }); await inBag(1);
+      t.eq(await isNew(), false, 'Mira again: her letter is not New');
+      t.handle('handout.unbag', { path: it.path }); await inBag(0);
+      t.handle('handout.bag', { path: it.path, to: 'Mira' }); await inBag(1);
+      t.eq(await isNew(), true, 'taken back and given again: New');
+      await t.g(`window.ts.remote('newKey', { role: 'player' })`);
+      await js(`location.hash = '#k=${key0}'; 0`);
+      await t.until(() => js(`location.hash === '#t=${Y.token}' && !!document.querySelector('.players.with-ctl')`).catch(() => false), 9000, 'the old code: the phone goes on with its own pass');
+      await js(`localStorage.clear(); location.hash = '#k=${key0}'; 0`);
+      await t.until(() => js(`/This code is old/.test(document.body.textContent)`).catch(() => false), 9000, 'without a pass the old code is refused');
+    } finally {
+      w.destroy(); t.settings.remote.playerKey = key0;
+      if (it) t.handle('handout.unbag', { path: it.path });
       await ph.run(Y.token, 'unpick', {}).catch(() => {});
     }
   });

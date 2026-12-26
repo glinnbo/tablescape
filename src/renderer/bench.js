@@ -58,7 +58,7 @@ const Bench = (() => {
     if ((list || []).length === 2 && list[0].label === 'videos') {
       const [a, b] = list;
       const ra = a.motion && a.motion.tv; const rb = b.motion && b.motion.tv;
-      return `Benchmark: animations on the TV as videos ${ra && ra.count ? `${ra.ratio} %` : '–'}, baked ${rb && rb.count ? `${rb.ratio} %` : '–'} of their speed (Tablescape settings → Performance)`;
+      return `Benchmark: animations on the TV as videos ${ra && ra.count ? `${ra.ratio} %` : '–'}, prepared ${rb && rb.count ? `${rb.ratio} %` : '–'} of their speed (Tablescape settings → Performance)`;
     }
     if ((list || []).length === 2 && list[0].label === 'gpu') { // Beta 1: drawn by the graphics card, then the processor; the better one stays
       const [a, b] = list;

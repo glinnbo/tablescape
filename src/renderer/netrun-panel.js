@@ -193,7 +193,7 @@ const NetrunPanel = (() => {
       const diff = NETRUN.diffOf(j.diff);
       const foot = h('div', { class: 'net-foot' },
         h('button', { class: 'icon-btn', 'aria-label': 'One floor less', 'data-tip': 'One floor less', disabled: n <= 1, onclick: () => setFloorsU((fl) => fl.pop(), `Floor ${n} removed`) }, iconEl('minus')),
-        h('span', { class: 'net-count' }, `${n} floors`),
+        h('span', { class: 'net-count' }, `${n} floor${n === 1 ? '' : 's'}`),
         h('button', { class: 'icon-btn', 'aria-label': 'One floor more', 'data-tip': 'One floor more', disabled: n >= 12, onclick: () => setFloors((fl) => fl.push({ k: 'empty' })) }, iconEl('plus')),
         h('span', { class: 'grow' }),
         h('button', { class: 'net-diff', 'aria-label': 'Difficulty', 'data-tip': 'Difficulty', onclick: (e) => menuAt(e, NETRUN.DIFF.map((d) => ({ label: `${d.label} · DV ${d.dv}`, checked: d.id === diff.id, action: () => upd({ diff: d.id }) }))) }, h('span', {}, diff.label), iconEl('chevron-down')),

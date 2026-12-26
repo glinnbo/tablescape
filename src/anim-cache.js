@@ -22,7 +22,13 @@ function tierFor(px) {
 
 // one key per file and version of it (inside the library by its place there, so a moved library still finds them)
 const keys = new Map(); // full path -> { sig, key }
-function keyOf(full) {
+function keyOf(full) { const key = askKey(full); keyRound(); kept.set(full, key); return key; }
+// (audit 25 Dec 2026) the same, kept as long as library.there keeps its answers (5 s, or until the library's watcher says
+// something changed): "what is still to be baked" asked the disk about every animation of the campaign after each change
+let kept = new Map(); let keptIn = null; // full path -> key, good for this round
+function keyRound() { const r = library.thereRound(); if (r !== keptIn) { keptIn = r; kept = new Map(); } }
+function keyKept(full) { keyRound(); const k = kept.get(full); return k === undefined ? keyOf(full) : k; }
+function askKey(full) {
   let st;
   try { st = fs.statSync(full); } catch { return null; }
   const sig = `${st.size}|${Math.round(st.mtimeMs)}`;
@@ -78,7 +84,7 @@ function find(full, tier) {
   const [t, e] = hit;
   return { tier: t, urls: e.files.map((f) => `${pathToFileURL(f).href}?t=${e.t}`), meta: e.meta };
 }
-const has = (full, tier) => { const f = find(full, tier); return !!f && f.tier >= tier; };
+const has = (full, tier) => { const key = keyKept(full); const have = key && readIndex().get(key); if (have) for (const t of have.keys()) if (t >= tier) return true; return false; };
 
 // pieces: the frames, a few dozen in each picture (2.5)
 function put(full, tier, pieces, meta) {
@@ -87,7 +93,7 @@ function put(full, tier, pieces, meta) {
   if (!d || !key || !Array.isArray(pieces) || !pieces.length || pieces.some((x) => !x || !x.length)) return null;
   fs.mkdirSync(d, { recursive: true });
   const t = TIERS.includes(Number(tier)) ? Number(tier) : tierFor(tier);
-  const m = { v: VERSION, ...pickMeta(meta), pieces: pieces.length, tier: t, name: path.basename(full), at: Date.now() };
+  const m = { v: VERSION, ...pickMeta(meta), pieces: pieces.length, tier: t, name: path.basename(full), from: library.toRef(full).rel || full, at: Date.now() }; // (from: whose frames these are, for sweep)
   const files = pieceFiles(d, key, t, m);
   files.forEach((f, i) => fs.writeFileSync(f, Buffer.from(pieces[i])));
   fs.writeFileSync(path.join(d, `${key}-${t}.json`), JSON.stringify(m));
@@ -124,4 +130,44 @@ function clear() {
   index = new Map();
 }
 
-module.exports = { TIERS, tierFor, find, has, put, info, clear, keyOf };
+// (Glinn, 25 Dec 2026) sheets whose file is gone or changed go once they are 30 days old and were first seen so 30 days ago
+// (seen: sheet → when; the new list comes back). needs: the files the open campaign shows. A sheet made before "from" was
+// kept is of a file of its name in the library; of one outside the library only the open campaign knows, so another
+// campaign's is baked again when it is needed. A file that cannot be asked for (its drive is not there) keeps its sheet
+const SHEET = /^([0-9a-f]{20})-(\d+)(?:\.json|-\d+\.webp)$/;
+async function sweep(needs = [], { seen = new Map(), now = Date.now(), ageMs = 30 * 864e5, stop = () => false } = {}) {
+  const d = dir(); const out = { removed: 0, seen: null };
+  let names = []; try { names = d ? await fs.promises.readdir(d) : []; } catch { return out; }
+  const sheets = new Map(); // key-size → its files
+  for (const f of names) { const m = SHEET.exec(f); if (!m) continue; const id = `${m[1]}-${m[2]}`; if (!sheets.has(id)) sheets.set(id, { key: m[1], tier: Number(m[2]), files: [] }); sheets.get(id).files.push(f); }
+  if (!sheets.size) return out;
+  const rest = () => new Promise((r) => setTimeout(r, 5));
+  const want = new Set(); for (const p of needs) { const k = askKey(p); if (k) want.add(k); }
+  const lost = new Map(); const byName = new Map(); // (byName: the older sheets, by their file's name)
+  for (const [id, s] of sheets) {
+    if (want.has(s.key)) continue;
+    await rest(); if (stop()) return out;
+    let meta = null; try { meta = JSON.parse(await fs.promises.readFile(path.join(d, `${id}.json`), 'utf8')); } catch { continue; } // (not whole, or not readable: left alone)
+    if (!meta || typeof meta.name !== 'string') continue;
+    if (typeof meta.from !== 'string') { const n = meta.name.toLowerCase(); if (!byName.has(n)) byName.set(n, []); byName.get(n).push(id); lost.set(id, s); continue; }
+    const full = path.isAbsolute(meta.from) ? meta.from : path.join(library.root, ...meta.from.split('/'));
+    try { await fs.promises.stat(full); if (askKey(full) !== s.key) lost.set(id, s); } catch (err) { if (err.code === 'ENOENT' && fs.existsSync(path.parse(full).root)) lost.set(id, s); }
+  }
+  if (byName.size) for (const it of await library.listNow(true)) for (const id of byName.get(path.basename(it.path).toLowerCase()) || []) if (!it.builtin && askKey(it.path) === sheets.get(id).key) lost.delete(id);
+  out.seen = new Map([...lost.keys()].map((id) => [id, Math.min(now, seen.get(id) || now)]));
+  for (const [id, s] of lost) {
+    if (now - out.seen.get(id) < ageMs) continue;
+    await rest(); if (stop()) return out;
+    try {
+      const files = s.files.map((f) => path.join(d, f));
+      if (files.some((f) => now - fs.statSync(f).mtimeMs < ageMs)) continue;
+      files.sort((a, b) => Number(b.endsWith('.json')) - Number(a.endsWith('.json'))); // (what names the pieces goes first)
+      for (const f of files) fs.unlinkSync(f);
+      out.removed++; out.seen.delete(id);
+      const have = index && index.get(s.key); if (have) have.delete(s.tier);
+    } catch { /* (held: next time) */ }
+  }
+  return out;
+}
+
+module.exports = { TIERS, tierFor, find, has, put, info, clear, keyOf, sweep };

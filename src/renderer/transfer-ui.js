@@ -130,6 +130,9 @@ const TransferUI = (() => {
       }
       sum.replaceChildren(...[
         h('div', { class: 'tr-sum-line' }, iconEl('package'), h('span', {}, `${plural(r.maps, 'map', 'maps')} · ${plural(r.files, 'file', 'files')} · about ${size(r.bytes)}`)),
+        // (Glinn 25 Dec 2026: a map whose file is damaged or not synced yet was left out without a word)
+        r.lost && r.lost.length ? h('div', { class: 'tr-sum-line warn' }, iconEl('alert-triangle'), h('span', { 'data-tip': r.lost.slice(0, 12).join('\n') }, `${plural(r.lost.length, 'map stays', 'maps stay')} out: ${r.lost.length === 1 ? 'its file' : 'their files'} can't be read`)) : null,
+        r.lost && r.lost.length ? h('div', { class: 'tr-miss faint tr-lost' }, `${r.lost.slice(0, 5).join(', ')}${r.lost.length > 5 ? ` and ${r.lost.length - 5} more` : ''}`) : null,
         r.missing.length ? h('div', { class: 'tr-sum-line warn' }, iconEl('alert-triangle'), h('span', { 'data-tip': r.missing.slice(0, 12).join('\n') }, `${plural(r.missing.length, 'file is', 'files are')} missing and stay${r.missing.length === 1 ? 's' : ''} out`)) : null,
         r.missing.length ? h('div', { class: 'tr-miss faint' }, `${r.missing.slice(0, 5).join(', ')}${r.missing.length > 5 ? ` and ${r.missing.length - 5} more` : ''}`) : null].filter(Boolean)); // (audit YA23: the names in sight, not only in a tip)
       go.disabled = false;

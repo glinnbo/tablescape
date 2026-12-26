@@ -226,15 +226,21 @@ const SoundEngine = (() => {
 
   // ---------- where the sound comes out: one speaker for ambience and music, one for effects ----------
   const outs = { music: { c: ctx, want: null, now: '', error: null }, fx: { c: fxCtx, want: null, now: '', error: null } };
-  async function setDevice(which, id) {
+  // (audit 25 Dec 2026) gone: it is not in the list of speakers any more (setSinkId with the id it has already says yes at once, so a
+  // speaker pulled out was never noticed). And only the newest call counts: a speaker coming back sends several devicechange in
+  // a row, and an early one failing late put the sound on the default speaker with nothing said
+  async function setDevice(which, id, gone = false) {
     const o = outs[which];
     if (id === o.want) return;
     o.want = id;
     if (!o.c.setSinkId) return;
-    try { await o.c.setSinkId(id || ''); o.now = id || ''; o.error = null; } catch (e) {
+    const mine = o.n = (o.n || 0) + 1;
+    try { if (gone) throw new Error('not connected'); await o.c.setSinkId(id || ''); if (mine !== o.n) return; o.now = id || ''; o.error = null; } catch (e) {
+      if (mine !== o.n) return;
       // not connected (the TV is off, the speaker not paired): the system's default until it shows up
       o.error = String((e && e.message) || e);
       try { await o.c.setSinkId(''); } catch {}
+      if (mine !== o.n) return;
       o.now = '';
     }
     tellLost();
@@ -248,8 +254,11 @@ const SoundEngine = (() => {
     lostSig = sig;
     try { window.ts.soundEvent({ kind: 'device', lost }); } catch {}
   }
-  navigator.mediaDevices?.addEventListener?.('devicechange', () => {
-    for (const [which, o] of Object.entries(outs)) { const w = o.want; o.want = null; setDevice(which, w || ''); }
+  let changeN = 0;
+  navigator.mediaDevices?.addEventListener?.('devicechange', async () => {
+    const n = ++changeN; const there = (await devices()).map((d) => d.id).filter(Boolean);
+    if (n !== changeN) return;
+    for (const [which, o] of Object.entries(outs)) { const w = o.want; o.want = null; setDevice(which, w || '', !!w && there.length > 0 && !there.includes(w)); }
   });
   async function devices() {
     try {

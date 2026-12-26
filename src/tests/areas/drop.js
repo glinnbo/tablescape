@@ -195,6 +195,57 @@ const gmDrop = (t) => t.g('(() => { const s = Play.view().stats.living; return s
   // walls and Made of. (10 Dec 2026, Glinn: "the top floats") Seen from the eye over the TV's middle: the ground stays on
   // its squares, a rise's top stands up toward the eye (the map picture there, drawn by the engine), its wall inside its
   // outline; the shadow away from the sun, a Slope's bank a ramp of the map's own ground
+  // 24 Dec 2026: the light version. At 25 % the cliffs are real, drawn once and kept, and nothing of them moves; at 50 % what
+  // moves far down goes on; the water beside them is drawn small at both
+  area.quick('a Drop beside water at 25 % and 50 %: real walls, drawn once and kept while the water goes on; drawn anew when the Sun turns; at 100 % as ever', async (t) => {
+    if (t.state.liveMapId !== own || t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.send(own); }
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]])); const k = M(t).grid.size; const sun0 = (M(t).live.drop || {}).sun;
+    const look = () => t.t(`(() => { const c = Table.liveView().lcv; const L = c && c.L; const i = L && L.dropInfo; return L && i ? { rich: i.rich && !i.baking && !i.soft, still: L.dropStill, on: !!(L.cliffPart && L.cliffPart.on), small: L.surfPart ? L.surfPart.w / L.el.width : 0, kept: Living.stats.cliffKept || 0, clock: L.clock.water, err: L.gl.getError(), q: c.res / Table.liveView().qres } : null; })()`);
+    const go = async (d, ok, what) => { await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: ${d} })`); return t.until(async () => { const x = await look(); return x && x.rich && ok(x) && x; }, 60000, what).catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await look())}`); }); };
+    t.handle('live.set', { mapId: own, fx: 'drop', set: { fog: 0.5, below: 'map' } });
+    t.handle('fx.stroke', { mapId: own, id: 'ld', preset: 'drop', sid: 'ld1', r: 2 * k, pts: [6 * k, 6 * k, 9 * k, 6 * k] });
+    t.handle('fx.stroke', { mapId: own, id: 'lw', preset: 'water', sid: 'lw1', r: 1.5 * k, pts: [14 * k, 6 * k, 16 * k, 6 * k] }); await t.send(own);
+    try {
+      const a = await go(25, (x) => x.still && x.on && x.small > 0, 'the cliffs kept at 25 %, with fog'); await t.sleep(700); const b = await look();
+      t.ok(b.on && b.kept === a.kept && b.clock > a.clock && !b.err, 'the same picture of them while the water moves', [a, b]);
+      t.handle('live.set', { mapId: own, fx: 'drop', set: { sun: ((sun0 ?? 135) + 90) % 360 } });
+      await t.until(async () => { const x = await look(); return x && x.on && x.kept > b.kept; }, 20000, 'the Sun turned: drawn anew and kept');
+      const c = await go(50, (x) => !x.still && !x.on && x.small > 0, 'at 50 % the fog drifts');
+      t.ok(Math.abs(c.small - 0.5 / 0.8) < 0.02, 'the water at half the dots, the walls at all of theirs', c);
+      t.handle('live.set', { mapId: own, fx: 'drop', set: { fog: 0 } });
+      await go(50, (x) => x.still && x.on, 'without fog they are kept at 50 % too');
+      await go(100, (x) => !x.on && !x.small, 'at 100 % nothing is drawn apart');
+    } finally {
+      await t.g(`ts.settings(${JSON.stringify(s0)})`); t.handle('live.set', { mapId: own, fx: 'drop', set: { fog: 0.5, sun: sun0 ?? 135 } });
+      for (const id of ['ld', 'lw']) t.handle('fx.remove', { mapId: own, id });
+    }
+  }, { ms: 120000 });
+
+  // (Glinn 25 Dec 2026) the walls' and fronts' pictures and the kept drawing stayed on the graphics card for the evening
+  area.quick('A map without its Drop any more: what the cliffs need leaves the graphics card after a while, not at once; painted again it is all there', async (t) => {
+    if (t.state.liveMapId !== own || t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.send(own); }
+    const k = M(t).grid.size; const T = 'Table.liveView().lcv';
+    const look = () => t.t(`(() => { const c = ${T}; const L = c && c.L; const i = L && L.dropInfo; return L ? { drop: !!(L.src && L.kinds.drop), rich: !!(i && i.rich && !i.baking && !i.soft), walls: !!(L.walls && L.walls.t), fronts: !!(L.fronts && L.fronts.t), draw: !!L.dcache, field: !!L.sdf, let: Living.stats.let || 0, state: L.state, err: L.gl.getError() } : null; })()`);
+    const pit = (sid) => t.handle('fx.stroke', { mapId: own, id: 'gd', preset: 'drop', sid, r: 2 * k, pts: [6 * k, 6 * k, 9 * k, 6 * k] });
+    t.handle('live.set', { mapId: own, fx: 'drop', set: { fog: 0.5, below: 'map' } });
+    t.handle('fx.stroke', { mapId: own, id: 'gw', preset: 'water', sid: 'gw1', r: 1.5 * k, pts: [14 * k, 6 * k, 16 * k, 6 * k] }); pit('gd1'); await t.send(own);
+    const there = (x) => x && x.drop && x.rich && x.walls && x.fronts && x.draw && x.field && x;
+    try {
+      const a = await t.until(async () => there(await look()), 90000, 'the cliffs in full on the TV');
+      t.eq(await t.t(`${T}.L.hold`), 20000, 'about 20 seconds'); await t.t(`${T}.L.hold = 2500`);
+      t.handle('fx.remove', { mapId: own, id: 'gd' });
+      const b = await t.until(async () => { const x = await look(); return x && !x.drop && x; }, 20000, 'the map without its Drop');
+      t.ok(b.walls && b.draw, 'kept for the moment', b);
+      const c = await t.until(async () => { const x = await look(); return x && !x.walls && !x.fronts && !x.draw && !x.field && x; }, 12000, 'let go');
+      t.eq([c.let, c.err], [a.let + 1, 0], 'once, without an error', c);
+      pit('gd2'); const d = await t.until(async () => there(await look()), 60000, 'the Drop painted again: all of it there');
+      await t.sleep(3200); const e = await look(); t.ok(there(e) && e.let === c.let && !d.err && !e.err, 'and it stays while the map shows it', [d, e]);
+    } finally {
+      await t.t(`(() => { const c = ${T}; if (c) c.L.hold = 20000; })()`);
+      for (const id of ['gd', 'gw']) t.handle('fx.remove', { mapId: own, id });
+    }
+  }, { ms: 200000 });
+
   area.deep('Rise: a tile beside Drop with its card (Height, its walls, Made of, Sun); painted on a picture map its walls, shadow and slope on both screens alike', async (t) => {
     if (t.state.liveMapId !== own || t.state.editMapId !== own) { t.handle('edit.open', { id: own }); await t.send(own); }
     const k = M(t).grid.size; const sun0 = M(t).live.drop && M(t).live.drop.sun;

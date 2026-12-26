@@ -17,6 +17,7 @@ function bboxOf(op) {
   if (op.shape === 'rect') { add(op.x, op.y); add(op.x + op.w, op.y + op.h); } else if (op.shape === 'circle') add(op.x, op.y, op.r);
   else if (op.shape === 'mask') add(op.x + op.w / 2, op.y + op.h / 2, Math.hypot(op.w, op.h) / 2);
   else if (op.shape === 'poly') for (const r of op.rings || []) flat(r);
+  else if (op.shape === 'dabs') for (const r of op.polys || []) flat(r);
   else if (op.shape === 'sight') flat(op.pts);
   else flat(op.pts, op.r || 0);
   return B;
@@ -47,6 +48,7 @@ function make(map, maskOf) {
       case 'rect': { const x0 = Math.min(op.x, op.x + op.w); const y0 = Math.min(op.y, op.y + op.h); return x >= x0 && y >= y0 && x <= x0 + Math.abs(op.w) && y <= y0 + Math.abs(op.h) ? op.mode : null; }
       case 'circle': return (x - op.x) ** 2 + (y - op.y) ** 2 <= op.r * op.r ? op.mode : null;
       case 'poly': return Vision.inRings(op.rings, x, y) ? op.mode : null;
+      case 'dabs': return (op.polys || []).some((r) => Vision.inPoly(r, x, y)) ? op.mode : null;
       case 'sight': {
         if (!op.pts || op.pts.length < 6 || !Vision.inPoly(op.pts, x, y)) return null;
         if (op.lit && !op.lit.some((q) => q && q.length >= 6 && Vision.inPoly(q, x, y))) return null;

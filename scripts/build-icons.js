@@ -69,6 +69,7 @@ const NAMES = [
   'device-cctv', 'crosshair', 'radar', // 7 Dec 2026: the security devices the NET shows
   'truck', 'motorbike', 'plane', 'car-crash', // 8 Dec 2026: vehicles (Cyberpunk RED cover)
   'pentagram', 'pray', 'arrows-left-right', 'medal', 'shield-heart', 'shield-check', 'bone', // 14 Dec 2026: the phones' icons of the new buffs and debuffs, Cyberpunk RED's injuries
+  'lasso', 'grid-dots', 'arrow-bar-up', 'arrow-bar-down', 'shoe', // 25 Dec 2026: the Fog lasso, a spell area's Squares, a token to another floor, footsteps
 ];
 
 const dir = path.join(__dirname, '..', 'node_modules', '@tabler', 'icons', 'icons', 'outline');

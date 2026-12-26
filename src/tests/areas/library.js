@@ -359,19 +359,73 @@ module.exports = (area) => {
     fsx.copyFileSync(one.path, file);
     try {
       await t.until(() => L.listLibrary().some((x) => x.path === file), 5000, 'the new file in the list');
+      await t.sleep(400); await L.listNow(true); // (Windows tells of one file more than once)
       const w1 = L.listStats.walks;
       L.listLibrary(); L.listLibrary();
       t.eq(L.listStats.walks - w1, 0, 'and then the list is kept again');
     } finally { fsx.rmSync(file, { force: true }); }
     await t.until(() => !L.listLibrary().some((x) => x.path === file), 5000, 'the file gone from the list');
     // (bug hunt SV6, 30 Nov 2026) a save of the campaign is no change of the library: the list stays kept
-    L.listLibrary();
+    await t.sleep(400); // (Windows tells of the folder a moment after the file: that is still the file going, not the save)
+    await L.listNow(true);
     const w2 = L.listStats.walks;
     t.store.touch(t.state.editMapId); t.store.flush();
     fsx.writeFileSync(pathx.join(t.store.cur.dir, 'zz-touch.tmp'), 'x'); fsx.rmSync(pathx.join(t.store.cur.dir, 'zz-touch.tmp'), { force: true });
     await t.sleep(700);
     L.listLibrary(); L.listLibrary();
     t.eq(L.listStats.walks - w2, 0, 'walks of the library after a campaign save');
+  });
+
+  // (Glinn, 25 Dec 2026)
+  area.quick('after half a minute the kept list is handed out at once and the library is walked again in the background, once; the panels hear of it only when something differs; a star set meanwhile stays', async (t) => {
+    const L = require('../../library'); const fsx = require('fs'); const pathx = require('path');
+    const real = Date.now; const later = (fn) => { Date.now = () => real() + 31000; try { return fn(); } finally { Date.now = real; } };
+    const tell = L.listHear.onList; let told = 0; L.listHear.onList = () => { told++; if (tell) tell(); };
+    await t.sleep(400); await L.listNow(true);
+    const one = L.listLibrary().find((x) => !x.builtin && x.cat === 'tokens'); const file = pathx.join(pathx.dirname(one.path), 'zz walked again.png');
+    try {
+      told = 0; const w = L.listStats.walks;
+      const [a, b] = later(() => [L.listLibrary(), L.listLibrary()]);
+      t.eq([a.length > 0, a.length === b.length, L.listStats.walks - w], [true, true, 1], 'both have a list; walks begun');
+      const done = later(() => L.listSettle(true)); L.setFavourite(one.path, !one.fav); await done;
+      t.eq([told, L.listLibrary().find((x) => x.path === one.path).fav, L.listStats.walks - w], [0, !one.fav, 1], 'nobody told; the star set while it walked; still one walk');
+      L.setFavourite(one.path, one.fav);
+      fsx.copyFileSync(one.path, file); await t.sleep(400);
+      const list = await t.g(`window.ts.library('list')`);
+      t.eq([list.some((x) => x.path === file), told >= 1], [true, true], 'a file put there from outside: a panel that asks has it, and the others are told');
+    } finally { L.setFavourite(one.path, one.fav); L.listHear.onList = tell; fsx.rmSync(file, { force: true }); L.listDirty(); }
+  });
+
+  area.quick('a map file (VTT) without a usable picture is read once, not at every look through the library; mended it shows', async (t) => {
+    const L = require('../../library'); const fsx = require('fs'); const pathx = require('path');
+    const pic = t.lib('maps').find((x) => x.kind === 'image' && /\.(png|jpe?g|webp)$/i.test(x.path));
+    const file = pathx.join(pathx.dirname(pic.path), 'zz no picture.dd2vtt'); const real = fsx.readFileSync; let reads = 0;
+    const text = (image) => JSON.stringify({ resolution: { map_origin: { x: 0, y: 0 }, map_size: { x: 4, y: 4 }, pixels_per_grid: 70 }, line_of_sight: [], image });
+    try {
+      fsx.writeFileSync(file, text(''));
+      fsx.readFileSync = function (...a) { if (pathx.resolve(String(a[0])) === pathx.resolve(file)) reads++; return real.apply(this, a); };
+      L.listDirty(); const a = L.listLibrary(); L.listDirty(); L.listLibrary();
+      t.eq([a.some((x) => x.path === file), reads], [false, 1], 'listed; readings in two looks');
+      fsx.writeFileSync(file, text(real(pic.path).toString('base64')));
+      L.listDirty(); t.ok(L.listLibrary().some((x) => x.path === file), 'with a picture it is listed');
+    } finally { fsx.readFileSync = real; fsx.rmSync(file, { force: true }); L.listDirty(); }
+  });
+
+  area.quick('"is this file there?" is kept half a minute for a file of the library, 5 s for any other; Delete and its Undo show at once', async (t) => {
+    const L = require('../../library'); const fsx = require('fs'); const pathx = require('path');
+    await L.listNow(); await t.sleep(400);
+    const src = t.pic('tokens'); const file = pathx.join(pathx.dirname(src), 'zz there.png'); const outside = pathx.join(pathx.dirname(L.root), 'zz there outside.png');
+    fsx.copyFileSync(src, file); fsx.copyFileSync(src, outside); await t.sleep(400);
+    const real = Date.now; const asked = (s) => { Date.now = () => real() + s * 1000; try { const n = L.thereStats.asked; L.there(file); const a = L.thereStats.asked; L.there(outside); return [a - n, L.thereStats.asked - a]; } finally { Date.now = real; } };
+    try {
+      L.thereForget();
+      t.eq([asked(0), asked(10), asked(45)], [[1, 1], [0, 1], [1, 1]], 'questions to the disk (in the library, outside) now, after 10 s, after 45 s');
+      L.thereForget(); L.there(file);
+      const gone = await t.g(`window.ts.library('trash', { path: ${JSON.stringify(file)}, sure: true })`);
+      t.eq([gone.ok, L.there(file)], [true, false], 'deleted in the app: known at once');
+      const back = await t.g(`window.ts.library('untrash', { id: ${JSON.stringify(gone.held)} })`);
+      t.eq([back.ok, L.there(file)], [true, true], 'and back at once');
+    } finally { Date.now = real; for (const p of [file, outside]) fsx.rmSync(p, { force: true }); L.listDirty(); }
   });
 
   area.quick('YR33: only true variants in one folder share a map card', async (t) => {
@@ -609,8 +663,8 @@ module.exports = (area) => {
       t.ok(kinds.some((x) => /Tokens/.test(x)), 'its tokens under a kind heading', kinds);
       await t.g(`Play.Drawer.close()`);
     } finally {
-      if (made) fs.rmSync(made, { recursive: true, force: true });
-      fs.rmSync(path.dirname(dir), { recursive: true, force: true });
+      if (made) fs.rmSync(made, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }); // (Windows can hold a folder for a moment after its files are gone)
+      fs.rmSync(path.dirname(dir), { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
       library.listDirty();
     }
   });
@@ -722,5 +776,116 @@ module.exports = (area) => {
       for (const l of t.store.map(mapId).layers.filter((x) => /Yr20 monster/.test(x.path || ''))) await t.cmd('layer.remove', { mapId, id: l.id });
       for (const p of [f, moved]) if (p) fs.rmSync(p, { force: true });
     }
+  });
+
+  // (Glinn 25 Dec 2026) the stars, rings and tile sizes lay in .cache, which the README calls safe to delete
+  area.quick('stars and rings lie in the library folder, not in .cache: an old library.json is copied over once and stays; deleting .cache loses none; the README says so', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os'); const library = require('../../library');
+    const keep = library.root; const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-meta-')); const root = path.join(tmp, 'library');
+    const src = t.pic('tokens', /Goblin/i); const rel = `Tokens/Star${path.extname(src)}`;
+    try {
+      fs.mkdirSync(path.join(root, 'Tokens'), { recursive: true }); fs.mkdirSync(path.join(root, '.cache'));
+      fs.copyFileSync(src, path.join(root, ...rel.split('/')));
+      const old = path.join(root, '.cache', 'library.json');
+      fs.writeFileSync(old, JSON.stringify({ favs: [rel], recent: [], tiles: {}, rings: { [rel]: { cx: 0.5, cy: 0.5, r: 0.4 } } }));
+      fs.writeFileSync(path.join(root, 'README.txt'), 'my own line\r\n  Tiles             floors\r\n  .cache            thumbnails and baked animations, safe to delete\r\n');
+      library.ensureLibrary(root);
+      const star = () => { const it = library.listLibrary().find((x) => x.rel === rel); return it && [it.fav, !!it.ring]; };
+      t.eq(star(), [true, true], 'the old star and ring are known');
+      t.eq([fs.existsSync(old), fs.existsSync(path.join(root, '.library.json'))], [true, true], 'copied; the old file stays');
+      fs.rmSync(path.join(root, '.cache'), { recursive: true, force: true });
+      library.ensureLibrary(root);
+      t.eq(star(), [true, true], '.cache deleted: both are still there');
+      t.eq(library.listLibrary().filter((x) => /library\.json/.test(x.path)).length, 0, 'the file itself is not listed');
+      const readme = fs.readFileSync(path.join(root, 'README.txt'), 'utf8');
+      t.ok(readme.includes('.library.json') && !readme.includes('safe to delete') && readme.startsWith('my own line'), 'the README is right, and the rest of it as it was', readme);
+    } finally {
+      library.ensureLibrary(keep); library.listLibrary(); // (its watcher goes to the library's own folder: the made-up one is free to go)
+      fs.rmSync(tmp, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+    }
+    t.eq(library.root, keep, 'the test library is back');
+  });
+
+  area.deep('Move to … with many folders lists them all, with a field: typing narrows, Enter takes the first, Esc closes', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library');
+    const src = t.pic('tokens', /Goblin/i); const ext = path.extname(src);
+    const dirs = Array.from({ length: 90 }, (_, i) => path.join(library.root, 'Tokens', `Mv test ${String(i + 1).padStart(2, '0')}`));
+    const f0 = path.join(library.root, 'Tokens', `Mvone raider${ext}`);
+    const shown = () => t.g(`[...document.querySelectorAll('#menu.on .menu-item.next, #menu.on .menu-item:not([hidden])')].map((x) => x.querySelector('.grow').textContent).filter((x) => /Mv test/.test(x))`);
+    const openMove = async () => {
+      const tile = await t.rect('#drawer .lt');
+      await t.click(tile.cx, tile.cy, 'right');
+      await t.until(() => t.menu(), 3000, 'the file\'s menu');
+      await t.menuPick('Move to …');
+      await t.until(() => t.g(`!!document.querySelector('#menu.on .menu-find') && document.activeElement === document.querySelector('#menu.on .menu-find')`), 3000, 'the field, ready to type in');
+    };
+    try {
+      for (const d of dirs) { fs.mkdirSync(d, { recursive: true }); fs.copyFileSync(src, path.join(d, `Mv other${ext}`)); }
+      fs.copyFileSync(src, f0); library.listDirty();
+      await t.g(`Play.Drawer.close()`).catch(() => {});
+      await open(t);
+      await t.g(`(() => { const i = document.querySelector('#drawer .lib-search'); i.value = 'Mvone'; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.until(async () => (await t.count('#drawer .lt')) === 1, 5000, 'the one file');
+      await openMove();
+      t.eq((await shown()).length, 90, 'every folder is there');
+      await t.type('test 87');
+      t.eq(await shown(), ['Mv test 87'], 'typing leaves the one that fits');
+      await t.key('Escape');
+      t.ok(!(await t.menu()) && fs.existsSync(f0) && (await t.g(`!!document.querySelector('#drawer.on')`)), 'Esc closes the menu alone, the file stays');
+      await t.sleep(200);
+      await openMove();
+      await t.type('87');
+      await t.key('Enter');
+      await t.until(() => fs.existsSync(path.join(dirs[86], path.basename(f0))) && !fs.existsSync(f0), 4000, 'Enter: moved into that folder');
+    } finally {
+      await t.g(`Play.ui.lib.query = ''; document.querySelectorAll('#toasts .toast').forEach((x) => x.remove()); Play.Drawer.close()`).catch(() => {});
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+      fs.rmSync(f0, { force: true }); library.listDirty();
+    }
+  });
+
+  area.quick('a zipped pack: what Windows refuses is named, one with a password says so and leaves nothing behind; Rename does not double the ending', async (t) => {
+    const fs = require('fs'); const path = require('path'); const os = require('os'); const library = require('../../library'); const { zip } = require('../../zip');
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-pack-')); const data = fs.readFileSync(t.pic('tokens', /Goblin/i)); const ext = path.extname(t.pic('tokens', /Goblin/i));
+    const lib = (a, arg) => t.g(`window.ts.library(${JSON.stringify(a)}, ${JSON.stringify(arg)})`);
+    const packs = path.join(library.root, 'Packs'); const base = `Zippack ${Date.now()}`; const made = path.join(packs, base); const locked = path.join(packs, `${base} locked`);
+    try {
+      const buf = zip([{ name: `Tokens/Wolf${ext}`, data }, { name: `Tokens/../Bear${ext}`, data }, { name: `Tokens/${'x'.repeat(253)}${ext}`, data }]);
+      fs.writeFileSync(path.join(tmp, `${base}.zip`), buf);
+      const r = await lib('import', { files: [path.join(tmp, `${base}.zip`)] });
+      t.ok(r.ok && r.packs.length === 1 && fs.existsSync(path.join(made, `Wolf${ext}`)), 'the pack is in', r);
+      t.ok(/^2 files of Zippack \d+ left out, Windows refuses their names: Bear/.test(r.lost || ''), 'and two files are named as left out', r.lost);
+      const at = buf.indexOf(Buffer.from([0x50, 0x4b, 1, 2])); buf.writeUInt16LE(buf.readUInt16LE(at + 8) | 1, at + 8); // (as a zip with a password marks its files)
+      fs.writeFileSync(path.join(tmp, `${base} locked.zip`), buf);
+      const no = await lib('import', { files: [path.join(tmp, `${base} locked.zip`)] });
+      t.eq([no.ok, no.error, fs.existsSync(locked)], [false, 'This zip has a password: unpack it first and add the folder.', false], 'a password is called a password; no empty pack stays');
+      const one = await lib('rename', { path: path.join(made, `Wolf${ext}`), name: `Grey wolf${ext.toUpperCase()}` });
+      t.eq(path.basename(one.path || ''), `Grey wolf${ext}`, 'the ending typed along is not doubled');
+      const two = await lib('rename', { path: one.path, name: `Grey wolf${ext}`, exact: true });
+      t.eq(path.basename(two.path || ''), `Grey wolf${ext}${ext}`, 'an Undo gives back the very name');
+    } finally {
+      for (const d of [tmp, made, locked]) fs.rmSync(d, { recursive: true, force: true });
+      library.listDirty();
+    }
+  }, { allow: /password/ });
+
+  area.quick('Missing files and "used in" know a place\'s handout, a trigger\'s files, the sounds of cues and snapshots, spreads, jack-in points and a drawing\'s own tiles; one fix puts all right', async (t) => {
+    const fs = require('fs'); const path = require('path'); const library = require('../../library'); const missing = require('../../missing');
+    const src = t.pic('handouts'); const ext = path.extname(src);
+    const gone = path.join(library.root, 'Handouts', `Msn gone${ext}`); const now = path.join(library.root, 'Handouts', `Msn now${ext}`); const key = `Handouts/Msn gone${ext}`;
+    fs.copyFileSync(src, now); library.listDirty();
+    const m = { id: 'mx', name: 'Hall', layers: [], fx: [], marks: [{ kind: 'place', title: 'Mill', ho: library.toRef(gone) }, { kind: 'jack', title: 'Port', floors: [{ k: 'file', hand: gone }] }],
+      triggers: [{ name: 'Trap', steps: [{ kind: 'handout', path: gone }, { kind: 'talk', cast: [{ path: gone }] }, { kind: 'sound', path: gone }] }],
+      snaps: [{ name: 'Late', data: {}, trans: { sound: gone } }], os: { items: [{ id: 'o1', tile: { rel: key }, mat: `own:${key}` }], doors: [] } };
+    const meta = { chapters: [], cues: [{ name: 'Storm', data: { play: gone } }], handoutSpreads: [{ name: 'Inn', items: [{ key }] }], screens: { title: { pic: library.toRef(gone) } } };
+    const store = { cur: { meta, maps: new Map([['mx', m]]) }, allMapIds: () => ['mx'], touch() {} };
+    try {
+      const hit = missing.list(store).find((x) => x.key === key);
+      t.eq((hit ? hit.uses : []).slice().sort(), ['Cue Storm: sound', 'Hall: Mill (handout)', 'Hall: Port (handout)', 'Hall: a floor of the drawing', 'Hall: a wall\'s tile', 'Hall: snapshot Late (sound)', 'Hall: trigger Trap (handout)', 'Hall: trigger Trap (portrait)', 'Hall: trigger Trap (sound)', 'Spread Inn', 'Title screen'].sort(), 'every place is listed');
+      const it0 = m.os.items[0];
+      t.ok(missing.relink(store, key, now).ok && !missing.list(store).some((x) => x.key === key), 'pointed at another file: none is left');
+      t.eq([m.triggers[0].steps[0].path, meta.cues[0].data.play, meta.handoutSpreads[0].items[0].key, m.os.items[0].tile.rel], [now, now, `Handouts/Msn now${ext}`, `Handouts/Msn now${ext}`], 'each names the new one');
+      t.ok(m.os.items[0] !== it0 && it0.tile.rel === key, 'a drawn thing is a new one (an undo step shares the old)');
+    } finally { fs.rmSync(now, { force: true }); library.listDirty(); }
   });
 };

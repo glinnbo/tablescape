@@ -328,6 +328,76 @@ module.exports = (area) => {
     }
   });
 
+  // (Glinn 25 Dec 2026) a prepared fight keeps its enemies while another map is open; the players keep their numbers of now
+  area.quick('a prepared fight keeps its numbers, names, group and order while another map is open; a player\'s new number stays; Start over ends it', async (t) => {
+    await fresh(t);
+    const live = t.state.liveMapId; const made = [];
+    try {
+      const a = await t.newMap('Prepared (test)', { blank: true }); made.push(a);
+      const tok = (mapId, re, x) => t.handle('layer.add', { mapId, path: t.pic('tokens', re), role: 'token', x, y: 3.5, size: 1 }).selected;
+      const wolf = tok(a, /Ogre/i, 3.5); const g1 = tok(a, /Goblin/i, 5.5); const g2 = tok(a, /Goblin/i, 7.5);
+      await t.cmd('init.prepare', {});
+      const of = (id) => I(t).entries.find((e) => e.tokens.includes(id));
+      await t.cmd('init.group', { ids: [of(g1).id, of(g2).id] });
+      await t.cmd('init.set', { gid: of(g1).group, name: 'The pack', init: 5 });
+      await t.cmd('init.set', { id: of(wolf).id, name: 'Fang', init: 17 });
+      await t.cmd('init.set', { id: E(t, 'Ayla').id, init: 12 }); await t.cmd('init.set', { id: E(t, 'Bo').id, init: 8 });
+      const list = () => I(t).entries.map((e) => [e.pc || e.custom ? e.name : 'Goblin', e.init, e.group ? I(t).groups[e.group].name : null]);
+      const was = list();
+      t.eq(was, [['Fang', 17, null], ['Ayla', 12, null], ['Bo', 8, null], ['Goblin', 5, 'The pack'], ['Goblin', 5, 'The pack']], 'the list as prepared');
+      const b = await t.newMap('A look elsewhere (test)', { blank: true }); made.push(b);
+      const ogre = tok(b, /Ogre/i, 3.5); await t.settle();
+      t.eq([I(t).mapId, !!of(ogre), !!of(wolf)], [b, true, false], 'the other map has its own enemies');
+      await t.cmd('edit.open', { id: a });
+      t.eq(list(), was, 'back: as it was prepared');
+      await t.cmd('edit.open', { id: b }); await t.cmd('init.set', { id: E(t, 'Ayla').id, init: 20 }); await t.cmd('edit.open', { id: a });
+      t.eq(list(), [['Ayla', 20, null], was[0], was[2], was[3], was[4]], 'Ayla\'s new number stays, in its place');
+      const c = t.handle('map.duplicate', { id: a }).id; made.push(c); await t.settle();
+      await t.cmd('init.set', { id: of(wolf).id, init: 1 }); await t.cmd('edit.open', { id: a });
+      t.eq(of(wolf).init, 17, 'a number typed on a copy of the map leaves this one alone');
+      await t.cmd('init.clear', {}); await t.cmd('edit.open', { id: b }); await t.cmd('edit.open', { id: a });
+      t.eq([of(wolf).init, of(wolf).name === 'Fang'], [null, false], 'after Start over nothing old comes back');
+      // (review 25 Dec 2026) an enemy without a token comes along, and once taken out it stays out, on every map
+      const go = async (...ids) => { for (const id of ids) await t.cmd('edit.open', { id }); }; const boss = () => E(t, 'Boss');
+      await t.cmd('init.add', { name: 'Boss' }); await t.cmd('init.set', { id: boss().id, init: 14 });
+      await go(b); t.ok(boss(), 'Boss comes along'); await go(a); t.eq(boss() && boss().init, 14, 'and is there on the way back');
+      await t.cmd('init.remove', { id: boss().id }); await go(b); t.ok(!boss(), 'taken out: not on the other map'); await go(a); t.ok(!boss(), 'nor back here');
+      await t.cmd('init.add', { name: 'Boss' }); await go(b); await t.cmd('init.remove', { id: boss().id }); await go(a); t.ok(!boss(), 'taken out on the other map: gone here too');
+      await t.cmd('init.add', { name: 'Boss' }); await go(b, a); await t.cmd('init.clear', {}); await go(b, a); t.ok(!boss(), 'nor after Start over');
+      await t.cmd('init.add', { name: 'Boss' }); await go(b); await t.cmd('init.group', { ids: [boss().id, of(ogre).id] }); const g = boss().group; await go(a, b); t.eq([!!g, boss().group, of(ogre).group], [true, g, g], 'its group on the other map is kept');
+      const undo = (await t.cmd('init.remove', { id: boss().id })).undo; await t.cmd(undo.type, undo.payload); await t.cmd('init.clear', {}); await go(a); t.ok(boss(), 'taken out there and brought back by Undo: still on its own map');
+    } finally {
+      t.handle('init.clear', {});
+      t.handle('edit.open', { id: live });
+      for (const id of made) t.handle('map.remove', { id });
+      await t.settle();
+    }
+  });
+
+  // (Glinn 25 Dec 2026) a comma counts as a dot; what is no number leaves the old one; an emptied field clears it
+  area.quick('a turn-order number: "12,5" stays 12.5 and goes before 12, "14+3" leaves the old one, an emptied field clears it', async (t) => {
+    await fresh(t);
+    fight(t, [{ name: 'Mira', init: 15, pc: true }, { name: 'Wolf', init: 12 }, { name: 'Goblin', init: 9 }]);
+    try {
+      await t.g(`Play.TB.openPanel('init')`);
+      const sel = `.fp[data-id="init"] .ini-num[data-f="init:${E(t, 'Goblin').id}"]`;
+      const val = () => t.g(`(document.querySelector(${JSON.stringify(sel)}) || {}).value`);
+      await t.until(async () => (await val()) === '9', 4000, 'the Goblin\'s number');
+      const type = async (v) => { await t.g(`(() => { const f = document.querySelector(${JSON.stringify(sel)}); f.value = ${JSON.stringify(v)}; f.dispatchEvent(new Event('change')); })()`); await t.settle(); };
+      await type('14+3');
+      t.eq([E(t, 'Goblin').init, await val()], [9, '9'], 'no number: the old one stays');
+      await type('12,5');
+      await t.until(() => E(t, 'Goblin').init === 12.5, 3000, '12,5 read as 12.5');
+      await t.until(async () => (await val()) === '12.5', 3000, 'and shown');
+      t.handle('init.sort', {}); await t.until(() => t.state.init.entries.map((e) => e.name).join() === 'Mira,Goblin,Wolf', 3000, 'between 15 and 12');
+      await type('');
+      await t.until(() => E(t, 'Goblin').init === null, 3000, 'emptied: no number');
+    } finally {
+      t.handle('init.end', {});
+      await t.g(`Play.Floats.hide('init')`);
+    }
+  });
+
   // (review 14 Dec 2026, point 2) the turn order reads the token's number: the last Goblin left is just "Goblin"
   area.deep('the last token of a kind left loses its number in the turn order too; Undo brings it back', async (t) => {
     await fresh(t);

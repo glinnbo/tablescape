@@ -289,7 +289,7 @@ const LightsSetup = (() => {
             h('small', {}, 'A stormy night with lightning for a few seconds, then back to the table.')),
           h('div', { class: 'ctl-label' }, 'Effects one by one'),
           fxBox,
-          h('label', { class: 'ls-card' }, iconEl('power'), h('div', { class: 'grow' }, h('b', {}, 'Put the lamps back when Tablescape closes'), h('small', {}, 'They return to how they were before the game. Let go in the panel does the same at once.')), restore, h('span', { class: 'switch' })),
+          h('label', { class: 'ls-card' }, iconEl('power'), h('div', { class: 'grow' }, h('b', {}, 'Put the lamps back when Tablescape closes'), h('small', {}, 'They return to how they were before the game. As before in the panel does the same at once.')), restore, h('span', { class: 'switch' })),
           h('div', { class: 'ctl-row' }, c().btn('Fine-tuning …', 'adjustments', () => ctx.openTune(), { kind: 'small ghost', tip: 'Light colours, each effect on or off, lamps by hand' })),
         ];
       }

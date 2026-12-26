@@ -16,7 +16,8 @@ function inline(src) {
   const out = [];
   // a backslash keeps the next punctuation as it is: kept aside as a private character, put back escaped at the end
   const kept = [];
-  let s = String(src).replace(/\\(.)/g, (m, c) => (PUNCT.includes(c) ? (kept.push(c), `\uE000${kept.length - 1}\uE001`) : m));
+  // (audit 25 Dec 2026: in a table a note writes [[Place\|its words]], the backslash is the table's)
+  let s = String(src).replace(/(\[\[[^\]\n]{0,200}?)\\\|/g, '$1|').replace(/\\(.)/g, (m, c) => (PUNCT.includes(c) ? (kept.push(c), `\uE000${kept.length - 1}\uE001`) : m));
   // code spans first: what is inside them is only escaped
   const re = /(`+)([\s\S]*?[^`])\1(?!`)/g;
   let at = 0; let m;
@@ -31,7 +32,7 @@ function inline(src) {
 // (22 Dec 2026) a wiki link of a note ([[Place]], [[Place|its words]], [[Place#part]]): its words; ![[a file]]: nothing
 const wiki = (s) => s.replace(/!\[\[[^\]]*\]\]/g, '').replace(/\[\[([^\]|]*)\|([^\]]*)\]\]/g, '$2').replace(/\[\[([^\]#]*)(?:#[^\]]*)?\]\]/g, '$1');
 function emph(s) {
-  let t = wiki(esc(s));
+  let t = esc(wiki(s)); // (audit 25 Dec 2026: the link first, then escaped: an apostrophe becomes &#39;, and its # was taken for a part of the note: [[Raven's Keep]] showed "Raven&")
   t = t.replace(/!\[([^\]]*)\]\([^)]*\)/g, '$1'); // a picture: its words only, nothing is loaded
   t = t.replace(/\[([^\]]+)\]\((?:[^)(]|\([^)]*\))*\)/g, '$1'); // a link: its words only, it goes nowhere
   t = t.replace(/\[([^\]]+)\]\[[^\]]*\]/g, '$1');
@@ -147,6 +148,42 @@ function list(lines, i, ctx) {
   return { html: `<${tag}${ordered && start !== 1 ? ` start="${start}"` : ''}>${items.join('')}</${tag}>`, next: i };
 }
 
+// (Glinn 25 Dec 2026) a property block with a blank line under its first ---: out only when every line up to the closing ---
+// is plainly a property (name: value, a list or more lines of one); a letter that begins with a rule stays as it is
+function looseProps(src) {
+  const top = /^\s*---[ \t]*\n(?=[ \t]*\n)/.exec(src); if (!top) return src;
+  let at = top[0].length; let n = 0;
+  while (at < src.length) {
+    let e = src.indexOf('\n', at); if (e < 0) e = src.length;
+    const l = src.slice(at, e); at = e + 1;
+    if (/^(?:---|\.\.\.) *$/.test(l)) return n ? src.slice(at) : src;
+    if (blank(l)) continue;
+    if (/^[\p{L}\p{N}_"'][^:.,;!?]{0,40}: +\S/u.test(l)) { n++; continue; }
+    if (/^[\p{L}\p{N}_"'][^:.,;!?]{0,40}: *$/u.test(l) || (n && /^(?: +|- )\S/.test(l))) continue;
+    if (/^ *- \S/.test(l)) continue;
+    return src;
+  }
+  return src;
+}
+// the hidden comments out of a note: %% … %% and <!-- … -->, not in a code block. (Glinn 25 Dec 2026: one %% without its end
+// hides the rest of the note, as in Obsidian: what the GM hid was shown to the players. One right after a number ("100 %%") is
+// text, unless it has an end of its own or a word right behind it: "Room 12 %%a trap%%" stays hidden)
+function hidden(src) {
+  const re = /(^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\2[^\n]*$)|%%|<!--[\s\S]*?-->/gm;
+  let all = null; let n = 0; // (where the %% are, and how many are still to come after one)
+  const later = (i) => { if (!all) all = [...src.matchAll(re)].filter((x) => x[0] === '%%').map((x) => x.index); while (n < all.length && all[n] <= i) n++; return all.length - n; };
+  let out = ''; let at = 0; let m;
+  while ((m = re.exec(src))) {
+    const i = m.index; out += src.slice(at, i); at = re.lastIndex;
+    if (m[1]) { out += m[1]; continue; }
+    if (m[0] !== '%%') continue;
+    if (/\d$|\d $/.test(src.slice(Math.max(0, i - 2), i)) && !(src[i - 1] === ' ' && /[\p{L}\p{N}[(]/u.test(src[at] || '')) && later(i) % 2 === 0) { out += '%%'; continue; }
+    const end = src.indexOf('%%', at); if (end < 0) return out;
+    at = re.lastIndex = end + 2;
+  }
+  return out + src.slice(at);
+}
+
 // the file's text → { html, title }. kind: 'md' or 'txt' (plain paragraphs, every line kept)
 function render(text, kind = 'md') {
   const src = String(text || '').replace(/^﻿/, '').replace(/\r\n?/g, '\n').replace(/\t/g, '    ');
@@ -156,8 +193,10 @@ function render(text, kind = 'md') {
   }
   // (22 Dec 2026, Glinn's notes as handouts) the block of a note's properties at its top (type, tags, where it came from)
   // and its hidden comments (%% … %%) are the GM's own: they go to no TV and no phone
-  const body = src.replace(/^\s*---[ \t]*\n(?=[ \t]*[\w"'-][^\n:]*:(?:[ \t]|\n))(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\n|$)/, '')
-    .replace(/(^ {0,3}(`{3,}|~{3,})[\s\S]*?^ {0,3}\2[^\n]*$)|%%[\s\S]*?%%/gm, (m, code) => code || '');
+  // (audit 25 Dec 2026: also when the first property starts with a letter like Ä, which \w does not know, and the comments every
+  // Markdown reader hides, <!-- … -->: both were shown to the players)
+  const loose = looseProps(src);
+  const body = hidden(loose !== src ? loose : src.replace(/^\s*---[ \t]*\n(?=[ \t]*[\p{L}\p{N}_"'-][^\n:]*:(?:[ \t]|\n))(?:[^\n]*\n)*?(?:---|\.\.\.)[ \t]*(?:\n|$)/u, ''));
   const ctx = { title: null };
   const html = blocks(body.split('\n'), ctx);
   return { html, title: ctx.title || '' };

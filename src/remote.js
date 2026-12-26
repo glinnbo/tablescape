@@ -2,7 +2,8 @@
 // Beta 4: phones and tablets, served by Tablescape itself on the home network. Nothing listens until something needs
 // it (F1: a code shown, players moving; main.js wakeRemote), and never while Tablescape settings → This screen is off.
 //   GET  /                 the page (src/remote/): the DM's Stream Deck, or the player screen, by the device's role
-//   GET  /api/face/<k>?t=  a portrait the state names (only those: nothing else of the computer is served); &w=200 a small one
+//   GET  /api/face/<k>?t=  a portrait the state names (only those: nothing else of the computer is served); &w=200 a small one; &face=1 a small one, see-through kept
+//   GET  /api/text/<k>?t=  the words of a text handout the state names (gated as the pictures are)
 //   POST /api/pair         { key, id, kind, name } → a token for this device; the key says DM or players (two QR codes)
 //   GET  /api/events?t=    the state, pushed when it changes (server-sent events; the browser reconnects by itself)
 //   POST /api/do           { t, op, arg } → main.js does it (run, init, lights, sound); a player's phone only its token (pick, move, aim, calib, dash, point)
@@ -47,6 +48,7 @@ const safeEq = (a, b) => { const x = Buffer.from(String(a)); const y = Buffer.fr
 const newToken = () => crypto.randomBytes(18).toString('base64url');
 
 function createRemote(o) {
+  const faceFiles = new Map(); // (audit 25 Dec 2026) key → file, for every address ever given out: only faces (below) says what may be fetched, and by whom
   const cfg = () => o.cfg();
   const log = o.log || (() => {});
   let server = null; let port = null; let err = null; let boundTo = null;
@@ -61,6 +63,7 @@ function createRemote(o) {
   let faceDev = null; let faceSeen = null; // (while a state is built: for which device; which keys the update named)
   if (!cfg().key) { cfg().key = newToken(); o.save(); }
   if (!cfg().playerKey) { cfg().playerKey = newToken(); o.save(); }
+  if (!cfg().textKey) { cfg().textKey = newToken(); o.save(); } // (Glinn 25 Dec 2026: in the address of a text handout, so that nobody can try file names against it)
   const devs = () => { if (!Array.isArray(cfg().devices)) cfg().devices = []; return cfg().devices; };
   // (the party screen in a window of this PC is gone: its own pass, kept here before, signs in nothing any more)
   if (cfg().localToken) { delete cfg().localToken; o.save(); }
@@ -180,6 +183,13 @@ function createRemote(o) {
   }
   async function api(req, res, u) {
     if (u.pathname === '/api/events' && req.method === 'GET') { events(req, res, u); return; }
+    const tm = /^\/api\/text\/(t[A-Za-z0-9_-]{8,40})$/.exec(u.pathname);
+    if (tm && req.method === 'GET') { // (Glinn 25 Dec 2026: a text handout's words, once per phone and correction; only for a device whose state names it right now)
+      const d = devBy(u.searchParams.get('t')); const e = faces.get(tm[1]);
+      const T = d && e && e.devs.has(d.id) && o.text ? o.text(e.file) : null;
+      send(res, T ? 200 : 404, T ? { ok: true, rev: T.rev, html: T.html } : { ok: false });
+      return;
+    }
     const fm = /^\/api\/face\/([A-Za-z0-9_-]{8,40})$/.exec(u.pathname);
     if (fm && req.method === 'GET') {
       const d = devBy(u.searchParams.get('t')); const e = faces.get(fm[1]);
@@ -195,7 +205,17 @@ function createRemote(o) {
         res.end(req.method === 'HEAD' ? undefined : rp.buf);
         return;
       }
-      if (w && o.thumb && !/\.mp4$/i.test(file)) {
+      // (Glinn 25 Dec 2026) a face: small, with its see-through edges; one that moves or can't be made small goes out as it is
+      if (w && o.face && u.searchParams.get('face')) {
+        const fp = await o.face(file).catch(() => null);
+        if (fp) {
+          const tag = `"f${fm[1]}-s${fp.sig}-${fp.buf.length}"`;
+          if (req.headers['if-none-match'] === tag) { res.writeHead(304, { ETag: tag }); res.end(); return; }
+          res.writeHead(200, { 'Content-Type': fp.type, 'Cache-Control': 'private, no-cache', ETag: tag });
+          res.end(fp.buf);
+          return;
+        }
+      } else if (w && o.thumb && !/\.mp4$/i.test(file)) {
         const th = await thumbOf(file, w);
         if (th) {
           const tag = `"f${fm[1]}-w${th.w}-${th.sig}"`;
@@ -268,6 +288,9 @@ function createRemote(o) {
   }
 
   // ------------------------------------------------------------------ the state, pushed
+  // (audit 25 Dec 2026) a phone asleep in a pocket keeps its line open but takes nothing: every state and ping of the
+  // evening was kept in memory for it. With this much waiting it gets no more; once it reads again, the newest state.
+  const full = (c) => c.res.writableLength > 256 * 1024;
   function pushOne(c) {
     let s;
     faceDev = c.dev;
@@ -275,12 +298,13 @@ function createRemote(o) {
     // (bug hunt MA6, 30 Nov 2026) a device may fetch the pictures its own state names. They used to be noted while
     // the state was built, but the part all devices share is built once and kept (main.js remoteBase): only the first
     // device of the round was noted, and the GM's phone showed letters for portraits once a player's phone came first.
-    for (const m of s.matchAll(/\/api\/face\/([A-Za-z0-9_-]{8,40})/g)) {
-      const e = faces.get(m[1]); if (!e) continue;
+    for (const m of s.matchAll(/\/api\/(?:face|text)\/([A-Za-z0-9_-]{8,40})/g)) {
+      let e = faces.get(m[1]);
+      if (!e) { if (!faceFiles.has(m[1])) continue; faces.set(m[1], e = { file: faceFiles.get(m[1]), devs: new Set() }); } // (audit 25 Dec 2026: forgotten while no phone's state named it, but main.js keeps the shared part of the state up to 10 s with its address in it: a phone that came back got a 404 and showed letters)
       e.devs.add(c.dev.id);
       if (faceSeen) { if (!faceSeen.has(m[1])) faceSeen.set(m[1], new Set()); faceSeen.get(m[1]).add(c.dev.id); }
     }
-    if (s === c.last) return;
+    if (s === c.last || full(c)) return;
     c.last = s;
     c.res.write(`data: ${s}\n\n`);
   }
@@ -302,7 +326,7 @@ function createRemote(o) {
       if (!clients.size) { clearInterval(tickT); tickT = null; return; }
       ticks += 1;
       pushAll();
-      if (ticks % 5 === 0) for (const c of clients) c.res.write('event: ping\ndata: 1\n\n'); // moments end on their own; the ping keeps routers from closing the line, and tells the page the line still works
+      if (ticks % 5 === 0) for (const c of clients) if (!full(c)) c.res.write('event: ping\ndata: 1\n\n'); // moments end on their own; the ping keeps routers from closing the line, and tells the page the line still works
     }, 1000);
   }
   function events(req, res, u) {
@@ -318,7 +342,8 @@ function createRemote(o) {
     if (d.role !== 'player' && host && !/^(127\.|localhost|\[::1\])/i.test(host) && host !== cfg().dmHost) { cfg().dmHost = host; o.save(); }
     d.seen = Date.now();
     res.write('retry: 1500\n\n');
-    res.write(`event: hello\ndata: ${JSON.stringify({ role: d.role, device: { id: d.id, name: d.name, kind: d.kind }, label: o.label })}\n\n`);
+    // (Glinn 25 Dec 2026: a page from before says no v: it does not know to fetch a text's words. Another label makes it load itself again)
+    res.write(`event: hello\ndata: ${JSON.stringify({ role: d.role, device: { id: d.id, name: d.name, kind: d.kind }, label: u.searchParams.get('v') ? o.label : `${o.label} ` })}\n\n`);
     pushOne(c);
     req.on('close', () => { clients.delete(c); if (!clients.size) faces.clear(); d.seen = Date.now(); o.onChange(); }); // (bug hunt PH5, 30 Nov 2026: the last phone gone: no picture may be fetched any more. The list is only made anew while a phone is connected, so a handout taken back meanwhile stayed fetchable) // (seen: when it left; it keeps its character until another phone picks it)
     o.onChange(); // the panel shows it connected
@@ -328,8 +353,18 @@ function createRemote(o) {
   function faceUrl(file) {
     if (!file) return null;
     const k = crypto.createHash('sha1').update(String(file)).digest('base64url').slice(0, 16);
+    faceFiles.set(k, String(file));
     if (!faces.has(k)) faces.set(k, { file: String(file), devs: new Set() }); // (which devices may fetch it: pushOne, from the state each one is sent)
     return `/api/face/${k}`;
+  }
+
+  // a text handout named in the state: the address of its words. The same for the same file, also when the GM corrects it
+  function textUrl(file) {
+    if (!file) return null;
+    const k = `t${crypto.createHash('sha1').update(`${cfg().textKey}|${file}`).digest('base64url').slice(0, 16)}`;
+    faceFiles.set(k, String(file));
+    if (!faces.has(k)) faces.set(k, { file: String(file), devs: new Set() });
+    return `/api/text/${k}`;
   }
 
   // ------------------------------------------------------------------ the Toolbox panel
@@ -382,6 +417,7 @@ function createRemote(o) {
       case 'unforget': { // Undo of Forget: the device as it was, its pass working again (only a device forgotten minutes ago)
         const d = forgotten.get(p.id);
         if (!d || Date.now() - d.at > 10 * 60e3 || devs().some((x) => x.id === d.dev.id)) return { ok: false };
+        if (d.dev.char && devs().some((x) => x.char === d.dev.char)) delete d.dev.char; // (audit 25 Dec 2026: another phone picked that character meanwhile: one character, one phone)
         forgotten.delete(p.id); cfg().devices = [...devs(), d.dev]; o.save();
         return { ok: true };
       }
@@ -399,7 +435,7 @@ function createRemote(o) {
     }
   }
   const connected = (d) => !!d && [...clients].some((c) => c.dev === d || c.dev.id === d.id);
-  return { start: ensure, stop: () => stop(true), view, action, changed, faceUrl, connected, get running() { return !!server; } };
+  return { start: ensure, stop: () => stop(true), view, action, changed, faceUrl, textUrl, connected, get running() { return !!server; } };
 }
 
 module.exports = createRemote;

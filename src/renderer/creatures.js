@@ -590,7 +590,7 @@ const Creatures = (() => {
   const swirlSrc = new Map();
   // Q3 (open point): a map switched: the picture copies of effects not on it go; the work canvases shrink
   function forget(keep) {
-    for (const M of [swirlSrc, turnSrc]) for (const id of [...M.keys()]) if (!keep.has(id)) M.delete(id);
+    for (const M of [swirlSrc, turnSrc, rollSrc]) for (const id of [...M.keys()]) if (!keep.has(id.split('|')[0])) M.delete(id); // (audit 25 Dec 2026: a Box's strips too; turnSrc and rollSrc are kept by effect and stroke)
     if (work) { work.width = 1; work.height = 1; }
   }
   // how far the water is twisted at the eye right now (it breathes slowly; also for the engine's water, living.js)

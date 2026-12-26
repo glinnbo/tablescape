@@ -18,7 +18,8 @@ const CommandSearch = (() => {
   function parseDice(q) {
     const m = /^(\d{0,2})\s*d\s*(\d{1,3})\s*(?:([+-])\s*(\d{1,3}))?$/i.exec(q.trim());
     if (!m) return null;
-    const n = Math.max(1, Math.min(20, Number(m[1] || 1))); const sides = Number(m[2]);
+    const n = Math.max(1, Math.min(12, Number(m[1] || 1))); // (audit 25 Dec 2026: 12 dice are the most the table rolls, 99:59 its longest countdown: the row says what comes)
+    const sides = Number(m[2]);
     if (![4, 6, 8, 10, 12, 20, 100].includes(sides)) return null;
     const bonus = m[3] ? (m[3] === '-' ? -1 : 1) * Number(m[4]) : 0;
     return { n, sides, bonus, text: `${n}d${sides}${bonus ? ` ${bonus > 0 ? '+' : '−'} ${Math.abs(bonus)}` : ''}` };
@@ -26,12 +27,12 @@ const CommandSearch = (() => {
   function parseTime(q) {
     const t = q.trim().toLowerCase();
     let m = /^(\d{1,3}):(\d{2})$/.exec(t);
-    if (m) return Number(m[1]) * 60 + Number(m[2]);
+    if (m) return Math.min(5999, Number(m[1]) * 60 + Number(m[2]));
     m = /^(\d{1,4}(?:[.,]\d+)?)\s*(m|min|mins|minute|minutes|s|sec|secs|second|seconds|h|hour|hours)$/.exec(t);
     if (!m) return null;
     const v = Number(m[1].replace(',', '.')); const u = m[2][0];
     const s = Math.round(u === 'h' ? v * 3600 : u === 'm' ? v * 60 : v);
-    return s >= 1 && s <= 6 * 3600 ? s : null;
+    return s >= 1 && s <= 6 * 3600 ? Math.min(5999, s) : null;
   }
   const clock = (s) => `${Math.floor(s / 60)}:${String(s % 60).padStart(2, '0')}`;
 
@@ -60,6 +61,8 @@ const CommandSearch = (() => {
 
     // ---------- everything it can find, each with what it does ----------
     const act = (label, run) => ({ label, run });
+    // (Glinn 25 Dec 2026: what is on already says "Take off", as Enter then does) looked up each time the line is drawn; one that changed since the word was read does nothing
+    const swap = (it, word, off = 'Take off', run = () => ctx.hot(it)) => { const on = !!ctx.live(it); return act(on ? off : word, () => (!!ctx.live(it) === on ? run() : null)); };
     let made = 0; // (for the self-test: how often the list was made)
     function items() {
       made++;
@@ -73,7 +76,7 @@ const CommandSearch = (() => {
           if (l.role !== 'token') continue;
           const label = `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''}`;
           put({ key: `tok:${l.id}`, group: 'On this map', rank: 0, label, sub: `${m.name}${l.hidden ? ' · hidden from the players' : ''}`, thumb: l.path, thumbKind: l.kind === 'video' ? 'video' : 'image', round: true,
-            acts: [act('Select', () => ctx.selectToken(l.id)), act(l.hidden ? 'Show to the players' : 'Hide from the players', () => { const hid = !l.hidden; return ctx.cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) UI.toast(`${label}: ${hid ? 'hidden' : 'shown'}`, { undo: () => ctx.cmd('history.undo', { mapId: r.mapId }) }); return r; }); }),
+            acts: [act('Select', () => ctx.selectToken(l.id)), act(l.hidden ? 'Show to the players' : 'Hide from the players', () => { const hid = !l.hidden; return ctx.cmd('layer.update', { id: l.id, hidden: hid }).then((r) => { if (r && r.ok) UI.toast(`${label}: ${hid ? 'hidden' : 'shown'}`, { undo: () => ctx.cmd('history.undo', { mapId: r.mapId, step: r.step }) }); return r; }); }),
               act('Turn order', () => ctx.toggleTurn(l)), act('Remove', () => ctx.removeToken(l))] });
         }
         for (const tr of m.triggers || []) put({ key: `trg:${tr.id}`, group: 'On this map', rank: 0.5, label: tr.name, sub: `Trigger · ${tr.steps.length} step${tr.steps.length === 1 ? '' : 's'}`, icon: 'bolt', acts: [act('Run', () => ctx.runTrigger(tr.id))] });
@@ -98,12 +101,12 @@ const CommandSearch = (() => {
           if (!e.label || !(e.kind === 'region' || e.kind === 'emitter')) continue;
           put({ key: `fx:${e.kind}:${e.id}`, group: 'Effects', rank: 2.5, label: e.label, sub: `Effects · ${e.kind === 'region' ? 'you paint it' : 'you place it'}`, icon: e.icon || 'flame', acts: [act(e.kind === 'region' ? 'Paint' : 'Place', () => ctx.armEffect(e))] });
         }
-        for (const w of FXDATA.WEATHER || []) if (w.id !== 'none') put({ key: `wx:${w.id}`, group: 'Effects', rank: 2.4, label: w.label, sub: 'Weather · this map', icon: w.icon || 'cloud', acts: [act('Set', () => ctx.hot({ kind: 'weather', ref: w.layers || [], label: w.label }))] });
+        for (const w of FXDATA.WEATHER || []) if (w.id !== 'none') put({ key: `wx:${w.id}`, group: 'Effects', rank: 2.4, label: w.label, sub: 'Weather · this map', icon: w.icon || 'cloud', get acts() { return [swap({ kind: 'weather', ref: w.layers || [], label: w.label }, 'Set')]; } });
         for (const md of FXDATA.MOODS || []) put({ key: `mood:${md.id}`, group: 'Effects', rank: 2.3, label: md.label, sub: 'Time of day · this map', icon: md.icon || 'sun', acts: [act('Set', () => ctx.hot({ kind: 'light', ref: md.id, label: md.label }))] });
       }
       // screen effects, Soundboard sounds
       for (const d of Moments.LIST) put({ key: `mo:${d.id}`, group: 'Screen effects', rank: 2.6, label: d.label, sub: `Screen effect${d.dur ? '' : ' · until stopped'}`, icon: d.icon, acts: [act('Play', () => ctx.hot({ kind: 'moment', ref: d.id, label: d.label }))] });
-      for (const p of ctx.boardPads()) put({ key: `pad:${p.key}`, group: 'Sounds', rank: 2.7, label: p.name, fav: p.fav, sub: `Soundboard${p.files.length > 1 ? ` · one of ${p.files.length}` : ''}`, icon: 'volume', acts: [act('Play', () => ctx.playPad(p))] });
+      for (const p of ctx.boardPads()) put({ key: `pad:${p.key}`, group: 'Sounds', rank: 2.7, label: p.name, fav: p.fav, sub: `Soundboard${p.files.length > 1 ? ` · one of ${p.files.length}` : ''}`, icon: 'volume', get acts() { return [swap({ kind: 'sound', ref: { pad: p.key }, label: p.name }, 'Play', 'Stop', () => ctx.playPad(p))]; } });
       // the library
       const LIB = { maps: ['Maps', 'New map from this', (x) => ctx.libActs(x)[0].action()], tokens: ['Tokens', 'Place', (x) => ctx.place(x, 'token')], assets: ['Assets', 'Place', (x) => ctx.place(x, 'asset')],
         portraits: ['Portraits', 'Into the Conversation', (x) => ctx.talk(x)], handouts: ['Handouts', 'Show on the table', (x) => ctx.cmd('handout.show', { path: x.path, add: true }).then((r) => { if (r && r.error) UI.toast(r.error, { kind: 'error' }); else if (r && r.undo) UI.toast(r.label, { undo: () => ctx.cmd(r.undo.type, r.undo.payload) }); return r; })], // (YK6)
@@ -116,11 +119,12 @@ const CommandSearch = (() => {
         if (!L || (x.cat === 'sounds' && /^Audio\/SFX\//i.test(x.rel))) continue; // (Audio/SFX: the Soundboard's pads above)
         const off = (x.cat === 'tokens' || x.cat === 'assets' || x.cat === 'overlays') && !m;
         const own = ctx.libActs ? ctx.libActs(x).map((a) => act(a.label.replace(/ \(.*\)$/, ''), a.action)) : [];
-        const acts = [...(own.length ? own : [act(L[1], () => L[2](x))]),
+        const hot = x.cat === 'overlays' ? { kind: 'overlay', ref: { path: x.path, kind: x.kind, cat: x.cat }, label: niceName(x.name) } : x.cat === 'sounds' ? { kind: 'sound', ref: { path: x.path, kind: 'audio', cat: 'sounds' }, label: niceName(x.name) } : null; // (on this map already: Take off comes first)
+        const base = [...(own.length ? own : [act(L[1], () => L[2](x))]),
           ...(ch && x.cat !== 'maps' ? [act(`Ready for ${ch.name}`, () => ctx.ready.add(ctx.ready.kindOf(x.cat), [{ path: x.path, name: niceName(x.name) }]))] : []),
           ...(ctx.showInLibrary ? [act('Show in the Library', () => ctx.showInLibrary(x))] : [])];
         put({ key: `lib:${x.rel || x.path}`, group: 'Library', rank: 4, label: niceName(x.name), off, fav: !!x.fav, sub: off ? `${L[0]} · Open a map first` : `${L[0]}${x.rel ? ` · ${x.rel.split('/').slice(1, -1).join(' / ') || L[0]}` : ''}`.replace(/ · (\w+)$/, (a, b) => (b === L[0] ? '' : a)),
-          thumb: x.kind === 'image' ? x.path : null, round: x.cat === 'tokens', icon: x.cat === 'sounds' ? 'volume' : x.cat === 'portraits' ? 'user' : x.cat === 'handouts' ? 'script' : x.cat === 'maps' ? 'map-2' : 'photo', acts });
+          thumb: x.kind === 'image' ? x.path : null, round: x.cat === 'tokens', icon: x.cat === 'sounds' ? 'volume' : x.cat === 'portraits' ? 'user' : x.cat === 'handouts' ? 'script' : x.cat === 'maps' ? 'map-2' : 'photo', get acts() { return hot && ctx.live(hot) ? [swap(hot, ''), ...base] : base; } });
       }
       // YR19: the party, each hero once: placed in the middle of the map, or picked when already there
       for (const c of s.chars || []) {
@@ -206,7 +210,8 @@ const CommandSearch = (() => {
       const q = input.value;
       list.replaceChildren(); rowsNow = []; rowEls = [];
       const row = (it, hl) => {
-        const i = rowsNow.length; rowsNow.push(it);
+        const i = rowsNow.length; rowsNow.push({ ...it, src: it }); // (its words as they are now; src: to see whether they changed, sync)
+        it = rowsNow[i];
         const pic = it.thumb ? Thumbs.img(it.thumb, it.thumbKind || 'image', null, 'ck-pic') : iconEl(it.icon || 'search'); // (VC3: the small copy, not the original file)
         const label = hl ? highlight(it.label, hl) : [it.label];
         const verb = it.acts && it.acts.length ? h('span', { class: 'ck-verb' }) : null;
@@ -242,6 +247,9 @@ const CommandSearch = (() => {
       list.hidden = !open;
       const on = list.querySelector('.ck-row.on'); if (on) on.scrollIntoView({ block: 'nearest' });
     }
+    // (Glinn 25 Dec 2026) a new state while the list is open: a weather, overlay or sound that came on or went off meanwhile gets its right word
+    const words = (it) => (it.acts || []).map((a) => a.label).join('|');
+    function sync() { if (open && rowsNow.some((r) => words(r) !== words(r.src))) { alt = 0; render(); } }
     // the letters typed, marked in the name
     function highlight(label, q) {
       const L = norm(label); const words = q.split(' ').filter(Boolean).sort((a, b) => b.length - a.length);
@@ -285,7 +293,7 @@ const CommandSearch = (() => {
       if (e.key === 'Enter') { e.preventDefault(); run(active, alt); }
     });
     function focus() { input.focus(); input.select(); }
-    return { el: bar, focus, close, isOpen: () => open, _made: () => made, _results: (q) => { fresh(); const r = results(q); return r.lead ? [...r.lead, ...r.groups.flatMap(([, g]) => g.list)].map((x) => ({ key: x.key, label: x.label, group: x.group, acts: (x.acts || []).map((a) => a.label) })) : r.map((x) => ({ key: x.key, label: x.label, acts: x.acts.map((a) => a.label) })); }, _loadLib: async () => { libAt = 0; await loadLib(); }, parseDice, parseTime };
+    return { el: bar, focus, close, sync, isOpen: () => open, _made: () => made, _results: (q) => { fresh(); const r = results(q); return r.lead ? [...r.lead, ...r.groups.flatMap(([, g]) => g.list)].map((x) => ({ key: x.key, label: x.label, group: x.group, acts: (x.acts || []).map((a) => a.label) })) : r.map((x) => ({ key: x.key, label: x.label, acts: x.acts.map((a) => a.label) })); }, _loadLib: async () => { libAt = 0; await loadLib(); }, parseDice, parseTime };
   }
   return { create, parseDice, parseTime };
 })();

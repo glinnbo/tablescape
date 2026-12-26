@@ -190,6 +190,7 @@ class TreeWind {
     this.wind = { ...WIND_DEFAULTS };
     this.variation = 1;                 // 0 = every tree of a variant identical, 1 = tuned variation
     this.shadows = true;
+    this.only = null;                   // Tablescape: 'crown' (no shadow on the ground) or 'ground' (that shadow alone): tree-lite.js
     this.debugLayers = false;           // tint each layer a different colour
     this.animate = true;                // false = freeze all movement (static trees)
     this.time = 0; this.rustleT = 0; this.branchT = 0; this.gustT = 0;
@@ -422,7 +423,7 @@ class TreeWind {
       gl.uniform1f(U.uRot, rot);
       gl.uniform1f(U.uFlip, S.flip);
       gl.uniform1f(U.uScale, scale*S.scl);
-      if (this.shadows && (this.shadows !== 'ground' || i === fp)) {
+      if (this.shadows && (this.shadows !== 'ground' || i === fp) && (!this.only || (this.only === 'ground') === (i === fp))) {
         const isGround = i === fp;                    // the footprint layer shades the ground (and what lies under it)
         const dd = tree.size*(isGround ? sd.groundOffset : sd.layerOffset*(1 + (i - base)*0.25));
         const follow = isGround ? 0.6 : 1;
@@ -435,6 +436,7 @@ class TreeWind {
         gl.uniform1f(U.uTintAmt, 0);
         gl.drawArrays(gl.TRIANGLES, 0, 6);
       }
+      if (this.only === 'ground') continue;
       gl.bindTexture(gl.TEXTURE_2D, L.tex);
       gl.uniform2f(U.uSize, L.w, L.h);
       gl.uniform2f(U.uAnchor, L.cx, L.cy);

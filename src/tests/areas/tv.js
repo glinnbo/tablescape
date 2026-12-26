@@ -6,6 +6,47 @@ module.exports = (area) => {
   area.title('The TV');
   area.before(async (K) => { await K.openDemo(); });
 
+  area.quick('empty drawing layers are out of the picture: hidden on a bare map, there with their effect, gone after it; what is hidden is blank', async (t) => {
+    const was = t.state.editMapId; const id = await t.newMap('Empty layers', { tv: true });
+    try {
+      // (the layers in the picture; an `!` before one that is hidden though something is drawn on it)
+      const look = (w, ev) => w(`(() => { const V = ${ev}; const k = document.createElement('canvas'); k.width = 96; k.height = 54; const g = k.getContext('2d', { willReadFrequently: true });
+        const all = [...Object.entries(V.cv).map(([n, c]) => [n, c.el]), ['wake', V.wakeCv]]; const out = [];
+        for (const [n, el] of all) { if (getComputedStyle(el).display !== 'none') { out.push(n); continue; } g.clearRect(0, 0, 96, 54); g.drawImage(el, 0, 0, 96, 54); if (g.getImageData(0, 0, 96, 54).data.some((x) => x)) out.push('!' + n); }
+        return out.sort().join(); })()`);
+      const both = async () => [await look(t.g, 'Play.view()'), await look(t.t, 'Table.liveView()')];
+      const till = async (want, what) => { let b; try { await t.until(async () => { b = await both(); return want(b); }, 8000, what); } catch { t.ok(false, what, b); } };
+      t.handle('grid.update', { mapId: id, show: true });
+      await till((b) => b.every((x) => x === 'grid'), 'a bare map: only the grid');
+      t.handle('grid.update', { mapId: id, show: false });
+      await till((b) => b.every((x) => x === ''), 'without its lines: none');
+      t.handle('weather.add', { mapId: id, type: 'rain' }); t.handle('light.update', { mapId: id, darkness: 0.6 });
+      const r = await t.t('(() => { const r = Table.liveView().tableRectInMap(); return [r.x + r.w / 2, r.y + r.h / 2]; })()');
+      t.handle('spell.add', { mapId: id, name: 'Fireball', shape: 'sphere', size: 20, skin: 'fire', x: r[0], y: r[1], mode: 'stay' });
+      await till((b) => ['light', 'spell', 'weather'].every((n) => b[1].split(',').includes(n)) && b.every((x) => !x.includes('!')), 'rain, darkness and a spell: their layers are there on the TV');
+      const m = () => t.store.map(id);
+      for (const s of [...m().spells]) t.handle('spell.remove', { mapId: id, id: s.id });
+      for (const l of [...m().weather.layers]) t.handle('weather.remove', { mapId: id, id: l.id, fade: 0 });
+      t.handle('light.update', { mapId: id, darkness: 0 });
+      await till((b) => b.every((x) => x === ''), 'all taken away: none again');
+    } finally { t.handle('edit.open', { id: was }); await t.send(); }
+  });
+
+  area.quick('the map picture\'s layer stays lifted out on the TV: from the start, after a move, painted anew after a zoom; not on the GM screen', async (t) => {
+    const was = t.state.editMapId; const own = await t.newMap('Held picture', { tv: true });
+    try {
+      t.handle('bg.set', { mapId: own, path: t.lib('maps').find((x) => x.kind === 'image').path });
+      const held = () => t.t(`(() => { const V = Table.liveView(); return V.mapA.style.willChange === 'transform' && !V.live && V.bgNode && V.bgNode.nw ? V.heldKey : ''; })()`);
+      const k0 = await t.until(async () => { const a = await held(); await t.sleep(700); return a && (await held()) === a && a; }, 10000, 'lifted out before any move'); // (the picture just set is loaded twice)
+      await t.t(`(() => { const V = Table.liveView(); const v = V.map.view; V.setViewLive({ x: v.x + 1, y: v.y, zoom: v.zoom }); V.endLive(); window.__held = V.mapA.style.willChange + V.heldKey; })()`);
+      t.eq(await t.t('window.__held'), `transform${k0}`, `still lifted out after a move, not put back`);
+      const v = t.store.map(own).view; t.handle('view.update', { mapId: own, x: v.x, y: v.y, zoom: v.zoom * 1.5 });
+      t.ok(await t.until(async () => { const k = await held(); return k && k !== k0; }, 5000, 'after a zoom'), 'painted for the new size and lifted out again');
+      t.eq(await t.g('Play.view().mapA.style.willChange'), '', 'the GM screen as before');
+      for (const [on, js, w] of [['the GM screen', 'Play.view()', t.g], ['the TV', 'Table.liveView()', t.t]]) t.ok(await w(`(() => { const V = ${js}; return V.v.zoom === 1.5 && [V.mapAW, V.mapAT].every((e) => e.style.transform === V.mapA.style.transform); })()`), `the travel assets' layers lie where the map lies, ${on}`);
+    } finally { t.handle('edit.open', { id: was }); await t.send(); }
+  });
+
   area.quick('T sends the map: the TV opens and plays it', async (t) => {
     t.gm().webContents.focus();
     await t.key('T');
@@ -1695,6 +1736,30 @@ module.exports = (area) => {
     t.handle('map.remove', { id });
   });
 
+  // (Glinn 25 Dec 2026) Ctrl Z took the Travel card's settings back with an older step, and the boat jumped
+  area.quick('Travel: a boat\'s own speed and what goes with the map survive an Undo of something older; nothing jumps', async (t) => {
+    const Travel = require('../../renderer/travel.js');
+    const id = await t.newMap('Travel undo (test)');
+    try {
+      const L = (x) => t.store.map(id).layers.find((l) => l.id === x);
+      const see = (x, at) => { const m = t.store.map(id); const o = Travel.tokOff(L(x), m.travel, m.layers, at); return [L(x).x + o[0], L(x).y + o[1]]; };
+      const [boat, cart] = [5, 9].map((x) => t.handle('layer.add', { mapId: id, path: t.pic('assets'), role: 'asset', x, y: 5, w: 1 }).selected);
+      const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: 3, y: 3 }).selected;
+      t.handle('travel.layer', { mapId: id, id: boat, goes: true });
+      t.handle('travel.set', { mapId: id, go: true, dir: 'e', sq: 30 });
+      await t.sleep(600);
+      t.handle('layer.update', { mapId: id, id: tok, x: 4, y: 4 }); // (the older step)
+      t.handle('travel.own', { mapId: id, id: boat, own: 90 }); t.handle('travel.layer', { mapId: id, id: cart, goes: true });
+      await t.sleep(600);
+      const at = Date.now(); const a = [see(boat, at), see(cart, at)];
+      t.handle('history.undo', { mapId: id });
+      const b = [see(boat, at), see(cart, at)];
+      t.eq([L(boat).own, !!L(boat).goes, !!L(cart).goes], [90, true, true], 'the own speed and Goes with the map stay');
+      t.ok(a.every((p, i) => Math.hypot(p[0] - b[i][0], p[1] - b[i][1]) < 0.1), 'the boat and the cart stay where they were', [a, b]);
+      t.near(L(tok).y, 3, 0.01, 'the token\'s move is taken back');
+    } finally { t.handle('map.remove', { id }); }
+  });
+
   // (audit P4, P5, D4) the Floors panel: its Reset greyed without a stack, a floor moved in its stack, Esc closes a floor's card first
   area.quick('Floors: the panel\'s Reset and look, a floor moved up and down, Esc closes a floor\'s card before the panel', async (t) => {
     const a = await t.newMap('Floors panel', { tv: true });
@@ -1892,7 +1957,7 @@ module.exports = (area) => {
   });
   // (17 Dec 2026, Glinn: "consider using shaders", and a lower quality version for weaker systems) the wake behind a
   // travel asset on the water: a wave field on the graphics card; on Low the puffs of foam as before
-  area.quick('Travel wake: on the graphics card a wave field behind a boat, its riders go with its motion; on Low the drawn wake', async (t) => {
+  area.quick('Travel wake: on the graphics card a wave field behind a boat, its riders go with its motion; on Low the light one', async (t) => {
     const id = await t.newMap('Travel wake', { tv: true });
     const g = t.L().grid.size;
     const mid = await t.g('(() => { const r = Play.view().tableRectInMap(); return [r.x + r.w / 2, r.y + r.h / 2]; })()');
@@ -1917,10 +1982,55 @@ module.exports = (area) => {
     await t.g("window.ts.settings({ quality: 'low' })");
     await t.until(() => t.t('Table.liveView().quality === "low"'), 3000, 'the TV on Low');
     await t.sleep(1500);
-    const lo = await t.t('(() => { const v = Table.liveView(); return { gl: !!v.wgl && v.wakeGpu(), puffs: v.wakeP.length }; })()');
-    t.ok(!lo.gl && lo.puffs > 0, 'on Low: the drawn wake', lo);
+    const lo = await t.t('(() => { const v = Table.liveView(); const gl = v.wakeGpu(); return { gl, lite: !!v.wgl && v.wgl.lite, half: !!v.wgl && Math.abs(v.wgl.L.el.width * 2 - v.W) < 3, fields: v.wgl ? v.wgl.L.F.size : 0, puffs: v.wakeP.length }; })()');
+    if (gpu) t.ok(lo.gl && lo.lite && lo.half && lo.fields === 1 && !lo.puffs, 'on Low: the light wave field (24 Dec 2026), its canvas half as wide', lo);
+    else t.ok(lo.puffs > 0, 'on Low: the drawn wake', lo);
     await t.g("window.ts.settings({ quality: 'high' })");
     await t.g(`document.querySelector('.tr-card .tr-go').click()`); // (Halt)
+  });
+
+  // (25 Dec 2026, Glinn: "the ripples are jittering") round a slow thing the water takes 48 steps a second: at 60 pictures
+  // a second every fifth one got none and the ripples stood still in it
+  area.quick('Travel wake: round a slow thing the ripples move on in every picture, as much in one as in the next', async (t) => {
+    if (!(await t.g('typeof WakeGL === "object" && WakeGL.supported()'))) return;
+    const run = (lite) => t.g(`(() => {
+      const L = WakeGL.layer(document.createElement('canvas'), () => {}, ${lite}); const c = document.createElement('canvas'); c.width = 400; c.height = 300; const x = c.getContext('2d', { willReadFrequently: true });
+      L.parallel = null; for (const q of [L.pSim, L.pOut, L.pBend]) q.U = L.uniforms(q.p).U;
+      // (the light version draws 30 a second by the clock on the wall: here each call is one of its pictures)
+      if (L.Q.fps) { L.Q = { ...L.Q, fps: 0 }; }
+      const dt = ${lite} ? 1 / 30 : 1 / 60; const d = []; let was = null;
+      for (let i = 0; i < 260; i++) {
+        const at = [400 + 11 * dt * i, 200];
+        L.frame([{ id: 'a', key: 'a', at, sit: [WakeGL.SW / 2, WakeGL.SH / 2], half: [11, 11], vel: [11, 0], cw: 30, clock: 0.2, rest: 0.5, boost: 1, tex: 1, tp: 1, S: [200, 150], img: null, rot: 0, ang: 0, height: 0.3, foam: 0 }], 400, 300, dt, i * dt, null, null, null);
+        if (i < 220) continue;
+        x.clearRect(0, 0, 400, 300); x.drawImage(L.el, 0, 0, 400, 300); const p = x.getImageData(0, 0, 400, 300).data;
+        if (was) { let n = 0; for (let j = 3; j < p.length; j += 4) n += Math.abs(p[j] - was[j]); d.push(n); } was = p;
+      }
+      L.destroy(); d.sort((a, b) => a - b); return { least: d[0], middle: d[d.length >> 1], most: d[d.length - 1] };
+    })()`);
+    for (const lite of [false, true]) {
+      const r = await run(lite);
+      t.ok(r.middle > 0 && r.most < r.least * (lite ? 2.05 : 1.6), lite ? 'the light version' : 'the full one', r);
+    }
+  });
+
+  // (Glinn 25 Dec 2026: the map's picture stayed on the graphics card for good after the last wave)
+  area.quick('Travel wake: the map\'s picture leaves the graphics card some time after the last wave and comes back with the next; waves that come and go keep it', async (t) => {
+    if (!(await t.g('typeof WakeGL === "object" && WakeGL.supported()'))) return;
+    const r = await t.g(`(async () => {
+      const L = WakeGL.layer(document.createElement('canvas'), () => {}, false); const nap = (ms) => new Promise((k) => setTimeout(k, ms));
+      L.parallel = null; for (const q of [L.pSim, L.pOut, L.pBend]) q.U = L.uniforms(q.p).U;
+      const c = document.createElement('canvas'); c.width = c.height = 64; const x = c.getContext('2d'); for (let i = 0; i < 64; i += 8) { x.fillStyle = i % 16 ? '#fff' : '#222'; x.fillRect(i, 0, 8, 64); }
+      const img = new Image(); img.src = c.toDataURL(); await img.decode(); const ground = { img, x: 0, y: 0, w: 400, h: 300, rep: [false, false] };
+      let ups = 0; const real = L.groundTex.bind(L); L.groundTex = (im) => { const had = L.grounds.size; const g = real(im); if (!had && L.grounds.size) ups++; return g; };
+      let time = 1; const wave = (still) => { time += still ? 20 : 0.016; L.frame([{ id: 'a', key: 'a', at: [200 + time, 150], sit: [WakeGL.SW / 2, WakeGL.SH / 2], half: [11, 11], vel: still ? [0, 0] : [40, 0], cw: 30, clock: 0.5, rest: 0, boost: 1, tex: 1, gd: [1, 0], tp: 1, S: [200, 150], img: null, rot: 0, ang: 0, height: 0.3, foam: 0 }], 400, 300, 0.016, time, null, ground, null); };
+      const std = L.hold; L.hold = 400; const out = { std };
+      wave(); out.first = L.grounds.size;
+      for (let i = 0; i < 6; i++) { await nap(150); wave(); } out.kept = [L.grounds.size, ups]; // (longer than the hold, but a wave each time)
+      await nap(1200); out.gone = L.grounds.size; wave(true); out.rest = L.grounds.size; // (a boat at rest does not fetch it again)
+      wave(); out.back = [L.grounds.size, ups, L.bent, L.gl.getError()]; L.destroy(); return out;
+    })()`);
+    t.eq([r.std, r.first, r.kept, r.gone, r.rest, r.back], [20000, 1, [1, 1], 0, 0, [1, 2, true, 0]], 'kept while waves come, let go after the last, back with the next, no error', r);
   });
 
   // (18 Dec 2026, Glinn's mock-up, its second tab) a travel asset's magic glow: a Glow fold in its panel with a switch;

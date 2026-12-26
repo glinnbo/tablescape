@@ -36,6 +36,38 @@ module.exports = (area) => {
     for (const f of files) JSON.parse(fs.readFileSync(path.join(dir, f), 'utf8'));
   });
 
+  // (Glinn, 25 Dec 2026) in a campaign of its own, beside the open one
+  area.quick('pictures of drawn maps and snapshots that nothing uses go after 30 days; those a map, an undo step or a backup names stay, and with a damaged map none goes; map files have no line breaks; an export takes only the named pictures', async (t) => {
+    const C = require('../../clear-out'); const { CampaignStore } = require('../../campaigns'); const backups = require('../../backups'); const root = t.library.root; const DAY = 864e5;
+    const s = new CampaignStore(); const id = s.create('Clearing (test)'); s.open(id); const dir = s.cur.dir; const now = Date.now();
+    const mk = (sub, name) => { const f = path.join(dir, sub, name); fs.mkdirSync(path.dirname(f), { recursive: true }); fs.writeFileSync(f, 'x'); const at = new Date(now - 60 * DAY); fs.utimesSync(f, at, at); return f; };
+    const add = (name) => s.map(s.structure('map.add', { chapterId: s.cur.meta.chapters[0].id, name, oldschool: true }).id);
+    const run = (days) => C.campaign(s, { root, againMs: 0, waitMs: 20, now: now + days * DAY });
+    try {
+      const m = add('Drawn'); const old = add('Only in a backup');
+      const used = mk('drawn', `${m.id}-a1.webp`); const undo = mk('drawn', 'mgone1-b1.webp'); const kept = mk('drawn', `${old.id}-c1.webp`); const dead = [mk('drawn', 'mgone1-d1.webp'), mk('drawn', 'mgone1-d1-live.png'), mk('drawn', 'mgone1-se1.jpg'), mk('snaps', 'qgone1-f1.jpg')];
+      const pic = mk('snaps', 'q1-g1.jpg'); m.snaps = [{ id: 'q1', name: 'One', t: now, thumb: 'q1-g1.jpg', data: { bg: null, layers: [], fx: [] } }];
+      m.bg = { ...t.library.media(used), kind: 'image' }; s.touch(m.id); s.flush();
+      t.ok(!/\n/.test(fs.readFileSync(path.join(dir, 'maps', `${m.id}.json`), 'utf8')), 'a map file is one line');
+      t.eq(require('../../transfer').plan(dir, { kind: 'full' }).extra.map((x) => x.rel).filter((x) => x.startsWith('snaps')), ['snaps/q1-g1.jpg'], 'the snapshot pictures in an export');
+      // (review 25 Dec 2026) no other campaign may name a picture of this one: it would be cleared away under it
+      s.cur.meta.coverPick = { ...t.library.toRef(used), kind: 'image', name: 'Drawn' }; s.touch(); s.flush();
+      t.eq(require('../../transfer').plan(dir, { kind: 'full' }).lib.map((x) => x.rel).filter((x) => /^Campaigns\//i.test(x)), [], 'an export holds nothing of the campaign\'s own folder as a library file');
+      const P = require('../../transfer').plan(dir, { kind: 'full' }); const rel = JSON.parse(P.json[0].data).coverPick.rel;
+      t.ok(rel && !/^(library\/)?Campaigns\//i.test(rel), 'a drawn map as the cover: an export takes a copy along', rel);
+      const im = t.library.importFiles([used], { folder: 'Effects/Screens' })[0]; t.eq([im.copied, /^Effects\//.test(im.rel)], [true, true], 'picked for a screen: a copy too'); fs.rmSync(im.path, { force: true });
+      backups.snapshot(dir); s.structure('map.remove', { id: old.id }); s.flush(); s.open(id);
+      s.history(m.id).undo.push({ bg: { path: undo } });
+      const there = (l) => l.map((f) => fs.existsSync(f));
+      await run(0); await run(29); t.eq(there(dead), [true, true, true, true], 'the unused ones after 29 days');
+      fs.writeFileSync(path.join(dir, 'maps', 'mbad1.json'), '{ "half');
+      const r0 = await run(31); t.ok(r0.why && there(dead).every(Boolean), 'a damaged map file: nothing goes', r0);
+      fs.rmSync(path.join(dir, 'maps', 'mbad1.json'));
+      const r = await run(31);
+      t.eq([there(dead), there([used, undo, kept, pic]), r.drawn, r.snaps], [[false, false, false, false], [true, true, true, true], 3, 1], 'after 31 days: the unused ones; the map\'s own, an undo step\'s, a backup\'s, a snapshot\'s; how many went', r);
+    } finally { s.close({ force: true }); C.forget(root, id); fs.rmSync(dir, { recursive: true, force: true }); } // (the check's own folder)
+  });
+
   area.quick('a map can be added, renamed, duplicated and removed; Undo brings a removed map back', async (t) => {
     const n0 = t.store.allMapIds().length;
     const ch = t.store.cur.meta.chapters[0];
@@ -469,5 +501,28 @@ module.exports = (area) => {
       t.handle('layer.remove', { mapId: m.id, id: lay });
       fs.rmSync(out, { force: true });
     }
+  });
+
+  // (Glinn 25 Dec 2026) what an evening left in a shared adventure; maps that stay out are named
+  area.quick('shared as an adventure: no character name on a familiar, no netrun, no road walked, hit points and conditions stay; a full copy keeps all; a damaged and an absent map are named', async (t) => {
+    const os = require('os'); const Transfer = require('../../transfer');
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ts-share-'));
+    const put = (f, o) => { const p = path.join(dir, ...f.split('/')); fs.mkdirSync(path.dirname(p), { recursive: true }); fs.writeFileSync(p, typeof o === 'string' ? o : JSON.stringify(o, null, 1)); };
+    try {
+      put('campaign.json', { id: 'cshare', name: 'Share', chapters: [{ id: 'c1', name: 'One', maps: ['m1', 'm2', 'm3'] }], atlas: { maps: [{ id: 'w1' }] } });
+      put('maps/m1.json', { id: 'm1', name: 'Hall', layers: [{ id: 'l1', role: 'token', name: 'Owl', player: 'Mira', hp: { cur: 3, max: 9 }, conds: ['prone'] }], fx: [], marks: [{ id: 'k1', kind: 'jack', title: 'Port', runner: 'l1', runners: [{ id: 'l1', floor: 2 }], floor: 2, view: true, floors: [{ k: 'file', seen: true, done: true, dv: 8 }, { k: 'ice', ice: 'hellhound', dead: true, rez: 0 }] }] });
+      put('maps/w1.json', { id: 'w1', name: 'World', layers: [], fx: [], marks: [{ id: 'k2', kind: 'route', title: 'Road', pts: [0, 0, 5, 5], walked: 0.4 }] });
+      put('maps/m2.json', '{\n "id": "m2",\n "name": "Crypt",\n "layers": [');
+      put('.backups/2026-12-01 100000/backup.json', { made: 1 }); put('.backups/2026-12-01 100000/maps/m3.json', { id: 'm3', name: 'Harbour' });
+      const get = (P, id) => JSON.parse(P.json.find((j) => j.name === `campaign/maps/${id}.json`).data);
+      const P = Transfer.plan(dir, { kind: 'adventure' }); const m = get(P, 'm1');
+      t.eq([JSON.stringify(P.json).includes('Mira'), m.layers[0].hp, m.layers[0].conds], [false, { cur: 3, max: 9 }, ['prone']], 'no name of a character; hit points and conditions as they were');
+      t.eq([m.marks[0].runner, m.marks[0].runners, m.marks[0].floors], [null, [], [{ k: 'file', dv: 8 }, { k: 'ice', ice: 'hellhound' }]], 'the netrun is as before the run');
+      t.eq(get(P, 'w1').marks[0].walked, 0, 'the road is not walked yet');
+      t.eq(P.lost, ['Crypt (damaged)', 'Harbour (not there)'], 'the two maps that stay out');
+      const F = Transfer.plan(dir, { kind: 'full' });
+      t.eq([get(F, 'm1').layers[0].player, get(F, 'm1').marks[0].runner, get(F, 'w1').marks[0].walked], ['Mira', 'l1', 0.4], 'a full copy keeps all of it');
+      t.eq(JSON.parse(fs.readFileSync(path.join(dir, 'maps', 'm1.json'), 'utf8')).layers[0].player, 'Mira', 'the campaign itself is untouched');
+    } finally { fs.rmSync(dir, { recursive: true, force: true }); }
   });
 };

@@ -12,6 +12,7 @@ const PickList = (() => {
   //      shortName (it) → its name inside its folder, shelves [{ id, label, has (it) }],
   //      round (round thumbs: tokens), pick (it), state (it) → { on, badge }, ready { chapter (), has (path), toggle (it, on) },
   //      extra (it) → element, empty (text), foot [elements], dragCat,
+  //      an item's _rank (4.1): lower ones first in every order; its _apart: only shown in its own folder, on a shelf and in a search
   //      sorts [{ id, label, tip, cmp (a, b) }] (Beta 3.38: a switch at the top; the first is how it starts, the pick is kept) }
   function build(o) {
     let q = ''; let filter = 'all'; let max = MAX; // (YR48: Show N more, as in the Library)
@@ -70,10 +71,10 @@ const PickList = (() => {
       const shelf = filter.startsWith('s:') ? shelves.find((s) => `s:${s.id}` === filter) : null;
       // a search looks everywhere (names and folders); otherwise what is in this folder and its subfolders
       const words = q ? q.split(/\s+/).filter(Boolean) : [];
-      const list = all.filter((it) => (!shelf || shelf.has(it)) && (words.length ? words.every((w) => String(it.name).toLowerCase().includes(w) || pathOf(it).some((f) => f.toLowerCase().includes(w))) : inside(it, at)));
+      const list = all.filter((it) => (!shelf || shelf.has(it)) && (words.length ? words.every((w) => String(it.name).toLowerCase().includes(w) || pathOf(it).some((f) => f.toLowerCase().includes(w))) : inside(it, at) && (shelf || !it._apart || at.length)));
       const ch = o.ready ? o.ready.chapter() : null;
       const sort = sorts.find((x) => x.id === sortId);
-      if (sort && sort.cmp) list.sort(sort.cmp);
+      if (sort && sort.cmp) list.sort((a, b) => (a._rank || 0) - (b._rank || 0) || sort.cmp(a, b));
       if (sortSeg) { for (const b of sortSeg.children) { const on = b.dataset.v === sortId; b.classList.toggle('on', on); b.setAttribute('aria-checked', on ? 'true' : 'false'); } UI.segRove(sortSeg); } // (audit MENU-27: one Tab stop, the arrows walk it)
       const shown = list.slice(0, max);
       const sig = JSON.stringify([shown.map((it) => { const st = o.state ? o.state(it) : {}; return [it.path, nameOf(it), !!st.on, st.badge || null, ch && o.ready.has(it.path), o.extraSig ? o.extraSig(it) : null, starred && !!it.fav]; }), ch && ch.id, ch && ch.name]);
@@ -87,7 +88,7 @@ const PickList = (() => {
         const ready = !!(ch && o.ready.has(it.path));
         const where = pathOf(it).join(' › ').replace(/Pack: /g, '');
         const tile = h('div', { class: `pl-it ${st.on ? 'on' : ''} ${ready ? 'ready' : ''}`, role: 'button', tabindex: '0', 'data-tip': st.tip || (where ? `${where} › ${it.name}` : it.rel || it.name), 'aria-label': it.name,
-          onclick: () => o.pick(it), onkeydown: (e) => { if (e.key === 'Enter') o.pick(it); }, oncontextmenu: o.menu ? (e) => o.menu(e, it) : null },
+          onclick: () => o.pick(it), onkeydown: (e) => { if (e.key === 'Enter' && e.target === e.currentTarget) o.pick(it); /* (audit 25 Dec 2026: Enter on its tick or star picked it as well) */ }, oncontextmenu: o.menu ? (e) => o.menu(e, it) : null },
         h('span', { class: 'pl-thumb' }, Thumbs.img(it.path, it.kind || 'image', it.thumb)),
         h('span', { class: 'pl-name' }, nameOf(it)),
         q && where ? h('span', { class: 'pl-where', role: 'button', 'data-tip': 'Open this folder', onclick: (e) => { e.stopPropagation(); search.value = ''; q = ''; goTo(pathOf(it)); } }, where) : null,

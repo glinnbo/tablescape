@@ -18,7 +18,8 @@ const path = require('path');
 const zlib = require('zlib');
 const { pipeline } = require('stream');
 const library = require('./library');
-const { newId, okMeta } = require('./mapstate');
+const backups = require('./backups');
+const { newId, okMeta, travelAnew } = require('./mapstate');
 
 const FORMAT = 1;
 const EXT = 'tablescape';
@@ -149,6 +150,9 @@ class ZipOut {
 }
 
 // ---------- reading ----------
+// (audit 25 Dec 2026) a name in a zip: UTF-8, or the letters of DOS (code page 850) as 7-Zip and older Windows write "Höhle": it came out as "H?hle"
+const DOS = 'ÇüéâäàåçêëèïîìÄÅÉæÆôöòûùÿÖÜø£Ø×ƒáíóúñÑªº¿®¬½¼¡«»░▒▓│┤ÁÂÀ©╣║╗╝¢¥┐└┴┬├─┼ãÃ╚╔╩╦╠═╬¤ðÐÊËÈıÍÎÏ┘┌█▄¦Ì▀ÓßÔÒõÕµþÞÚÛÙýÝ¯´-±‗¾¶§÷¸°¨·¹³²■ ';
+const zipName = (b) => { const s = b.toString('utf8'); return s.includes('\ufffd') ? Array.from(b, (c) => (c < 128 ? String.fromCharCode(c) : DOS[c - 128])).join('') : s; };
 async function openZip(file) {
   const fh = await fsp.open(file, 'r');
   try {
@@ -171,11 +175,12 @@ async function openZip(file) {
     let q = 0;
     for (let i = 0; i < n; i++) {
       if (q + 46 > cdSize || cd.readUInt32LE(q) !== 0x02014b50) throw new Error('The campaign file is damaged (its table of contents).');
+      const locked = !!(cd.readUInt16LE(q + 8) & 1); // (it needs a password)
       const method = cd.readUInt16LE(q + 10); const crc = cd.readUInt32LE(q + 16);
       let comp = cd.readUInt32LE(q + 20); let usize = cd.readUInt32LE(q + 24);
       const nl = cd.readUInt16LE(q + 28); const xl = cd.readUInt16LE(q + 30); const cl = cd.readUInt16LE(q + 32);
       let at = cd.readUInt32LE(q + 42);
-      const name = cd.toString('utf8', q + 46, q + 46 + nl);
+      const name = zipName(cd.subarray(q + 46, q + 46 + nl));
       let x = q + 46 + nl; const xEnd = x + xl;
       while (x + 4 <= xEnd) {
         const id = cd.readUInt16LE(x); const len = cd.readUInt16LE(x + 2); let r = x + 4;
@@ -186,7 +191,7 @@ async function openZip(file) {
         }
         x += 4 + len;
       }
-      entries.push({ name, method, crc, comp, size: usize, at });
+      entries.push({ name, method, crc, comp, size: usize, at, locked });
       q = xEnd + cl;
     }
     const byName = new Map(entries.map((e) => [e.name, e]));
@@ -266,7 +271,11 @@ function eachSound(meta, maps, fn) {
   const at = (o, k) => { if (o && typeof o === 'object' && typeof o[k] === 'string' && o[k]) fn(o, k); };
   for (const c of (meta && Array.isArray(meta.cues) && meta.cues) || []) at(c && c.data, 'play');
   for (const m of maps) for (const s of (m && Array.isArray(m.snaps) && m.snaps) || []) at(s && s.trans, 'sound');
+  // (audit 25 Dec 2026: a jack-in point's File floor names its handout the same way: it stayed behind, and the file carried its path on this PC, the user's name in it)
+  for (const m of maps) for (const k of (m && Array.isArray(m.marks) && m.marks) || []) for (const f of (k && k.kind === 'jack' && Array.isArray(k.floors) && k.floors) || []) at(f, 'hand');
 }
+// the handouts of the saved spreads: { key: their place in the library } (audit 25 Dec 2026: their files stayed behind)
+function eachSpread(meta, fn) { for (const s of (meta && Array.isArray(meta.handoutSpreads) && meta.handoutSpreads) || []) for (const it of (s && Array.isArray(s.items) && s.items) || []) if (it && typeof it.key === 'string' && it.key) fn(it); }
 const readJson = (f) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')); } catch { return null; } };
 const isFile = (p) => { try { return fs.statSync(p).isFile(); } catch { return false; } };
 // Beta 3.22: the picture of an Oldschool map's drawing (made by the GM screen, kept in the campaign's folder "drawn")
@@ -276,7 +285,32 @@ const insideLib = (abs) => { const r = path.relative(library.root, abs); return 
 // meta keys that belong to one table's sessions, not to the adventure
 const PERSONAL = ['party', 'pcStats', 'faces', 'away', 'characters', 'notes', 'lastSession', 'session', 'foes', 'partyBag', 'handoutShare', 'init']; // (bug hunt SV4, 30 Nov 2026: the turn order, kept in the campaign since 3.67: this table's fight, with its names and hit points) // (the Party bag: what this party found; an adventure goes out as prepared)
 
-// What would go into the file: { name, kind, chapter, maps, files, bytes, missing, json, extra, lib }
+// (Glinn 25 Dec 2026) in an adventure: whose token a familiar is, a netrun (as "Reset the run", and nobody in it) and how far a
+// road was walked stay at home, as the characters do. Conditions and hit points go along: they may be prepared on purpose
+function leaveTraces(m) {
+  const lists = [m.layers, ...(Array.isArray(m.snaps) ? m.snaps : []).map((s) => s && s.data && s.data.layers)];
+  for (const l of lists.filter(Array.isArray).flat()) if (l && typeof l.player === 'string') delete l.player;
+  for (const k of Array.isArray(m.marks) ? m.marks : []) {
+    if (!k) continue;
+    if (k.kind === 'route' && k.walked) k.walked = 0;
+    if (k.kind !== 'jack') continue;
+    for (const f of Array.isArray(k.floors) ? k.floors : []) if (f) for (const x of ['seen', 'dead', 'deadAt', 'done', 'rez']) delete f[x];
+    Object.assign(k, { runner: null, runners: [], floor: 1, view: false, meat: false });
+    for (const x of ['at', 'since', 'outAt']) delete k[x];
+  }
+}
+// (Glinn 25 Dec 2026) a map whose file is damaged or not there yet (a folder still being synced) stays out: its name, for the
+// window. From what can be read of the file, else from the newest backup that has it, else by its chapter
+function lostMap(dir, id, chapters) {
+  const file = path.join(dir, 'maps', `${id}.json`);
+  let name = '';
+  try { const k = /"name"\s*:\s*"((?:[^"\\]|\\.)*)"/.exec(fs.readFileSync(file, 'utf8').slice(0, 300)); if (k) name = JSON.parse(`"${k[1]}"`); } catch {}
+  if (!name) for (const b of backups.list(dir)) { const m = readJson(path.join(dir, '.backups', b.id, 'maps', `${id}.json`)); if (m && m.name) { name = String(m.name); break; } }
+  if (!name) { const c = chapters.find((x) => (x.maps || []).includes(id)); name = c ? `a map of ${c.name}` : 'a world or regional map'; }
+  return `${name} (${fs.existsSync(file) ? 'damaged' : 'not there'})`;
+}
+
+// What would go into the file: { name, kind, chapter, maps, files, bytes, missing, lost, json, extra, lib }
 function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
   const meta = readJson(path.join(dir, 'campaign.json'));
   if (!meta || !meta.id) throw new Error('This campaign can\'t be read.');
@@ -294,12 +328,14 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
   if (chapter) delete out.atlas;
   else if (out.atlas && kind === 'adventure') out.atlas = { ...out.atlas, maps: atlas.map((x) => ({ ...x, found: false })) };
   const atlasIds = new Set(atlas.map((x) => x.id));
-  const maps = [];
+  const maps = []; const lost = [];
   for (const id of [...chapters.flatMap((c) => c.maps || []), ...atlasIds]) {
     const m = readJson(path.join(dir, 'maps', `${id}.json`));
-    if (!m) continue;
+    if (!m || typeof m !== 'object') { lost.push(lostMap(dir, id, chapters)); continue; }
+    if (kind === 'adventure') leaveTraces(m);
     if (kind === 'adventure' && !atlasIds.has(id)) { // as prepared: the fog covered again, nothing left over from a session
       if (m.fog) m.fog.ops = [];
+      if (m.fog && m.fog.base !== 'clear') for (const a of Array.isArray(m.areas) ? m.areas : []) if (a) delete a.open; // (audit 25 Dec 2026: they still said they were open: the first click on one covered it again)
       if (m.light) m.light.seen = [];
       m.spells = []; m.draw = [];
       if (m.round) m.round = { ...m.round, n: null };
@@ -314,19 +350,19 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
   const fromPc = new Map(); // abs -> rel
   const missing = new Set();
   const fix = (ref) => {
-    if (library.treeOf(ref) || library.tileOf(ref)) { // (Beta 3.20: a living tree comes with the app: its name goes along, no file; Beta 3.22: a tile too)
+    if (library.treeOf(ref) || library.tileOf(ref) || library.plainOf(ref) || library.isBuiltin(ref.rel)) { // (Beta 3.20: a living tree comes with the app: its name goes along, no file; Beta 3.22: a tile too) // (audit 25 Dec 2026: and the drones and the lights: they went along as files "From this PC")
       ref.rel = library.toRef(library.resolveRef(ref)).rel; delete ref.path; delete ref.url; delete ref.missing;
       return;
     }
     const abs = library.resolveRef(ref);
     if (!abs || !isFile(abs)) { missing.add(ref.rel || ref.path); delete ref.path; delete ref.url; delete ref.missing; return; } // (its place on this PC, with the user's name in it, stays here)
-    let rel = insideLib(abs);
+    let rel = (ref === out.coverPick || ref === out.cover) && drawnPic(ref) ? null : insideLib(abs); // (a drawn map's picture belongs to its campaign and goes with the map: a cover takes a copy along)
     if (!rel) {
       rel = fromPc.get(abs);
       if (!rel) {
         const p = path.parse(abs); rel = `From this PC/${p.base}`;
-        for (let i = 2; lib.has(rel) && lib.get(rel) !== abs; i++) rel = `From this PC/${p.name} (${i})${p.ext}`;
-        fromPc.set(abs, rel);
+        for (let i = 2; (lib.has(rel) && lib.get(rel) !== abs) || isFile(target(rel)); i++) rel = `From this PC/${p.name} (${i})${p.ext}`;
+        fromPc.set(abs, rel); // (audit 25 Dec 2026: nor the name of a file of the library's own "From this PC" folder: one of the two was left out)
       }
     }
     lib.set(rel, abs);
@@ -335,25 +371,27 @@ function plan(dir, { kind = 'adventure', chapterId = null } = {}) {
   eachRef(out, fix);
   for (const { m } of maps) eachRef(m, fix);
   eachSound(out, maps.map((x) => x.m), (o, k) => { const ref = library.toRef(o[k]); fix(ref); o[k] = ref.path || !ref.rel || !lib.has(ref.rel) ? null : LIB + ref.rel; });
+  eachSpread(out, (it) => { const ref = path.isAbsolute(it.key) ? { path: it.key } : { rel: it.key }; fix(ref); if (ref.rel) it.key = ref.rel; else it.key = path.basename(it.key); });
   // the campaign's other files (snapshot pictures …), never its backups; the adventure leaves the session log out
-  const extra = [];
+  // (Glinn 25 Dec 2026: of the snapshot pictures only those a snapshot in it names; all went along, also of snapshots long gone)
+  const extra = []; const pics = new Set(maps.flatMap(({ m }) => (Array.isArray(m.snaps) ? m.snaps : []).filter(Boolean).flatMap((s) => [s.thumb, `${s.id}.jpg`])).map((x) => String(x).toLowerCase()));
   const walk = (d, rel) => {
     let list = [];
     try { list = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
     for (const e of list) {
       const r = rel ? `${rel}/${e.name}` : e.name;
-      if (e.isDirectory()) { if (['.backups', 'maps', 'drawn'].includes(r) || (kind === 'adventure' && (r === 'Notes' || r === 'Session logs'))) continue; walk(path.join(d, e.name), r); } else if (e.isFile() && r !== 'campaign.json' && !e.name.endsWith('.tmp')) extra.push({ rel: r, abs: path.join(d, e.name) });
+      if (e.isDirectory()) { if (['.backups', 'maps', 'drawn'].includes(r) || (kind === 'adventure' && (r === 'Notes' || r === 'Session logs'))) continue; walk(path.join(d, e.name), r); } else if (rel === 'snaps' && !pics.has(e.name.toLowerCase())) continue; else if (e.isFile() && r !== 'campaign.json' && !e.name.endsWith('.tmp')) extra.push({ rel: r, abs: path.join(d, e.name) });
     }
   };
   walk(dir, '');
   const size = (abs) => { try { return fs.statSync(abs).size; } catch { return 0; } };
   const libList = [...lib].map(([rel, abs]) => ({ rel, abs, size: size(abs) })).sort((a, b) => a.rel.localeCompare(b.rel));
   for (const x of extra) x.size = size(x.abs);
-  const json = [{ name: 'campaign/campaign.json', data: JSON.stringify(out, null, 1) }, ...maps.map(({ id, m }) => ({ name: `campaign/maps/${id}.json`, data: JSON.stringify(m, null, 1) }))];
+  const json = [{ name: 'campaign/campaign.json', data: JSON.stringify(out) }, ...maps.map(({ id, m }) => ({ name: `campaign/maps/${id}.json`, data: JSON.stringify(m) }))];
   const bytes = libList.reduce((n, f) => n + f.size, 0) + extra.reduce((n, f) => n + f.size, 0) + json.reduce((n, f) => n + f.data.length, 0);
   return {
     name: out.name, kind, chapter: chapter ? chapter.name : null, maps: maps.length, files: libList.length, bytes,
-    missing: [...missing].filter(Boolean).map((x) => String(x).split(/[\\/]/).pop()), json, extra, lib: libList,
+    missing: [...missing].filter(Boolean).map((x) => String(x).split(/[\\/]/).pop()), lost, json, extra, lib: libList,
     chapters: (meta.chapters || []).map((c) => ({ id: c.id, name: c.name, maps: (c.maps || []).length })),
   };
 }
@@ -438,7 +476,9 @@ function below(root, rel) {
   return back && !back.startsWith('..') && !path.isAbsolute(back) ? to : null;
 }
 // YR13: a bought asset pack (.zip) unpacked whole into a folder, its layout kept (one folder around everything is
-// left out: "Forest pack.zip" holding "Forest pack/…"). → the number of files
+// left out: "Forest pack.zip" holding "Forest pack/…"). → { n: the number of files, left: the names Windows refuses }
+// (audit 25 Dec 2026) a pack zipped on a Mac: names Windows can't hold ("Forest: day.png", a folder "Inn ") as the Explorer writes them; they were left out without a word
+const winName = (name) => name.split('/').map((p) => (/^\.+$/.test(p) ? p : p.replace(/[<>:"|?*\x00-\x1f]/g, '_').replace(/[. ]+$/, '').replace(/^(con|prn|aux|nul|com\d|lpt\d)(?=$|\.)/i, '_$1'))).join('/');
 async function unpackTo(file, dir) {
   let Z;
   try { Z = await openZip(file); } catch { throw new Error('This zip file could not be read (is it damaged?).'); }
@@ -447,16 +487,20 @@ async function unpackTo(file, dir) {
     const tops = new Set(names.map((x) => x.split('/')[0]));
     const strip = tops.size === 1 && names.every((x) => x.includes('/')) ? `${[...tops][0]}/` : '';
     const keep = new Set(names);
-    let n = 0;
+    if (Z.entries.some((e) => e.locked)) throw Object.assign(new Error('This zip has a password: unpack it first and add the folder.'), { plain: true }); // (Glinn 25 Dec 2026: it was called damaged)
+    let n = 0; const left = []; const put = new Map(); // (put: where a file went → its name in the zip)
     for (const e of Z.entries) {
       const name = e.name.replace(/\\/g, '/');
       if (!keep.has(name)) continue;
-      const to = below(dir, strip && name.startsWith(strip) ? name.slice(strip.length) : name);
-      if (!to) continue;
+      const to = below(dir, winName(strip && name.startsWith(strip) ? name.slice(strip.length) : name));
+      // (Glinn 25 Dec 2026: what stays out is said: a name Windows can't hold, and one that is the same as another's here: "a:b" and "a?b", "Inn" and "inn")
+      const key = to && to.toLowerCase();
+      if (!to || path.relative(dir, to).split(path.sep).some((p) => p.length > 250) || (put.has(key) && put.get(key) !== name)) { left.push(name); continue; }
       await extract(Z, e, to, () => {}, () => false);
-      n++;
+      if (!put.has(key)) n++;
+      put.set(key, name);
     }
-    return n;
+    return { n, left };
   } finally { await Z.close(); }
 }
 // where a library path from the file goes (null: not a safe path)
@@ -517,10 +561,12 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
     // (a sound from an older file is a path on the PC it came from: kept only when it is a file of this library)
     const sound = (o, k) => { const v = o[k]; const own = v.startsWith(LIB) ? v.slice(LIB.length) : null; const t = own ? target(renames.get(own) || own) : insideLib(v) ? v : null; o[k] = t && isFile(t) ? t : null; };
     eachSound(meta, [], sound);
+    eachSpread(meta, (it) => { if (renames.has(it.key)) it.key = renames.get(it.key); });
     meta.id = newId('c');
-    meta.updated = Date.now();
-    meta.created = Date.now(); // (YA35: the slots go by when a campaign came here; an import is new here)
-    meta.imported = { kind: info.kind || 'full', at: Date.now(), from: info.version || null };
+    const savedAt = Number(meta.updated) || 0;
+    const nowAt = Date.now(); meta.updated = nowAt; // (the same as imported.at: not opened yet, campaigns.js open)
+    meta.created = nowAt; // (YA35: the slots go by when a campaign came here; an import is new here)
+    meta.imported = { kind: info.kind || 'full', at: nowAt, from: info.version || null };
     // a name of its own if there is one like it already
     const names = new Set();
     try { for (const d of fs.readdirSync(campaignsDir)) { const m = readJson(path.join(campaignsDir, d, 'campaign.json')); if (m && m.name) names.add(m.name); } } catch {}
@@ -537,8 +583,8 @@ async function importFrom(file, campaignsDir, { progress = () => {}, cancelled =
       await extract(Z, e, to, (n) => { bytes += n; tick(e.name.slice(9)); }, cancelled);
       done++;
     }
-    for (const x of mapTexts) { const m = JSON.parse(x.text); point(m); eachSound(null, [m], sound); await fsp.writeFile(path.join(dir, 'maps', `${x.id}.json`), JSON.stringify(m, null, 1)); }
-    await fsp.writeFile(path.join(dir, 'campaign.json'), JSON.stringify(meta, null, 1));
+    for (const x of mapTexts) { const m = JSON.parse(x.text); try { travelAnew(m, savedAt, nowAt); } catch { /* (a damaged one: normalize sees to it) */ } point(m); eachSound(null, [m], sound); await fsp.writeFile(path.join(dir, 'maps', `${x.id}.json`), JSON.stringify(m)); }
+    await fsp.writeFile(path.join(dir, 'campaign.json'), JSON.stringify(meta));
     done = total; tick('');
     return { ok: true, id: meta.id, name: meta.name, kind: info.kind, files: libs.length, reused, renamed: renames.size, maps: mapTexts.length };
   } catch (err) {

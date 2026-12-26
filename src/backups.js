@@ -55,15 +55,18 @@ function snapshot(dir, { force = false, label = null, keep = true } = {}) {
   let id = stampOf();
   while (fs.existsSync(path.join(backupsDir(dir), id))) id += '+';
   const to = path.join(backupsDir(dir), id);
-  for (const rel of files) {
-    fs.mkdirSync(path.dirname(path.join(to, rel)), { recursive: true });
-    fs.copyFileSync(path.join(dir, rel), path.join(to, rel));
-  }
+  // (audit 25 Dec 2026: a copy that fails half-way, a full disk, goes again: without its backup.json it was never listed and never cleared away, one more at every open)
+  try {
+    for (const rel of files) {
+      fs.mkdirSync(path.dirname(path.join(to, rel)), { recursive: true });
+      fs.copyFileSync(path.join(dir, rel), path.join(to, rel));
+    }
+  } catch (err) { try { fs.rmSync(to, { recursive: true, force: true }); } catch {} throw err; }
   let meta = {};
   try { meta = JSON.parse(fs.readFileSync(path.join(dir, 'campaign.json'), 'utf8')); } catch {}
   const chapters = meta.chapters || [];
   const info = { made: Date.now(), hash, label, name: meta.name || null, chapters: chapters.length, maps: chapters.reduce((n, c) => n + (c.maps || []).length, 0), files: files.length };
-  fs.writeFileSync(path.join(to, 'backup.json'), JSON.stringify(info, null, 1));
+  try { fs.writeFileSync(path.join(to, 'backup.json'), JSON.stringify(info, null, 1)); } catch (err) { try { fs.rmSync(to, { recursive: true, force: true }); } catch {} throw err; }
   if (keep) prune(dir);
   return { id, ...info };
 }

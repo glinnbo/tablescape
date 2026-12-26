@@ -15,6 +15,7 @@ const PicLevels = (() => {
     worker = new Worker('pic-levels-worker.js');
     worker.onmessage = async (e) => {
       const m = e.data; const s = jobs.get(m.id); if (!s) return;
+      if (s.gone) { if (m.done || m.error) jobs.delete(m.id); return; } // (audit 25 Dec 2026: let go meanwhile: its sizes and tiles are not kept, nobody would free them)
       const link = (b) => { const u = URL.createObjectURL(b); s.urls.push(u); return u; };
       if (m.small) {
         const got = await Promise.all(m.small.map(async ({ k, blob }) => { const img = new Image(); img.src = link(blob); try { await img.decode(); } catch { return null; } return { k, url: img.src, img }; }));

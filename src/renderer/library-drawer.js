@@ -33,8 +33,11 @@ const LibraryDrawer = (() => {
   const STOP = new Set(('the and of a an with by for in on at to from maps map tokens token assets asset props prop effects effect ' +
     'overlays overlay audio sounds sound packs pack static animated gridless grid nogrid hd uhd png jpg jpeg webp webm mp4 ogg mp3 wav ' +
     'final copy version ver free patreon alpha loop').split(' '));
+  // (audit 25 Dec 2026: letters of every script, and an umlaut as a Mac writes it, o and dots: "höhle" did not find such a Höhle, and a word in Cyrillic filtered nothing)
+  const lower = (s) => String(s || '').normalize('NFC').toLowerCase();
+  const GAP = /[^\p{L}\p{N}]+/u;
   function words(str) {
-    return String(str).replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9äöüéèàç]+/)
+    return lower(String(str).replace(/([a-z])([A-Z])/g, '$1 $2')).split(GAP)
       .filter((w) => w.length > 2 && !/^\d+$/.test(w) && !/^\d+x\d+$/.test(w) && !/^\d+px$/.test(w) && !STOP.has(w));
   }
   function tagsOf(it) {
@@ -48,7 +51,7 @@ const LibraryDrawer = (() => {
   const cap = (s) => s.charAt(0).toUpperCase() + s.slice(1);
   function variantOf(it) {
     if (it._var) return it._var;
-    const ws = it.name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean);
+    const ws = it.name.replace(/([a-z])([A-Z])/g, '$1 $2').normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean); // (audit 25 Dec 2026: letters of every script. An umlaut counted as a gap: "Möller" and "Müller" were one card, and of names in Cyrillic only the number was left)
     const isVar = (w) => VARIANT_WORDS.has(w) || /^v\d+$/.test(w);
     const base = ws.filter((w) => !isVar(w)).join(' ');
     const vars = ws.filter(isVar);
@@ -58,7 +61,7 @@ const LibraryDrawer = (() => {
   // maps that only differ by day / night / rain / grid... become one card
   // YR33: only within one folder (Static and Animated count as one), and a one-word rest ("Ice Cave", "Fire Cave" → "cave")
   // only when the names start alike: "Ice Cave" and "Fire Cave" in two folders were one card called "Cave"
-  const firstWord = (it) => it.name.replace(/([a-z])([A-Z])/g, '$1 $2').toLowerCase().split(/[^a-z0-9]+/).filter(Boolean)[0] || '';
+  const firstWord = (it) => it.name.replace(/([a-z])([A-Z])/g, '$1 $2').normalize('NFC').toLowerCase().split(/[^\p{L}\p{N}]+/u).filter(Boolean)[0] || '';
   function stackMaps(list) {
     const grouped = [];
     const byKey = new Map();
@@ -217,7 +220,7 @@ const LibraryDrawer = (() => {
       refreshing = true;
       try {
         const lt = !!(ui.drawer && ui.drawer.purpose === 'atlasAsset');
-        const list = (await window.ts.library('list')).filter((it) => lt || !(it.builtin && it.tree));
+        const list = (await window.ts.library('list', { sure: !!say })).filter((it) => lt || !(it.builtin && it.tree));
         if (!ui.drawer) return;
         const had = new Set(items.map((x) => x.path));
         const added = list.filter((x) => !had.has(x.path));
@@ -228,6 +231,7 @@ const LibraryDrawer = (() => {
       } finally { refreshing = false; }
     }
     window.addEventListener('focus', () => { if (ui.drawer) refresh(false); });
+    if (window.ts.onEvent) window.ts.onEvent((e) => { if (e && e.kind === 'library' && e.action === 'list' && ui.drawer) refresh(false); }); // (Glinn 25 Dec 2026: the library was walked again in the background and something differs)
     // 4.11: the folders of a category, with how many files each holds (its subfolders' too) and a few to show on its card
     const trees = new Map();
     function treeOf(cat) {
@@ -353,6 +357,7 @@ const LibraryDrawer = (() => {
       const got = r.items.map((x) => items.find((i) => i.path === x.path) || x);
       const where = got[0] ? whereOf(got[0]) : ''; // (YR45: as the Library shows it, Tokens › Goblins)
       toast(r.copied ? `${got.length === 1 ? got[0].name : `${got.length} files`} copied into ${where || 'the library'}${r.walls ? ' (with walls)' : ''}` : `${got.length === 1 ? got[0].name : `${got.length} files`} already in the library`);
+      if (d.purpose && ui.drawer !== d) return got; // (audit 25 Dec 2026: Esc while the files were copied: nothing is picked any more; the file was used as at a plain click, a new map or a sound on the table)
       if (d.purpose === 'newMap') {
         for (const it of got.filter((x) => x.cat === 'maps')) await cmd('map.add', { chapterId: d.chapterId || (ctx.viewChapter() || {}).id, path: it.path, index: d.index });
         done(null);
@@ -441,8 +446,8 @@ const LibraryDrawer = (() => {
     function matches(it) {
       // (UI audit VJ2: what was typed is what is looked for. Words under three letters, numbers and common words were
       // dropped from the search: "go" showed everything, "42" and "map" never filtered)
-      const q = String(lib.query || '').toLowerCase().split(/[^a-z0-9äöüéèàç]+/).filter(Boolean);
-      if (q.length) { const t = tagsOf(it); const n = it.name.toLowerCase(); const where = String(it.rel || '').toLowerCase(); if (!q.every((w) => n.includes(w) || t.some((x) => x.startsWith(w)) || (w.length > 2 && where.includes(w)))) return false; }
+      const q = lower(lib.query).split(GAP).filter(Boolean);
+      if (q.length) { const t = tagsOf(it); const n = lower(it.name); const where = lower(it.rel); if (!q.every((w) => n.includes(w) || t.some((x) => x.startsWith(w)) || (w.length > 2 && where.includes(w)))) return false; }
       if (lib.tags.length && !lib.tags.every((w) => tagsOf(it).includes(w))) return false;
       if (lib.kind && it.kind !== lib.kind) return false;
       return true;
@@ -450,11 +455,11 @@ const LibraryDrawer = (() => {
     // YR12: how well a file's name fits the search: the whole name, the name's start, a word's start, anywhere
     let firstHit = null;
     function hitScore(it, q) {
-      const n = it.name.toLowerCase(); const ws = q.split(/[^a-z0-9äöüéèàç]+/).filter(Boolean);
+      const n = lower(it.name); const ws = q.split(GAP).filter(Boolean);
       if (!ws.length) return 0;
       if (n === q) return 4;
       if (n.startsWith(q)) return 3;
-      const nw = n.split(/[^a-z0-9äöüéèàç]+/).filter(Boolean);
+      const nw = n.split(GAP).filter(Boolean);
       if (ws.every((w) => nw.some((x) => x.startsWith(w)))) return 2;
       return ws.every((w) => n.includes(w)) ? 1 : 0;
     }
@@ -530,6 +535,7 @@ const LibraryDrawer = (() => {
       requestAnimationFrame(() => { restoring = false; });
     }
     function fillMain() {
+      durQueue.length = 0; // (audit 25 Dec 2026: the rows drawn before are gone: their lengths were still read first, one file after the other)
       const content = $('.lib-content', D());
       if (!content) return;
       content.innerHTML = '';
@@ -874,7 +880,7 @@ const LibraryDrawer = (() => {
     const durations = new Map();
     const durQueue = [];
     let durBusy = false;
-    const fmtDur = (s) => (Number.isFinite(s) ? `${Math.floor(s / 60)}:${String(Math.round(s % 60)).padStart(2, '0')}` : '');
+    const fmtDur = (s) => { if (!Number.isFinite(s)) return ''; const n = Math.round(s); return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, '0')}`; }; // (audit 25 Dec 2026: 119.7 s read "1:60")
     function queueDuration(it, el) { durQueue.push({ it, el }); pumpDur(); }
     function pumpDur() {
       if (durBusy || !durQueue.length) return;
@@ -942,8 +948,9 @@ const LibraryDrawer = (() => {
       if (!n || n.trim() === it.name) return;
       const r = await window.ts.library('rename', { path: it.path, name: n });
       if (!r || !r.ok) { libFail(r); return; }
+      if (r.same) return; // (Glinn 25 Dec 2026: only its ending was typed behind the name)
       await reload();
-      toast(`Renamed to ${r.name}`, { undo: async () => { const b = await window.ts.library('rename', { path: r.path, name: it.name }); if (!b || !b.ok) libFail(b); await reload(); } });
+      toast(`Renamed to ${r.name}`, { undo: async () => { const b = await window.ts.library('rename', { path: r.path, name: it.name, exact: true }); if (!b || !b.ok) libFail(b); await reload(); } });
     }
     function moveItem(it, x, y) {
       const root = ownRoot(it); const here = hereOf(it);
@@ -955,14 +962,15 @@ const LibraryDrawer = (() => {
         toast(`${it.name} moved to ${r.folder.replace(/\//g, ' › ')}`, { undo: async () => { const b = await window.ts.library('move', { path: r.path, folder: here }); if (!b || !b.ok) libFail(b); await reload(); } });
       };
       const rows = [];
-      const add = (node) => { for (const k of sortKids(node)) { const rel = relOfFolder(it.cat, k.key, it.kind); if (rel) rows.push({ icon: 'folder', label: k.key.replace(/\//g, ' › '), checked: rel === here, action: () => { if (rel !== here) go(rel); } }); add(k); } };
+      const add = (node) => { for (const k of sortKids(node)) { const rel = relOfFolder(it.cat, k.key, it.kind); if (rel) rows.push({ find: true, icon: 'folder', label: k.key.replace(/\//g, ' › '), checked: rel === here, action: () => { if (rel !== here) go(rel); } }); add(k); } };
       add(treeOf(it.cat));
       const cat = CATS.find((c) => c.id === it.cat) || { label: 'Library', icon: 'folder' };
+      // (Glinn 25 Dec 2026: every folder; it stopped at 80 and said nothing. More than a handful: a field on top narrows them)
       openMenu(x, y, [{ header: 'Move to' },
-        ...(root ? [{ icon: cat.icon, label: it.pack ? `Pack: ${it.pack}` : cat.label, checked: root === here, action: () => { if (root !== here) go(root); } }] : []),
-        ...rows.slice(0, 80), '-',
+        ...(root ? [{ find: true, icon: cat.icon, label: it.pack ? `Pack: ${it.pack}` : cat.label, checked: root === here, action: () => { if (root !== here) go(root); } }] : []),
+        ...rows, '-',
         { icon: 'folder-plus', label: 'New folder …', action: async () => { const n = await UI.askText('Name of the new folder', '', { ok: 'Move there' }); if (n) go(root || here, n); } },
-        ...otherKinds(it, go)]);
+        ...otherKinds(it, go)], rows.length > 12 ? { find: 'Find a folder' } : {});
     }
     // YR14: a file sorted into the wrong kind (a pack's names fooled the sorting) moves into another kind's own folder;
     // a pack's file keeps its pack's name as the folder there
@@ -996,12 +1004,12 @@ const LibraryDrawer = (() => {
     function actionsOf(it) {
       const ch = ctx.viewChapter();
       const noMap = !(S() && S().map); // (YR45: what needs an open map is grey without one, and says why)
+      const drawn = !noMap && !!S().map.os; // (Glinn 25 Dec 2026: a drawn map's picture is its drawing's: only New map from this)
       const needMap = noMap ? { disabled: true, tip: 'Open a map first' } : {};
       return {
         maps: [
           { icon: 'plus', label: 'New map from this', action: () => use(it, 'newMap') },
-          { icon: 'refresh', label: 'Background of this map', action: () => use(it, 'replace'), ...needMap },
-          { icon: 'arrows-shuffle', label: 'Show as variant', tip: noMap ? 'Open a map first' : 'Keeps grid and fog', disabled: noMap, action: () => useVariant(it) },
+          ...(drawn ? [] : [{ icon: 'refresh', label: 'Background of this map', action: () => use(it, 'replace'), ...needMap }, { icon: 'arrows-shuffle', label: 'Show as variant', tip: noMap ? 'Open a map first' : 'Keeps grid and fog', disabled: noMap, action: () => useVariant(it) }]),
         ],
         tokens: [{ icon: 'user', label: 'Place in the middle', action: () => use(it, 'token') }], // (YR5: a click picks it up)
         // YR23: a Party picture is a token too, and can become a character's map token
@@ -1072,10 +1080,11 @@ const LibraryDrawer = (() => {
     }
     // (YR40) the nearest square around a point that no token stands on (rings outwards, nearest first)
     let justPut = []; // (clicked a moment ago and not on this screen yet: on a busy PC the next click put its token on the same square)
-    function freeNear(m, at) {
+    function freeNear(m, at, path) {
       justPut = justPut.filter((x) => Date.now() - x.t < 1500);
       const g = m.grid; const toks = [...(m.layers || []).filter((l) => l.role === 'token'), ...justPut.filter((x) => x.map === m.id)];
       if (!g || !g.size || !toks.length) return at;
+      if (Geom.isHex(g)) return Geom.hexFree(g, at, ctx.tokenSize(path), toks)[0] || at; // (4.1)
       const c = Geom.snap(g, at.x, at.y, 1); const o = Geom.toLocal(g, c.x, c.y);
       const taken = (p) => toks.some((l) => { const r = g.size * Math.max(1, Number(l.size) || 1) / 2; return Math.abs(l.x - p.x) < r && Math.abs(l.y - p.y) < r; });
       for (let ring = 0; ring <= 12; ring++) {
@@ -1133,8 +1142,8 @@ const LibraryDrawer = (() => {
           if (!s.map) { noMap(); break; }
           const placeAt = d.purpose === 'place' && d.at;
           const same = (s.map.layers || []).filter((l) => l.role === 'token' && l.path === it.path).length;
-          const at = placeAt || freeNear(s.map, ctx.viewCenter()); // (YR40: a second one goes beside the first, not on it)
-          if (!placeAt && at) justPut.push({ map: s.map.id, x: at.x, y: at.y, t: Date.now() });
+          const at = placeAt || freeNear(s.map, ctx.viewCenter(), it.path); // (YR40: a second one goes beside the first, not on it)
+          if (!placeAt && at) justPut.push({ map: s.map.id, x: at.x, y: at.y, size: Geom.isHex(s.map.grid) ? ctx.tokenSize(it.path) : 1, t: Date.now() });
           const r = await ctx.placeToken(it.path, at);
           if (r && r.ok && !placeAt) toast(`${it.name}${same ? ` ${same + 1}` : ''} placed`, { ms: 2600, undo: r.step != null ? () => cmd('history.undo', { mapId: r.mapId, step: r.step }) : undefined });
           if (d.purpose === 'place' || back) done(null);
@@ -1315,6 +1324,7 @@ const LibraryDrawer = (() => {
       const s = S();
       if (!s.map) { toast('Open a map first', { ms: 2200 }); return; } // (YR45: it did nothing)
       touch(it);
+      if (s.map.os) { await ctx.asNewMap(s.map.id, it.path, it.name); return; } // (Glinn 25 Dec 2026)
       await undoable('bg.set', { path: it.path, keep: true }, `${variantOf(it).label} shown`);
       render();
     }
@@ -1351,7 +1361,7 @@ const LibraryDrawer = (() => {
       for (const t of list) {
         const it = items.find((x) => x.path === t.path) || t;
         // (YR46) a missing file says so, and a click looks for it by name
-        const find = () => { lib.query = t.name || ''; lib.cat = 'all'; lib.shelf = null; const inp = $('.lib-search', D()); if (inp) inp.value = lib.query; render(); };
+        const find = () => { lib.query = t.name || ''; lib.cat = 'all'; lib.shelf = null; lib.tags = []; lib.kind = null; /* (audit 25 Dec 2026: a chip left on, Animated, hid what was looked for) */ const inp = $('.lib-search', D()); if (inp) inp.value = lib.query; render(); };
         const el = h('button', {
           class: `tray-slot ${t.missing ? 'missing' : ''}`, 'data-tip': t.missing ? `Missing: ${t.name}. Click to find it` : t.name, 'aria-label': t.missing ? `Missing: ${t.name}` : t.name,
           // (YS18: a right-click opens a menu; it took the picture off the list at once)

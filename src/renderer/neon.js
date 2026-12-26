@@ -27,7 +27,7 @@ const Neon = (() => {
   const rgba = (hex, a) => { const [r, g, b] = rgb(hex); return `rgba(${r},${g},${b},${Math.max(0, Math.min(1, a))})`; };
   const COLOR = '#ff2ec8'; // magenta, as in the mock-up
   const glowOf = (fx) => Math.max(0.4, Math.min(2.5, fx.density ?? 1)); // Amount: how far the glow and its light reach
-  const stats = { signs: 0, tubes: 0, lights: 0, wet: 0, streaks: 0, wob: 0, fog: 0, flares: 0, aside: 0, fogCuts: 0 };
+  const stats = { signs: 0, tubes: 0, lights: 0, wet: 0, streaks: 0, wob: 0, fog: 0, flares: 0, aside: 0, kept: 0, fogCuts: 0 };
 
   // ---------- the sign's tubes ----------
   // the strokes as tubes: a Box or a Round is a closed outline, a brush line an open one (a click: a short dot).
@@ -106,15 +106,17 @@ const Neon = (() => {
   // wide faint haze, a glow, the coloured glass, a white-hot core. Kept until the strokes, the colour, the size or the
   // zoom change.
   const sprites = new Map();
+  function forget(keep) { for (const id of [...sprites.keys()]) if (!keep.has(id.split('|')[0])) sprites.delete(id); } // (audit 25 Dec 2026: a map switched: the tubes that are not on it go, up to 64 MB each)
   function sprite(fx, T, m, k) {
-    const sc = Math.hypot(m.a, m.b) || 1; const col = fx.color || COLOR;
+    let sc = Math.hypot(m.a, m.b) || 1; const col = fx.color || COLOR;
     const tw = T.w || 1;
     const pad = 1.3 * k * glowOf(fx) * tw;
     const [x0, y0, x1, y1] = T.box;
+    // (audit 25 Dec 2026: a part larger than 16 million dots is drawn smaller and stretched by sign(): zoomed in, a long tube or a frame round the map was not drawn at all)
+    const bw = (x1 - x0 + 2 * pad) * sc; const bh = (y1 - y0 + 2 * pad) * sc; sc *= Math.min(1, Math.sqrt(16e6 / (bw * bh)), 16000 / Math.max(bw, bh));
     const W = Math.max(2, Math.ceil((x1 - x0 + 2 * pad) * sc)); const H = Math.max(2, Math.ceil((y1 - y0 + 2 * pad) * sc));
-    if (W * H > 16e6) return null;
     const key = `${fx.id}|${T.i}`;
-    const sig = `${sc.toFixed(4)}|${k}|${col}|${glowOf(fx)}|${T.n}|${T.sum}|${tw}|${T.cuts.length}|${W}x${H}`;
+    const sig = `${sc.toFixed(4)}|${k}|${col}|${glowOf(fx)}|${T.n}|${T.sum}|${tw}|${T.cuts.length}:${T.cuts.reduce((a, c) => a + (c.pts ? c.pts.length : 0), 0)}|${W}x${H}`; // (audit 25 Dec 2026: and how long the cuts are: an Erase stroke grows its one cut piece by piece, the glass lost only the first piece)
     const e = sprites.get(key);
     if (e && e.sig === sig) { e.at = performance.now(); return e; }
     const c = (e && e.c) || document.createElement('canvas');
@@ -194,12 +196,12 @@ const Neon = (() => {
     ctx.save();
     for (const part of T.parts) {
       const sp = sprite(fx, part, m, k);
-      if (!sp) continue;
+      const z = (Math.hypot(m.a, m.b) || 1) / sp.sc;
       // the glass is always faintly there; lit, the whole picture
       const a = Math.min(1, (0.1 + 0.9 * lv[part.i]) * I);
       ctx.setTransform(1, 0, 0, 1, 0, 0);
       ctx.globalAlpha = a;
-      ctx.drawImage(sp.c, m.a * sp.x0 + m.c * sp.y0 + m.e, m.b * sp.x0 + m.d * sp.y0 + m.f);
+      ctx.drawImage(sp.c, m.a * sp.x0 + m.c * sp.y0 + m.e, m.b * sp.x0 + m.d * sp.y0 + m.f, sp.c.width * z, sp.c.height * z);
     }
     ctx.restore();
     stats.signs++; stats.tubes += T.length;
@@ -364,6 +366,33 @@ const Neon = (() => {
     return e;
   }
   const smooth = (v) => (v <= 0 ? 0 : v >= 1 ? 1 : v * v * (3 - 2 * v));
+  // (24 Dec 2026, the light wet floor) nearly all a mirror costs is its slices (about 45 a light and picture), however few
+  // dots it has. o.keep (scene-view.js wetStep) keeps each light's finished streak as a small picture of its own, drawn
+  // anew only now and then, the lights in turn (their waves take seconds), and lays it where the light is in every
+  // picture: with a light, a view or a ground that moves it goes along at once.
+  //   shapeOf: a lit shape as one number, as seen from its light (the same after both moved together)
+  //   keptFor: the light's kept picture; box in map units; need: it has to be drawn now
+  const KEPT = 320; // (its longer side at the most, in dots)
+  const shapes = new WeakMap();
+  function shapeOf(x) {
+    const P = x.poly; if (!P || P.length < 6) return 0;
+    let e = shapes.get(P);
+    if (!e || e.x !== x.x || e.y !== x.y) { let n = P.length; for (let i = 0; i < P.length; i++) n += Math.round((P[i] - (i & 1 ? x.y : x.x)) * 64) * ((i % 61) + 1); e = { x: x.x, y: x.y, n }; shapes.set(P, e); }
+    return e.n;
+  }
+  function keptFor(K, id, i, sig, S, w, h) {
+    let e = K.m.get(id); const turn = !e || (e.step !== K.step && (K.step + i) % K.every === 0);
+    if (!e) { const el = document.createElement('canvas'); e = { el, g: el.getContext('2d'), sig: null, S: 0, n: 0 }; K.m.set(id, e); }
+    e.seen = K.pass;
+    e.need = e.sig !== sig || S > e.S * 1.5 || S < e.S / 1.5 || (turn && (K.moves || e.S !== S)); // (a zoom under way: stretched until its turn)
+    if (!e.need) return e;
+    e.sig = sig; e.S = S; e.step = K.step; e.n = 0; stats.kept++;
+    const W = Math.max(1, Math.ceil(w * S)); const H = Math.max(1, Math.ceil(h * S)); const g = e.g;
+    if (e.el.width !== W || e.el.height !== H) { e.el.width = W; e.el.height = H; } else { g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, W, H); }
+    e.w = W / S; e.h = H / S; // (its size on the map, whole dots)
+    g.globalCompositeOperation = 'lighter'; g.imageSmoothingEnabled = true;
+    return e;
+  }
   // the lights mirrored in the wet street. ctx in map units; o: { A (the layer's opacity), amt, size, ts (its own
   // clock: the layer's travel, so Speed never makes it jump), level (how dark the map is), k (one square) }
   // (7 Dec 2026, a wet street at night; Draw's Wet floor hands them)
@@ -391,6 +420,9 @@ const Neon = (() => {
     if (L.length > 48) L = L.sort((a, b) => b.strength * b.D - a.strength * a.D).slice(0, 48);
     const groups = {}; for (const x of L) if (x.neon) groups[x.neon] = (groups[x.neon] || 0) + 1;
     stats.aside = 0;
+    const K = o.keep && dir !== 'round' ? o.keep : null; const M = K ? ctx.getTransform() : null; const ids = K ? new Map() : null; // (a pool is one piece: nothing to keep)
+    const kSig = K ? [o.A, o.amt, o.size, o.len, o.wid, brk, o.wob, o.bands, o.calm, mv, mw, k].join() : '';
+    if (K) K.pass = (K.pass || 0) + 1;
     ctx.save();
     ctx.globalCompositeOperation = 'lighter';
     ctx.imageSmoothingEnabled = true;
@@ -402,7 +434,7 @@ const Neon = (() => {
       const ph = x.s % 31;
       const a0 = o.A * Math.max(0, Math.min(1.4, o.amt ?? 1)) * Math.min(1, x.strength ?? 1) * day * (x.neon ? groups[x.neon] ** -0.35 : 1) * 1.4;
       if (a0 < 0.01) continue;
-      const w = (film ? 5 : 3) * k * Math.min(1.6, 0.75 + 0.18 * sq) * wid; const dy = (brk > 0 ? 0.045 : 0.13) * k;
+      const w = (film ? 5 : 3) * k * Math.min(1.6, 0.75 + 0.18 * sq) * wid; const dy = (brk > 0 ? 0.045 : K && film ? 0.26 : 0.13) * k; // (kept: the soft film in half as many slices)
       // a light that stops at walls: its mirror stays inside its lit shape, and fades out over the last half square before
       // the wall above or below it (the clip only keeps the wide soft sides off the far side of a wall beside it)
       const R = x.poly && x.poly.length >= 6 ? reachOf(x) : x.reach || null; // (reach: no lit shape, the first wall above and below, scene-view.js wetReach)
@@ -411,10 +443,20 @@ const Neon = (() => {
       // (8 Dec 2026) the slices aside, cut once (asideFor above). A pool (round) is one piece: cut as before.
       // o.cutEach: every slice cut, as before (the self-test compares the two)
       const pad = 0.75 * w + 0.2 * k * (o.wob ?? 1) + 0.23 * k * mw + 0.1 * k; // (the widest a slice goes sideways: half its width, its wobble, Wobble's wave, a bar's shift)
-      const aside = dir !== 'round' && !o.cutEach && x.poly && x.poly.length >= 6 ? asideFor(ctx, x.x - pad, x.y + y0 - dy, x.x + pad, x.y + y1 + 2 * dy) : null;
+      let kept = null; let bx = 0; let by = 0; let a1 = a0;
+      const lay = () => { ctx.globalAlpha = Math.min(1, x.strength ?? 1) * day; ctx.drawImage(kept.el, bx, by, kept.w, kept.h); n += kept.n; };
+      if (K) { // (kept at full strength: a flicker and the dusk only fade it)
+        bx = x.x - pad; by = x.y + y0 - dy; const bw = 2 * pad; const bh = y1 - y0 + 3 * dy; const nr = (ids.get(x.s) || 0) + 1; ids.set(x.s, nr);
+        if ((bx + bw) * M.a + M.e < 0 || bx * M.a + M.e > ctx.canvas.width || (by + bh) * M.d + M.f < 0 || by * M.d + M.f > ctx.canvas.height) continue;
+        const f = x.neon ? groups[x.neon] : 1; a1 = a0 / (Math.min(1, x.strength ?? 1) * day);
+        kept = keptFor(K, `${x.s}|${nr}`, li, `${kSig}|${x.color}|${Math.round((x.D / k) * 50)}|${Math.round((y0 / k) * 50)}|${Math.round((y1 / k) * 50)}|${f}|${shapeOf(x)}`, Math.min(M.a * (film ? 0.5 : 1), KEPT / Math.max(bw, bh)), bw, bh);
+        if (!kept.need) { lay(); continue; }
+        kept.g.setTransform(kept.S, 0, 0, kept.S, -bx * kept.S, -by * kept.S);
+      }
+      const aside = !kept && dir !== 'round' && !o.cutEach && x.poly && x.poly.length >= 6 ? asideFor(ctx, x.x - pad, x.y + y0 - dy, x.x + pad, x.y + y1 + 2 * dy) : null;
       if (aside === false) continue; // (off the picture)
-      const g = aside ? aside.g : ctx;
-      const clipped = aside ? false : clipPoly(ctx, x.poly);
+      const g = kept ? kept.g : aside ? aside.g : ctx;
+      const clipped = aside || kept ? false : clipPoly(ctx, x.poly);
       if (dir === 'round' && core) { if (clipped) ctx.restore(); continue; } // (a pool has no white middle)
       if (dir === 'round') { // (a pool round the light, a little more below it than above; its size the light's, not the length's)
         const Rr = (0.9 + 0.8 * sq) * (0.85 + 0.15 * len) * size * k; const sg = Rr * 0.55 * (film ? 1.25 : 1); const cy = x.y + 0.7 * Rr; const r = sg * 2.6;
@@ -460,14 +502,20 @@ const Neon = (() => {
           gap = film ? 1 + brk * 0.5 * (0.75 + 0.5 * g0 - 1) : g0;
           band = band + (1 - band) * brk * 0.6;
         }
-        g.globalAlpha = Math.min(1, a0 * along * band * gap);
+        g.globalAlpha = Math.min(1, a1 * along * band * gap);
         if (core) g.drawImage(pr, 0, 1, 96, 2, x.x + rip + sh - w / 2, x.y + y - dy * 0.5, w, dy * hf);
         else g.drawImage(pr, x.x + rip + sh - w / 2, x.y + y - dy * 0.5, w, dy * hf);
-        n++;
+        if (kept) kept.n++; else n++;
+      }
+      if (kept) {
+        const P = x.poly;
+        if (P && P.length >= 6) { g.globalCompositeOperation = 'destination-in'; g.globalAlpha = 1; g.fillStyle = '#000'; g.beginPath(); g.moveTo(P[0], P[1]); for (let i = 2; i < P.length; i += 2) g.lineTo(P[i], P[i + 1]); g.closePath(); g.fill(); }
+        lay(); continue;
       }
       if (aside) asideDone(ctx, aside, x.poly);
       if (clipped) ctx.restore();
     }
+    if (K) for (const [id, e] of K.m) if (e.seen !== K.pass) K.m.delete(id); // (a light that is gone or off the picture)
     // puddles: the mirror is clearer where the street is wetter
     if (n) {
       const m = ctx.getTransform();
@@ -587,6 +635,6 @@ const Neon = (() => {
     ctx.restore();
     return L.length;
   }
-  return { sign, lights, levels, wet, fog, tint, stats, COLOR, _discIn: discIn, _hash: hash, _parts: (fx, k = 1) => tubesOf(fx, k).parts.map((p) => [p.tubes.length, p.w]) /* (for the self-test: the tubes and the thickness of each part) */ };
+  return { sign, forget, lights, levels, wet, fog, tint, stats, COLOR, _discIn: discIn, _hash: hash, _parts: (fx, k = 1) => tubesOf(fx, k).parts.map((p) => [p.tubes.length, p.w]) /* (for the self-test: the tubes and the thickness of each part) */ };
 })();
 if (typeof module === 'object') module.exports = Neon;

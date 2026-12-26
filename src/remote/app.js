@@ -92,7 +92,21 @@
       if (L.pushed) { if (keep === true) spare += 1; else { skipPop += 1; history.back(); } }
     };
   }
+  // (audit 25 Dec 2026) each step of the history keeps the address it was made with: after GM deck / Player or Leave, a step
+  // back brought the old pass into the address, and the next reload took that one
+  function ownAddr() { const want = token ? `#t=${token}` : ''; if (location.hash === want) return; try { history.replaceState(history.state, '', `/${want}`); } catch {} }
+  // a join code opened in a tab that already shows this page changes only the part after the #: nothing took it
+  window.addEventListener('hashchange', () => { if (/^#k=/.test(location.hash)) location.reload(); });
+  // (audit 25 Dec 2026) forgotten on the PC: a handout, the bag, a panel or a sheet stayed open over "Disconnected on the PC"
+  function closeAll() {
+    const all = layers.splice(0).reverse(); if (!all.length) return;
+    const n = all.filter((L) => L.pushed).length;
+    for (const L of all) if (L.open) { L.open = false; L.close(); }
+    if (n) { skipPop += 1; history.go(-n); } // (one jump back: one popstate)
+  }
   window.addEventListener('popstate', () => {
+    if (/^#k=/.test(location.hash)) return;
+    ownAddr();
     if (skipPop > 0) { skipPop -= 1; return; }
     const L = layers.pop();
     if (L) { if (L.open) { L.open = false; L.close(); } return; }
@@ -111,8 +125,7 @@
   let token = null; let role = null; let S = null; let label = ''; let es = null;
   let heldStick = null; // the stick a thumb is on right now (let go of when the line is lost)
   // UI audit VE11: where the code is, said to the one who holds this device (no panel is called "Remote")
-  const whereCode = () => {
-    const r = role || ls.get(KEYS.role);
+  const whereCode = (r = role || ls.get(KEYS.role)) => {
     return r === 'player' ? 'Ask the GM for the join code.' : r === 'dm' ? 'The QR code is in Tablescape: Toolbox → Gamemaster remote.' : 'Players: ask the GM for the join code. The GM\'s own code: Toolbox → Gamemaster remote.';
   };
   // O3 (open point): a request gives up after 6 s (on bad Wi-Fi a key spun for minutes, and the reconnect waited for it)
@@ -132,6 +145,7 @@
   const act = (op, arg = {}) => post('/api/do', { t: token, op, arg });
   const said = (r) => { if (!r) toast('Tablescape didn\'t answer'); else if (r.ok === false && r.error) toast(r.error); return r; };
   const faceSrc = (u) => (u ? `${u}?t=${encodeURIComponent(token)}` : null);
+  const smallFace = (u) => (u ? `${faceSrc(u)}&w=200&face=1` : null); // (Glinn 25 Dec 2026: a face is loaded small, its see-through edges kept; the whole picture came for one of 24 px)
   const tileSrc = (u) => (u ? `${faceSrc(u)}&w=${Math.min(400, Math.round(110 * (window.devicePixelRatio || 1)))}` : null); // (audit YM11: a Party bag tile loads a small picture; the full one only in the view)
   // (audit YM20, YN12) a pass the phone did not give up itself (the GM's Forget, which Undo can take back for 10 minutes) is
   // kept and asked again every few seconds for those 10 minutes; Undo on the PC brings the phone back on its character by
@@ -144,6 +158,9 @@
   const otherPass = () => { const o = role === 'dm' ? 'player' : role === 'player' ? 'dm' : null; const t = o && ls.get(passKey(o)); return t && t !== token ? { role: o, token: t } : null; };
   async function switchRole() {
     const o = otherPass(); if (!o) return;
+    // (audit 25 Dec 2026) the other pass first: forgotten on the PC meanwhile, this phone gave up its good one for it and sat on "Disconnected on the PC"
+    const p = await Promise.race([fetch('/api/do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t: o.token, op: 'ping' }), cache: 'no-store' }).catch(() => null), new Promise((res) => setTimeout(() => res(null), 3000))]);
+    if (p && p.status === 401) { toast(whereCode(o.role)); return; }
     if (role === 'player') { await act('unpick').catch(() => null); }
     if (es) { es.close(); es = null; }
     token = o.token; ls.set(KEYS.token, token); history.replaceState(history.state, '', `/#t=${token}`);
@@ -151,6 +168,7 @@
   }
   function unpaired(own = false) {
     if (es) { es.close(); es = null; }
+    offNet();
     everOn = false; connNow = 'off'; clearTimeout(lostT); document.body.dataset.conn = 'off';
     clearTimeout(passT); passT = 0;
     if (!lostPass) lostPass = Number(ls.get('ts.remote.gone')) || Date.now();
@@ -162,6 +180,7 @@
       return;
     }
     ls.set('ts.remote.gone', lostPass);
+    closeAll();
     const t0 = token;
     passT = setTimeout(async () => {
       passT = 0;
@@ -211,7 +230,7 @@
     if (es) es.close();
     setConn('wait');
     heard = Date.now();
-    es = new EventSource(`/api/events?t=${encodeURIComponent(token)}`);
+    es = new EventSource(`/api/events?t=${encodeURIComponent(token)}&v=2`);
     es.addEventListener('ping', () => { heard = Date.now(); });
     es.addEventListener('hello', (e) => {
       heard = Date.now();
@@ -232,6 +251,12 @@
       }
     };
   }
+  // is this pass still good? (asked without post: a pass that is gone is no "Disconnected on the PC" here)
+  async function passGood(t) {
+    if (!t) return false;
+    const p = await Promise.race([fetch('/api/do', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ t, op: 'ping' }), cache: 'no-store' }).catch(() => null), new Promise((res) => setTimeout(() => res(null), 6000))]);
+    return !!(p && p.ok);
+  }
   async function boot() {
     const hp = new URLSearchParams(location.hash.slice(1));
     token = hp.get('t') || ls.get(KEYS.token);
@@ -240,11 +265,12 @@
       showMsg('Connecting to Tablescape …');
       const r = await post('/api/pair', { key, id: devId, kind: tablet ? 'tablet' : 'phone', name: devName }).catch(() => null);
       if (r && r.ok) token = r.token;
-      else { showMsg(r && r.old ? `This code is old. ${whereCode()}` : (r && r.error) || 'Tablescape didn\'t answer. Is this device on the same Wi-Fi as the PC?', !r); return; } // (audit YN32.3: one sentence for whoever holds it)
+      else if (r && r.old && await passGood(token)) { /* (Glinn 25 Dec 2026: an old code, and this device is still connected: it goes on as it was) */ } else { showMsg(r && r.old ? `This code is old. ${whereCode()}` : (r && r.error) || 'Tablescape didn\'t answer. Is this device on the same Wi-Fi as the PC?', !r); return; } // (audit YN32.3: one sentence for whoever holds it)
     }
     if (!token) { showMsg(`This device is not connected to Tablescape. ${whereCode()}`); return; }
     ls.set(KEYS.token, token);
-    history.replaceState(null, '', `/#t=${token}`); // "Add to Home Screen" keeps this address, and with it the connection
+    if (history.state && history.state.ts) guarded = true; // (audit 25 Dec 2026: a reload on the guard step: it is still there. A second one over it, and "Back again" did not leave)
+    history.replaceState(guarded ? { ts: 'guard' } : null, '', `/#t=${token}`); // "Add to Home Screen" keeps this address, and with it the connection
     guard(); // (YV18)
     showMsg('Connecting to Tablescape …');
     connect();
@@ -312,7 +338,9 @@
 
   // ---------------------------------------------------------------- the two views
   let view = null;
+  const offNet = () => { for (const el of document.querySelectorAll('body > .pl-net')) el.remove(); document.body.classList.remove('has-net', 'turn-mine'); }; // (audit 25 Dec 2026: the NET strip hangs on the page itself: it stayed over "Disconnected" and the GM's deck, and a second one came over it)
   function mount() {
+    offNet();
     view = role === 'player' ? PlayerView() : DeckView();
     draw();
   }
@@ -526,7 +554,7 @@
             : st.at ? h('button', { class: 'pbtn', onclick: () => initDo('prepare') }, ic('list-numbers'), h('span', {}, 'Prepare the fight')) : null)); // (YV14: idle without a turn order)
         return;
       }
-      const face = T.cur.face ? h('img', { class: 'st-face', src: faceSrc(T.cur.face), alt: '', onerror: (e) => e.target.replaceWith(initial(T.cur.name, 'st-face')) }) : initial(T.cur.name, 'st-face');
+      const face = T.cur.face ? h('img', { class: 'st-face', src: smallFace(T.cur.face), alt: '', onerror: (e) => e.target.replaceWith(initial(T.cur.name, 'st-face')) }) : initial(T.cur.name, 'st-face');
       // 4.3: the round in a badge of its own; before and next with a word and an arrow (no dots)
       const who = (cap, x) => h('span', { class: 'st-who' }, h('small', {}, cap), h('span', { class: 'st-nm' }, x ? x.name : '–'));
       put(strip,
@@ -618,7 +646,7 @@
       const R = cardOf(c);
       const hp = c.hp ? `${c.hp.cur ?? '–'}/${c.hp.max ?? '–'}` : c.maxHp != null ? String(c.maxHp) : '–';
       const pass = PASS.filter(([k]) => R.passives.includes(k)).map(([k, l, short]) => h('span', { class: 'in-p' }, h('small', {}, R.passives.length > 1 ? short : l), h('b', {}, c[k] ?? '–')));
-      const pic = c.face ? h('img', { class: 'in-face', src: faceSrc(c.face), alt: '', onerror: (e) => e.target.replaceWith(initial(c.name, 'in-face')) }) : initial(c.name, 'in-face');
+      const pic = c.face ? h('img', { class: 'in-face', src: smallFace(c.face), alt: '', onerror: (e) => e.target.replaceWith(initial(c.name, 'in-face')) }) : initial(c.name, 'in-face');
       const star = R.hero ? h('button', { class: `in-star in-hero ${c.hero ? 'on' : ''}`, 'aria-label': `${R.hero}: ${c.hero || 0} (tap: one more, after three none)`, onclick: (e) => { e.stopPropagation(); charDo(c.name, { hero: ((c.hero || 0) + 1) % 4 }); } }, ic('star'), h('b', {}, String(c.hero || 0)))
         : R.insp === null ? null : h('button', { class: `in-star ${c.insp ? 'on' : ''}`, 'aria-label': c.insp ? `${c.inspLabel || 'Inspiration'}: used` : `Give ${(c.inspLabel || 'Inspiration').toLowerCase()}`, onclick: (e) => { e.stopPropagation(); charDo(c.name, { insp: !c.insp }); } }, ic('star'));
       return h('div', { class: `in-card ${c.down ? 'down' : ''}`, style: c.color ? `--cc:${c.color}` : '', role: 'button', onclick: () => detail(c.name) },
@@ -716,9 +744,29 @@
     const hoBtn = h('button', { class: 'pl-ho', hidden: true, 'aria-label': 'Party bag', onclick: () => openHandouts() }, ic('backpack'), h('b', {}, ''));
     let hos = []; let hoKnown = null;
     // (audit YM17) what this phone has looked at in the bag (kept over a reload): the rest is New until the bag is opened
-    let bagSeen = (() => { const v = ls.get(KEYS.bagSeen); if (v == null) return null; try { return new Set(JSON.parse(v)); } catch { return new Set(); } })();
-    const isNew = (x) => !!bagSeen && !bagSeen.has(hoKey(x));
-    const sawBag = () => { bagSeen = new Set(hos.map(hoKey)); ls.set(KEYS.bagSeen, JSON.stringify([...bagSeen])); paintBagNew(); };
+    // (Glinn 25 Dec 2026) per campaign, the last eight: [id, { p: the party's things, c: { '@Mira': her own } }]. One list for
+    // all forgot a character's own things and the other campaign's as soon as they were not on the phone: New again each time
+    let bagSeen = null; let bagOld = null; // (null: this phone never had a bag; bagOld: the one list of before, taken over once)
+    try { const v = JSON.parse(ls.get(KEYS.bagSeen)); if (Array.isArray(v)) { bagOld = new Set(v); bagSeen = []; } else if (v) bagSeen = Array.isArray(v.camps) ? v.camps : []; } catch { bagSeen = []; }
+    let bagHad = new Set(); let bagMe = null; let bagCamp = null; let bagKept = '';
+    const seenKey = (x) => hoKey(x).replace(/^\/api\/(face|text)\//, '');
+    const isNew = (x) => !bagHad.has(seenKey(x));
+    // what of the list is seen, for this campaign and this character; all: the bag was just looked at
+    function keepSeen(st, all) {
+      const camp = st.camp || ''; const me = `@${(st.ctl && st.ctl.me && st.ctl.me.name) || ''}`;
+      const r = ((bagSeen || []).find((x) => x[0] === camp) || [])[1] || {}; const c = { ...(r.c || {}) };
+      // (a character renamed: what is seen of theirs stays seen)
+      if (bagCamp === camp && bagMe && bagMe !== '@' && bagMe !== me && me !== '@' && !c[me] && c[bagMe] && !(st.party || []).some((p) => `@${p.name}` === bagMe)) c[me] = c[bagMe];
+      const had = new Set([...(r.p || []), ...(c[me] || [])]);
+      if (bagOld) { const t = [...bagOld].some((k) => k[0] === 't'); for (const x of hos) if (bagOld.has(hoKey(x)) || (t && x.text)) had.add(seenKey(x)); bagOld = null; } // (a text had another id before: seen, if any was)
+      const on = hos.filter((x) => all || !bagSeen || had.has(seenKey(x))); // (one taken back and given again is new again; the first time ever, what was there when the phone joined is not new)
+      const own = on.filter((x) => x.mine).map(seenKey);
+      delete c[me]; if (own.length) c[me] = own;
+      bagSeen = [[camp, { p: on.filter((x) => !x.mine).map(seenKey), c: Object.fromEntries(Object.entries(c).slice(-16)) }], ...(bagSeen || []).filter((x) => x[0] !== camp)].slice(0, 8);
+      bagHad = new Set(on.map(seenKey)); bagMe = me; bagCamp = camp;
+      const s = JSON.stringify({ v: 2, camps: bagSeen }); if (s !== bagKept) { bagKept = s; ls.set(KEYS.bagSeen, s); }
+    }
+    const sawBag = () => { if (hos.length && S) keepSeen(S, true); paintBagNew(); };
     const newMark = (x) => (isNew(x) ? h('span', { class: 'ho-new' }, 'New') : null);
     function paintBagNew(pulse = false) {
       const any = hos.some(isNew);
@@ -732,9 +780,23 @@
     // (6 Dec 2026) a text handout: the text itself, plain and readable in the phone's own style, in the headings'
     // colours of its look; it scrolls (no pages here). Only the rendered text comes: no file, no name.
     const hoKey = (x) => x.url || x.id;
+    // (Glinn 25 Dec 2026) the words of a text are fetched when it is first looked at, and again when the GM corrected it (rev)
+    const texts = new Map(); // id → { rev, html }
+    async function textOf(x) {
+      const had = texts.get(x.id); if (had && had.rev === x.rev) return had;
+      for (let i = 0; i < 4 && token; i++) { // (a line just lost: it is there again in a moment)
+        if (i) await new Promise((res) => setTimeout(res, 1200));
+        const ctl = new AbortController(); const giveUp = setTimeout(() => ctl.abort(), 6000);
+        const r = await fetch(faceSrc(x.id), { cache: 'no-store', signal: ctl.signal }).then((a) => (a.ok ? a.json() : null)).catch(() => null);
+        clearTimeout(giveUp);
+        if (r && r.ok) { texts.set(x.id, r); return r; }
+        if (!hos.some((y) => y.id === x.id)) return null; // (taken back meanwhile)
+      }
+      return null;
+    }
+    const docLook = (x) => `ho-doc look-${['holo', 'up', 'wide', 'nomad'].includes(x.look) ? x.look : 'holo'}`;
     function showText(x) {
-      const doc = h('div', { class: `ho-doc look-${['holo', 'up', 'wide', 'nomad'].includes(x.look) ? x.look : 'holo'}` });
-      doc.innerHTML = (x.text && x.text.html) || ''; // (main's own safe markup: every character of the file is escaped there)
+      const doc = h('div', { class: docLook(x) });
       // (audit YM19) A− / A+: the letters from 12 to 32 px, kept on this phone
       let px = clamp(Number(ls.get(KEYS.textSize)) || 16, 12, 32);
       const smaller = h('button', { class: 'ho-size', 'aria-label': 'Smaller text' }, 'A−');
@@ -755,8 +817,23 @@
       sc.addEventListener('touchcancel', () => { sy = null; view.style.opacity = ''; }, { passive: true });
       for (const old of document.querySelectorAll('.ho-view')) shut(old);
       document.body.append(view);
+      // (Glinn 25 Dec 2026) the words, and the corrected ones in their place while it is open: it was closed and New again
+      let rev = null; let want = x; let busy = false;
+      view._text = async (y) => {
+        want = y; doc.className = docLook(y); view.setAttribute('aria-label', (y.text && y.text.title) || 'Handout');
+        if (busy || rev === y.rev) return;
+        busy = true; const slow = rev == null ? setTimeout(() => { doc.textContent = 'Loading …'; }, 600) : 0;
+        const T = await textOf(y);
+        busy = false; clearTimeout(slow);
+        if (!view.isConnected || view.classList.contains('closing')) return;
+        if (T) { if (T.rev !== rev) { rev = T.rev; doc.innerHTML = T.html || ''; } } // (main's own safe markup: every character of the file is escaped there)
+        else if (rev == null) { close(); toast('The handout could not be loaded'); return; }
+        if (want !== y && want.rev !== y.rev) view._text(want);
+      };
+      view._text(x);
     }
     function showHandout(x) {
+      x = hos.find((y) => hoKey(y) === hoKey(x)) || x; // (a tile may be older than a correction)
       if (x.text) { showText(x); return; }
       const img = h('img', { src: faceSrc(x.url), alt: 'Handout', draggable: false }); // (Beta 3.8: no name: the phone never gets one)
       const stage = h('div', { class: 'ho-stage' }, img);
@@ -890,24 +967,26 @@
       document.body.append(sheet);
       sawBag();
     }
-    function drawHandouts(list) {
+    function drawHandouts(list, closed, st) { // (audit 25 Dec 2026: closed: no campaign is open on the PC. The bag is only out of sight then: what this phone has seen is kept, or everything was New again each evening)
       list = Array.isArray(list) ? list : [];
       const keys = list.map(hoKey);
       // a new one since the last state: a word about it (not for what was there when the phone joined)
-      const fresh = !!hoKnown && list.some((x) => !hoKnown.has(hoKey(x)));
-      if (fresh) toast('New in the party bag');
-      hoKnown = new Set(keys);
       hos = list;
-      if (!bagSeen) { bagSeen = new Set(keys); ls.set(KEYS.bagSeen, JSON.stringify(keys)); } // (the first time: what was there when the phone joined is not new)
-      else if ([...bagSeen].some((k) => !hoKnown.has(k))) { bagSeen = new Set([...bagSeen].filter((k) => hoKnown.has(k))); ls.set(KEYS.bagSeen, JSON.stringify([...bagSeen])); } // (one taken back and given again is new again)
+      if (!closed) keepSeen(st, false); // (nothing is learnt from an empty table)
+      const fresh = !closed && !!hoKnown && list.some((x) => !hoKnown.has(hoKey(x)) && isNew(x)); // (Glinn 25 Dec 2026: not for one seen before, back with its character or campaign)
+      if (fresh) toast('New in the party bag');
+      if (!closed) hoKnown = new Set(keys);
       hoBtn.hidden = !list.length;
       hoBtn.lastChild.textContent = list.length > 1 ? String(list.length) : '';
       // L2 (open point): one taken back closes, also while others stay (before: only when every one was taken back)
       const still = new Set(keys);
-      for (const v of document.querySelectorAll('.ho-view:not(.closing)')) if (!still.has(v.dataset.url)) { toast('The GM took it back'); shut(v); } // (audit YV8.2: not gone without a word)
+      for (const v of document.querySelectorAll('.ho-view:not(.closing)')) if (!still.has(v.dataset.url)) { if (!closed) toast('The GM took it back'); shut(v); } // (audit YV8.2: not gone without a word)
       for (const tl of document.querySelectorAll('.ho-list .ho-tile')) if (!still.has(tl.dataset.url)) tl.remove();
+      for (const k of [...texts.keys()]) if (!still.has(k)) texts.delete(k);
+      for (const v of document.querySelectorAll('.ho-textview:not(.closing)')) { const x = list.find((y) => hoKey(y) === v.dataset.url); if (x && v._text) v._text(x); }
       for (const tl of document.querySelectorAll('.ho-list .ho-tile')) { // (audit YK11: a name the GM gives or changes shows at once)
         const x = list.find((y) => hoKey(y) === tl.dataset.url); if (!x) continue;
+        const tt = x.text && tl.querySelector('.ho-tt'); if (tt) { tt.className = `ho-tt look-${x.look || 'holo'}`; tt.lastChild.textContent = x.text.title || 'Text'; } // (a corrected title)
         let n = tl.querySelector('.ho-pname');
         if (x.pname && !n) tl.append(n = h('span', { class: 'ho-pname' }));
         if (n) { if (x.pname) n.textContent = x.pname; else n.remove(); }
@@ -961,8 +1040,9 @@
     }
     function draw(st) {
       drawCtl(st);
-      drawHandouts(st.handouts);
+      drawHandouts(st.handouts, !!(st.ctl && st.ctl.closed), st);
       drawNet(st.netrun);
+      if (st.ctl) return; // (audit 25 Dec 2026: the cards below are not on a controller's screen (drawCtl hides them), but each phone fetched every face for them, again at every turn)
       const F = st.fight;
       const s = JSON.stringify({ ...st, ctl: undefined });
       if (s === sig) return;
@@ -1006,15 +1086,21 @@
 
   // ---------------------------------------------------------------- Prototype 2: the controller
   const DIR8 = ['n', 'ne', 'e', 'se', 's', 'sw', 'w', 'nw']; // clockwise from the top of the TV
-  const WHY = { off: 'Moving is off', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the GM', hex: 'Moving works on square grids only', world: 'The world map is on the table' };
+  const WHY = { off: 'Moving is off', noMap: 'Nothing is on the table yet', noToken: 'Your token is not on this map', paused: 'Paused by the GM', world: 'The world map is on the table' };
   const norm = (a) => ((a % 360) + 360) % 360;
-  // the stick: push from the middle, the direction snaps to one of eight; let go to act
+  // (26 Dec 2026) the ways a map has, by where they point on the TV: eight on squares, six on hexes
+  const WAYS = { sq: Object.fromEntries(DIR8.map((d, i) => [i * 45, d])), rows: { 30: 'ne', 90: 'e', 150: 'se', 210: 'sw', 270: 'w', 330: 'nw' }, cols: { 0: 'n', 60: 'ne', 120: 'se', 180: 's', 240: 'sw', 300: 'nw' } };
+  const apart = (a, b) => Math.abs(norm(a - b + 180) - 180);
+  // the stick: push from the middle, the direction snaps to one of the map's (o.ways(): degrees on the phone); let go to act
   //   o.onAim(deg | null) while it moves (deg: 0 = up on the phone, clockwise), o.onRelease(deg | null, raw, repeated)
   //   (audit YM8) o.onRepeat(deg): held 0.5 s in one direction it steps again every 0.3 s until let go (a promise of
   //   false stops it: a wall); the let-go after a repeat adds no step
   function Stick(o) {
     const knob = h('div', { class: 'knob' });
-    const el = h('div', { class: 'stick' }, h('div', { class: 'stick-ring' }, ...DIR8.map((d, i) => h('i', { class: 'stick-tick', style: `--a:${i * 45}deg` }))), knob);
+    const el = h('div', { class: 'stick' }, h('div', { class: 'stick-ring' }), knob);
+    let ways = []; const ring = el.firstChild;
+    const turn = () => { const w = o.ways ? o.ways() : DIR8.map((d, i) => i * 45); if (w.join() === ways.join()) return; ways = w; ring.classList.toggle('six', w.length === 6); ring.replaceChildren(...w.map((a) => h('i', { class: 'stick-tick', style: `--a:${a}deg` }))); };
+    turn();
     let pid = null; let R = 0; let cx = 0; let cy = 0; let cur = null; let raw = 0; let keep = 0;
     let repT = 0; let repeated = false; let repOn = 0;
     const repStop = () => { clearTimeout(repT); repT = 0; repOn += 1; };
@@ -1041,8 +1127,8 @@
       // a new aim on the TV). A direction is now left only 8° past its edge, and the middle only below 26 % once aiming.
       if (r < R * (cur == null ? 0.32 : 0.26)) { set(null); return; }
       raw = norm(Math.atan2(dx, -dy) * 180 / Math.PI);
-      let deg = norm(Math.round(raw / 45) * 45);
-      if (cur != null && deg !== cur && Math.abs(norm(raw - cur + 180) - 180) < 30.5) deg = cur;
+      let deg = ways.reduce((a, b) => (apart(raw, b) < apart(raw, a) ? b : a));
+      if (cur != null && deg !== cur && ways.includes(cur) && apart(raw, cur) < 180 / ways.length + 8) deg = cur;
       set(deg);
     };
     const drop = () => {
@@ -1080,7 +1166,7 @@
     el.addEventListener('pointerup', end);
     for (const ev of ['pointercancel', 'lostpointercapture']) el.addEventListener(ev, abort); // (after a pointerup the capture goes too: nothing is held by then)
     el.addEventListener('contextmenu', (e) => e.preventDefault());
-    const api = { el, abort: () => abort(), get busy() { return pid != null; } };
+    const api = { el, turn, abort: () => abort(), get busy() { return pid != null; } };
     return api;
   }
   function Controller(root, bagApi = null) { // (bagApi: the Party bag's list and show(x), for its tab)
@@ -1099,8 +1185,10 @@
     const fail = (r) => { if (Date.now() - errAt < 1400) return; const t = !r ? 'Tablescape didn\'t answer' : r.error; if (t) { errAt = Date.now(); toast(t); } };
     // (UI audit VE7: when this phone said it, by its own clock and never the same twice: the PC drops an aim that is older than a step)
     let lastN = 0; const stamp = () => { lastN = Math.max(lastN + 1, Date.now()); return lastN; };
-    const face = (c, cls) => (c.face ? h('img', { class: cls, src: faceSrc(c.face), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(initial(c.name, cls)) }) : initial(c.name, cls));
-    const dirOf = (deg) => DIR8[norm(deg - (seat || 0)) / 45];
+    const face = (c, cls) => (c.face ? h('img', { class: cls, src: smallFace(c.face), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(initial(c.name, cls)) }) : initial(c.name, cls));
+    const waysNow = () => WAYS[me && me.hex] || WAYS.sq;
+    // (a way the hexes have not, two arrow keys or a corner seat: the nearest; just between two, up in rows: the PC takes them in turn)
+    const dirOf = (deg) => { const a = norm(deg - (seat || 0)); const W = waysNow(); if (W[a]) return W[a]; const k = Object.keys(W).map(Number).find((b) => apart(a, b) < 29); return k == null ? DIR8[Math.round(a / 45) % 8] : W[k]; };
 
     // ----- who are you?
     let pickSig = ''; let pickBusy = 0; let overArm = null;
@@ -1141,7 +1229,7 @@
       root.className = 'ctl calib';
       act('calib', { on: true }).catch(() => null);
       // (audit YM27) the PC lets the edge go dark after 45 s: asked again every 30 s while this screen is up
-      clearInterval(calibKeep); calibKeep = setInterval(() => { if (calibrating && root.classList.contains('calib')) act('calib', { on: true }).catch(() => null); else { clearInterval(calibKeep); calibKeep = 0; } }, 30000);
+      clearInterval(calibKeep); calibKeep = setInterval(() => { if (calibrating && root.isConnected && root.classList.contains('calib')) act('calib', { on: true }).catch(() => null); else { clearInterval(calibKeep); calibKeep = 0; } }, 30000);
       // a long side gives 0 or 180, an end 90 or 270; a corner seat its diagonal (only when clearly pushed that way)
       const stick = Stick({ onAim: () => {}, onRelease: (deg, raw) => { if (deg == null) return; const q = norm(Math.round(raw / 90) * 90); done(Math.abs(norm(raw - q + 180) - 180) <= 30 ? q : deg); } });
       const done = (deg) => {
@@ -1191,6 +1279,7 @@
       status = h('div', { class: 'ctl-status' });
       centre = h('div', { class: 'stick-centre' });
       stick = Stick({
+        ways: () => Object.keys(waysNow()).map((a) => norm(Number(a) + (seat || 0))).sort((a, b) => a - b),
         onAim: (deg) => { if (deg != null && (!me || !me.can)) return; act('aim', { dir: deg == null ? null : dirOf(deg), n: stamp() }).catch(() => null); }, // (audit YM3: no aim while it may not move)
         onRepeat: async (deg) => { // (audit YM8: held, it keeps stepping; in a fight it is the ghost that steps)
           if (!me || !me.can) return false;
@@ -1320,10 +1409,11 @@
       }
       const want = k === 'aim' ? 'aim' : 'cursor';
       const to = curMode() === want ? null : want;
+      const held = me; const was = me && me.cursor; // (audit 25 Dec 2026: refused, no answer, or the second tap of a double tap: back to what the PC has. It was set to none: the pad went, the PC kept the cursor and took no step from the stick)
       if (me) me.cursor = to ? { mode: to, ok: true, pins: 0, text: null } : null; // (lit at once; the state follows)
       paintCorners(); showPad();
       const r = await once(b, () => act('cursor', { mode: to }));
-      if ((!r || r.ok === false) && me) { me.cursor = null; paintCorners(); showPad(); }
+      if ((!r || r.ok === false) && me && me === held) { me.cursor = was; paintCorners(); showPad(); }
     }
 
     // ----- the touchpad: Cursor and Aim. A slide moves the cursor on the table by as much (turned by the seat, as the
@@ -1348,6 +1438,7 @@
         line.setAttribute('points', pts.map((p) => `${(p.x - b.left).toFixed(1)},${(p.y - b.top).toFixed(1)}`).join(' '));
       };
       el.addEventListener('pointerdown', (e) => {
+        if (pid != null && !el.hasPointerCapture(pid)) pid = null; // (audit 25 Dec 2026: the screen was replaced under the thumb, as PH3 for the stick: no pointerup came, the pad stayed dead)
         if (pid != null) return;
         e.preventDefault(); pid = e.pointerId;
         try { el.setPointerCapture(pid); } catch {}
@@ -1505,7 +1596,7 @@
       panelEl.dataset.k = panelOpen;
       if (panelOpen === 'char') {
         const L = me.look;
-        const lookIc = L && L.pic ? h('img', { class: 'look-pic', src: faceSrc(L.pic), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(ic('swords')) }) : 'swords';
+        const lookIc = L && L.pic ? h('img', { class: 'look-pic', src: smallFace(L.pic), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(ic('swords')) }) : 'swords';
         const on = new Set((me.conds || []).map((c) => String(c).replace(/ \d+$/, '')));
         // (14 Dec 2026, Glinn) the switches are only what the player does himself; what the GM put on the token shows as plain chips
         const mine = new Set(me.condList || []);
@@ -1517,7 +1608,7 @@
           gmc.length ? h('div', { class: 'cgm' }, ...gmc.map(chip)) : null,
           me.condList && me.condList.length && me.token ? h('div', { class: 'ctoggles' }, ...me.condList.map((c) => {
             const [icn, col] = condLook(c);
-            return h('button', { class: `ctog ${on.has(c) ? 'on' : ''}`, style: `--cc:${col}`, 'aria-pressed': String(on.has(c)), dataset: { c }, onclick: (e) => { vib(); e.currentTarget.classList.toggle('on'); return once(e.currentTarget, () => act('cond', { name: c, on: !on.has(c) })); } }, ic(icn), c);
+            return h('button', { class: `ctog ${on.has(c) ? 'on' : ''}`, style: `--cc:${col}`, 'aria-pressed': String(on.has(c)), dataset: { c }, onclick: async (e) => { vib(); const b = e.currentTarget; b.classList.toggle('on'); const r = await once(b, () => act('cond', { name: c, on: !on.has(c) })); if ((!r || r.ok === false) && b.isConnected) b.classList.toggle('on'); } }, ic(icn), c);
           })) : null,
           prow('users', 'Change character', async () => { closePanel(); selfUnpick = true; said(await act('unpick').catch(() => null)); }, null, 'quiet'));
       } else if (panelOpen === 'bag') {
@@ -1584,7 +1675,7 @@
       if (sig === orderSig) return orderEl;
       orderSig = sig;
       orderEl.hidden = !L.length && !nx;
-      const pic = (c) => (c.face ? h('img', { class: 'pic', src: faceSrc(c.face), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(initial(c.name, 'pic')) })
+      const pic = (c) => (c.face ? h('img', { class: 'pic', src: smallFace(c.face), alt: '', draggable: false, onerror: (e) => e.target.replaceWith(initial(c.name, 'pic')) })
         : c.known === false ? h('div', { class: 'pic unknown' }, h('span', {}, '??')) : initial(c.name, 'pic'));
       put(orderEl, ...L.map((c) => h('span', { class: `ord ${c.cur ? 'cur' : ''} ${c.pc ? 'pc' : 'foe'}`, style: c.color ? `--oc:${c.color}` : '', title: c.name }, pic(c))),
         nx ? h('b', { class: 'ord-you' }, 'Next: you') : null);
@@ -1623,7 +1714,7 @@
       if (!C.me || !C.on || C.closed) closePanel();
       // UI audit VE1: no campaign open on the PC: wait, and stay who you are
       if (C.closed) {
-        me = null;
+        me = null; turnGlow(); // (audit 25 Dec 2026: the turn's band stayed over every sheet)
         root.className = 'ctl wait';
         put(root, h('div', { class: 'msg' }, h('h2', {}, C.mine || 'Tablescape'), h('p', { class: 'muted' }, 'Waiting for the GM to open the campaign …')));
         return;
@@ -1643,9 +1734,10 @@
         if (!C.closed) lastOn = nm ? !!C.on : null;
         // (audit YM14) a path planned and not walked when the turn moved on: dropped, as before, and now said
         const PF = C.me && C.me.fight;
-        if (nm && lastPlan && (!PF || PF.key !== lastPlan) && !(PF && PF.walking)) toast('Path dropped');
-        lastPlan = nm && PF && PF.mine && PF.ghost ? PF.key : null; }
-      if (!C.me) { me = null; pick(C.chars || []); return; }
+        const PK = PF ? PF.key : (C.me && C.me.fightAway) || null; // (another map on the TV: the path is kept)
+        if (nm && lastPlan && PK !== lastPlan && !(PF && PF.walking)) toast('Path dropped');
+        lastPlan = nm && (PF ? PF.mine && PF.ghost : PK && PK === lastPlan) ? PK : null; }
+      if (!C.me) { me = null; turnGlow(); pick(C.chars || []); return; }
       if (!C.on) {
         me = C.me;
         root.className = 'ctl wait idle';
@@ -1664,7 +1756,7 @@
       seatAsked = true;
       if (!stick) build();
       if (who.parentNode !== root) { root.className = 'ctl drive'; put(root, who, status, cell, plan, tabs); turnKey = null; laySig = ''; }
-      me = C.me;
+      me = C.me; stick.turn(); // (the seat or the map's grid may be another)
       root.classList.toggle('can', !!me.can);
       // (UI audit VE12: the picture and the buttons are built anew only when they change)
       const hid = !!(me.token && me.token.hidden); // (audit YM6: the GM hides the token: the phone says so; the TV shows nothing of it)
@@ -1695,7 +1787,7 @@
       // (audit YV8.6) the GM moved the token while the ghost was out: the ghost went, and the phone says why
       const mv = F ? F.moved || 0 : null;
       if (mv != null && lastMoved != null && mv > lastMoved) toast('The GM moved you');
-      lastMoved = mv;
+      if (mv != null || !lastPlan) lastMoved = mv; // (another map on the TV with a path laid: kept, so a move by the GM meanwhile is said on the way back)
     }
     return { draw, fit, bag: (fresh) => { if (fresh && panelOpen !== 'bag') bagNew = true; paintTabs(); fillPanel(); },
       bagNew: (any, pulse) => { if (panelOpen === 'bag') { if (any && bagApi && bagApi.saw) setTimeout(() => bagApi.saw(), 0); return; } bagNew = any; paintTabs(); const t = pulse && any && tabs && tabs.querySelector('.dr-tab[data-k="bag"]'); if (t) { t.classList.remove('pulse'); void t.offsetWidth; t.classList.add('pulse'); } } };

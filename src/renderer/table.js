@@ -292,8 +292,12 @@ const Table = (() => {
   let belowWas = null; // (batch 3, S10: the floor below comes only when it changed)
   async function apply(s) {
     SceneView.mapBudget(s.perf?.mapCache, s.view?.memGB);
+    const fresh = s.below && !s.below.same ? s.below : null; // (the floors below, when they came anew)
     if (s.below && s.below.same) { s.below = belowWas && belowWas.map && belowWas.map.id === s.below.id ? belowWas : null; prepStats.belowKept = (prepStats.belowKept || 0) + 1; if (!s.below) SceneView.needResync(); }
     else { belowWas = s.below || null; if (s.below) prepStats.belowSent = (prepStats.belowSent || 0) + 1; }
+    // (audit 25 Dec 2026) main sends a map's fog once: a newer state that came while the cover was closing had none any more, and
+    // the map opened with the fog this screen remembered from its last time on the table (what was covered since lay open)
+    SceneView.keepFog(s.live); SceneView.keepFog(s.prep); if (fresh) for (const m of [fresh.map, ...(fresh.deeper || [])]) SceneView.keepFog(m);
     const titleBefore = !!(last && last.title); // (audit YO10)
     last = s; prepStats.states++;
     Geom.setUnit(FXDATA.rulesOf(s.rules).grid); // (5 Dec 2026, rulesets: 5 ft or 2 m a square)

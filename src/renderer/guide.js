@@ -18,13 +18,31 @@ const Guide = (() => {
     ['Walls', [['Click', 'Wall corner by corner (Alt: no snapping)'], ['Double-click / Enter', 'End the line of walls'], ['Click a door', 'Open or close it (also with V)'], ['Delete', 'Remove the selected wall']]],
     ['Table', [['T', 'Send this map to the table'], ['Shift T', 'Send it with a quick fade'], ['B', 'Blackout on or off'], ['PageUp / PageDown', 'A floor up or down'], ['Shift B', 'Mute the table, or bring its sound back'], ['1 – 0', 'Use the hotbar (3 pages: the mouse wheel over it)'], ['Alt 1 – 9', 'Open a map of this chapter'], ['Ctrl Shift 1 – 9', 'Play a starred Soundboard sound'], ['F1 – F8', 'Play snapshot 1 to 8 of the map on the table'], ['Shift 1 – 9', 'Play a starred screen effect'], ['Ctrl 1 – 9', 'Play a Spotify mood'], ['F', 'Fit the view to the table'], ['Shift F', 'Show everything, also off the table'], ['Esc in the table window', 'Closes it, when it is a window on this screen']]],
     ['Panels', [['Ctrl K or /', `Find or do anything: a token, a map, ${one}, a sound, a panel, a setting; d${R.turn.die}, 5 min`], ['L', 'Library'], ['Shift L', 'Library full screen'], ['Tab', 'Map thumbnails on or off'], ['Shift I', 'Character cards: the party at a glance (only for you)'], ['?', 'This guide'], ['Ctrl ,', 'Tablescape settings: the TV, picture, sound, performance'], ['Ctrl + / Ctrl − / Ctrl 0', 'Size of everything on your screen (not the TV)']]],
-    ['Editing', [['Ctrl Z', 'Undo (also the arrows on top of the tools)'], ['Ctrl Y', 'Redo'], ['H', 'Hide or show what is selected'], ['Ctrl D', 'Duplicate the selected token'], ['Delete / Backspace', 'Remove what is selected'], ['[  ]', 'Brush size']]],
+    ['Editing', [['Ctrl Z', 'Undo (also the arrows on top of the tools)'], ['Ctrl Y', 'Redo'], ['H', 'Hide or show what is selected'], ['Ctrl D', 'Duplicate the selected token'], ['Ctrl V', 'Paste a picture: as a map, handout, token or asset'], ['Delete / Backspace', 'Remove what is selected'], ['[  ]', 'Brush size']]],
     ['Mouse', [['Right-click', 'Radial menu'], ['Right-drag or Space-drag', 'Pan the view'], ['Wheel', 'Zoom the view'], ['Alt + wheel', 'With the Map tool: scale the map (with everything on it)'], ['Double-click', 'Ping'], ['Alt while dragging a token', 'Place it without snapping']]],
     ['Cartographer', [['V P R D W E', 'Move, Place, Route, Draw, Write, Erase'], ['T', 'Show this map on the TV or take it off'], ['M', 'How far: measure from the pointer (a click adds a bend)'], ['Enter / Esc', 'End a route or a measuring line'], ['Delete', 'Remove what is picked']]], // Second Builder (second-cartographer-polish)
   ]; };
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['4.1', [
+      'Draw on hexes: rooms, walls and doors snap to the hexes, with 91 hex floors and a button for whole hexes at sharp edges',
+      'Phones and big tokens follow the hexes: six ways on the stick, and Large, Huge and Gargantuan take 3, 7 and 12',
+      'Performance: Balanced, the default, is much lighter and everything still moves. If you are on Balanced yours changes with it; Best shows everything in full',
+      'New: Potato PC, for very weak PCs. The Performance page shows live how fast both screens draw',
+      'Fog: the brush stops at walls and closed doors, and a Lasso opens or closes exactly what you draw round',
+      'Spell areas: the players see the effect, the affected squares, or both, and an area marks the same squares whichever way it points',
+      'Plain tokens: pick a colour, and each click on the map places the next number. Tokens on the same square stand beside each other',
+      'Ctrl V pastes a picture from a browser, a screenshot or the Explorer: as a map, handout, token or asset',
+      'Turning a drawn map turns everything on it, by quarter turns',
+      'Turn order: 12.5 goes between 12 and 13, and a prepared fight is still there after a look at another map',
+      'Report a problem and Copy log leave out names of people, campaigns, maps and files',
+      'Maps and backups take less room, large libraries open without a stop, and many small faults are put right',
+    ], [
+      'Draw, tokens and phones on hexes, with 91 hex floors',
+      'Much lighter: heavy maps run smoothly, also on weaker PCs',
+      'The Fog brush stops at walls, and there is a Lasso',
+    ]],
     ['4.0', [
       'The first stable Tablescape: the whole app was gone through panel by panel, on big screens and small ones, and what was found wrong was put right',
       'Your work is safer: one file that cannot be written no longer stops the others from being saved, a restored backup is put in place in one step, and moving the library leaves nothing behind',
@@ -1252,8 +1270,8 @@ const Guide = (() => {
     const root = s && s.view && s.view.libraryRoot;
     const folders = [
       ['Maps', 'Battle maps: pictures or videos (webm, mp4)'], ['Tokens', 'NPCs and monsters, round or cut out (png with transparency)'],
-      ['Assets', 'Trees, rocks, furniture, traps; animated ones (webm with transparency) in Assets/Animated. Living trees come with Tablescape: they move in the wind'], ['Overlays', 'Rain, fog, embers over the whole table'],
-      ['Sounds', 'Ambience, Music, SFX'], ['Portraits', 'NPC faces for conversations'], ['Handouts', 'Letters and pictures to show the players'], ['Tiles', 'Seamless floors for Oldschool maps (Tablescape brings over a hundred)'], ['Campaigns', 'Your campaigns: one folder each, with backups inside'],
+      ['Assets', 'Trees, rocks, furniture, traps; animated ones (webm with transparency) in Assets/Animated. Living trees come with Tablescape: they move in the wind'], ['Effects/Overlays', 'Rain, fog, embers over the whole table'],
+      ['Audio', 'Ambience, Music, SFX'], ['Portraits', 'NPC faces for conversations'], ['Handouts', 'Letters and pictures to show the players'], ['Tiles', 'Seamless floors for drawn maps (Tablescape brings over a hundred)'], ['Campaigns', 'Your campaigns: one folder each, with backups inside'],
     ];
     return h('div', { class: 'guide-text' },
       h('h3', {}, 'The library'),
@@ -1363,14 +1381,14 @@ const Guide = (() => {
     const discord = h('button', { class: 'btn', onclick: () => ts.app('link.open', { to: 'discord' }) }, iconEl('logo-discord'), 'Open Discord');
     return h('div', { class: 'guide-text' },
       h('h3', {}, 'Something went wrong?'),
-      p('Make the report: the log, your settings and the benchmark results in one zip file (no maps, no campaigns). The folder opens. Post the file in #bug-reports on the Tablescape Discord, with what you did and what you expected.'),
+      p('Make the report: the log, your settings and the benchmark results in one zip file. Names, folders, passwords and codes are taken out, and no map or picture is in it; what you write below stays as you write it. The folder opens. Post the file in #bug-reports on the Tablescape Discord, with what you did and what you expected.'),
       note,
       h('div', { class: 'ctl-row' }, make, discord, copyLog, openLog),
       out,
       h('h3', {}, 'Things to know'),
       h('ul', { class: 'guide-list' },
-        li('A window that stops (out of memory, a graphics driver) is loaded again by itself and says so. If that happens often, the report tells why.'),
-        li('A stuttering TV: Tablescape settings → Performance: pick Light or Low. Under Performance checks, the benchmark measures the map on the TV; "Graphics card vs processor" keeps the better way of drawing animations.'),
+        li('A window that stops (out of memory, a graphics driver) is loaded again by itself and says so. If the GM window keeps stopping, you are asked: Load it again or Quit. If that happens often, the report tells why.'),
+        li('A stuttering TV: Tablescape settings → Performance: pick Light, Low or Potato PC. Under Performance checks, the benchmark measures the map on the TV; "Graphics card vs processor" keeps the better way of drawing animations.'),
         li('The table went dark when the TV was switched off: it comes back by itself when the TV does.'),
         li('A campaign or map shown as damaged: nothing was lost yet. A backup brings it back.')));
   }
@@ -1399,7 +1417,7 @@ const Guide = (() => {
         li('Phones and tablets connect over your own network, not over the internet.'),
         li('Spotify, IKEA and Govee: your sign-ins and keys stay on this PC. Tablescape talks to those services only for the features you turn on.'),
         li('Updates: Tablescape asks GitHub whether there is a newer version.'),
-        li('Report a problem writes a file on this PC, with keys and codes taken out. It goes nowhere until you send it yourself.')),
+        li('Report a problem writes a file on this PC. Names of people, campaigns, maps and files, folders, network addresses, keys and codes are taken out; Copy log does the same. It goes nowhere until you send it yourself.')),
       h('h3', {}, 'Credits'),
       h('ul', { class: 'guide-list' },
         li('Icons: Tabler Icons (MIT)'),

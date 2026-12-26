@@ -44,9 +44,9 @@ module.exports = (area) => {
     await K.g('Oldschool.noPill = true'); // (and no running maid: drawing it all the while starves the picture here)
   });
 
-  area.quick('the tiles come with the app: 110 floors in Library → Tiles (Beta 3.30: 37 more; Beta 3.42: 13 for the living tiles; 5 Dec 2026: 48 futuristic), five materials for walls, rock and cliffs', async (t) => {
+  area.quick('the tiles come with the app: 201 floors in Library → Tiles (Beta 3.30: 37 more; Beta 3.42: 13 for the living tiles; 5 Dec 2026: 48 futuristic; 4.1: 91 of hexes), five materials for walls, rock and cliffs', async (t) => {
     const list = t.lib('tiles').filter((x) => x.builtin);
-    t.eq(list.length, 110, 'floors in the library');
+    t.eq(list.length, 201, 'floors in the library');
     t.eq(L.tileOf({ rel: 'Tiles/Tablescape/Hex steel.webp' }).squares, 6, 'a futuristic one, known by name');
     t.eq(L.tileOf({ rel: 'Tiles/Tablescape/Grassy flagstones.webp' }).squares, 7, 'a new one, known by name');
     t.ok(list.every((x) => x.rel.startsWith('Tiles/Tablescape/') && fs.existsSync(x.path) && x.thumb && x.squares > 0), 'each with its picture, a small one and its squares', list[0]);
@@ -2691,4 +2691,75 @@ module.exports = (area) => {
       await t.g('Oldschool.restAfter = 60000; Oldschool.noSharp = true; Play.view().fit(); 1');
     }
   }, { ms: 600000 });
+
+  // (Glinn 25 Dec 2026) turning a drawn map, a picture dropped on one, and the picture of one that was left
+  area.deep('a drawn map turns by quarters, its drawing with it: floor, stairs, door, light, grid and token lie together, also after the next edit and after Undo; four quarters give it back; no other angle, and no slider', async (t) => {
+    await clear(t);
+    t.handle('os.add', { mapId: own, items: [room(2, 2, 9, 6), { kind: 'stairs', pts: [[3 * k, 3 * k], [5 * k, 4 * k]], dir: 0, mat: 'stone_wall' }] });
+    t.handle('os.door', { mapId: own, x1: 4 * k, y1: 2 * k, x2: 5 * k, y2: 2 * k, door: 1 });
+    t.handle('layer.add', { mapId: own, path: t.pic('tokens'), role: 'token', x: 8.5 * k, y: 5.5 * k });
+    await t.settle(); await baked(t);
+    const r3 = (v) => Math.round(v * 1000) / 1000 || 0; const tok = () => M(t).layers.find((l) => l.role === 'token');
+    const lies = () => { const m = M(t); const a = m.os.items[0].pts; const d = m.os.doors[0]; const at = (x, y) => [r3(x - a[0][0]), r3(y - a[0][1])]; const w = m.walls.filter((x) => x.os && x.door)[0];
+      return { room: at(...a[1]), door: at((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2), wall: w && at((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2).map((v) => Math.round((v / k) * 10) / 10 || 0), tok: at(tok().x, tok().y), dir: m.os.items[1].dir, sun: m.os.sun }; };
+    const was = JSON.stringify([M(t).os.items, M(t).os.doors, M(t).os.sun, M(t).grid]); const s0 = lies(); const hash0 = M(t).bg.os;
+    const turn = ([x, y]) => [r3(-y), x];
+    for (const p of [{ to: 30 }, { by: 15 }, { to: 1, mode: 'picture' }]) t.handle('bg.turn', { mapId: own, ...p });
+    t.eq(JSON.stringify([M(t).os.items, M(t).os.doors, M(t).os.sun, M(t).grid]), was, 'another angle changes nothing');
+    await t.g(`Play.openPop('map')`); await t.until(() => t.count('#pop .map-pop'), 4000, 'the Map panel');
+    await t.g(`[...document.querySelectorAll('#pop .fold-row')].find((b) => b.dataset.v === 'mapTurn').click()`);
+    await t.until(() => t.g(`[...document.querySelectorAll('button')].some((b) => b.dataset.tip === 'A quarter turn to the right' && b.offsetParent)`), 4000, 'the quarter turns');
+    t.eq(await t.g(`[...document.querySelectorAll('.fold-fly .ctl, .fold-fly input[type=range], .fold-fly .seg')].filter((e) => e.offsetParent).length`), 0, 'no slider and no "Only the picture"');
+    await t.g(`[...document.querySelectorAll('button')].find((b) => b.dataset.tip === 'A quarter turn to the right' && b.offsetParent).click()`);
+    await t.until(() => M(t).os.turn, 4000, 'the drawing turned'); await t.settle(); await baked(t);
+    const s1 = lies();
+    t.eq(s1, { room: turn(s0.room), door: turn(s0.door), wall: turn(s0.wall), tok: turn(s0.tok), dir: 1, sun: (s0.sun + 270) % 360 }, 'everything a quarter on, together');
+    t.ok(!M(t).bg.rotation && M(t).bg.os !== hash0, 'its picture is made anew and lies straight', M(t).bg.rotation);
+    // the next edit: the walls are the turned drawing's
+    t.handle('os.add', { mapId: own, item: { kind: 'pillar', pts: [M(t).os.items[0].pts[1]], r: 0.25 * k, round: false, mat: 'stone_wall' } }); await t.settle(); await baked(t);
+    t.eq(lies(), s1, 'still together after the next edit');
+    t.handle('history.undo', { mapId: own }); t.handle('history.undo', { mapId: own }); await t.settle(); await baked(t);
+    t.eq([lies(), M(t).bg.os], [s0, hash0], 'Undo: as before the turn, with its picture');
+    for (let i = 0; i < 4; i++) t.handle('bg.turn', { mapId: own, by: 90, pivot: { x: 7.3, y: 4.1 } });
+    await t.settle(); await baked(t);
+    t.eq(JSON.stringify([M(t).os.items, M(t).os.doors, M(t).os.sun, M(t).grid]), was, 'four quarters: the very same drawing');
+    t.eq([M(t).os.turn, M(t).bg.os], [undefined, hash0], 'and the very same picture');
+    t.handle('layer.remove', { mapId: own, id: tok().id }); await t.g('Play.closePop()'); await clear(t);
+  }, { ms: 300000 });
+
+  area.quick('a map picture used on a drawn map becomes a new map of its own; the drawn map keeps its walls and grid, and offers no other picture', async (t) => {
+    const id = await t.newMap('Drawn, 15-5 (test)', { blank: true }); const made = [];
+    try {
+      t.handle('os.start', { mapId: id }); await t.until(() => t.g('!!Play.state().map.os'), 4000, 'the drawn map');
+      const file = t.lib('maps').find((x) => x.kind === 'image').path;
+      const keep = () => { const m = t.store.map(id); return JSON.stringify([m.bg, m.walls, m.grid]); }; const was = keep();
+      t.handle('bg.set', { mapId: id, path: file }); t.eq(keep(), was, 'its picture is its drawing\'s');
+      await t.g(`Play.openPop('map')`); await t.until(() => t.count('#pop .map-ban'), 4000, 'the Map panel');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .pop-ban-btn button')].filter((b) => b.offsetParent).length`), 0, 'no Replace, Pick a picture or Choose a file');
+      const ids = () => t.store.cur.meta.chapters.flatMap((c) => c.maps); const n0 = ids();
+      await t.g(`Play._dropAs(${JSON.stringify(file)}, 'image', 'map', 'Second map')`);
+      made.push(...await t.until(() => { const x = ids().filter((v) => !n0.includes(v)); return x.length && x; }, 6000, 'the new map'));
+      t.eq([made.length, t.store.map(made[0]).bg.path, t.store.chapterOf(made[0]).id], [1, file, t.store.chapterOf(id).id], 'one new map with that picture, in the same chapter');
+      t.eq(keep(), was, 'the drawn map as it was');
+    } finally { await t.g('Play.closePop()'); for (const x of [...made, id]) t.handle('map.remove', { id: x }); t.handle('edit.open', { id: own }); await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(own)}`), 8000, 'the map of before'); }
+  });
+
+  area.deep('a drawn map left before its picture is done gets it all the same, and a drawn map on the table that has none is painted; the open map goes first', async (t) => {
+    await clear(t);
+    const live0 = t.state.liveMapId; const other = await t.newMap('Drawn, 15-6 (test)', { blank: true }); const open = async (id) => { t.handle('edit.open', { id }); await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(id)}`), 8000, 'the map to open'); };
+    const shows = (id) => { const m = t.store.map(id); const had = new Set((m.bg && m.bg.osIds) || []); return !!m.bg && !m.bg.missing && m.os.items.every((x) => had.has(x.id)); };
+    try {
+      await t.g('Oldschool.slowBy = 1500; 0'); // (as a big drawing takes)
+      t.handle('os.start', { mapId: other }); await open(own);
+      t.handle('os.add', { mapId: own, item: room(2, 2, 7, 6) }); await t.settle();
+      await open(other); t.ok(!shows(own), 'left before its picture was there');
+      t.handle('os.add', { mapId: other, item: room(3, 3, 9, 8) });
+      await t.until(() => shows(other), 90000, 'the open map\'s picture'); t.ok(!shows(own), 'the open one first');
+      await t.until(() => shows(own), 90000, 'the picture of the map that was left');
+      // on the table, not open, without a picture
+      t.handle('os.add', { mapId: own, item: room(9, 2, 14, 6) }); await t.send(other); t.store.map(own).bg = null;
+      await t.send(own);
+      await t.until(() => shows(own), 90000, 'the picture of the map on the table');
+    } finally { await t.g('Oldschool.slowBy = 0; 0'); await open(own); t.handle('map.remove', { id: other }); if (live0 && live0 !== own) await t.send(live0); await clear(t); }
+  }, { ms: 400000 });
 };

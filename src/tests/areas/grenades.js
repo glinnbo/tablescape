@@ -101,6 +101,28 @@ module.exports = (area) => {
     }
   });
 
+  // (Glinn 25 Dec 2026: a smoke of 100 m drew 12 000 puffs in every frame)
+  area.quick('A huge smoke or gas cloud draws no more puffs than one of 20 m, and the smoke still covers its area', async (t) => {
+    const r = await t.g(`(() => {
+      const k = 2; const W = 240; const c = document.createElement('canvas'); c.width = c.height = W; const g = c.getContext('2d', { willReadFrequently: true });
+      let n = 0; const real = g.drawImage; g.drawImage = function (...a) { n++; return real.apply(this, a); };
+      const out = {};
+      for (const skin of ['smoke', 'teargas', 'poisongas']) for (const sq of [2.5, 10, 50]) {
+        g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-over'; g.globalAlpha = 1; g.clearRect(0, 0, W, W); n = 0;
+        const R = sq * k; const tpl = { kind: 'circle', cx: W / 2, cy: W / 2, R, extent: 2 * R, origin: { x: W / 2, y: W / 2 }, poly: [] };
+        Grenades.draw(g, { id: 'huge-' + skin, skin, shape: 'sphere', t0: 0 }, tpl, null, 6000, { cell: k, px: 1, flat: true });
+        g.setTransform(1, 0, 0, 1, 0, 0); const d = g.getImageData(0, 0, W, W).data; let thin = 255;
+        for (let i = 0; i < 24; i++) for (const f of [0, 0.25, 0.5, 0.75]) { const x = Math.round(W / 2 + Math.cos(i / 24 * 6.2832) * R * f); const y = Math.round(W / 2 + Math.sin(i / 24 * 6.2832) * R * f); thin = Math.min(thin, d[(y * W + x) * 4 + 3]); }
+        out[skin + sq] = { n, thin };
+      }
+      return out;
+    })()`);
+    for (const skin of ['smoke', 'teargas', 'poisongas']) {
+      t.ok(r[skin + '2.5'].n < 80 && r[skin + '10'].n > 400 && r[skin + '50'].n === r[skin + '10'].n, `${skin}: as many puffs at 100 m as at 20 m`, r);
+      if (skin === 'smoke') t.ok(r[skin + '50'].thin > 200, 'the smoke: no hole in it at 100 m', r);
+    }
+  });
+
   area.deep('On the TV each grenade starts with a bang, then its own sound: Smoke goes bang, then hiss; nothing bangs twice', async (t) => {
     await red(t, true);
     const sfx0 = t.settings.sfxOn;
@@ -378,8 +400,8 @@ module.exports = (area) => {
       } finally { document.createElement = make; }
       return { fire: shot('fire', false), fire2d: shot('fire', true), made };
     })()`);
-    // (the graphics card's canvas grows with the largest area drawn so far, and the smaller picture is taken from it a hair differently: either of the two)
-    t.eq([['70fd5a9', 'cb29b298'].includes(r.fire), r.fire2d], [true, 'a8473612'], 'Fire drawn as before, by the graphics card and without it (pixel hash on this PC; another graphics card may differ)');
+    // (the graphics card's canvas grows with the largest area drawn so far, and the smaller picture is taken from it a hair differently: any of the three; the third since 24 Dec 2026, the released 4.0 gives it too)
+    t.eq([['70fd5a9', 'cb29b298', '66733875'].includes(r.fire), r.fire2d], [true, 'a8473612'], 'Fire drawn as before, by the graphics card and without it (pixel hash on this PC; another graphics card may differ)');
     t.ok(Object.values(r.made).every((v) => v <= 2), 'no new canvases while they play (sprites made once)', r.made);
   } finally { await red(t, false); } }, { ms: 240000 });
 

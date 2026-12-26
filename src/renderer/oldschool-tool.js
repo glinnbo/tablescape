@@ -26,7 +26,7 @@ const OldschoolTool = (() => {
     { id: 'floor', label: 'Tile', icon: 'color-swatch', tip: 'Another tile on a floor that is there: nothing else changes' },
     { id: 'erase', label: 'Erase', icon: 'eraser', tip: 'Take floor, walls and pillars away (Alt erases with any tool)' },
     { id: 'wall', label: 'Wall', icon: 'wall', tip: 'Drag a wall from corner to corner' },
-    { id: 'pillar', label: 'Pillar', icon: 'square-dashed', tip: 'Click a square for a pillar' },
+    { id: 'pillar', label: 'Pillar', icon: 'square-dashed', tip: 'Click where a pillar goes' },
     { id: 'stairs', label: 'Stairs', icon: 'stairs', tip: 'Drag where they go: they climb toward where you drag' },
     { id: 'door', label: 'Door', icon: 'door', tip: 'Click a wall or a grid line: a door there; drag along it: a longer one' },
     { id: 'window', label: 'Window', icon: 'window', tip: 'Click a wall or a grid line: a window there; drag along it: a longer one' },
@@ -86,14 +86,36 @@ const OldschoolTool = (() => {
     // ---------- the grid ----------
     const grid = () => (map() ? map().grid : { size: 1, ox: 0, oy: 0 });
     const g = () => grid().size || 1;
+    // 4.1 (Glinn, 25 Dec 2026): on a map of hexes what is drawn snaps to the hexes' rows (Hexes: to the lines between two
+    // rows, Half: to their middles too) and along a row to the edges and middles of the hexes. Walls stay straight. A
+    // cell is then one hex of a row: as wide as a hex, as high as a row. (null: the grid is squares)
+    //   flat: hex columns, the rows run down the map; step: along a row; row: from one row to the next
+    const hexes = () => { const G = grid(); return map() && Geom.isHex(G) ? { flat: Geom.hexFlat(G), step: g() / 2, row: (g() * Math.sqrt(3)) / 2 } : null; };
+    const cellsOf = (v) => `${v} ${hexes() ? (v === 1 ? 'hex' : 'hexes') : v === 1 ? 'square' : 'squares'}`;
+    const onRows = (H, p) => { const G = grid(); const x = p.x - G.ox; const y = p.y - G.oy; return H.flat ? [y, x] : [x, y]; }; // (along the rows, across them)
+    const offRows = (H, a, b) => { const G = grid(); return { x: round(G.ox + (H.flat ? b : a), 4), y: round(G.oy + (H.flat ? a : b), 4) }; };
+    // the lines across the rows that count: between two rows, with Half their middles too
+    const rowLine = (H, b) => (O.snap === 'half' ? Math.round(b / (H.row / 2)) * (H.row / 2) : (Math.floor(b / H.row) + 0.5) * H.row);
+    // one cell of the grid, across and down
+    const cell = () => {
+      const H = hexes(); const k = O.snap === 'half' ? 0.5 : 1; if (!H) return { w: g() * k, h: g() * k };
+      return H.flat ? { w: H.row * k, h: g() * k } : { w: g() * k, h: H.row * k };
+    };
     function snapCorner(p, free) {
       const G = grid(); const s = O.snap === 'half' ? g() / 2 : g();
       if (free || O.snap === 'free') return { x: round(p.x, 3), y: round(p.y, 3) };
+      const H = hexes(); if (H) { const [a, b] = onRows(H, p); return offRows(H, Math.round(a / H.step) * H.step, rowLine(H, b)); }
       return { x: round(G.ox + Math.round((p.x - G.ox) / s) * s, 4), y: round(G.oy + Math.round((p.y - G.oy) / s) * s, 4) };
     }
     function snapCenter(p, free) {
       const G = grid(); const s = O.snap === 'half' ? g() / 2 : g();
       if (free || O.snap === 'free') return { x: round(p.x, 3), y: round(p.y, 3) };
+      const H = hexes(); if (H) {
+        const [a, b] = onRows(H, p);
+        if (O.snap === 'half') return offRows(H, (Math.floor(a / H.step) + 0.5) * H.step, (Math.floor(b / (H.row / 2)) + 0.5) * (H.row / 2));
+        const r = Math.round(b / H.row); const o = r % 2 ? H.step : 0; // (every other row stands half a hex along)
+        return offRows(H, Math.round((a - o) / g()) * g() + o, r * H.row);
+      }
       return { x: round(G.ox + (Math.floor((p.x - G.ox) / s) + 0.5) * s, 4), y: round(G.oy + (Math.floor((p.y - G.oy) / s) + 0.5) * s, 4) };
     }
     // Beta 3.35: a pillar of 2, 4, 6 or 8 squares sits on a grid corner, so it covers whole squares; others on a square
@@ -102,7 +124,7 @@ const OldschoolTool = (() => {
     const PILLAR_SIZES = [0.25, 0.5, ...Array.from({ length: 15 }, (_, i) => 1 + i * 0.5)];
     const pillarStop = (size) => PILLAR_SIZES.reduce((best, v, i) => (Math.abs(v - size) < Math.abs(PILLAR_SIZES[best] - size) ? i : best), 0);
     O.pillar.r = PILLAR_SIZES[pillarStop(O.pillar.r * 2)] / 2; // (a size kept from before goes to the nearest stop)
-    const pillarAt = (p, free) => { const n = O.pillar.r * 2; return !free && Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) % 2 === 0 ? snapCorner(p) : snapCenter(p, free); };
+    const pillarAt = (p, free) => { const n = O.pillar.r * 2; if (!free && hexes()) return O.snap === 'half' ? snapCorner(p) : snapCenter(p); /* (4.1: in a hex; Half: on its edges too) */ return !free && Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) % 2 === 0 ? snapCorner(p) : snapCenter(p, free); };
     // a corridor's line runs through square centres (odd widths) or along grid lines (even ones)
     const snapCorr = (p, free) => (free || O.snap === 'free' ? snapCorner(p, true) : O.width % 2 === 1 ? snapCenter(p) : snapCorner(p));
 
@@ -183,10 +205,13 @@ const OldschoolTool = (() => {
     const fxTint = (fx) => (fx === 'grass' ? O.tint : fx === 'water' ? O.waterTint : '') || '';
     const made = (geo, cut) => {
       const fx = fxNow();
-      if (!fx && texNow()) return cut ? { kind: 'texcut', ...geo } : { kind: 'paint', ...geo, tile: O.floor, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT }; // (Beta 3.49: Texture with every shape)
+      const whole = !fx && wholeNow(geo.shape, cut) ? { whole: true } : {};
+      if (!fx && texNow()) return cut ? { kind: 'texcut', ...geo } : { kind: 'paint', ...geo, ...whole, tile: O.floor, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT }; // (Beta 3.49: Texture with every shape)
       if (fx) return { kind: 'live', ...geo, fx: cut ? 'none' : fx, ...(!cut && /^#[0-9a-f]{6}$/.test(fxTint(fx)) ? { tint: fxTint(fx) } : {}), mixW: O.fxSoft === false || geo.shape === 'fill' ? 0 : 1.5 };
-      return { kind: cut ? 'cut' : 'area', ...geo, ...(cut ? {} : areaLook()) };
+      return { kind: cut ? 'cut' : 'area', ...geo, ...whole, ...(cut ? {} : areaLook()) };
     };
+    // (26 Dec 2026, Glinn) Whole hexes: a sharp edge goes round the hexes instead of through them (a soft one has no line)
+    const wholeNow = (shape, cut) => !!(O.whole && hexes() && ['rect', 'round', 'poly'].includes(shape) && (cut || !O.mixW));
     // 26 Nov 2026: a drawn map has a maximum size (mapstate OS_MAX). What would pass it is not added: its outline
     // leaves the preview and a short message says why.
     // YH32: whether a texture or an effect drawn touches a floor at all (its points, and its box walked at half a square)
@@ -272,9 +297,9 @@ const OldschoolTool = (() => {
       if (d.kind === 'osdoor' || d.kind === 'oszap') { d.b = pt; lastD = d; drawPreview(pt, d); return; }
       if (d.kind === 'osbox' || d.kind === 'osstairs') {
         let b = snapCorner(pt);
-        if (e.shiftKey && d.kind === 'osbox') { const s = Math.max(Math.abs(b.x - d.a.x), Math.abs(b.y - d.a.y)); b = { x: d.a.x + Math.sign(b.x - d.a.x || 1) * s, y: d.a.y + Math.sign(b.y - d.a.y || 1) * s }; }
+        if (e.shiftKey && d.kind === 'osbox') { const s = Math.max(Math.abs(b.x - d.a.x), Math.abs(b.y - d.a.y)); b = { x: d.a.x + Math.sign(b.x - d.a.x || 1) * s, y: d.a.y + Math.sign(b.y - d.a.y || 1) * s }; if (d.shape === 'rect' && hexes()) b = snapCorner(b); }
         d.b = b;
-        if (d.kind === 'osstairs') d.pt = { x: pt.x, y: pt.y }; // (review 14 Dec, point 6: the way they climb follows the mouse)
+        d.pt = { x: pt.x, y: pt.y }; // (review 14 Dec, point 6: the way they climb follows the mouse)
       } else if (d.kind === 'osline') {
         let b = snapCorner(pt);
         if (e.shiftKey) { if (Math.abs(b.x - d.a.x) > Math.abs(b.y - d.a.y)) b = { x: b.x, y: d.a.y }; else b = { x: d.a.x, y: b.y }; }
@@ -315,22 +340,22 @@ const OldschoolTool = (() => {
       }
       if (d.kind === 'oszap') { zap(d); drawPreview(); return; } // (YH12)
       if (d.kind === 'osdoor') { // (Beta 3.33) a click: a door of one square, or the one there goes; a drag: any length
-        const seg = doorFor(d.a, d.b);
+        const tap = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() / 3; const seg = doorFor(d.a, tap ? d.a : d.b);
         if (!seg) placeDoor(d.a);
-        else if (seg.wall && Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() / 3) { // (a click on a wall off the grid: a door there, or the one there goes)
-          const on = (x) => { const lx = x.x2 - x.x1; const ly = x.y2 - x.y1; const L2 = lx * lx + ly * ly || 1; const u = Math.max(0, Math.min(1, ((d.a.x - x.x1) * lx + (d.a.y - x.y1) * ly) / L2)); return Math.hypot(d.a.x - x.x1 - lx * u, d.a.y - x.y1 - ly * u); };
-          const old = m.os.doors.filter((x) => on(x) < g() * 0.6).sort((p, q) => on(p) - on(q))[0];
+        else if (seg.wall && tap) { // (a click on a wall off the grid: a door there, or the one there goes)
+          const old = doorUnder(d.a, seg);
           if (old) swapDoor(old);
+          else if (seg.full) toast('No room for a door here', { ms: 1400 });
           else putDoor(seg);
         } else if (seg.wall || doorOnWall(seg)) putDoor(seg);
         else noWall(); // (YH20: a drag along a grid line with no wall under it)
         drawPreview(); return;
       }
       if (d.kind === 'osbox') {
-        let { a, b } = d;
+        let { a, b } = boxOf(d);
         if (Math.abs(b.x - a.x) < 1e-4 || Math.abs(b.y - a.y) < 1e-4) { // a click: one square
-          const c0 = snapCenter(d.start); const s = O.snap === 'half' ? g() / 2 : g();
-          a = { x: c0.x - s / 2, y: c0.y - s / 2 }; b = { x: c0.x + s / 2, y: c0.y + s / 2 };
+          const c0 = snapCenter(d.start); const s = cell();
+          a = { x: c0.x - s.w / 2, y: c0.y - s.h / 2 }; b = { x: c0.x + s.w / 2, y: c0.y + s.h / 2 };
         }
         if (d.ground) { add({ kind: 'ground', shape: d.shape, pts: [[a.x, a.y], [b.x, b.y]], preset: d.ground }); drawPreview(); return; }
         const item = made({ shape: d.shape, pts: [[a.x, a.y], [b.x, b.y]] }, d.cut);
@@ -353,21 +378,32 @@ const OldschoolTool = (() => {
         if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() * 0.25) { toast('Drag a wall from corner to corner', { ms: 1800 }); drawPreview(); return; }
         add({ kind: 'line', pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], w: O.line.w * g(), h: O.line.h, mat: O.line.mat });
       } else if (d.kind === 'osstairs') {
-        let { a, b } = d;
+        let { a, b } = O.snap === 'free' ? boxOf(d) : d;
         const dx = b.x - a.x; const dy = b.y - a.y;
         if (Math.abs(dx) < 1e-4 || Math.abs(dy) < 1e-4) { // at least one square across
-          const s = g();
-          if (Math.abs(dx) < 1e-4) b = { x: a.x + s, y: b.y };
-          if (Math.abs(dy) < 1e-4) b = { x: b.x, y: a.y + s };
+          const H = hexes(); const w = H && H.flat ? H.row : g(); const h2 = H && !H.flat ? H.row : g();
+          if (Math.abs(dx) < 1e-4) b = { x: a.x + w, y: b.y };
+          if (Math.abs(dy) < 1e-4) b = { x: b.x, y: a.y + h2 };
         }
         const dir = stairDir(d);
         add({ kind: 'stairs', pts: [[a.x, a.y], [b.x, b.y]], dir, mat: O.line.mat, tile: O.floor }); // (Beta 3.29: in the picked floor)
       }
       drawPreview();
     }
+    // (26 Dec 2026) the box a drag gives: drawn along one line it is one cell wide, to the side the pointer is on (it was
+    // one cell at its start); a click that shook (snap Free: a speck of a room) is a click
+    function boxOf(d) {
+      let { a, b } = d; const s = g(); const w = Math.abs(b.x - a.x); const hh = Math.abs(b.y - a.y);
+      if (O.snap === 'free') return w < s * 0.25 && hh < s * 0.25 ? { a, b: a } : { a, b };
+      if ((w < 1e-4) === (hh < 1e-4) || !d.pt) return { a, b };
+      const c = cell(); const p = { x: d.pt.x < a.x ? a.x - c.w : a.x + c.w, y: d.pt.y < a.y ? a.y - c.h : a.y + c.h };
+      b = w < 1e-4 ? { x: round(p.x, 4), y: b.y } : { x: b.x, y: round(p.y, 4) };
+      return { a, b };
+    }
     const owns = (k) => OWN.has(k);
+    let polyShut = 0;
     function closePoly() {
-      const P = O.poly; O.poly = null;
+      const P = O.poly; O.poly = null; polyShut = Date.now();
       if (!P || P.pts.length < 3) { drawPreview(); return; }
       const item = made({ shape: 'poly', pts: P.pts }, P.cut);
       const step = item.kind === 'cut' ? `os-erase-${Date.now()}` : null; // (YH19: the doors in it go with it, one undo step)
@@ -423,7 +459,10 @@ const OldschoolTool = (() => {
       else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); e.stopImmediatePropagation(); back(); } // (VG1: Delete too)
     }, true);
     function rightClick() { if (O.poly) { closePoly(); return true; } return false; }
-    function dblClick() { if (O.poly && O.poly.pts.length >= 3) { closePoly(); return true; } return false; }
+    function dblClick() {
+      if (O.poly && O.poly.pts.length === 1 && Date.now() - polyShut < 600) return cancel(); // (audit 25 Dec 2026: a double click on the first corner: its first click closed the shape, the second began a new one there)
+      if (O.poly && O.poly.pts.length >= 3) { closePoly(); return true; } return false;
+    }
 
     // a straight run of points has no corners in between
     function straighten(pts) {
@@ -497,17 +536,23 @@ const OldschoolTool = (() => {
     // (a wall on a grid line is left to the grid, as before: where one is nearer, it wins); null: none there
     function wallAt(pt) {
       const m = map(); if (!m || !m.os) return null;
-      const s = g(); const G = grid(); let best = null;
-      const onLine = (v, o) => Math.abs((v - o) / s - Math.round((v - o) / s)) < 0.02;
-      const seg = (ax, ay, bx, by, reach) => {
+      const s = g(); const G = grid(); const all = []; const hex = !!hexes(); // (4.1: on hexes every wall is one of these)
+      const onLine = (v, o) => !hex && Math.abs((v - o) / s - Math.round((v - o) / s)) < 0.02;
+      const seg = (ax, ay, bx, by, reach, cut) => {
         const lx = bx - ax; const ly = by - ay; const L = Math.hypot(lx, ly); if (L < s * 0.3) return;
         const onGrid = (Math.abs(lx) < s * 0.02 && onLine(ax, G.ox)) || (Math.abs(ly) < s * 0.02 && onLine(ay, G.oy));
         const t = ((pt.x - ax) * lx + (pt.y - ay) * ly) / L; const slack = onGrid ? 0 : s * 0.25; if (t < -slack || t > L + slack) return;
         const dist = Math.abs((pt.x - ax) * ly - (pt.y - ay) * lx) / L; if (dist > reach) return;
-        if (!best || dist < best.dist) best = onGrid ? { dist, grid: true } : { dist, ax, ay, ux: lx / L, uy: ly / L, L, t: Math.max(0, Math.min(L, t)) };
+        if (onGrid && cut) return;
+        all.push(onGrid ? { dist, grid: true } : { dist, ax, ay, ux: lx / L, uy: ly / L, L, t: Math.max(0, Math.min(L, t)), cut, strict: cut || (hex && O.snap !== 'free' && (Math.abs(lx) < s * 0.02 || Math.abs(ly) < s * 0.02)) });
       };
       for (const it of m.os.items) {
         if (it.kind === 'line') { for (let i = 0; i + 1 < it.pts.length; i++) seg(it.pts[i][0], it.pts[i][1], it.pts[i + 1][0], it.pts[i + 1][1], (it.w || s * 0.5) / 2 + s * 0.25); continue; }
+        if (it.kind === 'cut' && it.shape === 'rect') { // (26 Dec 2026: the edge an Erase made is a wall too)
+          const [[x0, y0], [x1, y1]] = it.pts; const c = [[x0, y0], [x1, y0], [x1, y1], [x0, y1]];
+          c.forEach((q, i) => { const n = c[(i + 1) % 4]; seg(q[0], q[1], n[0], n[1], s * 0.6, true); });
+          continue;
+        }
         if (it.kind !== 'area') continue;
         if (it.shape === 'poly') it.pts.forEach((q, i) => { const n = it.pts[(i + 1) % it.pts.length]; seg(q[0], q[1], n[0], n[1], s * 0.6); });
         else if (it.shape === 'rect') {
@@ -518,14 +563,62 @@ const OldschoolTool = (() => {
           if (rx < s * 0.6 || ry < s * 0.6) continue;
           const a = Math.atan2((pt.y - cy) / ry, (pt.x - cx) / rx);
           const dist = Math.hypot(pt.x - (cx + rx * Math.cos(a)), pt.y - (cy + ry * Math.sin(a)));
-          if (dist <= s * 0.6 && (!best || dist < best.dist)) best = { dist, round: { cx, cy, rx, ry, a } };
+          if (dist <= s * 0.6) all.push({ dist, round: { cx, cy, rx, ry, a } });
         }
       }
-      return best && !best.grid ? best : null;
+      // (26 Dec 2026) the nearest that is still there: where the wall was erased there is none
+      for (const w of all.sort((a, b) => a.dist - b.dist)) { if (w.grid) return null; const q = wallDoor(w, pt, null); if (wallThere(q, w.strict) && (!w.cut || [0.1, 0.9].every((t) => floorBeside(q, t)))) return w; } // (cut: the Erase's box may reach past the floor)
+      return null;
+    }
+    // is there still a wall under this door? strict: as on the grid (doorOnWall); else any floor beside it will do (a
+    // passage drawn well into a round room keeps its door)
+    function wallThere(q, strict) {
+      if (doorOnWall(q)) return true; if (strict) return false;
+      return floorBeside(q, 0.5);
+    }
+    function floorBeside(q, t) { // (t: how far along the door)
+      const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1) || 1; const nx = (-(q.y2 - q.y1) / L) * g() * 0.25; const ny = ((q.x2 - q.x1) / L) * g() * 0.25; const mx = q.x1 + (q.x2 - q.x1) * t; const my = q.y1 + (q.y2 - q.y1) * t;
+      return !!(Oldschool.areaAt(map().os, mx + nx, my + ny) || Oldschool.areaAt(map().os, mx - nx, my - ny));
     }
     // the door on that wall: one square where a click went, or from a to b along it. It moves in half steps counted from
     // the wall's middle, so a door can sit in the middle of a wall of any length; on a round wall the steps go round
     // from its four sides, and the door is the chord there, never so long that it would leave the wall
+    // (4.1) where a door lies on a line along the rows (inRow) or across them, from u to v on it: a click takes one hex
+    // (across the rows: one row), a drag every half hex or row it passes
+    const G0 = () => grid();
+    function hexSpan(H, inRow, u, v, drag) {
+      const lo = Math.min(u, v); const hi = Math.max(u, v); const half = O.snap === 'half';
+      if (inRow) {
+        if (!drag) { const c = Math.round(lo / H.step) * H.step; return [c - H.step, c + H.step]; }
+        const a = Math.round(lo / H.step) * H.step; const b = Math.round(hi / H.step) * H.step; const min = half ? H.step : 2 * H.step;
+        return b - a < min - 1e-6 ? [a, a + min] : [a, b];
+      }
+      if (!drag) { const st = half ? H.row / 2 : H.row; const c = Math.round(lo / st) * st; return [c - H.row / 2, c + H.row / 2]; }
+      const st = half ? H.row / 2 : H.row; const o = half ? 0 : H.row / 2;
+      const a = Math.floor((lo - o) / st + 0.2) * st + o; const b = Math.ceil((hi - o) / st - 0.2) * st + o;
+      return [a, Math.max(b, a + st)];
+    }
+    // (4.1) a door where no straight wall is found (the edge of a brushed floor): on the line of the hexes' rows, or
+    // across them, that has a wall and is nearest; none has: the nearest
+    function hexDoor(H, a, b) {
+      const drag = !!b; const [a1, b1] = onRows(H, a); const [a2, b2] = drag ? onRows(H, b) : [a1, b1];
+      const put = (inRow) => {
+        const line = inRow ? (Math.floor(b1 / H.row) + 0.5) * H.row : Math.round(a1 / H.step) * H.step;
+        const q = inRow ? hexSpan(H, true, a1, a2, drag) : hexSpan(H, false, b1, b2, drag);
+        const p = inRow ? offRows(H, q[0], line) : offRows(H, line, q[0]); const e = inRow ? offRows(H, q[1], line) : offRows(H, line, q[1]);
+        const seg = { x1: p.x, y1: p.y, x2: e.x, y2: e.y };
+        return { seg, far: Math.abs((inRow ? b1 : a1) - line), on: doorOnWall(seg) };
+      };
+      if (drag) return put(Math.abs(a2 - a1) >= Math.abs(b2 - b1)).seg;
+      return [put(true), put(false)].sort((x, y) => y.on - x.on || x.far - y.far)[0].seg;
+    }
+    // the door a click gives on the grid: on the line nearest to it, one cell long
+    function gridDoor(pt) {
+      const H = hexes(); if (H) return hexDoor(H, pt, null);
+      const G = grid(); const s = g(); const u = (pt.x - G.ox) / s; const v = (pt.y - G.oy) / s;
+      if (Math.abs(u - Math.round(u)) <= Math.abs(v - Math.round(v))) { const x = G.ox + Math.round(u) * s; const y0 = G.oy + Math.floor(v) * s; return { x1: x, y1: y0, x2: x, y2: y0 + s }; }
+      const y = G.oy + Math.round(v) * s; const x0 = G.ox + Math.floor(u) * s; return { x1: x0, y1: y, x2: x0 + s, y2: y };
+    }
     function wallDoor(w, a, b) {
       const s = g(); const st = O.snap === 'half' ? s / 2 : s;
       const drag = b && Math.hypot(b.x - a.x, b.y - a.y) >= s / 3;
@@ -540,7 +633,13 @@ const OldschoolTool = (() => {
         return { x1: cx + rx * Math.cos(ang - h), y1: cy + ry * Math.sin(ang - h), x2: cx + rx * Math.cos(ang + h), y2: cy + ry * Math.sin(ang + h) };
       }
       let t0; let t1; const h = st / 2; const mid = w.L / 2;
-      if (drag) {
+      const H = hexes(); const down = Math.abs(w.ux) < 0.01; const along = !!H && O.snap !== 'free' && (down || Math.abs(w.uy) < 0.01);
+      if (along) { // (4.1) a wall along the rows or across them: the door sits at a hex of the rows beside it, one hex wide
+        const sgn = down ? Math.sign(w.uy) : Math.sign(w.ux); const from = down ? w.ay - G0().oy : w.ax - G0().ox; // (from the grid's origin)
+        const tb = drag ? Math.max(0, Math.min(w.L, (b.x - w.ax) * w.ux + (b.y - w.ay) * w.uy)) : w.t;
+        const q = hexSpan(H, down === H.flat, from + sgn * Math.min(w.t, tb), from + sgn * Math.max(w.t, tb), drag);
+        t0 = Math.min((q[0] - from) * sgn, (q[1] - from) * sgn); t1 = Math.max((q[0] - from) * sgn, (q[1] - from) * sgn);
+      } else if (drag) {
         const tb = Math.max(0, Math.min(w.L, (b.x - w.ax) * w.ux + (b.y - w.ay) * w.uy));
         t0 = mid + Math.round((Math.min(w.t, tb) - mid) / h) * h; t1 = mid + Math.round((Math.max(w.t, tb) - mid) / h) * h;
         if (t1 - t0 < st) { const c = (t0 + t1) / 2; t0 = c - st / 2; t1 = c + st / 2; }
@@ -552,14 +651,28 @@ const OldschoolTool = (() => {
     // the door a click or a drag gives: on a wall off the grid if one is there, else on the grid line as before (null: a
     // click on the grid, which placeDoor takes)
     function doorFor(a, b) {
-      const w = wallAt(a);
-      return w ? { ...wallDoor(w, a, b), wall: true } : doorSeg(a, b);
+      const w = wallAt(a); if (!w) return doorSeg(a, b);
+      return { ...(b && Math.hypot(b.x - a.x, b.y - a.y) >= g() / 3 ? wallDoor(w, a, b) : besideDoor(w, a)), wall: true };
+    }
+    // (26 Dec 2026) the door of a click on a wall off the grid. Just past the end of another it would lie over that one:
+    // it moves on along the wall to where it is free (full: there is no room)
+    function besideDoor(w, a) {
+      const q = wallDoor(w, a, null); const s = g(); const taken = (x) => map().os.doors.filter((d) => overDoor(x, d));
+      const hit = taken(q); if (!hit.length || doorUnder(a, q)) return q;
+      const ux = (q.x2 - q.x1) / Math.hypot(q.x2 - q.x1, q.y2 - q.y1); const uy = (q.y2 - q.y1) / Math.hypot(q.x2 - q.x1, q.y2 - q.y1);
+      const away = ((a.x - (hit[0].x1 + hit[0].x2) / 2) * ux + (a.y - (hit[0].y1 + hit[0].y2) / 2) * uy) < 0 ? -1 : 1;
+      for (let k = 1; k <= 5; k++) {
+        const p = { x: a.x + ux * away * s * 0.25 * k, y: a.y + uy * away * s * 0.25 * k }; const v = wallAt(p); if (!v) break;
+        const n = wallDoor(v, p, null); if (!alongDoor(q, n)) break; if (!taken(n).length) return n;
+      }
+      return { ...q, full: true };
     }
     // YH20 (audit 12 Dec 2026): a door on a grid line only where there is a wall: a floor's edge (floor on one side, none
     // or another floor on the other: two rooms side by side may share a door) or a wall line along it. Not in the middle
     // of one floor, not in empty space. A long one needs a wall under one of its squares.
-    function doorOnWall(q) {
-      const m = map(); if (!m || !m.os) return false;
+    const onLine = (it, q) => { const mx = (q.x1 + q.x2) / 2; const my = (q.y1 + q.y2) / 2; return it.pts.some(([bx, by], j) => { if (!j) return false; const [ax, ay] = it.pts[j - 1]; const wx = bx - ax; const wy = by - ay; const W2 = wx * wx + wy * wy; const u = W2 ? Math.max(0, Math.min(1, ((mx - ax) * wx + (my - ay) * wy) / W2)) : 0; return Math.hypot(mx - ax - wx * u, my - ay - wy * u) <= (it.w || g() * 0.5) / 2 + g() * 0.1; }); };
+    function doorOnWall(q, os = map() && map().os) {
+      const m = { os }; if (!os) return false;
       const s = g(); const lx = q.x2 - q.x1; const ly = q.y2 - q.y1; const L = Math.hypot(lx, ly); if (L < 1e-6) return false;
       const ux = lx / L; const uy = ly / L; const nx = -uy * s * 0.25; const ny = ux * s * 0.25;
       const n = Math.max(1, Math.round(L / s));
@@ -578,16 +691,28 @@ const OldschoolTool = (() => {
       return false;
     }
     const noWall = () => toast('No wall here', { ms: 1400 });
+    // (26 Dec 2026) how two doors lie on one wall: null (another line), or from where to where d lies along q, map inches
+    const DOOR_OVER = 0.05; // (squares: less is only side by side)
+    function alongDoor(q, d) {
+      const lx = q.x2 - q.x1; const ly = q.y2 - q.y1; const L = Math.hypot(lx, ly) || 1; const ux = lx / L; const uy = ly / L; const dx = d.x2 - d.x1; const dy = d.y2 - d.y1;
+      if (Math.abs(dx * ux + dy * uy) < 0.7 * Math.hypot(dx, dy)) return null; // (round the corner)
+      const mx = (d.x1 + d.x2) / 2 - q.x1; const my = (d.y1 + d.y2) / 2 - q.y1; if (Math.abs(mx * uy - my * ux) > g() * 0.3) return null;
+      const a = (d.x1 - q.x1) * ux + (d.y1 - q.y1) * uy; const b = (d.x2 - q.x1) * ux + (d.y2 - q.y1) * uy;
+      return [Math.min(a, b), Math.max(a, b), L];
+    }
+    const overDoor = (q, d) => { const s = alongDoor(q, d); return !!s && Math.min(s[1], s[2]) - Math.max(s[0], 0) > DOOR_OVER * g(); };
+    // the door of any length a click hits, on the wall the new one (q) would sit on: a click beside it is another door
+    function doorUnder(pt, q) {
+      const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1) || 1; const t = ((pt.x - q.x1) * (q.x2 - q.x1) + (pt.y - q.y1) * (q.y2 - q.y1)) / L;
+      const hit = map().os.doors.filter((d) => { const s = alongDoor(q, d); return s && t >= s[0] && t <= s[1]; });
+      // (a cell already full of a door, clicked past its ends by a hair: that one)
+      return hit[0] || map().os.doors.find((d) => Math.hypot((d.x1 + d.x2) / 2 - (q.x1 + q.x2) / 2, (d.y1 + d.y2) / 2 - (q.y1 + q.y2) / 2) < g() * 0.2) || null;
+    }
     // a door on the grid line nearest to the click, one square long
     function placeDoor(pt) {
-      const G = grid(); const s = g();
-      const u = (pt.x - G.ox) / s; const v = (pt.y - G.oy) / s;
-      const du = Math.abs(u - Math.round(u)); const dv = Math.abs(v - Math.round(v));
-      let x1; let y1; let x2; let y2;
-      if (du <= dv) { const x = G.ox + Math.round(u) * s; const y0 = G.oy + Math.floor(v) * s; x1 = x; x2 = x; y1 = y0; y2 = y0 + s; }
-      else { const y = G.oy + Math.round(v) * s; const x0 = G.ox + Math.floor(u) * s; y1 = y; y2 = y; x1 = x0; x2 = x0 + s; }
+      const { x1, y1, x2, y2 } = gridDoor(pt);
       // a door already there: it goes (a click again takes it away)
-      const old = map().os.doors.find((d) => Math.hypot((d.x1 + d.x2) / 2 - (x1 + x2) / 2, (d.y1 + d.y2) / 2 - (y1 + y2) / 2) < s * 0.2);
+      const old = doorUnder(pt, { x1, y1, x2, y2 });
       if (old) { swapDoor(old); return; }
       if (!doorOnWall({ x1, y1, x2, y2 })) { noWall(); return; } // (YH20)
       putDoor({ x1, y1, x2, y2 });
@@ -607,6 +732,7 @@ const OldschoolTool = (() => {
     function doorSeg(a, b) {
       const G = grid(); const s = g(); const st = O.snap === 'half' ? s / 2 : s;
       if (Math.hypot(b.x - a.x, b.y - a.y) < s / 3) return null;
+      const H = hexes(); if (H) return hexDoor(H, a, b);
       const horiz = Math.abs(b.x - a.x) >= Math.abs(b.y - a.y);
       const lo = (v, o) => o + Math.floor((v - o) / st + 1e-6) * st; const hi = (v, o) => o + Math.ceil((v - o) / st - 1e-6) * st;
       if (horiz) {
@@ -623,11 +749,7 @@ const OldschoolTool = (() => {
       const leaf = secret ? null : win ? O.windowLeaf : O.doorLeaf;
       const p = { x1: round(x1, 4), y1: round(y1, 4), x2: round(x2, 4), y2: round(y2, 4), door: secret ? 2 : 1, ...(win ? { kind: 'window' } : {}), ...(leaf && leaf !== 'wood' && leaf !== 'clear' ? { leaf } : {}) };
       // (doors it lies over go: a new door replaces them)
-      const ux = x2 - x1; const uy = y2 - y1; const L2 = ux * ux + uy * uy || 1;
-      const over = map().os.doors.filter((d) => {
-        const mx = (d.x1 + d.x2) / 2; const my = (d.y1 + d.y2) / 2; const t2 = ((mx - x1) * ux + (my - y1) * uy) / L2;
-        return t2 > 0 && t2 < 1 && Math.abs((mx - x1) * uy - (my - y1) * ux) / Math.sqrt(L2) < g() * 0.2;
-      });
+      const over = map().os.doors.filter((d) => overDoor({ x1, y1, x2, y2 }, d));
       pending.push({ kind: 'door', ...p, at: Date.now() }); drawPreview();
       cmd('os.door', { ...p, ...(over.length ? { replace: over.map((d) => d.id) } : {}) }).then((r) => { if (r && r.ok) toast(label || r.label || 'Door added', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
     }
@@ -673,7 +795,10 @@ const OldschoolTool = (() => {
       for (const it of m.os.items) {
         if (it.kind !== kind) continue;
         const P = it.pts; let near; let mx; let my;
-        if (kind === 'line') { near = segD(P[0][0], P[0][1], P[1][0], P[1][1]) < (it.w || 0) / 2 + R * 0.5; mx = (P[0][0] + P[1][0]) / 2; my = (P[0][1] + P[1][1]) / 2; }
+        if (kind === 'line') { // (audit 25 Dec 2026: every stretch of a bent line, not only its first)
+          const mid = (i) => [(P[i][0] + P[i + 1][0]) / 2, (P[i][1] + P[i + 1][1]) / 2]; const legs = P.slice(1).map((q, i) => i);
+          near = legs.some((i) => segD(P[i][0], P[i][1], P[i + 1][0], P[i + 1][1]) < (it.w || 0) / 2 + R * 0.5); [mx, my] = mid(legs.find((i) => inBox(...mid(i))) || 0);
+        }
         else if (kind === 'pillar') { near = Math.hypot(d.a.x - P[0][0], d.a.y - P[0][1]) < (it.r || 0) + R * 0.5; [mx, my] = P[0]; }
         else { const bx0 = Math.min(P[0][0], P[1][0]); const bx1 = Math.max(P[0][0], P[1][0]); const by0 = Math.min(P[0][1], P[1][1]); const by1 = Math.max(P[0][1], P[1][1]); near = d.a.x >= bx0 && d.a.x <= bx1 && d.a.y >= by0 && d.a.y <= by1; mx = (bx0 + bx1) / 2; my = (by0 + by1) / 2; }
         if (click ? near : inBox(mx, my)) out.push({ item: it });
@@ -685,6 +810,8 @@ const OldschoolTool = (() => {
       const word = { wall: 'wall', pillar: 'pillar', stairs: 'stairs', door: 'door', window: 'window', light: 'light' }[O.tool] || 'thing';
       if (!hits.length) { toast(`No ${word} here`, { ms: 1400 }); return; }
       const step = `os-zap-${Date.now()}`; const ids = hits.filter((x) => !x.fx).map((x) => (x.item || x.door).id);
+      // (26 Dec 2026: the doors in a wall go with it: they stood in the open and still shut off the sight)
+      if (O.tool === 'wall') { const left = { ...map().os, items: map().os.items.filter((it) => !ids.includes(it.id)) }; for (const x of map().os.doors) if (hits.some((q) => q.item && onLine(q.item, x)) && !doorOnWall(x, left)) ids.push(x.id); }
       if (hits.some((x) => x.fx && x.fx.id === O.lightSel)) O.lightSel = null;
       const said = (r) => { if (r && r.ok) toast(hits.length === 1 ? `${word[0].toUpperCase()}${word.slice(1)} removed` : `${hits.length} ${word === 'stairs' ? 'stairs' : `${word}s`} removed`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); };
       const all = [...(ids.length ? [cmd('os.remove', { ids, coalesce: step })] : []), ...hits.filter((x) => x.fx).map((x) => cmd('fx.remove', { id: x.fx.id, coalesce: step }))];
@@ -703,7 +830,7 @@ const OldschoolTool = (() => {
       }
       const [[ax, ay], [bx, by]] = item.pts;
       const x0 = Math.min(ax, bx); const x1 = Math.max(ax, bx); const y0 = Math.min(ay, by); const y1 = Math.max(ay, by);
-      const inBox = (mx, my) => mx >= x0 && mx <= x1 && my >= y0 && my <= y1;
+      const E = 0.002; const inBox = (mx, my) => mx >= x0 - E && mx <= x1 + E && my >= y0 - E && my <= y1 + E; // (26 Dec 2026: E, a door is kept to a thousandth, the box to a ten-thousandth: one on its edge could stay)
       // (bug hunt DR4, 30 Nov 2026: a round erase takes what lies in the round, not in the box around it; and a
       // brushed texture is no longer taken whole because the middle of its box lies in the erased place: a ring's middle
       // is its hole. A texture that is covered completely still goes, in the main process.)
@@ -716,19 +843,18 @@ const OldschoolTool = (() => {
     }
 
     // ---------- what is being drawn (and what was just drawn, until its picture comes) ----------
-    let svg = null; let pending = []; let lastBg = null; let pulses = []; const PULSE_MS = 600; // (YH26)
+    let owedT = 0; let svg = null; let pending = []; let pendOn = null; let lastBg = null; let pulses = []; const PULSE_MS = 600; // (YH26)
     const NS = 'http://www.w3.org/2000/svg';
     const el = (tag, attrs) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(attrs || {})) if (v != null) e.setAttribute(k, v); return e; };
     function patternFor(defs, ref) {
       const t = Oldschool.tileInfo(ref, lib); if (!t) return '#77736c';
-      const off = t.off || [0, 0];
-      const key = `${t.url}@${t.squares}@${off}`; let hsh = 0x811c9dc5;
+      const at = Oldschool.svgPattern(t, map() || {}, g());
+      const key = `${t.url}@${t.squares}@${t.off}@${at.patternTransform || ''}`; let hsh = 0x811c9dc5;
       for (let i = 0; i < key.length; i++) hsh = Math.imul(hsh ^ key.charCodeAt(i), 16777619);
       const id = `osp-${(hsh >>> 0).toString(36)}-${key.length}`;
       if (!defs.querySelector(`#${id}`)) {
-        const s = (t.squares || 4) * g(); const G = grid();
-        const p = el('pattern', { id, patternUnits: 'userSpaceOnUse', x: G.ox - off[0] * g(), y: G.oy - off[1] * g(), width: s, height: s });
-        p.append(el('image', { href: t.url, x: 0, y: 0, width: s, height: s, preserveAspectRatio: 'none' }));
+        const p = el('pattern', { id, patternUnits: 'userSpaceOnUse', ...at });
+        p.append(el('image', { href: t.url, x: 0, y: 0, width: at.width, height: at.height, preserveAspectRatio: 'none' }));
         defs.append(p);
       }
       return `url(#${id})`;
@@ -757,7 +883,9 @@ const OldschoolTool = (() => {
       root.append(g2);
     }
     function shapeEl(it, fill, extra) {
+      if (it.whole && Oldschool.canWhole(it)) it = Oldschool.wholeShape(it, map());
       const P = it.pts;
+      if (it.rings) { let d2 = ''; let i = 0; for (const n of it.rings) { for (let j = 0; j < n; j++, i++) d2 += `${j ? 'L' : 'M'}${P[i][0]} ${P[i][1]}`; d2 += 'Z'; } return el('path', { d: d2, fill, ...extra }); }
       if (it.shape === 'rect' || it.kind === 'stairs') { const [[ax, ay], [bx, by]] = P; return el('rect', { x: Math.min(ax, bx), y: Math.min(ay, by), width: Math.abs(bx - ax), height: Math.abs(by - ay), fill, ...extra }); }
       if (it.shape === 'round') { const [[ax, ay], [bx, by]] = P; return el('ellipse', { cx: (ax + bx) / 2, cy: (ay + by) / 2, rx: Math.abs(bx - ax) / 2, ry: Math.abs(by - ay) / 2, fill, ...extra }); }
       if (it.shape === 'poly') return el('polygon', { points: P.map((q) => q.join(',')).join(' '), fill, ...extra });
@@ -833,8 +961,10 @@ const OldschoolTool = (() => {
         mk.append(el('circle', { cx, cy, r: R, fill: 'url(#os-fade-g)' }));
         defs.append(rg, mk);
         let dp = '';
-        for (let x = G.ox + Math.ceil((cx - R - G.ox) / s) * s; x <= cx + R; x += s) dp += `M${x.toFixed(4)} ${(cy - R).toFixed(4)}V${(cy + R).toFixed(4)}`;
-        for (let y = G.oy + Math.ceil((cy - R - G.oy) / s) * s; y <= cy + R; y += s) dp += `M${(cx - R).toFixed(4)} ${y.toFixed(4)}H${(cx + R).toFixed(4)}`;
+        const H = hexes();
+        if (H) Geom.eachCell({ ...G, type: H.flat ? 'hex-flat' : 'hex-pointy', angle: 0 }, cx - R, cy - R, cx + R, cy + R, (q) => { for (let i = 0; i < 12; i += 2) dp += `${i ? 'L' : 'M'}${q.poly[i].toFixed(4)} ${q.poly[i + 1].toFixed(4)}`; dp += 'Z'; }); // (4.1)
+        else for (let x = G.ox + Math.ceil((cx - R - G.ox) / s) * s; x <= cx + R; x += s) dp += `M${x.toFixed(4)} ${(cy - R).toFixed(4)}V${(cy + R).toFixed(4)}`;
+        if (!H) for (let y = G.oy + Math.ceil((cy - R - G.oy) / s) * s; y <= cy + R; y += s) dp += `M${(cx - R).toFixed(4)} ${y.toFixed(4)}H${(cx + R).toFixed(4)}`;
         root.append(el('path', { d: dp, fill: 'none', stroke: 'rgba(244,232,206,0.6)', 'stroke-width': (thin * 0.55).toFixed(4), mask: 'url(#os-fade)' }));
         if (!d) {
           const t = O.tool; const ORANGE = '#f0b44a';
@@ -857,15 +987,16 @@ const OldschoolTool = (() => {
             const q = snapCorner(pt); root.append(el('circle', { cx: q.x, cy: q.y, r: (O.line.w * s) / 2, fill: 'rgba(140,135,128,0.8)' })); cross(q);
           } else if (t === 'floor') {
             const a = Oldschool.areaAt(m.os, pt.x, pt.y);
-            if (a && O.floorMode !== 'edge') { const e2 = shapeEl(a, fillNow(), { opacity: '0.6' }); if (e2) root.append(e2); }
+            if (a && O.floorMode !== 'edge' && O.fillWhat !== 'edge' && O.fillWhat !== 'level') { const e2 = shapeEl(a, fillNow(), { opacity: '0.6' }); if (e2) root.append(e2); }
             if (a && a.shape !== 'path' && a.shape !== 'brush') { const e3 = shapeEl(a, 'none', { stroke: ORANGE, 'stroke-width': thin * 1.4, 'stroke-dasharray': `${thin * 3} ${thin * 2}` }); if (e3) root.append(e3); }
           } else if (['room', 'round', 'shape', 'stairs', 'ground'].includes(t) || (t === 'erase' && O.erase !== 'brush')) cross(snapCorner(pt));
         }
       }
       let cur = null;
-      if (d && d.kind === 'osbox') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: d.shape, pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], tile: O.floor, preset: d.ground };
+      if (d && d.kind === 'osbox') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: d.shape, pts: ((q) => [[q.a.x, q.a.y], [q.b.x, q.b.y]])(boxOf(d)), tile: O.floor, preset: d.ground };
       else if (d && d.kind === 'ospath') cur = { kind: d.cut ? 'cut' : 'area', shape: 'path', pts: d.pts, r: (O.width * g()) / 2, tile: O.floor };
       else if (d && d.kind === 'osbrush') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: 'brush', pts: d.pts, r: d.r, tile: O.floor, preset: d.ground };
+      if (cur && d.kind === 'osbox' && !fxNow() && !d.ground && !(d.cut && texNow()) && wholeNow(cur.shape, d.cut)) cur = { ...cur, whole: true, ...(texNow() ? { kind: 'paint' } : { edge: O.edge }) };
       if (cur && fxNow() && (cur.kind === 'area' || cur.kind === 'cut')) cur = { ...cur, kind: 'live', fx: cur.kind === 'cut' ? 'none' : fxNow() };
       if (cur && cur.kind === 'cut' && texNow()) { // (YH10: Texture → Erase: nothing dark; the patches that would go in orange)
         for (const it of texHits(cur)) { const e2 = it.shape === 'brush' ? shapeEl(it, '#f0b44a', { opacity: '0.45' }) : shapeEl(it, 'rgba(240,180,74,0.22)', { stroke: '#f0b44a', 'stroke-width': thin * 1.6 }); if (e2) root.append(e2); }
@@ -891,7 +1022,7 @@ const OldschoolTool = (() => {
       if (d && d.kind === 'osstairs') { // YH28 (audit 12 Dec 2026): the steps and an arrow toward the top, by the rule pointerUp uses
         const s = g(); const dx = d.b.x - d.a.x; const dy = d.b.y - d.a.y;
         const dir = stairDir(d);
-        const bx = Math.abs(dx) < 1e-4 ? d.a.x + s : d.b.x; const by = Math.abs(dy) < 1e-4 ? d.a.y + s : d.b.y;
+        const H = hexes(); const bx = Math.abs(dx) < 1e-4 ? d.a.x + (H && H.flat ? H.row : s) : d.b.x; const by = Math.abs(dy) < 1e-4 ? d.a.y + (H && !H.flat ? H.row : s) : d.b.y;
         const x0 = Math.min(d.a.x, bx); const x1 = Math.max(d.a.x, bx); const y0 = Math.min(d.a.y, by); const y1 = Math.max(d.a.y, by);
         const along = dir % 2 === 0; const L = along ? x1 - x0 : y1 - y0; const n = Math.max(3, Math.round(L / (s * 0.34)));
         const steps = el('g', { stroke: '#f0b44a', 'stroke-width': thin, opacity: '0.8' });
@@ -922,16 +1053,14 @@ const OldschoolTool = (() => {
       }
       // where a click would go (pillars and doors)
       if (pt && (!d || (d.kind === 'osdoor' && !doorFor(d.a, d.b))) && (O.tool === 'pillar' || O.tool === 'door' || O.tool === 'window')) {
+        let d0 = null;
         if (O.tool === 'pillar') { const q = pillarAt(pt); root.append(shapeEl({ kind: 'pillar', pts: [[q.x, q.y]], r: O.pillar.r * g(), round: O.pillar.round }, 'rgba(240,180,74,0.5)')); }
-        else if (wallAt(pt)) { // (Beta 3.40: on a wall off the grid)
-          const q = wallDoor(wallAt(pt), pt, null);
-          root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: '#f0b44a', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' }));
+        else if ((d0 = wallAt(pt))) { // (Beta 3.40: on a wall off the grid)
+          const q = besideDoor(d0, pt);
+          root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: q.full ? 'rgba(160,160,160,0.6)' : '#f0b44a', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' }));
         } else {
-          const G = grid(); const s = g(); const u = (pt.x - G.ox) / s; const v2 = (pt.y - G.oy) / s;
-          const vert = Math.abs(u - Math.round(u)) <= Math.abs(v2 - Math.round(v2));
-          const a = vert ? [G.ox + Math.round(u) * s, G.oy + Math.floor(v2) * s] : [G.ox + Math.floor(u) * s, G.oy + Math.round(v2) * s];
-          const ok = doorOnWall({ x1: a[0], y1: a[1], x2: a[0] + (vert ? 0 : s), y2: a[1] + (vert ? s : 0) }); // (YH20: grey away from walls)
-          root.append(el('line', { x1: a[0], y1: a[1], x2: a[0] + (vert ? 0 : s), y2: a[1] + (vert ? s : 0), stroke: ok ? '#f0b44a' : 'rgba(160,160,160,0.6)', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' }));
+          const q = gridDoor(pt); const ok = doorOnWall(q); // (YH20: grey away from walls)
+          root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: ok ? '#f0b44a' : 'rgba(160,160,160,0.6)', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' }));
         }
       }
     }
@@ -941,6 +1070,7 @@ const OldschoolTool = (() => {
     let btnHeld = false; let movedAt = 0; let warmed = false; let lastCamp; let restT = 0;
     window.addEventListener('pointerdown', () => { btnHeld = true; }, true);
     for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, () => { btnHeld = false; }, true);
+    let stirAt = 0; for (const ev of ['pointermove', 'wheel', 'keydown']) window.addEventListener(ev, () => { stirAt = Date.now(); }, { capture: true, passive: true }); // (Glinn 25 Dec 2026: anything done anywhere, for laterRun)
     function hover(e, pt) { lastPt = pt; if (ui.tool === 'oldschool') { movedAt = Date.now(); drawPreview(pt); } } // (Beta 3.24: every tool shows where it would draw)
     function leave() { lastPt = null; if (ui.tool === 'oldschool') drawPreview(); }
     // the view moved or zoomed: the preview follows
@@ -1017,7 +1147,7 @@ const OldschoolTool = (() => {
 
     // ---------- making the picture ----------
     let baking = false; let again = false; let timer = 0; let status = 'idle'; let lastErr = null;
-    let bakingFor = null; let staleNow = false; let failed = null; let dueAt = 0; let shownFrom = 0;
+    let bakingFor = null; let bakingOn = null; let staleNow = false; let failed = null; let dueAt = 0; let shownFrom = 0;
     const count = { started: 0, sent: 0, dropped: 0, again: 0, refused: 0 }; // (for the self-test; refused: things not added because the map would be too large)
     // Speed 1 (WA4): the picture is made 0.3 s after the last change, but not while the hand is still at it: making it
     // holds the screen for a moment, and that came exactly while the next room was being drawn. A held button or a
@@ -1032,9 +1162,60 @@ const OldschoolTool = (() => {
         if (busy) arm(); else { dueAt = 0; bake(); }
       }, 320);
     }
+    // ---------- the picture of a map that is not open (Glinn 25 Dec 2026) ----------
+    // A map left before its picture was done kept the old one, on the TV too, until it was opened again; and a drawn map on
+    // the table that has none stayed empty. They are painted now, one at a time, when the hand rests and the open map owes
+    // nothing: it always goes first, and one of these is given up for it and made again later. No pill and no word for them.
+    const later = new Map(); let laterT = 0; let laterAt = 0; let laterCamp = null; let openWas = null; let liveWas = null; const laterFailed = new Set();
+    function leaving(m) {
+      const s = S(); const camp = s && s.campaign ? s.campaign.id : null;
+      if (camp !== laterCamp) { laterCamp = camp; later.clear(); laterFailed.clear(); openWas = null; liveWas = null; if (baking && !(m && m.id === bakingOn)) staleNow = true; }
+      if (!camp) return;
+      const id = m ? m.id : null;
+      if (openWas && openWas.id !== id && openWas.os) { // a drawn map was left
+        if (chaptersHave(openWas.id)) later.set(openWas.id, 'left');
+        clearTimeout(timer); timer = 0; dueAt = 0; again = false;
+        if (baking && bakingOn === openWas.id) { status = 'idle'; pill.rest(); } // (its picture goes on being made)
+      }
+      openWas = m ? { id, os: !!m.os } : null;
+      const live = (s.table && s.table.liveMapId) || null;
+      if (live !== liveWas) { // the table shows another map: is it, or a floor of its stack, a drawn one without its picture?
+        liveWas = live; const all = (s.campaign.chapters || []).flatMap((c) => c.maps || []); const on = all.find((x) => x.id === live);
+        for (const x of on ? all : []) if (x.drawn && (x === on || (on.floor && x.floor && x.floor.stack === on.floor.stack && (!x.bgPath || x.missing))) && !later.has(x.id)) later.set(x.id, 'table');
+      }
+      if (id) later.delete(id);
+      if (later.size) laterArm();
+    }
+    const chaptersHave = (id) => (S().campaign.chapters || []).some((c) => (c.maps || []).some((x) => x.id === id));
+    function laterArm() { if (!laterT) { if (!laterAt) laterAt = Date.now(); laterT = setTimeout(() => { laterT = 0; laterRun().catch((err) => console.error(err)); }, 1200); } }
+    const openOwes = () => baking || !!timer || !!dueAt;
+    async function laterRun() {
+      if (!later.size) { laterAt = 0; return; }
+      if (openOwes() || btnHeld || O.poly || (Date.now() - stirAt < 700 && Date.now() - laterAt < 6000)) { laterArm(); return; }
+      laterAt = 0;
+      if (!libRev) await loadLib();
+      const [id, why] = later.entries().next().value; const camp = laterCamp;
+      const x = await ts.app('os.map', { mapId: id });
+      if (x && x.os.items.some(unknownTile)) await loadLib();
+      if (camp !== laterCamp || !later.has(id)) { if (later.size) laterArm(); return; } // (opened meanwhile, or another campaign)
+      if (openOwes()) { laterArm(); return; }
+      later.delete(id);
+      if (x && (why === 'left' || x.owes)) {
+        const want = Oldschool.aside(() => { sharpnessOf(x); x.sharpness = Oldschool.sharpNow(); return Oldschool.hash(forBake(x), lib); });
+        const has = x.bg && !x.bg.missing && !x.bg.rotation ? x.bg.os : (Oldschool.bounds(x.os) ? null : want);
+        if (has !== want && !laterFailed.has(want)) await bake(x);
+      }
+      if (later.size) laterArm();
+    }
+    const unknownTile = (it) => (it.tile && !Oldschool.tileInfo(it.tile, []) && !lib.some((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path))) || (typeof it.mat === 'string' && it.mat.startsWith('own:') && !ownOf(it.mat));
     function update() {
       const m = map();
+      leaving(m);
       const bgKey = m && m.bg ? `${m.bg.path}|${m.bg.os}` : '';
+      // (audit 25 Dec 2026: the outlines that wait for their picture belong to the map they were drawn on: they showed on the next one opened)
+      // (Glinn 25 Dec 2026: and to the way it lay: they stayed where they were when the map was turned)
+      const on = m ? `${m.id}${m.os && m.os.turn ? `|${m.os.turn.q},${m.os.turn.x},${m.os.turn.y}` : ''}` : null;
+      if (on !== pendOn) { pendOn = on; if (pending.length || pulses.length) { pending = []; pulses = []; drawPreview(); } }
       // (a new picture is there: what it was made from is in it; what was drawn after its making began stays as an outline)
       if (bgKey !== lastBg) { lastBg = bgKey; if (pending.length) { pending = pending.filter((x) => x.at > shownFrom); drawPreview(); } }
       // (Speed 3, WC1: no drawn map open for a while: what Draw keeps for speed is let go, and the window's unused pictures)
@@ -1047,36 +1228,45 @@ const OldschoolTool = (() => {
       if (restT) { clearTimeout(restT); restT = 0; }
       if (ui.tool === 'oldschool' || pending.length) drawPreview();
       // a tile of the library not known yet (or its squares): the library is read again first
-      if (m.os.items.some((it) => (it.tile && !Oldschool.tileInfo(it.tile, []) && !lib.some((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path))) || (typeof it.mat === 'string' && it.mat.startsWith('own:') && !ownOf(it.mat)))) loadLib();
+      // (audit 25 Dec 2026: and once before the first picture is asked for. The grid the GM gave one of the app's own floors stands in that
+      // list too: without it the picture was made again at every start, with the floor's first grid, until Draw was opened)
+      if (!libRev) { loadLib(); return; }
+      gridKind(); // (4.1)
+      if (m.os.items.some(unknownTile)) loadLib();
       // (Speed 2, WB8: the store of mixing masks, up to 96 MB, was never emptied: it is let go with the campaign)
       { const camp = S() && S().campaign ? S().campaign.id : null; if (camp !== lastCamp) { if (lastCamp !== undefined && !baking) Oldschool.forgetKept(); lastCamp = camp; } }
       // (Speed 2, WB6: a drawn map is open: the graphics programs are handed over now, in a quiet moment, not with the first picture)
       if (!warmed) { warmed = true; (window.requestIdleCallback || setTimeout)(() => { try { Oldschool.warm(); } catch (err) { console.error(err); } }, { timeout: 2000 }); }
-      sharpFromTv(m);
-      // (Speed 1, WA2: the dots a square the picture has are kept while they are near enough)
-      Oldschool.setHas(m.bg && m.bg.os && m.bg.scale > 0 && !m.bg.missing ? { P: Math.round((m.grid.size || 1) / m.bg.scale), sharpP: m.bg.sharp ? m.bg.sharp.P : 0 } : null);
+      sharpnessOf(m);
       // (Speed 3, WC8: worked out only when the drawing, the grid, the library's tiles or the sharpness is another one)
-      const sig = m.osRev ? `${m.id}|${m.osRev}|${m.grid.size},${m.grid.ox},${m.grid.oy}|${libRev}|${Oldschool.keySig()}|${holed(m) ? 1 : 0}` : null;
+      const sig = m.osRev ? `${m.id}|${m.osRev}|${m.grid.size},${m.grid.ox},${m.grid.oy},${m.grid.type},${m.grid.angle || 0}|${libRev}|${Oldschool.keySig()}|${holed(m) ? 1 : 0}` : null;
       const want = sig && sig === hashFor ? hashWas : Oldschool.hash(forBake(m), lib);
       hashFor = sig; hashWas = want;
-      if (baking && want !== bakingFor) staleNow = true; // (Speed 1, WA5: the picture being made is for a drawing that is gone)
+      if (baking && bakingOn === m.id && want !== bakingFor) staleNow = true; // (Speed 1, WA5: the picture being made is for a drawing that is gone)
       // (bug hunt DR1, 30 Nov 2026: "nothing to paint", not "nothing in it". A drawing that holds only an erasure or
       // an effect has no picture and never will; it was asked for again with every state, three times a second)
-      const has = m.bg && !m.bg.missing ? m.bg.os : (Oldschool.bounds(m.os) ? null : want);
+      // (Glinn 25 Dec 2026: a picture that still lies turned is the one of before the turn: painted anew)
+      const has = m.bg && !m.bg.missing && !m.bg.rotation ? m.bg.os : (Oldschool.bounds(m.os) ? null : want);
       if (has === want) {
         clearTimeout(timer); timer = 0; dueAt = 0; // (a timer set by an earlier change made a picture of an unchanged drawing)
         // (Glinn, 26 Nov 2026: stuck at 94 % with everything there. A state that came while the picture was being made
         // asked for it once more; when that picture then arrived, this line dropped the request and nobody put the
         // pill away. It stood at the last number it had been told, 94 %, until the next change of the drawing)
         if (!baking && pill.shown) pill.end(true);
-        if (pending.length && !baking) { const n = pending.length; pending = pending.filter((x) => Date.now() - x.at < 500); if (pending.length !== n) drawPreview(); } // (the picture is the drawing: no outline is owed, e.g. after Undo)
+        if (pending.length && !baking) { const n = pending.length; pending = pending.filter((x) => Date.now() - x.at < 500); if (pending.length !== n) drawPreview(); if (pending.length) { clearTimeout(owedT); owedT = setTimeout(update, 520); } } // (the picture is the drawing: no outline is owed, e.g. after Undo; 26 Dec 2026: one too young to tell is looked at again)
         if (status !== 'idle') { status = 'idle'; ctx.refreshPop(); }
         return;
       }
       if (want === failed) return; // (Speed 1, WA9: this very drawing could not be made into a picture: tried again when it changes, not on every state)
       if (baking && want === bakingFor) return; // (its picture is being made this very moment: nothing more to ask for)
+      if (baking && bakingOn !== m.id) staleNow = true; // (the picture of a map that is not open makes way)
       if (!dueAt) dueAt = Date.now();
       arm();
+    }
+    function sharpnessOf(m) {
+      sharpFromTv(m);
+      // (Speed 1, WA2: the dots a square the picture has are kept while they are near enough)
+      Oldschool.setHas(m.bg && m.bg.os && m.bg.scale > 0 && !m.bg.missing ? { P: Math.round((m.grid.size || 1) / m.bg.scale), sharpP: m.bg.sharp ? m.bg.sharp.P : 0 } : null);
     }
     // Beta 3.25: the sharp tiles get as many dots a square as the TV shows (a quarter more, for a closer look on this
     // screen): the square's size on the table × the TV's dots an inch
@@ -1086,41 +1276,50 @@ const OldschoolTool = (() => {
       Oldschool.setSharp((m.grid.size || 1) * zoom * v.ppi * (v.dpr || 1) * 1.25, m.bg && m.bg.sharp ? m.bg.sharp.P : 0); // (Speed 1, WA3: in steps, and what the picture has is kept while it is near enough)
     }
     function retry() { failed = null; lastErr = null; ctx.refreshPop(); bake(); } // (YH3: the same drawing once more)
-    async function bake() {
+    // x: a map that is not open (laterRun); none: the open one
+    async function bake(x) {
       if (baking) { again = true; return; }
-      const m = map(); if (!m || !m.os) return;
-      baking = true; status = 'busy'; ctx.refreshPop();
-      const mapId = m.id; const snap = structuredClone({ os: m.os, grid: m.grid, ...(holed(m) ? { hole: true } : {}) });
-      const want = Oldschool.hash(snap, lib);
+      const m = x || map(); if (!m || !m.os) return;
+      const mapId = m.id; const open = () => !!(map() && map().id === mapId); // (the GM may open another map while it is made: then no word of it, and what waits on the screen is not its)
+      baking = true; bakingOn = mapId; warmed = true; if (!x) { status = 'busy'; ctx.refreshPop(); }
+      const camp = laterCamp; const sharpness = x ? x.sharpness : Oldschool.sharpNow(); // (the open map's changes with the map that is opened)
+      const make = (have) => Oldschool.aside(() => Oldschool.bake(snap, lib, m.bg && m.bg.sharp, (v) => { if (open()) pill.progress(v * 0.97); }, { stale: () => staleNow, have }), sharpness); // (the last 3 %: handing it over and saving)
+      const snap = structuredClone({ os: m.os, grid: m.grid, ...(holed(m) ? { hole: true } : {}) });
+      const want = Oldschool.aside(() => Oldschool.hash(snap, lib), sharpness);
       bakingFor = want; staleNow = false; const began = Date.now(); count.started++;
-      pill.start(); let ok = false; let sent = false;
+      if (!x) pill.start(); let ok = false; let sent = false;
       try {
         // (Speed 1, WA8) tiles of an earlier state of this drawing that are still on the disk (the last undo steps' are kept there)
         let have = null; try { have = new Set(await ts.app('os.tiles', { mapId })); } catch { have = null; }
-        let r = await Oldschool.bake(snap, lib, m.bg && m.bg.sharp, (v) => pill.progress(v * 0.97), { stale: () => staleNow, have }); // (the last 3 %: handing it over and saving)
+        let r = await make(have);
         // (Speed 3, WC10: the graphics card failed and the picture came out flat: made once more before one is kept)
-        if (r && r.flat && !staleNow) { count.again = (count.again || 0) + 1; r = await Oldschool.bake(snap, lib, m.bg && m.bg.sharp, (v) => pill.progress(v * 0.97), { stale: () => staleNow, have }); }
-        if (map() && map().id === mapId && !staleNow) { // (WA5: a picture of a drawing that is gone is not saved or shown)
-          shownFrom = began; sent = true; count.sent++;
+        if (r && r.flat && !staleNow) { count.again = (count.again || 0) + 1; r = await make(have); }
+        if (!staleNow) { // (WA5: a picture of a drawing that is gone is not saved or shown)
+          if (open()) shownFrom = began; sent = true; count.sent++;
           const data = r.blob ? new Uint8Array(await r.blob.arrayBuffer()) : null;
           // (Beta 3.25) the sharp tiles: new ones with their picture, kept ones by their key alone
           const sharp = r.sharp ? { P: r.sharp.P, ts: r.sharp.ts, tiles: await Promise.all(r.sharp.tiles.map(async (t) => ({ c: t.c, r: t.r, h: t.h, jpg: !!(t.blob && t.jpg), data: t.blob ? new Uint8Array(await t.blob.arrayBuffer()) : null }))) } : null;
           const live = r.live ? new Uint8Array(await r.live.arrayBuffer()) : null; // (Beta 3.42: where its living tiles lie)
-          await ts.cmd('os.baked', { mapId, hash: want, empty: !!r.empty, data, sharp, live, ids: [...snap.os.items.map((x) => x.id), ...snap.os.doors.map((x) => x.id)], x: r.x, y: r.y, scale: r.scale, nw: r.nw, nh: r.nh, walls: r.walls });
+          const kept = await ts.cmd('os.baked', { mapId, rev: m.osRev || 0, hash: want, empty: !!r.empty, data, sharp, live, ids: [...snap.os.items.map((x) => x.id), ...snap.os.doors.map((x) => x.id)], x: r.x, y: r.y, scale: r.scale, nw: r.nw, nh: r.nh, walls: r.walls });
+          if (kept && kept.stale) { sent = false; count.dropped++; if (!open()) staleNow = true; else if (map().osRev !== m.osRev) again = true; } // (the drawing changed on its way there: made again, now or when the change arrives here)
+          if (kept && kept.ok === false && kept.error) { sent = false; throw new Error(kept.error); } // (audit 25 Dec 2026: it could not be saved, a full disk say: the pill said Map painted, the outlines went, and it was painted again with every state)
         }
-        lastErr = null; ok = true; failed = null;
+        ok = true; if (open()) { lastErr = null; failed = null; }
       } catch (err) {
         if (err && err.stale) { ok = true; count.dropped++; } // (given up for the next one)
-        else { console.error(err); lastErr = String(err && err.message || err); failed = want; }
+        else { console.error(err); laterFailed.add(want); if (open()) { lastErr = String(err && err.message || err); failed = want; } }
       }
-      if (!again) pill.end(ok); // (another change waits: the pill goes on with it)
-      baking = false; bakingFor = null; status = 'idle';
+      if (!again && open()) pill.end(ok); // (another change waits: the pill goes on with it)
+      baking = false; bakingFor = null; bakingOn = null; status = 'idle';
+      if (staleNow && !open() && camp === laterCamp && laterCamp && chaptersHave(mapId)) later.set(mapId, 'left'); // (it made way for the open map: made again later)
       // (Speed 9, WI6: an outline goes when the picture that holds its shape was sent. It went by age: a shape drawn
       // while a picture was being made vanished until the next one.)
-      if (sent) pending = pending.filter((x) => x.at > began);
+      if (sent && open()) pending = pending.filter((x) => x.at > began);
       drawPreview();
       ctx.refreshPop();
-      if (again) { again = false; update(); if (!timer && !baking) pill.end(ok); else if (!baking) pill.rest(); } // (nothing left to make after all; or the next one waits for the hand to rest)
+      if (again) { again = false; update(); if (!timer && !baking) pill.end(ok || !open()); else if (!baking) pill.rest(); } // (nothing left to make after all; or the next one waits for the hand to rest)
+      else if (!sent && ok && open()) update(); // (26 Dec 2026: a picture given up after Undo: the undone shape's outline stayed on the map)
+      if (later.size) laterArm();
     }
 
     // ---------- tiles: the squares a tile spans, set once ----------
@@ -1223,9 +1422,17 @@ const OldschoolTool = (() => {
     // its tiles (the last 8 used, List … for all of them); its sliders; at the bottom the map's own settings.
     const tileKey = (x) => (x ? x.rel || x.path : null);
     // the floor tiles: those of the app, then those of the library
-    const floorList = () => [...Oldschool.FLOORS.map((f) => {
+    // (4.1, Glinn: "Hex floors first, then those without blocks; the square ones under More") on a map of hexes: the floors
+    // of hexes, those without blocks and the GM's own; what has square blocks comes last (more). On squares the hexes do
+    const fits = (f, hex) => (hex ? !!(f.hex || f.plain) : !f.hex);
+    function floorList() {
+      const hex = !!hexes(); const all = allFloors(); const app = all.filter((x) => x.builtin);
+      const rank = (x) => (!fits(x, hex) ? 2 : hex && !x.hex ? 1 : 0);
+      return [0, 1, 2].flatMap((n) => [...app.filter((x) => rank(x) === n).map((x) => ({ ...x, rank: n, more: n === 2 })), ...(n === 1 ? all.filter((x) => !x.builtin).map((x) => ({ ...x, rank: hex ? 1 : 0 })) : [])]);
+    }
+    const allFloors = () => [...Oldschool.FLOORS.map((f, i) => {
       const rel = Oldschool.relOf(f); const o = lib.find((x) => x.builtin && x.rel === rel);
-      return { rel, name: f.label, url: Oldschool.tileInfo({ rel }).small, big: Oldschool.tileInfo({ rel }).url, builtin: true, squares: (o && o.squares) || f.squares, off: (o && o.off) || f.off || [0, 0], adjusted: !!(o && o.adjusted) };
+      return { rel, name: f.label, url: Oldschool.tileInfo({ rel }).small, big: Oldschool.tileInfo({ rel }).url, builtin: true, squares: (o && o.squares) || f.squares, off: (o && o.off) || f.off || [0, 0], adjusted: !!(o && o.adjusted), nr: i + 1, ...(f.hex ? { hex: f.hex } : {}), ...(f.plain ? { plain: true } : {}) };
     }), ...lib.filter((x) => !x.builtin)];
     // the last five used, one row (25 Nov 2026; it was eight in two rows): a pick among them keeps their places; one
     // from the list takes the oldest one's place
@@ -1234,6 +1441,17 @@ const OldschoolTool = (() => {
     const TILE_ROW = 4;
     const moreTile = (cls, label, tip, open) => h('button', { class: `tile os-plus ${cls}`, 'aria-label': label, 'data-tip': tip, onclick: open }, iconEl('plus'));
     const secLabel = (text) => h('div', { class: 'ctl-label os-sec' }, text); // (the panel's headings: larger, to be read at a glance)
+    // (4.1) the map is one of hexes now, or of squares again: the tile in hand changes to its own version there, and the
+    // row of tiles used last is the one of that kind of grid
+    function gridKind() {
+      const m = map(); if (!m || !m.os) return; const hex = !!hexes(); if (!!O.onHex === hex) return;
+      const by = new Map(allFloors().map((x) => [tileKey(x), x]));
+      const other = (ref) => { const f = by.get(tileKey(ref)); return Oldschool.twinOf(ref, hex) || (f && (!f.builtin || fits(f, hex)) ? ref : null); };
+      const row = O.recentTiles || []; const first = Oldschool.FLOORS.find((f) => !!f.hex === hex);
+      O.recentTiles = O.otherTiles || row.map(other).filter(Boolean); O.otherTiles = row; O.onHex = hex;
+      O.floor = (O.floor && other(O.floor)) || { rel: Oldschool.relOf(first) };
+      save(); ctx.refreshPop();
+    }
     function recentTiles() {
       const all = floorList(); const by = new Map(all.map((x) => [tileKey(x), x]));
       let keys = (O.recentTiles || []).map(tileKey).filter((k) => by.has(k));
@@ -1254,7 +1472,7 @@ const OldschoolTool = (() => {
       if (!list.some((x) => tileKey(x) === k)) O.recentTiles = list.length < TILE_ROW ? [...list, entry] : list.map((x, i, all) => (i === lruIn(all.map((y) => `t:${tileKey(y)}`)) ? entry : x));
       save();
     }
-    const gridMenu = (e, it) => { e.preventDefault(); e.stopPropagation(); UI.openMenu(e.clientX, e.clientY, [{ icon: 'grid-4x4', label: 'Adjust grid', action: () => adjustGrid(it.builtin ? { ...it, url: it.big } : it) }]); };
+    const gridMenu = (e, it) => { e.preventDefault(); e.stopPropagation(); if (it.hex) return; /* (4.1: its hexes are the grid's) */ UI.openMenu(e.clientX, e.clientY, [{ icon: 'grid-4x4', label: 'Adjust grid', action: () => adjustGrid(it.builtin ? { ...it, url: it.big } : it) }]); };
     // Beta 3.38: a tile's colour, for sorting the list by it: greys first (dark to light), then round the colour wheel.
     // Read from its small picture the first time it is asked for, and kept
     const tints = new Map(); let tintTimer = 0;
@@ -1293,12 +1511,12 @@ const OldschoolTool = (() => {
     // Tiles → List …: every tile (the app's in their folder, yours in theirs); click: draw with it
     // (YH23: Ground's "+" opens this list too, as its own panel: o.id, o.title, o.pick, o.on)
     const tileListDef = (o = {}) => ({
-      id: o.id || 'ostiles', title: o.title || 'Floor tiles', icon: 'layout-grid', // (YH27: says what it picks for)
+      id: o.id || 'ostiles', title: o.title || 'Floor tiles', icon: 'layout-grid', overPreview: true, // (YH27: says what it picks for)
       tips: [o.pick ? 'Click a tile: the ground takes it.' : 'Click a tile to draw with it.', 'Right-click a tile: Adjust grid (how many squares it spans, where its joints lie).'],
       build: () => {
         loadLib();
         // (_when: for Newest. Your own by their file's day; the app's after them, the ones that came last first)
-        const items = () => floorList().map((it, i) => ({ ...it, src: it, path: it.builtin ? `tile:${it.rel}` : it.path, kind: 'image', thumb: it.builtin ? it.url : it.thumb || it.url, _when: it.builtin ? i + 1 : it.mtime || 0, ...(it.builtin ? { _dirs: ['Tablescape'] } : {}) }));
+        const items = () => floorList().filter((it) => !(o.pick && it.hex)).map((it) => ({ ...it, src: it, _rank: it.rank, _apart: it.more, path: it.builtin ? `tile:${it.rel}` : it.path, kind: 'image', thumb: it.builtin ? it.url : it.thumb || it.url, _when: it.builtin ? it.nr : it.mtime || 0, ...(it.builtin ? { _dirs: [it.more ? (it.hex ? 'Hexes' : 'More') : 'Tablescape'] } : {}) }));
         // (Speed 2, WB10: once for each state, not once for each tile of the list)
         let onMapFor = null; let onMapSet = new Set();
         const onMap = () => { const os = (map() && map().os) || null; if (os !== onMapFor) { onMapFor = os; onMapSet = new Set((os ? os.items : []).map((x) => tileKey(x.tile)).filter(Boolean)); } return onMapSet; };
@@ -1308,7 +1526,7 @@ const OldschoolTool = (() => {
           pathOf: (it) => it._dirs || PickList.pathOf(it), shortName: (it) => it.name,
           shelves: [{ id: 'map', label: 'On this map', icon: 'map-2', has: (it) => onMap().has(tileKey(it.src)) }, { id: 'recent', label: 'Recent', icon: 'clock', has: (it) => recent().has(tileKey(it.src)) }],
           pick: (it) => (o.pick ? o.pick(it.src) : pickTile(it.src)),
-          state: (it) => ({ on: o.on ? o.on(it.src) : tileKey(O.floor) === tileKey(it.src), tip: `${it.name}${it.squares ? ` (${it.squares} × ${it.squares} squares)` : ''}` }),
+          state: (it) => ({ on: o.on ? o.on(it.src) : tileKey(O.floor) === tileKey(it.src), tip: `${it.name}${it.squares && !it.hex ? ` (${it.squares} × ${it.squares} squares)` : ''}` }),
           menu: (e, it) => gridMenu(e, it.src),
           empty: 'No tiles yet.',
           foot: [c().btn('Add from PC', 'folder-plus', async () => { const r = await ts.library('import', { cat: 'tiles' }); if (r && r.ok) { libAt = 0; await loadLib(true); toast(`${r.items.length} tile${r.items.length === 1 ? '' : 's'} added`, { ms: 2000 }); } else if (r && r.error) toast(r.error, { kind: 'error' }); }, { kind: 'small', tip: 'Copy pictures from anywhere on this PC into Tiles' }),
@@ -1406,7 +1624,7 @@ const OldschoolTool = (() => {
           art = ground('wall', w); name = `${matOf(O.line.mat).label} wall`; sub = `${O.line.w <= 0.25 ? 'thin' : O.line.w >= 1 ? 'thick' : 'normal'} · ${O.line.h < 1 ? 'low' : 'full height'}`;
         } else if (t === 'pillar') {
           const d = Math.round(Math.min(50, 14 + O.pillar.r * 2 * 12)); const b = h('i', { class: `blk${O.pillar.round ? ' round' : ''}` }); b.style.background = bgOf(matUrl(O.line.mat), 84); b.style.width = b.style.height = `${d}px`;
-          art = ground('pillar', b); name = `${matOf(O.line.mat).label} pillar`; sub = `${O.pillar.round ? 'round' : 'square'} · ${round(O.pillar.r * 2, 2)} square${O.pillar.r * 2 === 1 ? '' : 's'}`;
+          art = ground('pillar', b); name = `${matOf(O.line.mat).label} pillar`; sub = `${O.pillar.round ? 'round' : 'square'} · ${cellsOf(round(O.pillar.r * 2, 2))}`;
         } else if (t === 'light') { // (Beta 3.49)
           const sl = lightSel(); const nx = ctx.lightNext();
           const dd = sl ? Fixtures.defOfLight(sl) : ctx.lightDef(); // (Beta 3.54: a holder's picture, or a flame's or a light's icon)
@@ -1479,6 +1697,7 @@ const OldschoolTool = (() => {
       if (gd) return gd.kind === 'scene' ? gd.scene : gd.kind === 'picture' ? 'picture' : 'tile';
       return SCENES.includes(b) ? b : b === 'dark' ? 'dark' : 'drawing'; // (a map from before: Below alone said it)
     };
+    const squareTile = (it) => { const t = it && it.hex ? Oldschool.twinOf(it, false) : null; return t ? floorList().find((x) => x.rel === t.rel) || it : it; };
     const libTile = (it) => (it && (it.path ? it : lib.find((x) => x.builtin && x.rel === it.rel))) || null;
     function groundPanel() {
       const { slider, bind } = c();
@@ -1488,12 +1707,12 @@ const OldschoolTool = (() => {
       const choose = (v) => {
         if (v === 'drawing' || v === 'dark') ctx.groundSet({ path: null, below: v === 'dark' ? 'dark' : 'map' });
         else if (SCENES.includes(v)) ctx.groundSet({ scene: v, below: 'ground' });
-        else if (v === 'tile') { if (groundNow() !== 'tile') { const it = libTile(tileNow()); if (it) ctx.setGround(it, 'tile', { below: 'ground' }); else ctx.pickGround('tile'); } }
+        else if (v === 'tile') { if (groundNow() !== 'tile') { const it = libTile(squareTile(tileNow())); if (it) ctx.setGround(it, 'tile', { below: 'ground' }); else ctx.pickGround('tile'); } }
         else if (v === 'picture' && groundNow() !== 'picture') pickPic();
       };
       const picOf = (v) => {
         const d = gd();
-        if (v === 'tile') return d && d.kind === 'tile' && d.url && !d.missing ? d.url : tileUrl(tileNow());
+        if (v === 'tile') return d && d.kind === 'tile' && d.url && !d.missing ? d.url : tileUrl(squareTile(tileNow()));
         if (v === 'picture') return d && d.kind === 'picture' && d.url && !d.missing ? d.url : scenePic('ground');
         return scenePic(v === 'drawing' ? 'map' : v, day());
       };
@@ -1505,7 +1724,7 @@ const OldschoolTool = (() => {
       const plus = moreTile('os-gtile-list', 'All tiles', 'All tiles: the app\'s and your own', () => ctx.togglePanel(groundList()));
       bind(() => plus.classList.toggle('on', !!ctx.panelOpen('osgtiles')));
       const paintTiles = () => {
-        const list = recentTiles(); const sig = list.map(tileKey).join('|');
+        const list = recentTiles().map(squareTile).filter((x, i, all) => x && all.findIndex((y) => y && tileKey(y) === tileKey(x)) === i); const sig = list.map(tileKey).join('|'); // (26 Dec 2026: the ground is laid in squares: no floors of hexes)
         if (tileBox.dataset.sig !== sig) {
           tileBox.dataset.sig = sig;
           tileBox.replaceChildren(...list.map((it) => h('button', { class: 'tile', dataset: { v: it.rel || it.path }, 'data-tip': it.name, 'aria-label': it.name,
@@ -1592,13 +1811,19 @@ const OldschoolTool = (() => {
       const fillWhat = tex && texShape() === 'fill' && ['edge', 'level'].includes(O.fillWhat) ? O.fillWhat : 'tile'; const refit = fillWhat !== 'tile'; // (YH6: Texture → Fill changes a floor's tile, its edge or its height)
       const choices = []; const after = [];
       const eraseSeg = () => seg({ options: [{ value: 'box', label: 'Box', icon: 'square' }, { value: 'round', label: 'Round', icon: 'circle' }, { value: 'brush', label: 'Brush', icon: 'brush' }], get: () => O.erase, set: (v) => { O.erase = v; if (fx || tex) O.tool = eraseTool(); save(); ctx.openPop('oldschool'); } }); // (YH10: the same in every group)
-      const snap3 = () => seg({ options: [{ value: 'sq', label: 'Squares' }, { value: 'half', label: 'Half' }, { value: 'free', label: 'Free' }], get: () => O.snap, set: (v) => { O.snap = v; save(); } });
+      const snap3 = () => seg({ options: [{ value: 'sq', label: hexes() ? 'Hexes' : 'Squares' }, { value: 'half', label: 'Half' }, { value: 'free', label: 'Free' }], get: () => O.snap, set: (v) => { O.snap = v; save(); } });
+      const snapRow = (cut) => { // (26 Dec 2026) on hexes with the button beside it: sharp edges go round whole hexes
+        const row = snap3(); if (!hexes()) return row;
+        const b = h('button', { class: 'icon-btn os-whole', 'aria-label': 'Whole hexes', onclick: () => { if (b.getAttribute('aria-disabled') === 'true') return; O.whole = !O.whole; save(); ctx.refreshPop(); drawPreview(); } }, iconEl('hexagon'));
+        bind(() => { const soft = !cut && O.mixW > 0; b.classList.toggle('on', !!O.whole && !soft); b.setAttribute('aria-pressed', String(!!O.whole && !soft)); b.setAttribute('aria-disabled', String(soft)); b.dataset.tip = soft ? 'Whole hexes: with Blending on Sharp' : 'Whole hexes at sharp edges'; });
+        return h('div', { class: 'row os-snaprow' }, row, b);
+      };
       const fillWhatSeg = () => seg({ options: [{ value: 'tile', label: 'Tile' }, { value: 'edge', label: 'Edge' }, { value: 'level', label: 'Height' }], get: () => fillWhat, set: (v) => { O.fillWhat = v; ctx.openPop('oldschool'); } }); // (YH6)
-      const snap2 = () => seg({ options: [{ value: 'sq', label: 'Squares' }, { value: 'half', label: 'Half' }], get: () => (O.snap === 'half' ? 'half' : 'sq'), set: (v) => { O.snap = v; save(); } });
-      const brush = () => wordSlider({ name: 'Brush', lo: 'small', hi: 'big', min: 0.5, max: 6, step: 0.5, get: () => O.brush, set: (v) => { O.brush = v; save(); }, fmt: (v) => `${v} squares` });
+      const snap2 = () => seg({ options: [{ value: 'sq', label: hexes() ? 'Hexes' : 'Squares' }, { value: 'half', label: 'Half' }], get: () => (O.snap === 'half' ? 'half' : 'sq'), set: (v) => { O.snap = v; save(); } });
+      const brush = () => wordSlider({ name: 'Brush', lo: 'small', hi: 'big', min: 0.5, max: 6, step: 0.5, get: () => O.brush, set: (v) => { O.brush = v; save(); }, fmt: (v) => cellsOf(v) });
       const pct = (v) => (v ? `${Math.round(v * 100)} %` : 'none');
       const blendSliders = () => [
-        wordSlider({ name: 'Mix width', lo: 'sharp', hi: 'soft', min: 0, max: 3, step: 0.5, get: () => O.mixW, set: (v) => { O.mixW = v; upd(); }, fmt: (v) => (v ? `${v} square${v === 1 ? '' : 's'}` : 'off') }),
+        wordSlider({ name: 'Mix width', lo: 'sharp', hi: 'soft', min: 0, max: 3, step: 0.5, get: () => O.mixW, set: (v) => { O.mixW = v; upd(); }, fmt: (v) => (v ? cellsOf(v) : 'off') }),
         wordSlider({ name: 'Uneven', lo: 'straight', hi: 'wild', min: 0, max: 1, step: 0.05, get: () => O.mixU, set: (v) => { O.mixU = v; upd(); }, fmt: pct }),
         wordSlider({ name: 'Tiled', lo: 'smooth', hi: 'stone by stone', min: 0, max: 1, step: 0.05, get: () => O.mixT, set: (v) => { O.mixT = v; upd(); }, fmt: pct })];
       // Blending: four looks to pick from; the small button opens the sliders (Beta 3.40: at any height: a floor blends
@@ -1661,7 +1886,7 @@ const OldschoolTool = (() => {
           });
           choices.push(h('div', { class: 'os-picks os-level' }, lo, mid, hi));
         }
-        if (!refit) choices.push(snap3());
+        if (!refit) choices.push(t === 'brush' ? snap3() : snapRow());
         const edgeFrom = choices.length;
         choices.push(secLabel('Edge'));
         choices.push(picks({ cls: 'os-edges', sig: () => `${tileKey(O.floor)}|${tileUrl(tileNow())}|${JSON.stringify(O.mats)}`,
@@ -1679,12 +1904,12 @@ const OldschoolTool = (() => {
         const sh = texShape();
         if (sh === 'fill') choices.push(fillWhatSeg()); // (YH6)
         if (sh === 'erase') choices.push(eraseSeg()); // (YH10)
-        if (sh === 'box' || sh === 'round' || sh === 'shape' || (sh === 'erase' && O.erase !== 'brush')) choices.push(snap3());
+        if (sh === 'box' || sh === 'round' || sh === 'shape') choices.push(snapRow()); else if (sh === 'erase' && O.erase !== 'brush') choices.push(snap3());
         if (sh === 'brush' || (sh === 'erase' && O.erase === 'brush')) after.push(brush());
         if (sh !== 'erase') after.push(blending()); // (Beta 3.38: every way blends as the looks say)
       } else if (t === 'erase') {
         choices.push(eraseSeg());
-        if (O.erase === 'brush') after.push(brush()); else choices.push(snap3());
+        if (O.erase === 'brush') after.push(brush()); else choices.push(snapRow(true));
       } else if (t === 'wall') {
         choices.push(seg({ options: [{ value: 0.25, label: 'Thin' }, { value: 0.5, label: 'Normal' }, { value: 1, label: 'Thick' }], get: () => O.line.w, set: (v) => { O.line.w = v; upd(); } }));
         choices.push(seg({ options: [{ value: 0.4, label: 'Low' }, { value: 1, label: 'Full height' }], get: () => O.line.h, set: (v) => { O.line.h = v; upd(); } }));
@@ -1694,7 +1919,7 @@ const OldschoolTool = (() => {
         choices.push(snap3(), ...madeOf());
         // (Beta 3.35: up to 8 squares; 2, 4, 6 and 8 sit on a grid corner)
         // (XA1: the slider walks the stops; what it holds is the stop's number)
-        after.push(wordSlider({ name: 'Size', lo: 'small', hi: 'big', min: 0, max: PILLAR_SIZES.length - 1, step: 1, get: () => pillarStop(O.pillar.r * 2), set: (i) => { O.pillar.r = PILLAR_SIZES[i] / 2; upd(); }, fmt: (i) => { const v = PILLAR_SIZES[i]; return `${v} square${v === 1 ? '' : 's'}`; } }));
+        after.push(wordSlider({ name: 'Size', lo: 'small', hi: 'big', min: 0, max: PILLAR_SIZES.length - 1, step: 1, get: () => pillarStop(O.pillar.r * 2), set: (i) => { O.pillar.r = PILLAR_SIZES[i] / 2; upd(); }, fmt: (i) => { const v = PILLAR_SIZES[i]; return cellsOf(v); } }));
       } else if (t === 'stairs') {
         choices.push(snap3(), ...madeOf()); // (YH21: what their sides are made of shows, as for Wall and Pillar)
       } else if (t === 'door') {
@@ -1721,11 +1946,11 @@ const OldschoolTool = (() => {
         if (floorBox.dataset.sig !== sig) {
           floorBox.dataset.sig = sig;
           floorBox.replaceChildren(...list.map((it) => h('button', {
-            class: 'tile', dataset: { v: tileKey(it) }, 'data-tip': `${it.name}${it.squares ? ` (${it.squares} × ${it.squares} squares)` : ''}`, 'aria-label': it.name,
+            class: 'tile', dataset: { v: tileKey(it) }, 'data-tip': `${it.name}${it.squares && !it.hex ? ` (${it.squares} × ${it.squares} squares)` : ''}`, 'aria-label': it.name,
             onclick: () => pickTile(it), oncontextmenu: (e) => gridMenu(e, it), // (Beta 3.24) right-click: its grid
           }, h('img', { src: it.builtin ? it.url : it.thumb || it.url, alt: '', draggable: false }), h('span', {}, it.name),
           // (YH15: on the picked tile a small grid button, as its right-click)
-          h('em', { class: 'os-tile-grid', role: 'button', 'aria-label': `${it.name}: adjust grid`, 'data-tip': 'Adjust grid', onclick: (e) => { e.stopPropagation(); adjustGrid(it.builtin ? { ...it, url: it.big } : it); } }, iconEl('grid-4x4')))), listBtn);
+          it.hex ? null : h('em', { class: 'os-tile-grid', role: 'button', 'aria-label': `${it.name}: adjust grid`, 'data-tip': 'Adjust grid', onclick: (e) => { e.stopPropagation(); adjustGrid(it.builtin ? { ...it, url: it.big } : it); } }, iconEl('grid-4x4')))), listBtn);
         }
         const cur = fxNow() ? '' : tileKey(O.floor); // (an effect picked: no tile is)
         for (const b of floorBox.querySelectorAll('.tile[data-v]')) b.classList.toggle('on', b.dataset.v === cur);
@@ -1774,10 +1999,10 @@ const OldschoolTool = (() => {
           slider({ label: 'Shadows all around', min: 0, max: 1, step: 0.05, get: () => (osNow() ? Oldschool.shadowOf(osNow()).all : null), set: (v, k) => ctx.send(k || 'os-shall', 'os.set', { shadowAll: v }), fmt: pctOff }),
           toggle({ label: 'Walls for sight follow the drawing', get: () => !osNow() || osNow().sight !== false, set: (v) => cmd('os.set', { sight: v }) }),
           // (Glinn, 26 Nov 2026) how much of the rock (or of a wall's top) behind a wall in sight the fog uncovers
-          slider({ label: 'Rock behind walls', min: 0, max: 4, step: 0.5, get: () => (map() && map().vision ? map().vision.rock ?? Vision.ROCK : null), set: (v, k) => ctx.send(k || 'os-rock', 'vision.update', { rock: v }), fmt: (v) => (v > 0 ? `${v} square${v === 1 ? '' : 's'}` : 'off') }),
+          slider({ label: 'Rock behind walls', min: 0, max: 4, step: 0.5, get: () => (map() && map().vision ? map().vision.rock ?? Vision.ROCK : null), set: (v, k) => ctx.send(k || 'os-rock', 'vision.update', { rock: v }), fmt: (v) => (v > 0 ? cellsOf(v) : 'off') }),
           // (Beta 3.42) what moves on the map: on or off (3.46: each effect's sliders are on its own card)
           toggle({ label: 'Living effects', get: () => liveNow().on !== false, set: (v) => cmd('live.set', { on: v }) }),
-          h('div', { class: 'row' }, btn('Clear', 'trash', async () => { if (!osNow() || !(osNow().items.length || (osNow().doors || []).length)) return; if (!(await UI.confirm('Clear the whole drawing?', null, { ok: 'Clear', icon: 'trash' }))) return; const r = await cmd('os.clear', {}); if (r && r.ok) toast('Drawing cleared', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); }, { kind: 'small danger', tip: 'Take everything drawn away (undo brings it back)' }))); // (YT11.3: it looks dangerous)
+          h('div', { class: 'row' }, btn('Clear', 'trash', async () => { if (!osNow() || !(osNow().items.length || (osNow().doors || []).length)) return; const mapId = map().id; if (!(await UI.confirm('Clear the whole drawing?', null, { ok: 'Clear', icon: 'trash' }))) return; const r = await cmd('os.clear', { mapId }); /* (audit 25 Dec 2026: the map that was asked about) */ if (r && r.ok) toast('Drawing cleared', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); }, { kind: 'small danger', tip: 'Take everything drawn away (undo brings it back)' }))); // (YT11.3: it looks dangerous)
       }
       // (review 14 Dec 2026, point 8) a fold's card (the light's More) stands where these cards stand, one at a time
       if (fly) ctx.foldDrop(); else fly = ctx.foldTake();
@@ -1881,13 +2106,15 @@ const OldschoolTool = (() => {
     // a tile dragged from the library onto the map: it becomes the floor to draw with, and the floor it lands on gets it
     async function dropTile(a, pt) {
       if (!map() || !map().os) { toast('Tiles are floors for drawn maps: Add map → Drawn map', { ms: 3200 }); return; }
+      const mapId = map().id; // (audit 25 Dec 2026: the floor of the map it was dropped on; another may be open once the squares are given)
       await loadLib(true);
       const it = lib.find((x) => x.path === a.path);
       if (!it) return;
       await pickTile({ ...it });
       if (!O.floor || (O.floor.rel || O.floor.path) !== (it.rel || it.path)) return; // (the squares were not given)
+      if (!map() || map().id !== mapId || !map().os) return;
       const at = Oldschool.areaAt(map().os, pt.x, pt.y);
-      if (at) cmd('os.update', { id: at.id, tile: O.floor }).then((r) => { if (r && r.ok) toast(`${it.name} on that floor`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
+      if (at) cmd('os.update', { mapId, id: at.id, tile: O.floor }).then((r) => { if (r && r.ok) toast(`${it.name} on that floor`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
       if (ui.tool !== 'oldschool') ctx.setTool('oldschool');
       ctx.openPop('oldschool');
     }

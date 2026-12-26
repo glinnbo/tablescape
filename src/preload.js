@@ -61,6 +61,7 @@ contextBridge.exposeInMainWorld('ts', {
   // the TV's frame rate, measured on the table and shown under the GM's table preview
   reportFps: (n) => ipcRenderer.send('table:fps', n),
   onFps: on('table:fps'),
+  pcLoad: (on) => ipcRenderer.invoke('pc:load', on),
   // version, log, backups, missing files
   app: (action, arg) => ipcRenderer.invoke('app', action, arg),
   // the sound window plays everything the table hears; the table sends it thunder and countdown sounds

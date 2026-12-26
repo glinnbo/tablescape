@@ -60,9 +60,11 @@ const Fixtures = (() => {
     if (!map.os) return 0;
     for (const it of map.os.items || []) {
       if (it.kind !== 'line' || !it.pts || it.pts.length < 2) continue;
-      const [[x1, y1], [x2, y2]] = it.pts; const lx = x2 - x1; const ly = y2 - y1; const L2 = lx * lx + ly * ly || 1;
-      const u = clamp(((q.x - x1) * lx + (q.y - y1) * ly) / L2, 0, 1);
-      if (Math.hypot(q.x - x1 - lx * u, q.y - y1 - ly * u) < g * 0.06) return (it.w || g * 0.5) / 2;
+      for (let i = 0; i + 1 < it.pts.length; i++) { // (audit 25 Dec 2026: every stretch of a bent line, not only its first)
+        const [x1, y1] = it.pts[i]; const [x2, y2] = it.pts[i + 1]; const lx = x2 - x1; const ly = y2 - y1; const L2 = lx * lx + ly * ly || 1;
+        const u = clamp(((q.x - x1) * lx + (q.y - y1) * ly) / L2, 0, 1);
+        if (Math.hypot(q.x - x1 - lx * u, q.y - y1 - ly * u) < g * 0.06) return (it.w || g * 0.5) / 2;
+      }
     }
     return g * 0.225;
   }

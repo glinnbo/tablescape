@@ -37,6 +37,7 @@ const App = (() => {
     Home.mount(document.getElementById('home'));
     Play.mount(document.getElementById('play'));
     ts.onGmState(apply);
+    ts.onFps(liveTv);
     ts.onPatch((p) => Play.patch(p)); // (Speed 5, WE1: a thing of the map moved, alone)
     if (ts.onLoop) ts.onLoop((m) => Play.loopNews(m)); // (4 Dec 2026: Record a loop of the TV)
     // Beta 1: notes from the main process (a window loaded again, a save that failed, the TV back) on any screen
@@ -49,10 +50,14 @@ const App = (() => {
     apply(await ts.state());
     await splash();
     // Prototype 21: just updated: What's new opens once
-    ts.app('whatsnew').then((r) => { if (r && r.show) updateDone(); else if (r && r.first && typeof Guide === 'object') Guide.open('start'); }).catch(() => {}); // (YA28: a new install: First evening once)
+    ts.app('whatsnew').then(async (r) => { if (r && r.weak) await askPotato(); if (r && r.show) updateDone(); else if (r && r.first && typeof Guide === 'object') Guide.open('start'); }).catch(() => {}); // (YA28: a new install: First evening once)
     window.__tsReady = true; // used by the self-test
   }
 
+  // (24 Dec 2026) the first start on a weak PC: asked once
+  async function askPotato() {
+    if (await UI.confirm('Start with Potato PC?', 'This PC may be too slow for the effects. Potato PC keeps the picture still and simple.', { ok: 'Potato PC', cancel: 'Not now', danger: false, icon: 'gauge' })) ts.settings({ basePreset: 'Potato PC', dmDetail: -25, tvDetail: -25 });
+  }
   // Second Builder (second-spell-warmup): Options → Performance: spell areas by the graphics card, and why not when
   // this PC cannot (no graphics card, software graphics, too slow: then Try again times it once more)
   function spellGpuCtl(set, bind) {
@@ -193,7 +198,7 @@ const App = (() => {
       const restart = async () => {
         // (audit YA27: it closed Tablescape and the table at once, also mid-session)
         if (S && S.campaign && S.campaign.session && !(await UI.confirm('Restart now?', 'The session ends and the table closes until Tablescape is back.', { ok: 'Restart now', danger: true }))) return;
-        const r = await ts.app('update.install'); if (!r || !r.ok) UI.toast('The update is not ready yet', { kind: 'error' }); };
+        const r = await ts.app('update.install'); if (r && r.canceled) return; if (!r || !r.ok) UI.toast((r && r.error) || 'The update is not ready yet', { kind: 'error' }); }; // (audit 25 Dec 2026: a campaign that cannot be saved says so)
       const tip = 'Installs the update and opens Tablescape again';
       if (u.later) {
         show(maid('maid.webp'), h('span', { class: 'upd-text' }, name, ' installs when you close Tablescape'),
@@ -326,9 +331,9 @@ const App = (() => {
           h('button', { class: 'btn primary', onclick: () => ts.cmd('table.calibrate', { on: false }) }, iconEl('check'), 'Done'),
           h('button', { class: 'btn ghost', onclick: () => {
             // (YO24.3: a careful calibration is one click from gone: a message with Undo brings it back)
-            const was = st().view.calibrated ? st().view.ppi : null;
+            const was = st().view.calibrated;
             ts.settings({ ppi: null });
-            if (was) UI.toast('Size from the diagonal', { ms: 10000, undo: () => ts.settings({ ppi: was }) });
+            if (was) UI.toast('Size from the diagonal', { ms: 10000, undo: () => ts.settings({ ppiBack: true }) }); // (25 Dec 2026: back to the TV it was taken from)
           } }, 'Use the diagonal instead')));
     });
 
@@ -400,7 +405,7 @@ const App = (() => {
       wrap.append(h('button', { class: 'seg-btn', role: 'radio', dataset: { v: String(opt.value) }, 'data-tip': opt.tip || null, 'aria-label': opt.label, onclick: () => o.set(opt.value) },
         opt.icon ? iconEl(opt.icon) : null, h('span', {}, opt.label)));
     }
-    bind(() => { const v = String(o.get()); let any = false; for (const b of wrap.children) { const on = b.dataset.v === v; any = any || on; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } if (o.custom) label.dataset.custom = any ? '' : o.custom; UI.segRove(wrap); }); // (YS12.4: one Tab stop, Left and Right pick; YQ24.1: none lit says Custom)
+    bind(() => { const v = String(o.get()); let any = false; for (const b of wrap.children) { const on = b.dataset.v === v; any = any || on; b.classList.toggle('on', on); b.setAttribute('aria-checked', on); } if (o.custom) label.dataset.custom = any ? '' : typeof o.custom === 'function' ? o.custom() : o.custom; UI.segRove(wrap); }); // (YS12.4: one Tab stop, Left and Right pick; YQ24.1: none lit says Custom)
     UI.segKeys(wrap);
     const el = h('div', { class: 'ctl' }, label, wrap);
     if (o.off) bind(() => { const off = !!o.off(); el.classList.toggle('ctl-grey', off); for (const b of wrap.children) b.disabled = off; }); // (YO23: greyed while it does nothing)
@@ -474,13 +479,13 @@ const App = (() => {
         'Reference picture: the black box should be black, not grey, and the white one white without glaring.'] },
     { id: 'tokens', label: 'Tokens', title: 'Tokens: new and on my screen', icon: 'user-circle', // (YD7: named apart from Campaign settings → Tokens on the table)
       tips: ['A token keeps its squares; only its picture is drawn bigger.',
-        'One token with a picture that has a wide margin: right-click it → Size → Bigger or Smaller.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.', // (YD32: no toolbar since the sheet)
+        'One token with a picture that has a wide margin: right-click it → Size → Its picture.', 'Snapping off: Alt snaps a token while you drag it. Snapping on: Alt lets it go anywhere.', // (YD32: no toolbar since the sheet)
         'Name tags, numbers, the turn glow and shadows on the TV, and how tokens move: Campaign settings → Tokens on the table.'] },
     { id: 'sound', label: 'Sound', icon: 'volume',
       tips: ['A speaker that is not connected (the TV switched off) falls back to the system\'s default.', 'Effects: soundboard, spell sounds, thunder, the countdown.',
         'Mute (under the table preview) fades all table sound out and back in.'] },
     { id: 'perf', label: 'Performance', icon: 'gauge',
-      tips: ['Auto targets 60 fps on the TV, or 30 on Low. Advanced lets you change the target independently. Travel still moves on a Still preview. Reset overrides (in Advanced) goes back to the preset and keeps map limits, loading and renderer choices; Reset defaults resets those too, and the limit of the map on the TV.', 'The frames per second show under the table preview.',
+      tips: ['The TV aims at 60 fps, or 30 on Low. Advanced shows what the chosen quality sets, and lets you change each on its own. Travel still moves on a Still preview. Reset overrides (in Advanced) goes back to the preset and keeps map limits, loading and renderer choices; Reset defaults resets those too, and the limit of the map on the TV.', 'The frames per second show under the table preview.',
         'Animated assets are prepared once (the little maid runs at the top meanwhile); after that many animations stay smooth.', 'Living trees are drawn by the graphics card: lighter effects on the TV draw them less sharp (Low also without their soft shadows). Without a graphics card they are still pictures.', 'An animated asset that should be sharp whatever it costs: select it → the film button (Sharp video).', 'The benchmark measures the map on the TV as it is now: run it again after a change to see what it did.'] },
     { id: 'screen', label: 'This screen', icon: 'device-desktop',
       tips: ['Ctrl + and Ctrl − change the size anywhere, Ctrl 0 goes back to 100%. The TV stays as it is.', 'Hotbar: a row, two rows or a column. Right-click the hotbar for the same.', 'Drag the hotbar by its grip to put it anywhere; a double-click on the grip puts it back.',
@@ -526,7 +531,7 @@ const App = (() => {
     picture: ['Brightness', 'Contrast', 'Gamma', 'Saturation', 'Warmth', 'Black level', 'Reference picture on the TV'],
     tokens: ['Picture size', () => PIC_SIZES().map(([, label]) => label), 'Reset', 'Size', 'Place them hidden', 'New copies get a number (Goblin 1, 2, 3)', 'Name tag', 'Snap to the grid', 'Selection ring'],
     sound: ['Speakers', 'Ambience and music play on', 'Sound effects play on', 'Spotify', 'Fight music starts with Initiative', 'Mixing', 'Lower the ambience while effects play', SFX_WORDS.head, SFX_WORDS.play, SFX_WORDS.vol, SFX_WORDS.each, 'Pads and screen effects'], // (YL18: the two named volumes, in place of the one "Volume"; YQ15 Spotify, YQ23 Mixing)
-    perf: ['Quality', 'Custom', 'GM screen', 'Player TV', 'Best', 'Balanced', 'Light', 'Low', 'Map limit', 'Advanced', 'Maximum TV FPS', 'Effects resolution', 'Particle density', 'Living tree shadows', 'Preview FPS', 'Animated assets', 'Travel preview FPS', 'Editing area', 'Map preloading', 'TV map image cache', 'Preload while a map is live', 'Animation renderer', () => 'Realistic ' + FXDATA.areaWord() + ' (graphics card)', 'When the TV stutters', 'Performance checks', 'Compare presets', 'Clear the cache', 'Benchmark'],
+    perf: ['Quality', 'Custom', 'GM screen', 'Player TV', 'Best', 'Balanced', 'Light', 'Low', 'Map limit', 'Advanced', 'Maximum TV FPS', 'Effects resolution', 'Particle density', 'Living tree shadows', 'Preview FPS', 'Animated assets', 'Travel preview FPS', 'Editing area', 'Trees, water and glows', 'Crowds and conditions', 'Behind Talk and handouts', 'While the map moves', 'Map preloading', 'TV map image cache', 'Preload while a map is live', 'Animation renderer', () => 'Realistic ' + FXDATA.areaWord() + ' (graphics card)', 'When the TV stutters', 'Performance checks', 'Compare presets', 'Clear the cache', 'Benchmark'],
     screen: ['Size of everything in this window', 'Corners', 'Icons', 'Hotbar', 'Show a tool\'s keys when you pick it', 'Phones and tablets can connect'],
     library: ['Your library', 'Move the library…', 'Demo campaign'],
     campaign: ['Rename', 'Cover picture', 'Show in folder', 'Backups', 'Export', 'Delete campaign…'],
@@ -545,6 +550,7 @@ const App = (() => {
   const set = () => (S && S.settings) || {};
   // the small landscape on a quality card: the same picture with less and less in it (stars, light on the water, trees)
   function perfArt(i) {
+    if (i === 4) return '<svg class="art" viewBox="0 0 180 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><rect width="180" height="80" fill="#39424a"/><rect y="56" width="180" height="24" fill="#2c343b"/><path d="M58 44C56 26 74 17 93 19 113 17 127 28 125 45 124 62 108 68 90 67 72 68 59 60 58 44Z" fill="#b98d57"/><path d="M66 40C68 28 82 23 94 25" fill="none" stroke="#d5ad78" stroke-width="3" stroke-linecap="round"/><g fill="#8a6338"><circle cx="82" cy="37" r="2.2"/><circle cx="103" cy="33" r="1.8"/><circle cx="112" cy="46" r="2.3"/><circle cx="76" cy="53" r="1.8"/><circle cx="96" cy="56" r="2"/></g></svg>';
     const sky = ['#18283b', '#22354a', '#263b4c', '#314556'][i]; const low = ['#928575', '#898071', '#7a7973', '#6c777a'][i];
     let a = '<svg class="art" viewBox="0 0 180 80" preserveAspectRatio="xMidYMid slice" aria-hidden="true"><defs><linearGradient id="perfSky' + i + '" x2="0" y2="1"><stop stop-color="' + sky + '"/><stop offset="1" stop-color="' + low + '"/></linearGradient></defs><rect width="180" height="80" fill="url(#perfSky' + i + ')"/>';
     for (let j = 0; j < [38, 38, 18, 6][i]; j++) a += '<circle cx="' + (j * 71 % 179) + '" cy="' + (j * 19 % 35) + '" r="' + (0.35 + j % 3 * 0.16) + '" fill="#ffe8bf" opacity=".7"/>';
@@ -713,89 +719,117 @@ const App = (() => {
     if (id === 'perf') {
       const presets = [
         ['Best', 'Full motion', 100, 100],
-        ['Balanced', 'Default', 25, 100],
-        ['Light', 'Lighter effects', 0, 75],
-        ['Low', 'Low-end PCs', 0, 25]
+        ['Balanced', 'Default', 25, 50], // (Glinn 26 Dec 2026: "this should be 'balanced' and also the default"; the TV one stop down per card)
+        ['Light', 'Lighter effects', 25, 25],
+        ['Low', 'Low-end PCs', 0, 0],
+        ['Potato PC', 'Just runs', -25, -25]
       ];
       const levels = ['high', 'medium', 'low'];
-      const motion = { '20': '20 fps', '30': '30 fps', smooth: 'Full motion', light: '12 fps', still: 'Still' };
-      const travel = { smooth: 'Full speed', light: 'About 30 fps', still: 'About 12 fps' };
-      const tvText = (q, fps) => ({ high: 'High', medium: 'Medium', low: 'Low' })[q] + ' detail · ' + (fps || (q === 'low' ? 30 : 60)) + ' fps target';
-      const defaults = { tvFps: 0, fxRes: 0, particles: 0, treeShade: 'auto', followAssets: true, travelRate: 'auto' };
-      const choose = ([basePreset,, dmDetail, tvDetail]) => ts.settings({ ...defaults, basePreset, dmDetail, tvDetail });
+      const defaults = { tvFps: 0, fxRes: 0, particles: 0, treeShade: 'auto', fxLight: 'auto', fxSteps: 'auto', backdrop: 'auto', mapRest: 'auto', followAssets: true, travelRate: 'auto', gmRes: 0, gmParticles: 0, gmTreeShade: 'auto', gmLight: 'auto', gmSteps: 'auto' };
+      // (Glinn 26 Dec 2026: "make sure there's no differences") a map limited to Medium or Low (by hand or by "the TV
+      // stutters") plays as the slider at 50 or 25 %: so the slider, the cards and every row stand there. Setting the slider
+      // or a card is for all maps and takes this map's limit away
+      const capped = () => { const x = set(); const mid = st().table?.liveMapId; const c = mid && x.mapQuality?.[mid]; return c && levels.indexOf(c) > levels.indexOf(x.quality || 'high') ? c : null; };
+      const real = () => { const x = set(); const c = capped(); return c ? { ...x, tvDetail: c === 'low' ? 25 : 50, quality: c } : x; };
+      const lift = () => (capped() ? { mapQuality: { mapId: st().table.liveMapId, level: null } } : {});
+      const choose = ([basePreset,, dmDetail, tvDetail]) => ts.settings({ ...defaults, basePreset, dmDetail, tvDetail, ...lift() });
       const restore = h('button', { class: 'link-btn', onclick: () => {
         const x = set();
         ts.settings({ ...defaults, basePreset: x.basePreset, dmDetail: x.dmDetail, tvDetail: x.tvDetail });
       } });
-      const detail = (label, key, def) => sliderCtl(bind, { label, min: 0, max: 100, step: 25, def,
-        fmt: (n) => n + '%', get: () => set()[key], set: (n) => ts.settings({ basePreset: 'Custom', [key]: Math.round(n / 25) * 25 }) });
+      const stop = (n) => n < 0 ? 'Potato PC' : n + '%';
+      const detail = (label, key, def) => sliderCtl(bind, { label, min: -25, max: 100, step: 25, def,
+        fmt: stop, get: () => real()[key], set: (n) => ts.settings({ basePreset: 'Custom', [key]: Math.round(n / 25) * 25, ...(key === 'tvDetail' ? lift() : {}) }) });
+      const tvSlider = detail('Player TV', 'tvDetail', 100), onlyMap = h('small', { class: 'perf-only' });
+      tvSlider.querySelector('.ctl-label').append(onlyMap);
       const customCard = h('button', { class: 'perf-custom', onclick: () => ts.settings({ basePreset: 'Custom' }) }, 'Custom');
-      const rates = [0, 20, 30, 40, 60];
-      const fps = sliderCtl(bind, { label: 'Maximum TV FPS', min: 0, max: 4, step: 1, def: 0,
-        tip: 'Scene effects and travel. Auto targets 60 fps or 30 on Low. Video playback keeps its own speed.',
-        fmt: (i) => rates[i] ? rates[i] + ' fps' : 'Auto', get: () => rates.indexOf(set().tvFps), set: (i) => ts.settings({ tvFps: rates[i] }) });
+      // (24 Dec 2026, Glinn: "so we can see what each setting actually does") what the preset or the sliders make of a row that
+      // is not set by hand (scene-view.js setQuality and previewGap, table.js, table-overlays.js): the row shows it, no "Auto".
+      // With the limit of the map on the TV (real). null: none of the buttons (o.custom says what)
+      const auto = {
+        tvFps: (x, q) => (q === 'low' ? 30 : 60),
+        fxRes: (x, q) => (x.tvDetail <= 0 ? 50 : { high: x.tvDetail === 75 ? 88 : 100, medium: 80, low: 60 }[q]),
+        particles: (x, q) => ({ high: x.tvDetail === 75 ? 85 : 100, medium: 70, low: 45 }[q]),
+        treeShade: (x, q) => (x.tvDetail <= 0 || (q === 'low' && !Living.supported()) ? 'off' : 'full'),
+        fxLight: (x) => (x.tvDetail <= 0 ? null : x.tvDetail <= 50 ? 'light' : 'full'),
+        fxSteps: (x) => (x.tvDetail <= 50 ? 'steps' : 'smooth'),
+        backdrop: (x) => (x.tvDetail <= 50 ? 'dim' : 'blur'),
+        mapRest: (x) => (x.tvDetail > 0 && x.tvDetail <= 50 ? 'rest' : 'move'),
+        travelRate: (x) => (x.dmDetail < 0 ? null : x.gmFx === 'light' || (x.gmFx === 'still' && x.dmDetail > 0) ? '30' : x.gmFx === 'still' ? 'light' : x.gmFx)
+      };
+      // (the GM screen's rows: the same rule, from its own slider)
+      const twin = { gmRes: 'fxRes', gmParticles: 'particles', gmTreeShade: 'treeShade', gmLight: 'fxLight', gmSteps: 'fxSteps' };
+      const ruled = (key) => (twin[key] ? auto[twin[key]]({ tvDetail: set().dmDetail }, set().editQuality || 'high') : auto[key](real(), real().quality || 'high'));
       const options = (label, key, pairs, extra = {}) => segCtl(bind, { label, options: pairs.map(([value, label, tip]) => ({ value, label, tip })),
         get: () => set()[key], set: (v) => ts.settings({ [key]: v }), ...extra });
-      const percent = (label, key, values) => options(label, key, values.map((n) => [n, n ? n + '%' : 'Auto']));
-      const speeds = [['light', '12'], ['20', '20'], ['30', '30'], ['smooth', 'Full']];
+      // (picking what the preset has anyway gives the row back to it)
+      const follow = (label, key, pairs, extra = {}) => options(label, key, pairs, {
+        get: () => { const v = set()[key]; return (key === 'fxLight' && real().tvDetail <= 0) || (key === 'gmLight' && set().dmDetail <= 0) ? null : v && v !== 'auto' ? v : ruled(key); },
+        set: (v) => ts.settings({ [key]: v !== ruled(key) ? v : defaults[key] }), ...extra });
+      const percent = (label, key, values) => follow(label, key, values.map((n) => [n, n + '%']), { custom: () => set()[key] + '%' });
+      const speeds = [['light', '12'], ['20', '20'], ['30', '30'], ['smooth', '60']];
       const section = (title, ...kids) => h('div', { class: 'perf-group' }, optHead(title), ...kids);
       const cards = presets.map((p, i) => h('button', { class: 'perf-card', onclick: () => choose(p) },
         h('span', { html: perfArt(i) }), h('span', { class: 'perf-tick', 'aria-hidden': 'true' }, '✓'), h('b', {}, p[0]), h('small', {}, p[1])));
-      const tv = h('b'), tvNote = h('small'), gm = h('b'), gmNote = h('small');
-      const mapTitle = h('b', { 'data-flash': 'Map limit' }), mapNote = h('small');
+            const mapTitle = h('b', { 'data-flash': 'Map limit' }), mapNote = h('small');
       const limit = UI.pick({ 'aria-label': 'Live map quality limit', onchange: () => {
         const mapId = st().table?.liveMapId;
         if (mapId) ts.settings({ mapQuality: { mapId, level: limit.value || null } });
       } }, ...[['', 'Use global quality'], ['medium', 'Medium or lower'], ['low', 'Low only']].map(([value, label]) => h('option', { value }, label)));
       const reset = h('button', { class: 'link-btn', 'data-tip': 'Reset performance settings and clear the live map limit. Other map limits stay as they are.', onclick: () => {
         const mapId = st().table?.liveMapId;
-        ts.settings({ ...defaults, basePreset: 'Balanced', dmDetail: 25, tvDetail: 100, autoDraw: false, autoLower: false, preloadMap: 'auto', mapCache: 'normal', backgroundPrep: true, quality: 'high', gmAnim: 'still', gmFx: 'still', fpsWatch: true, spellGpu: true, buildWide: true, animDraw: 'cpu',
+        ts.settings({ ...defaults, basePreset: 'Balanced', dmDetail: 25, tvDetail: 50, autoDraw: false, autoLower: false, preloadMap: 'auto', mapCache: 'normal', backgroundPrep: true, quality: 'medium', gmAnim: 'light', gmFx: 'light', fpsWatch: true, spellGpu: true, buildWide: true, animDraw: 'cpu',
           ...(mapId ? { mapQuality: { mapId, level: null } } : {}) });
       } }, '↺  Reset defaults');
       let previous;
       bind(() => {
-        const x = set(), table = st().table || {}, mid = table.liveMapId;
+        const x = real(), table = st().table || {}, mid = table.liveMapId, low = capped();
         const cap = mid && x.mapQuality?.[mid] || '';
-        const base = x.quality || 'high', a = x.gmAnim || 'light', f = x.gmFx || 'light';
+        const base = set().quality || 'high', a = x.gmAnim || 'light', f = x.gmFx || 'light';
         const sig = JSON.stringify([mid, table.liveName, cap, base, a, f, x.dmDetail, x.tvDetail, x.basePreset, ...Object.keys(defaults).map((k) => x[k])]);
         if (sig === previous) return;
         previous = sig;
         restore.textContent = 'Reset overrides';
-        const custom = f !== ({ 0: 'still', 25: 'still', 50: 'light', 75: '30', 100: 'smooth' })[x.dmDetail] || a !== f || Object.entries(defaults).some(([k, v]) => x[k] !== v);
-        const match = custom ? -1 : presets.findIndex((p) => p[0] === x.basePreset && p[2] === x.dmDetail && p[3] === x.tvDetail);
+        const custom = f !== ({ '-25': 'still', 0: 'still', 25: 'light', 50: 'light', 75: '30', 100: 'smooth' })[x.dmDetail] || a !== f || Object.entries(defaults).some(([k, v]) => x[k] !== v);
+        const match = custom ? -1 : presets.findIndex((p) => (low || p[0] === x.basePreset) && p[2] === x.dmDetail && p[3] === x.tvDetail);
         cards.forEach((btn, i) => btn.setAttribute('aria-pressed', String(i === match)));
         customCard.setAttribute('aria-pressed', String(match < 0));
-        const q = levels[Math.max(levels.indexOf(base), levels.indexOf(cap), 0)];
-        tv.textContent = x.tvDetail === 0 ? 'Minimal' : tvText(q, x.tvFps);
-        tvNote.textContent = x.tvDetail === 0 ? 'Minimal · No cliffs' : x.tvDetail === 25 ? 'Flat cliffs' : x.tvDetail === 75 && !custom ? 'Reduced effects resolution' : custom ? ['Resolution ' + (x.fxRes || { high: 100, medium: 80, low: 60 }[q]) + '%', 'Particles ' + (x.particles || { high: 100, medium: 70, low: 45 }[q]) + '%'].join(' · ') : { high: 'Full effects and shadows', medium: 'Fewer particles, lighter effects', low: 'Simpler effects and shadows' }[q];
-        gm.textContent = a === f ? motion[f] + ' preview' : 'Assets · ' + motion[a] + ' / Effects · ' + motion[f];
-        gmNote.textContent = (x.dmDetail === 0 ? 'No cliffs · ' : x.dmDetail === 25 ? 'Flat cliffs · ' : '') + 'Travel · ' + (x.travelRate === 'auto' ? ((f === 'still' && x.dmDetail > 0 ? travel.light : travel[f]) || motion[f]) : motion[x.travelRate]);
+        onlyMap.textContent = low ? 'Only ' + (table.liveName || 'this map') : '';
+        { const i = tvSlider.querySelector('input'); if (low && document.activeElement === i) i.blur(); } // (a slider with the keyboard keeps its own number)
         limit.disabled = !mid;
         limit.value = cap;
         mapTitle.textContent = mid ? 'Map limit · ' + (table.liveName || 'Live map') : 'Map limit';
-        mapNote.textContent = !mid ? 'Send a map to the TV first.' : !cap ? 'Follows global quality.' : q === base ? 'Global quality already meets this limit.' : 'Reduced on this map only.';
+        mapNote.textContent = !mid ? 'Send a map to the TV first.' : !cap ? 'Follows global quality.' : !low ? 'Global quality already meets this limit.' : 'Reduced on this map only.';
       });
       return h('div', { class: 'stack perf-menu' },
         h('div', { class: 'ctl-row' }, h('b', { class: 'grow' }, 'Quality'), customCard, reset),
         h('div', { class: 'perf-cards', role: 'group', 'aria-label': 'Quality' }, ...cards),
-        detail('GM screen', 'dmDetail', 25), detail('Player TV', 'tvDetail', 100),
-        h('div', { class: 'perf-screens', 'aria-live': 'polite' },
-          h('div', {}, h('span', {}, iconEl('device-tv'), 'Player TV'), tv, tvNote),
-          h('div', {}, h('span', {}, iconEl('device-desktop'), 'GM screen'), gm, gmNote)),
+        detail('GM screen', 'dmDetail', 25), tvSlider,
         h('div', { class: 'ctl-row perf-map' }, h('div', { class: 'grow' }, mapTitle, mapNote), limit),
         h('details', { class: 'opt-adv' }, h('summary', {}, 'Advanced'),
           h('div', { class: 'perf-advanced' },
             h('div', { class: 'ctl-row' }, h('b', { class: 'grow' }, 'Picture and motion'), restore),
-            section('Player TV', fps,
-              percent('Effects resolution', 'fxRes', [0, 50, 75, 100]),
-              percent('Particle density', 'particles', [0, 25, 50, 75, 100]),
-              options('Living tree shadows', 'treeShade', [['auto', 'Auto'], ['off', 'Off'], ['ground', 'Low', 'Ground shadows only'], ['full', 'High']])),
+            section('Player TV',
+              follow('Maximum TV FPS', 'tvFps', [20, 30, 40, 60].map((n) => [n, String(n), n === 60 ? 'Scene effects and travel. Video playback keeps its own speed.' : null])),
+              percent('Effects resolution', 'fxRes', [50, 60, 80, 88, 100]),
+              percent('Particle density', 'particles', [25, 45, 70, 85, 100]),
+              follow('Living tree shadows', 'treeShade', [['off', 'Off'], ['ground', 'Low', 'Ground shadows only'], ['full', 'High']]),
+              // (24 Dec 2026, Glinn: the light versions by hand)
+              follow('Trees, water and glows', 'fxLight', [['light', 'Light'], ['full', 'Full']], { custom: 'Flat', off: () => set().tvDetail <= 0 }),
+              follow('Crowds and conditions', 'fxSteps', [['steps', 'Steps'], ['smooth', 'Smooth']]),
+              follow('Behind Talk and handouts', 'backdrop', [['dim', 'Darken'], ['blur', 'Blur']]),
+              follow('While the map moves', 'mapRest', [['rest', 'Effects rest'], ['move', 'Keep moving']])),
             section('GM preview',
               options('Preview FPS', 'gmFx', [['still', 'Still'], ...speeds], { set: (v) => ts.settings({ gmFx: v, ...(set().followAssets ? { gmAnim: v } : {}) }) }),
+              percent('Effects resolution', 'gmRes', [50, 60, 80, 88, 100]),
+              percent('Particle density', 'gmParticles', [25, 45, 70, 85, 100]),
+              follow('Living tree shadows', 'gmTreeShade', [['off', 'Off'], ['ground', 'Low', 'Ground shadows only'], ['full', 'High']]),
+              follow('Trees, water and glows', 'gmLight', [['light', 'Light'], ['full', 'Full']], { custom: 'Flat', off: () => set().dmDetail <= 0 }),
+              follow('Crowds and conditions', 'gmSteps', [['steps', 'Steps'], ['smooth', 'Smooth']]),
               options('Animated assets', 'gmAnim', [['follow', 'Follow preview'], ['still', 'Still'], ['smooth', 'Full']], {
                 get: () => set().followAssets ? 'follow' : set().gmAnim, custom: 'Custom',
                 set: (v) => ts.settings({ followAssets: v === 'follow', gmAnim: v === 'follow' ? set().gmFx : v }) }),
-              options('Travel preview FPS', 'travelRate', [['auto', 'Auto'], ...speeds]),
+              follow('Travel preview FPS', 'travelRate', speeds, { custom: 'Still' }),
               options('Editing area', 'buildWide', [[false, 'TV frame'], [true, 'Entire map']])),
             section('Loading and memory',
               options('Map preloading', 'preloadMap', [['off', 'Off'], ['edit', 'Edited map'], ['auto', 'Auto', 'Prepare the edited map with at least 12 GB of system memory']]),
@@ -805,15 +839,15 @@ const App = (() => {
               options('Animation renderer', 'animDraw', [['auto', 'Auto', 'Use the last renderer test winner, or the processor until tested'], ['cpu', 'Processor'], ['gpu', 'Graphics card']], {
                 get: () => set().autoDraw ? 'auto' : set().animDraw, set: (v) => ts.settings(v === 'auto' ? { autoDraw: true } : { autoDraw: false, animDraw: v }) }),
               spellGpuCtl(set, bind),
-              options('When the TV stutters', 'fpsWatch', [['off', 'Off'], ['ask', 'Suggest'], ['auto', 'Automatic', 'Lower this map’s saved quality limit after sustained stutter']], {
+              options('When the TV stutters', 'fpsWatch', [['off', 'Off'], ['ask', 'Suggest'], ['auto', 'Automatic', 'Lower the GM screen and this map’s quality limit in turn, the GM screen first']], {
                 get: () => !set().fpsWatch ? 'off' : set().autoLower ? 'auto' : 'ask',
                 set: (v) => ts.settings({ fpsWatch: v !== 'off', autoLower: v === 'auto' }) })))),
         h('details', { class: 'opt-adv' }, h('summary', {}, 'Performance checks'),
           h('div', { class: 'stack' }, animPanel(st, bind), h('div', { class: 'pop-sep' }), benchPanel(bind))),
         h('details', { class: 'opt-adv' }, h('summary', {}, 'Compare presets'),
           h('div', { class: 'stack' }, ...presets.map((p) => h('div', { class: 'ctl-row' },
-            h('div', { class: 'grow' }, h('b', {}, p[0]), h('small', {}, 'Player TV · ' + p[3] + '%'),
-              h('small', {}, 'GM screen · ' + p[2] + '%')),
+            h('div', { class: 'grow' }, h('b', {}, p[0]), h('small', {}, 'Player TV · ' + stop(p[3])),
+              h('small', {}, 'GM screen · ' + stop(p[2]))),
             h('button', { class: 'btn small', onclick: () => choose(p) }, 'Use ' + p[0]))))));
 
     }
@@ -1045,7 +1079,7 @@ const App = (() => {
     const animTxt = (r) => (r.anim ? `${r.anim.animated}${r.anim.animated ? ` (${r.anim.baked} prepared${r.anim.blended ? `, ${r.anim.blended} smoothed` : ''}${r.anim.videos ? `, ${r.anim.videos} videos` : ''})` : ''}` : '–');
     if (rs.length === 2) { // videos vs baked, or (Beta 1) graphics card vs processor
       const [a, b] = rs;
-      const col = { videos: 'As videos', baked: 'Baked', gpu: 'Graphics card', cpu: 'Processor' };
+      const col = { videos: 'As videos', baked: 'Prepared', gpu: 'Graphics card', cpu: 'Processor' };
       return h('div', { class: 'bench-card pair' },
         h('div', { class: 'bench-head' }, UI.wrapName(a.map, 'grow', 'b'), h('span', { class: 'faint' }, `${benchWhen(b.t)}`)),
         h('div', { class: 'bench-row head' }, h('span', { class: 'bench-k' }), h('span', { class: 'bench-v' }, col[a.label] || a.label), h('span', { class: 'bench-v' }, col[b.label] || b.label)),
@@ -1240,6 +1274,66 @@ const App = (() => {
           h('button', { class: 'btn small', 'aria-label': `Test: ${r.label}`, 'data-tip': 'Plays a chime on this speaker', onclick: () => testSpeaker(r.which, said) }, iconEl('volume'), 'Test')), said); }));
   }
 
+  // ---------- the live display on the Performance page (Glinn 26 Dec 2026) ----------
+  // What the TV and this screen really draw, the last minute of it, and how busy the PC is. An orange line: a setting was
+  // changed there. The TV reports by itself every two seconds; the rest is measured only while the page is open.
+  const live = { tv: [], gm: [], marks: [], tvAt: null }; // { t, v (null: nothing to count), idle, of }
+  const SPAN = 60000;
+  function liveTv(r) {
+    if (!r || typeof r !== 'object' || r.status === 'reset') return;
+    const x = (S && S.settings) || {}; const light = r.status === 'trees' && (x.fxLight === 'light' || (x.fxLight !== 'full' && (x.tvDetail <= 50 || r.quality !== 'high')));
+    live.tvAt = { t: Date.now(), v: r.status === 'hidden' || r.status === 'idle' ? null : r.fps, idle: r.status === 'idle', of: light ? 20 : x.tvFps || (r.quality === 'low' ? 30 : 60) };
+    live.tv.push(live.tvAt); while (live.tv.length && live.tv[0].t < Date.now() - SPAN - 4000) live.tv.shift();
+  }
+  function perfLive(bind) {
+    const NS = 'http://www.w3.org/2000/svg';
+    const box = (cls, name) => {
+      const n = h('b'), of = h('small'), note = h('small', { class: 'pl-note' });
+      const g = document.createElementNS(NS, 'svg'); g.setAttribute('viewBox', '0 0 300 34'); g.setAttribute('preserveAspectRatio', 'none'); g.setAttribute('aria-hidden', 'true');
+      return { el: h('div', { class: cls }, h('span', { class: 'pl-name' }, name), h('div', { class: 'pl-n' }, n, of), note, g), n, of, note, g };
+    };
+    const load = (name) => { const i = h('i'), v = h('span'); return { row: [h('span', {}, name), h('span', { class: 'pl-bar' }, i), v], set: (p) => { i.style.width = `${p == null ? 0 : p}%`; v.textContent = p == null ? '—' : `${p} %`; } }; };
+    const tv = box('pl-tv', 'Player TV'), gm = box('pl-gm', 'GM screen'), card = load('Graphics card'), cpu = load('Processor');
+    const el = h('div', { class: 'perf-live' }, tv.el, gm.el, h('div', { class: 'pl-pc', 'data-tip': 'All programs together' }, h('span', { class: 'pl-name' }, 'This PC'), h('div', { class: 'pl-load' }, ...card.row, ...cpu.row)));
+    const show = (b, p, list) => {
+      b.n.textContent = !p ? '—' : p.idle ? 'Idle' : p.v == null ? '—' : String(p.v);
+      b.of.textContent = p && p.v != null ? `of ${p.of} fps` : '';
+      b.el.classList.toggle('slow', !!p && p.v != null && p.v < p.of * 0.85);
+      const now = Date.now(); const top = Math.max(20, ...list.map((q) => Math.max(q.v || 0, q.of || 0))); const X = (t) => (300 * (1 - (now - t) / SPAN)).toFixed(1);
+      let d = ''; let pen = false; for (const q of list) { if (q.v == null) { pen = false; continue; } d += `${pen ? 'L' : 'M'}${X(q.t)} ${(32 - (Math.min(q.v, top) / top) * 28).toFixed(1)}`; pen = true; }
+      const mk = (tag, a) => { const e = document.createElementNS(NS, tag); for (const [k, v] of Object.entries(a)) e.setAttribute(k, v); return e; };
+      b.g.replaceChildren(...live.marks.filter((t) => t > now - SPAN).map((t) => mk('line', { class: 'pl-mark', x1: X(t), x2: X(t), y1: 0, y2: 34 })), mk('path', { d: d || 'M0 0' }));
+    };
+    let sig = null; const words = { high: 'High detail', medium: 'Medium detail', low: 'Low detail' };
+    bind(() => {
+      const x = (S && S.settings) || {}; const t = (S && S.table) || {};
+      const lim = !!t.liveMapId && x.liveQuality !== (x.quality || 'high');
+      tv.note.textContent = !t.open ? 'Table closed' : !lim && x.tvDetail < 0 ? 'Potato PC' : !lim && x.tvDetail === 0 ? 'Minimal' : words[x.liveQuality] || '';
+      gm.note.textContent = x.dmDetail < 0 ? 'Potato PC' : x.gmFx === 'still' ? 'Still preview' : words[x.editQuality] || '';
+      const n = JSON.stringify(['tvDetail', 'dmDetail', 'tvFps', 'fxRes', 'particles', 'treeShade', 'fxLight', 'fxSteps', 'backdrop', 'mapRest', 'travelRate', 'gmFx', 'gmAnim', 'gmRes', 'gmParticles', 'gmTreeShade', 'gmLight', 'gmSteps', 'animDraw', 'spellGpu', 'buildWide', 'liveQuality'].map((k) => x[k]));
+      if (sig !== null && n !== sig) { live.marks.push(Date.now()); while (live.marks.length > 40) live.marks.shift(); }
+      sig = n;
+    });
+    const count = (v) => ({ v, map: v && v.map && v.map.id, a: v ? v.stats.frames : 0, b: (v && v.stats.treeFrames) || 0, t: performance.now() });
+    const view = () => (document.body.dataset.screen === 'play' && !document.hidden ? Play.view() : null);
+    let was = count(view()); live.gm = [];
+    const step = () => {
+      if (!el.isConnected) { clearInterval(timer); if (!document.querySelector('.perf-live')) ts.pcLoad(false); return; }
+      const is = count(view());
+      if (is.v && is.v === was.v && is.map === was.map) {
+        const s = (is.t - was.t) / 1000; const f = (is.a - was.a) / s; const tr = (is.b - was.b) / s; const n = Math.round(Math.max(f, tr));
+        live.gm.push({ t: Date.now(), v: n < 1 ? null : n, idle: n < 1, of: Math.round(1000 / is.v.previewGap(!!(is.v.stats.travel && is.v.stats.travel.moving))) || 1 });
+      } else live.gm.push({ t: Date.now(), v: null, idle: false, of: 0 });
+      was = is; while (live.gm.length > 32) live.gm.shift();
+      const at = live.tvAt && Date.now() - live.tvAt.t < 6000 && S && S.table && S.table.open ? live.tvAt : null;
+      show(tv, at, live.tv); show(gm, live.gm[live.gm.length - 1], live.gm);
+      ts.pcLoad().then((p) => { if (p) { card.set(p.gpu); cpu.set(p.cpu); } }).catch(() => {});
+    };
+    const timer = setInterval(step, 2000);
+    show(tv, live.tvAt && Date.now() - live.tvAt.t < 6000 ? live.tvAt : null, live.tv); show(gm, null, []); card.set(null); cpu.set(null); ts.pcLoad().catch(() => {});
+    return el;
+  }
+
   const optIds = { app: 'check', camp: 'campaign' }; // the section open in each panel
   let optScope = 'app';
   // (YQ3) the rail's Settings on the maps opens the panel last opened there (Campaign settings at first)
@@ -1248,6 +1342,7 @@ const App = (() => {
   let optBody = null;
   let optNav = null;
   let optTitle = null;
+  let optPin = null; // (what stays under the title while the page scrolls)
   // Tablescape settings (Ctrl ,); a section of Campaign settings opens that panel instead (Beta 3.18)
   function openOptions(section, flash) { return openPanel(section ? scopeOf(section) : 'app', section, flash); }
   function openCampaignSettings(section) { return openPanel('camp', section); }
@@ -1281,7 +1376,7 @@ const App = (() => {
       optTitle = h('div', { class: 'opt-title' });
       const secNow = () => list.find((x) => x.id === optIds[scope]);
       const optTips = UI.helpTip(() => { const sec = secNow(); return sec ? `${name} › ${sec.title || sec.label}` : name; }, () => { const sec = secNow(); return sec ? sec.tips : []; }); // 4.3.1
-      optBody = h('div', { class: 'opt-body' });
+      optBody = h('div', { class: 'opt-body' }); optPin = h('div', { class: 'opt-pin' });
       const panel = h('div', { class: `modal options ${camp ? 'camp' : ''}`, role: 'dialog', 'aria-label': name, dataset: { scope } },
         h('div', { class: 'opt-top' },
           h('div', { class: 'opt-top-row' }, h('span', { class: 'hm-caps opt-caption' }, camp ? S.campaign.name : 'For every campaign'),
@@ -1290,7 +1385,7 @@ const App = (() => {
         h('div', { class: 'opt-cols' },
           optNav,
           h('div', { class: 'opt-main' },
-            h('div', { class: 'opt-headrow' }, optTitle, optTips),
+            h('div', { class: 'opt-headrow' }, optTitle, optTips), optPin,
             optBody)));
       const ns = 'http://www.w3.org/2000/svg';
       const edgeSvg = document.createElementNS(ns, 'svg');
@@ -1318,6 +1413,7 @@ const App = (() => {
     if (!again) Home.coverBack(); // (audit YA41: leaving the tab closes the cover picker)
     optBody.innerHTML = '';
     optBody.dataset.id = sec.id;
+    optPin.replaceChildren(...(sec.id === 'perf' ? [perfLive(bind)] : []));
     try { optBody.append(optSection(sec.id, bind)); } catch (err) {
       console.error(`options ${sec.id}: ${err && err.stack ? err.stack : err}`);
       optBody.append(h('p', { class: 'hint' }, 'This part ran into a problem (the log: Guide → Report a problem).'));
@@ -1467,7 +1563,7 @@ const App = (() => {
   const helpSections = (scope = 'app') => sectionsOf(scope).filter((x) => x.tips && x.tips.length).map((x) => ({ title: x.title || x.label, tips: x.tips }));
   const settingLines = () => [...APP_SECTIONS.map((s) => ({ s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ s, scope: 'camp' }))]
     .flatMap(({ s, scope }) => (SETTING_LINES[s.id] || []).flatMap((l) => (typeof l === 'function' ? [].concat(l()) : [l])).map((label) => ({ id: s.id, scope, section: s.title || s.label, icon: s.icon, label })));
-  return { settingLines, optionSections: () => [...APP_SECTIONS.map((s) => ({ ...s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ ...s, scope: 'camp' }))], helpSections, start, tablePanel, picturePanel, soundOutPicker, testSpeaker, openOptions, openCampaignSettings, openMapSettings: () => openPanel(mapScope), closeOptions, optionsOpen: () => !!setupEl, optionsScope: () => (setupEl ? optScope : null), openTableSetup: (sec) => openOptions(sec || 'tv'),
+  return { askPotato, settingLines, optionSections: () => [...APP_SECTIONS.map((s) => ({ ...s, scope: 'app' })), ...CAMP_SECTIONS.map((s) => ({ ...s, scope: 'camp' }))], helpSections, start, tablePanel, picturePanel, soundOutPicker, testSpeaker, openOptions, openCampaignSettings, openMapSettings: () => openPanel(mapScope), closeOptions, optionsOpen: () => !!setupEl, optionsScope: () => (setupEl ? optScope : null), openTableSetup: (sec) => openOptions(sec || 'tv'),
     toggleHelp, helpOpen: () => Guide.isOpen(), get state() { return S; }, updateSlot: () => renderUpdate(), previewUpdate: (u) => renderUpdate(u), previewUpdateDone: () => updateDone() };
 })();
 

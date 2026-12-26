@@ -49,7 +49,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 **For you**
 
-- Draw your own dungeons on the grid. 110 floor tiles, 28 wall types, walls for line of sight included.
+- Draw your own dungeons, on squares or on hexes. 201 floor tiles, 91 of them hexes, 28 wall types, walls for line of sight included.
 - Triggers: one click runs a prepared scene, a second click resets it.
 - Initiative, conditions, character cards (with a token for the fight), dice, soundboard, Spotify, snapshots.
 
@@ -79,7 +79,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 ![The home screen: the campaign, its players, Play, Prepare the maps, the latest maps](docs/home.jpg)
 
-**What you need:** Windows 10 or 11 and about 600 MB of disk space (the download is about 300 MB). Try it on one screen, play on two: with a single screen the table opens as a small window. A graphics card of its own helps with the big effects; on a weaker PC pick **Light** or **Low** under **Tablescape settings → Performance**.
+**What you need:** Windows 10 or 11 and about 700 MB of disk space (the download is about 400 MB). Try it on one screen, play on two: with a single screen the table opens as a small window. A graphics card of its own helps with the big effects; on a weaker PC pick **Light**, **Low** or **Potato PC** under **Tablescape settings → Performance**.
 
 New versions come by themselves; Tablescape asks before it installs one. Phones and tablets join over your own Wi-Fi, no app to install.
 

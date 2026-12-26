@@ -412,6 +412,23 @@ module.exports = (area) => {
     }
   });
 
+  area.quick('the exported session log is named by the day the evening began, and never takes the place of another evening\'s file', async (t) => {
+    await t.openDemo();
+    const notes = t.store.cur.meta.notes; const made = [];
+    const put = (text) => { t.store.cur.meta.notes = { text }; const r = t.handle('notes.export', {}); if (r.file && !made.includes(r.file)) made.push(r.file); return path.basename(r.file || ''); };
+    try {
+      t.eq(put('── 14 Dec 2019 ──\nfirst\n'), '2019-12-14.md', 'the evening\'s day, not today');
+      t.eq(put('── 14 Dec 2019 ──\nfirst\nand more\n'), '2019-12-14.md', 'exported again: its own file');
+      const other = path.join(path.dirname(made[0]), '2019-12-15.md'); // (as an older version named an evening exported after midnight)
+      fs.writeFileSync(other, '# Demo: session log\n\n_Exported 15 December 2019 at 01:00_\n\n── 14 Dec 2019 ──\nfirst\n'); made.push(other);
+      t.eq([put('── 15 Dec 2019 ──\nsecond\n'), put('── 15 Dec 2019 ──\nsecond, longer\n')], ['2019-12-15 (2).md', '2019-12-15 (2).md'], 'a name taken by another evening gets (2), and keeps it');
+      t.ok(fs.readFileSync(other, 'utf8').includes('first'), 'the other evening\'s file is untouched');
+    } finally {
+      for (const f of made) fs.rmSync(f, { force: true });
+      t.store.cur.meta.notes = notes; t.store.touch();
+    }
+  });
+
   area.quick('trying a screen never lifts a real blackout, title or break (audit YA2)', async (t) => {
     await t.openDemo();
     try {
@@ -430,6 +447,30 @@ module.exports = (area) => {
       t.ok(!t.state.title, 'the tried title goes again');
       t.eq(t.state.brk && t.state.brk.endsAt, real.endsAt, 'the break runs on');
     } finally { t.handle('break.end'); t.handle('table.blackout', { on: false }); t.handle('screens.preview', { which: null }); }
+  });
+
+  // (Glinn 25 Dec 2026) a 13th player is not dropped without a word
+  area.quick('Players: 12 at most, said; the names that did not fit stay in the field', async (t) => {
+    await t.openDemo();
+    const party = (t.store.cur.meta.party || []).slice();
+    const eleven = Array.from({ length: 11 }, (_, i) => `P${i + 1}`);
+    await t.cmd('party.set', { names: eleven });
+    t.handle('campaign.page');
+    try {
+      await t.until(() => t.g(`document.body.dataset.screen === 'campaign'`), 4000, 'the home screen');
+      await t.clickSel('.hm-item[data-id="players"]');
+      await t.until(() => t.rect('.hm-dr .pl-add'), 3000, 'the Players pop-up');
+      await t.g(`document.querySelector('.hm-dr .pl-add').scrollIntoView({ block: 'center' })`); // (eleven rows stand above it)
+      await t.sleep(400); await t.clickSel('.hm-dr .pl-add');
+      await t.type('Nia, Oto, Pip');
+      await t.key('Enter');
+      await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => /12 players at most/.test(x.textContent))`), 3000, 'the word');
+      t.eq(t.store.cur.meta.party, [...eleven, 'Nia'], 'the party of 12');
+      t.eq(await t.g(`document.querySelector('.hm-dr .pl-add').value`), 'Oto, Pip', 'the two left in the field');
+      await t.g(`document.querySelector('.hm-dr .pl-add').value = ''`);
+      await t.key('Escape');
+      await t.until(async () => !(await t.g('Home.isDrawerOpen()')), 3000, 'closed');
+    } finally { await t.cmd('party.set', { names: party }); }
   });
 
   area.quick('Players: several at once with commas; who is here today', async (t) => {
@@ -717,5 +758,16 @@ module.exports = (area) => {
       await t.shot(t.gm(), 'menu-small');
     });
     await home(t);
+  });
+
+  // (24 Dec 2026, a player's report) the GM window stayed hidden, and starting Tablescape again did not bring it
+  area.quick('starting Tablescape a second time brings a hidden GM window back', async (t) => {
+    const w = t.gm();
+    w.hide();
+    try {
+      t.ok(!w.isVisible(), 'hidden');
+      require('electron').app.emit('second-instance', {}, []);
+      await t.until(() => w.isVisible(), 3000, 'the GM window');
+    } finally { if (!w.isVisible()) w.show(); }
   });
 };

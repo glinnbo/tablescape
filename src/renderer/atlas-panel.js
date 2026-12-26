@@ -104,7 +104,7 @@ const AtlasPanel = (() => {
       Promise.resolve(cmd('atlas.open', {})).catch(() => {}).then(() => { asking = false; if (root.isConnected) syncEd(); }); // (the map it had, else the one on the TV, else the world map)
       let sel = null; // what is picked: { kind: 'mark' | 'text' | 'asset' | 'token', id }
       let routeId = null; let routeQ = Promise.resolve(); // the route being drawn
-      let tvView = null; let tvBusy = false; let tvAt = 0; // the TV's frame while it is dragged here (ahead of the state)
+      let tvView = null; let tvFor = null; let tvBusy = false; let tvAt = 0; // the TV's frame while it is dragged here (ahead of the state); tvFor: of which map (audit 25 Dec 2026: another map opened while it glided or was wheeled took this map's view, and kept it)
       let pen = null; let hover = null; let focusTitle = false;
       let autoTv = false; // (audit YP16: On the TV or Weather turned the window to As on the TV; another tool turns it back to Flat)
 
@@ -155,7 +155,7 @@ const AtlasPanel = (() => {
 
       // ---------- geometry ----------
       const tIn = () => { const v = (S() && S().view) || {}; const w = v.world || { w: 1920, h: 1080 }; const ppi = v.ppi || 96; return { w: w.w / ppi, h: w.h / ppi }; };
-      const viewNow = () => tvView || (M() ? M().view : { x: 0, y: 0, zoom: 1 });
+      const viewNow = () => (tvView && tvFor === mid() ? tvView : null) || (M() ? M().view : { x: 0, y: 0, zoom: 1 });
       const camOfView = (v) => { const t = tIn(); return { cx: (t.w / 2 - v.x) / v.zoom, cy: (t.h / 2 - v.y) / v.zoom, S: t.h / (2 * v.zoom) }; };
       const viewOfCam = (cm) => { const t = tIn(); const z = clamp(t.h / (2 * cm.S), 0.05, 20); return { x: r3(t.w / 2 - cm.cx * z), y: r3(t.h / 2 - cm.cy * z), zoom: Math.round(z * 1e5) / 1e5 }; };
       const dims = () => ({ W: wrap.clientWidth || 1, H: wrap.clientHeight || 1 });
@@ -188,7 +188,7 @@ const AtlasPanel = (() => {
         stage.classList.toggle('live', !!m && ui.mode === 'tv' && A().on === m.id); // (audit YP17: a drag here moves the players' view)
         layout();
         if (!m) { ed.set({ view: S().view, atlas: null }); return; }
-        ed.set({ view: S().view, atlas: { id: m.id, look: A().look, map: tvView ? { ...m, view: tvView } : m, note: null } });
+        ed.set({ view: S().view, atlas: { id: m.id, look: A().look, map: tvView && tvFor === m.id ? { ...m, view: tvView } : m, note: null } });
         ed.setEdit({ cam: { ...camNow() }, plain: ui.mode === 'flat' });
         ed.setSelected(sel ? sel.id : null);
         view.classList.toggle('pick', PICK.includes(ui.tool));
@@ -197,8 +197,8 @@ const AtlasPanel = (() => {
       }
 
       // ---------- the TV's frame, moved from here ----------
-      function setTv(cm, key, hold) { tvView = viewOfCam(cm); tvBusy = true; msend(key, 'view.update', { ...tvView, live: true, hold: !!hold }); syncEd(); }
-      function endTv(key) { tvBusy = false; tvAt = Date.now(); if (tvView) mcmd('view.update', { ...tvView, coalesce: key }); }
+      function setTv(cm, key, hold) { tvView = viewOfCam(cm); tvFor = mid(); tvBusy = true; msend(key, 'view.update', { ...tvView, live: true, hold: !!hold }); syncEd(); }
+      function endTv(key) { tvBusy = false; tvAt = Date.now(); if (tvView && tvFor) mcmd('view.update', { mapId: tvFor, ...tvView, coalesce: key }); }
       const camLimits = () => { if (ui.mode === 'tv') { const t = tIn(); return [t.h / 40, t.h * 10]; } const s = span(); return [s / 400, s * 3]; };
       // (audit YP26) a place picked in the list and "Show the whole map" glide there in 0.3 s, as the TV does; a drag or
       // the wheel stops the glide and follows the hand at once
@@ -968,10 +968,11 @@ const AtlasPanel = (() => {
         const setUnit = () => { const name = nameIn.value.trim(); mcmd('grid.update', { unit: name ? { n: Number(nIn.value) || 1, name } : null, coalesce: 'atlas-unit' }); };
         nIn.addEventListener('change', setUnit); nameIn.addEventListener('change', setUnit);
         c().bind(() => { const u = g().unit || null; if (document.activeElement !== nIn) nIn.value = u ? String(u.n) : ''; if (document.activeElement !== nameIn) nameIn.value = u ? u.name : ''; say.textContent = u ? `1 cell: ${Geom.unitLabel(g(), 1)}` : ''; });
+        const wide = () => (Geom.isHex(g()) && Geom.hexFlat(g()) ? Math.sqrt(3) / 2 : 1); // (a hex column is narrower than a hex is high)
         const frac = (k) => c().slider({ label: k === 'ox' ? 'Shift sideways' : 'Shift up / down', min: 0, max: 1, step: 0.01, get: () => (((g()[k] || 0) / (g().size || 1)) % 1 + 1) % 1, set: (v, key) => msend(key, 'grid.update', { [k]: r3(v * (g().size || 1)) }), fmt: (v) => `${Math.round(v * 100)}%` });
         return [c().toggle({ label: 'Show the grid', get: () => g().show, set: (v) => mcmd('grid.update', { show: v }) }),
           c().seg({ options: [{ value: 'square', label: 'Squares', icon: 'square' }, { value: 'hex-pointy', label: 'Rows', icon: 'hexagon', tip: 'Hex rows: a point at the top' }, { value: 'hex-flat', label: 'Columns', icon: 'hexagon', iconCls: 'rot90', tip: 'Hex columns: a flat top' }], get: () => g().type, set: (v) => mcmd('grid.update', { type: v }) }), // (audit YP33: one line each)
-          c().slider({ label: 'Cells across the map', min: 4, max: 120, step: 1, get: () => clamp(mapRect().w / (g().size || 1), 4, 120), set: (v, key) => msend(key, 'grid.update', { size: r3(mapRect().w / v) }), fmt: (v) => String(Math.round(v)) }),
+          c().slider({ label: 'Cells across the map', min: 4, max: 120, step: 1, get: () => clamp(mapRect().w / (g().size || 1) / wide(), 4, 120), set: (v, key) => msend(key, 'grid.update', { size: r3(mapRect().w / v / wide()) }), fmt: (v) => String(Math.round(v)) }),
           frac('ox'), frac('oy'),
           swatches('Colour', () => g().color, (v, live) => (live ? msend('atl-grid-color', 'grid.update', { color: v }) : mcmd('grid.update', { color: v }))), // (audit YP33: the usual colour row)
           c().slider({ label: 'Opacity', min: 0, max: 1, step: 0.01, get: () => g().opacity, set: (v, key) => msend(key, 'grid.update', { opacity: v }), fmt: (v) => `${Math.round(v * 100)}%` }),
@@ -1029,7 +1030,7 @@ const AtlasPanel = (() => {
       // ---------- it follows the state ----------
       c().bind(() => {
         const m = M(); const a = A();
-        if (tvView && !tvBusy && (!m || (Math.abs(m.view.x - tvView.x) < 0.002 && Math.abs(m.view.y - tvView.y) < 0.002 && Math.abs(m.view.zoom - tvView.zoom) < 1e-4) || Date.now() - tvAt > 1500)) tvView = null;
+        if (tvView && !tvBusy && (!m || tvFor !== m.id || (Math.abs(m.view.x - tvView.x) < 0.002 && Math.abs(m.view.y - tvView.y) < 0.002 && Math.abs(m.view.zoom - tvView.zoom) < 1e-4) || Date.now() - tvAt > 1500)) tvView = null;
         if (selLost()) sel = null;
         if (routeId && !(m && m.marks.some((x) => x.id === routeId))) routeId = null;
         syncEd(); renderOpts();

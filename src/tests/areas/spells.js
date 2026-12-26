@@ -78,11 +78,11 @@ module.exports = (area) => {
 
   // (22 Dec 2026) the GM screen as a new installation has it (Balanced: standing still; the kit runs it at 'light'): only the
   // first instant of an area was drawn, at size nothing, and one taken away stayed until the view was moved
-  area.deep('the GM screen on Balanced: an area just placed is there, stands still, and is gone when it is taken away', async (t) => {
+  area.deep('the GM screen standing still: an area just placed is there, stands still, and is gone when it is taken away', async (t) => {
     const m = t.L(); const k = m.grid.size; const own = t.state.editMapId; t.handle('edit.open', { id: m.id }); await t.settle();
     const ink = () => t.g(`(() => { const c = Play.view().cv.spell; const e = c.el || c.ctx.canvas; if (!e.width) return 0; const s = document.createElement('canvas'); s.width = 64; s.height = 36; const g = s.getContext('2d'); g.drawImage(e, 0, 0, 64, 36); const d = g.getImageData(0, 0, 64, 36).data; let n = 0; for (let i = 3; i < d.length; i += 4) n += d[i]; return n; })()`);
     const frames = () => t.g('Play.view().stats.frames');
-    await t.g(`ts.settings({ basePreset: 'Balanced', dmDetail: 25, tvDetail: 100 })`); await t.sleep(400);
+    await t.g(`ts.settings({ basePreset: 'Custom', dmDetail: 25, tvDetail: 100, gmFx: 'still', gmAnim: 'still' })`); await t.sleep(400);
     try {
       t.handle('spell.clear', { mapId: m.id }); await t.until(async () => (await ink()) === 0, 4000, 'no area yet');
       for (const mode of ['stay', 'burst']) {
@@ -273,6 +273,25 @@ module.exports = (area) => {
     t.ok(await t.g(`!!document.querySelector('#token-card.on .card-title')`), 'the cast spell shows its card');
   });
 
+  area.quick('Players see: Effect, Both or Squares only; the choice on a placed area stays for the next one', async (t) => {
+    const live = t.state.liveMapId; const id = await t.newMap('Squares only (test)', { blank: true, tv: true }); const s = t.store.map(id).grid.size; const was = await t.g('Play.ui.spell.squares');
+    try {
+      const sp = t.handle('spell.add', { mapId: id, name: 'Fireball', shape: 'sphere', size: 20, skin: 'fire', mode: 'stay', x: 14 * s, y: 9 * s, squares: 'only' }).selected;
+      const of = () => t.store.map(id).spells.find((x) => x.id === sp).squares;
+      t.eq(of(), 'only', 'kept as squares only');
+      // the middle of two squares: with the effect alone it moves, the squares alone stand still
+      const px = () => t.t(`[...(window.__table.probeMap('spell', ${14.5 * s}, ${9.5 * s}) || [0, 0, 0, 0])]`);
+      await t.until(async () => (await px())[3] > 60, 4000, 'the squares on the TV');
+      await t.sleep(700); const a = await px(); await t.sleep(400); t.eq(await px(), a, 'they stand still');
+      t.handle('spell.update', { mapId: id, id: sp, squares: false }); t.eq(of(), false, 'the effect alone');
+      t.handle('spell.update', { mapId: id, id: sp, squares: 'only' }); t.eq(of(), 'only', 'and back');
+      await t.g(`Play.setTool('spell'); Play.openPop('spell')`);
+      const b = `[...document.querySelectorAll('.seg-btn')].find((x) => x.dataset.v === 'only')`;
+      await t.until(() => t.g(`!!${b}`), 3000, 'the choice in the panel'); await t.g(`${b}.click()`);
+      t.eq(await t.g('Play.ui.spell.squares'), 'only', 'the next one placed shows its squares only');
+    } finally { await t.g(`Play.ui.spell.squares = ${JSON.stringify(was)}`); await t.key('V'); t.handle('map.remove', { id }); if (live) { t.handle('edit.open', { id: live }); await t.send(live); } await t.settle(); }
+  });
+
   area.deep('a cone is aimed by dragging; Shift snaps the aim to steps of 15°', async (t) => {
     const m = await ownMap(t); const k = m.grid.size;
     await pick(t, 'burning');
@@ -433,5 +452,24 @@ module.exports = (area) => {
     const r = t.handle('spell.add', { mapId: m.id, name: 'Glyph', shape: 'sphere', size: 10, x: 100, y: 100, mode: 'stay', hidden: true });
     t.ok(r.ok && t.L().spells.find((s) => s.id === r.selected).hidden, 'placed hidden', r);
     t.handle('spell.clear', { mapId: m.id });
+  });
+
+  // (24 Dec 2026, a player's report) squares whose sample points lie on the shape's edge: rounding dropped some of them
+  area.quick('an area marks as many squares whichever way it points: straight, and at 45 degrees', async (t) => {
+    const Geom = require('../../renderer/geom');
+    const shapes = { cone: { shape: 'cone' }, 'quarter cone': { shape: 'cone', cone: 'quarter' }, line: { shape: 'line', width: 5 }, cube: { shape: 'cube' } };
+    const off = [];
+    for (const g of [{ type: 'square', size: 1, angle: 0, ox: 0, oy: 0 }, { type: 'square', size: 0.87, angle: 0, ox: 0.13, oy: 0.41 }]) {
+      for (const at of [[20, 20], [7, 13]]) {
+        const c = Geom.snap(g, at[0], at[1], 2); // (a grid corner)
+        for (const [name, s] of Object.entries(shapes)) for (const size of [15, 40, 60]) for (const turn of [0, 45]) {
+          const n = [0, 90, 180, 270].map((a) => Geom.affected(g, Geom.template(g, { ...s, x: c.x, y: c.y, angle: a + turn, size })).length);
+          if (new Set(n).size > 1) off.push(`${name} ${size} ft at ${turn}: ${n}`);
+        }
+      }
+    }
+    t.eq(off, [], 'the same count in all four directions');
+    const g = { type: 'square', size: 1, angle: 0, ox: 0, oy: 0 };
+    t.eq([40, 60].map((size) => Geom.affected(g, Geom.template(g, { shape: 'cone', x: 20, y: 20, angle: 225, size })).length), [36, 72], 'the cones of the report');
   });
 };

@@ -52,6 +52,125 @@ const Geom = (() => {
     return pts;
   }
 
+  // (4.1) do the hexes stand in columns (a flat side at the top)? What the type says, unless the map was turned: a quarter
+  // turn (its angle) makes rows of columns and columns of rows
+  function hexFlat(g) {
+    const a = (((g.angle || 0) % 60) + 60) % 60;
+    return (g.type === 'hex-flat') !== (Math.abs(a - 30) < 15);
+  }
+  // (4.1) the hex a point lies in, counted in hexes from the grid's origin (a hex's middle), with out's own numbers: q, r
+  // the hex, mu and mv from its middle, de how far from its edge (0 on it, 0.5 in the middle). flat: hex columns
+  function hexCell(X, Y, flat, out) {
+    const a = flat ? Y : X; const b = flat ? X : Y;
+    const rf = (b * 2) / SQ3; const qf = a - rf / 2; const sf = -qf - rf;
+    let q = Math.round(qf); let r = Math.round(rf); const s = Math.round(sf);
+    const dq = Math.abs(q - qf); const dr = Math.abs(r - rf); const ds = Math.abs(s - sf);
+    if (dq > dr && dq > ds) q = -r - s; else if (dr > ds) r = -q - s;
+    const mu = a - q - r / 2; const mv = b - (r * SQ3) / 2;
+    out.q = q; out.r = r; out.mu = mu; out.mv = mv;
+    out.de = 0.5 - Math.max(Math.abs(mu), Math.abs(mu * 0.5 + (mv * SQ3) / 2), Math.abs(mu * 0.5 - (mv * SQ3) / 2));
+    return out;
+  }
+
+  // (4.1, Glinn 25 Dec 2026: "Whole hexes: Large 3, Huge 7, Gargantuan 12") the hexes a token takes. An odd size lies
+  // round a hex's middle (1, 7, 19), an even one round a corner where three hexes meet (3, 12, 27); a size between two
+  // counts as the odd one next to it (as on squares, where it stands on a square's middle)
+  const hexN = (size) => { const n = Number(size) || 1; const w = Math.round(n); return Math.abs(n - w) < 0.01 ? Math.max(1, w) : 2 * Math.floor(n / 2) + 1; };
+  const onCorner = (g, size) => isHex(g) && hexN(size) % 2 === 0;
+  // a point as fractions of the two steps (q, r); whole numbers are middles of hexes
+  function toAxial(g, x, y) {
+    const { u, v } = toLocal(g, x, y); const b = hexBasis(g); const det = b.qx * b.ry - b.rx * b.qy;
+    return { q: (u * b.ry - v * b.rx) / det, r: (v * b.qx - u * b.qy) / det };
+  }
+  // the corner nearest to a point: its three hexes ({ q, r }, one step along q, one along r; up: the three across from it)
+  function hexCorner(g, x, y) {
+    const p = toAxial(g, x, y); const E = 2e-3; // (on the line between two of them, or on a hex's middle, which is kept to a thousandth: always the same one, down and right)
+    const q = Math.floor(p.q + E); const r = Math.floor(p.r + E); const up = p.q - q + (p.r - r) > 1 + E; const k = up ? 2 / 3 : 1 / 3;
+    return { ...hexCenter(g, q + k, r + k), cells: up ? [{ q: q + 1, r }, { q, r: r + 1 }, { q: q + 1, r: r + 1 }] : [{ q, r }, { q: q + 1, r }, { q, r: r + 1 }] };
+  }
+  const hexGap = (dq, dr) => Math.max(Math.abs(dq), Math.abs(dr), Math.abs(dq + dr)); // (steps between two hexes)
+  function hexesOf(g, x, y, size) { // → [{ q, r }], for a token whose middle is at x, y
+    const n = hexN(size); const even = n % 2 === 0;
+    const core = even ? hexCorner(g, x, y).cells : [hexAt(g, x, y)]; const k = even ? n / 2 - 1 : (n - 1) / 2;
+    if (!k) return core;
+    const out = []; const a = core[0];
+    for (let q = a.q - k - 1; q <= a.q + k + 1; q++) for (let r = a.r - k - 1; r <= a.r + k + 1; r++) if (core.some((c) => hexGap(q - c.q, r - c.r) <= k)) out.push({ q, r });
+    return out;
+  }
+  const hexCount = (size) => { const n = hexN(size); return n % 2 ? (3 * n * n + 1) / 4 : (3 * n * n) / 4; };
+  const hexWord = (size) => { const n = hexCount(size); return `${n} ${n === 1 ? 'hex' : 'hexes'}`; };
+  // how wide a token is drawn, in cells: its size on squares; on hexes as much of its hexes as a small one has of its hex
+  // (Large 1.73, Huge 2.65, Gargantuan 3.46: at 2, 3 and 4 it would reach the middles of the hexes beside it)
+  function tokenSpan(g, size) { const n = Number(size) || 1; return !g || !isHex(g) || n <= 1 ? n : Math.sqrt((3 * n * n + (onCorner(g, n) ? 0 : 1)) / 4); }
+  // the line round some hexes: the sides none of the others shares, [x0, y0, x1, y1, …], two points a side
+  function hexOutline(g, cells) {
+    const has = new Set(cells.map((c) => `${c.q},${c.r}`)); const out = [];
+    for (const c of cells) {
+      const m = hexCenter(g, c.q, c.r); const p = hexCorners(g, c.q, c.r);
+      for (let i = 0; i < 12; i += 2) {
+        const x1 = p[(i + 2) % 12]; const y1 = p[(i + 3) % 12]; const n = hexAt(g, p[i] + x1 - m.x, p[i + 1] + y1 - m.y); // (the hex across this side)
+        if (!has.has(`${n.q},${n.r}`)) out.push(p[i], p[i + 1], x1, y1);
+      }
+    }
+    return out;
+  }
+  // how many hexes a token went from a to b, both places it can stand on (between the two kinds of corners: rounded up)
+  function hexSteps(g, a, b) { const p = toAxial(g, a.x, a.y); const q = toAxial(g, b.x, b.y); return Math.max(0, Math.ceil(hexGap(q.q - p.q, q.r - p.r) - 0.01)); }
+  // one step with an arrow key, ax or ay 1 or -1: the place beside the one it stands on, and the step itself (dx, dy). Along
+  // the rows the next hex; across them the hexes left and right in turn, so the way is straight (audit TOKEN-3). The step is
+  // that of one of its hexes: a token on a corner keeps its shape. On a turned grid the arrows still go the way they point
+  // (the same hexes, named so that the grid is turned by 15 degrees at most: rows turned by 30 are columns)
+  function hexUpright(g) { const flat = hexFlat(g); let t = (g.angle || 0) - (flat === (g.type === 'hex-flat') ? 0 : 30); t -= 60 * Math.round(t / 60); return { ...g, type: flat ? 'hex-flat' : 'hex-pointy', angle: t }; }
+  function hexStep(g0, at, ax, ay, size) {
+    const g = hexUpright(g0);
+    const on = snap(g, at.x, at.y, size); const c = onCorner(g, size) ? hexCorner(g, on.x, on.y).cells[0] : hexAt(g, on.x, on.y);
+    const a = -(g.angle || 0) * D2R; const u = ax * Math.cos(a) - ay * Math.sin(a); const v = ax * Math.sin(a) + ay * Math.cos(a);
+    const x = Math.abs(u) >= Math.abs(v) - 1e-9 ? Math.sign(u) : 0; const y = x ? 0 : Math.sign(v); const odd = (n) => ((n % 2) + 2) % 2;
+    let { q, r } = c;
+    if (g.type === 'hex-pointy') { if (x) q += x; else if (y < 0) { q += odd(r); r -= 1; } else { q += odd(r) - 1; r += 1; } }
+    else if (y) r += y; else if (x > 0) { r -= odd(q); q += 1; } else { r += 1 - odd(q); q -= 1; }
+    const m = hexCenter(g, c.q, c.r); const n = hexCenter(g, q, r); const dx = n.x - m.x; const dy = n.y - m.y;
+    return { x: on.x + dx, y: on.y + dy, dx, dy };
+  }
+  // (26 Dec 2026) one step of a phone's stick: the six ways are e, se, sw, w, nw, ne in rows and n, ne, se, s, sw, nw in
+  // columns, by the map and not by a turned grid; the two ways a grid has not (up in rows) go left and right in turn
+  const HEX_WAYS = { rows: { e: 0, se: 60, sw: 120, w: 180, nw: 240, ne: 300 }, cols: { se: 30, s: 90, sw: 150, nw: 210, n: 270, ne: 330 } };
+  function hexGo(g0, at, way, size) {
+    const g = hexUpright(g0); const W = HEX_WAYS[g.type === 'hex-flat' ? 'cols' : 'rows'];
+    if (!Object.hasOwn(W, way)) { const d = { n: [0, -1], s: [0, 1], e: [1, 0], w: [-1, 0] }; if (!Object.hasOwn(d, way)) return null; const p = hexStep(g0, at, ...d[way], size); return { x: p.x, y: p.y }; }
+    const p = snap(g0, at.x, at.y, size); const a = (W[way] + g.angle) * D2R;
+    return snap(g0, p.x + Math.cos(a) * g.size, p.y + Math.sin(a) * g.size, size);
+  }
+  // the whole-hex step nearest to a way on the map
+  function hexShift(g, dx, dy) { const o = { ...g, ox: 0, oy: 0 }; const c = hexAt(o, dx, dy); return hexCenter(o, c.q, c.r); }
+  // the nearest n places for tokens of a size round a point, none on a hex one of toks ({ x, y, size }) takes
+  function hexFree(g, at, size, toks, n = 1) {
+    const key = (c) => `${c.q},${c.r}`; const taken = new Set(); for (const t of toks) for (const c of hexesOf(g, t.x, t.y, t.size)) taken.add(key(c));
+    const c0 = snap(g, at.x, at.y, size); const h = hexAt(g, c0.x, c0.y); const K = 12; const spots = [];
+    for (let q = h.q - K; q <= h.q + K; q++) for (let r = h.r - K; r <= h.r + K; r++) {
+      if (hexGap(q - h.q, r - h.r) > K) continue;
+      for (const k of onCorner(g, size) ? [1 / 3, 2 / 3] : [0]) { const p = hexCenter(g, q + k, r + k); spots.push({ ...p, d: Math.hypot(p.x - c0.x, p.y - c0.y) }); }
+    }
+    const out = [];
+    for (const p of spots.sort((a, b) => a.d - b.d)) {
+      if (out.length >= n) break;
+      const own = hexesOf(g, p.x, p.y, size); if (own.some((c) => taken.has(key(c)))) continue;
+      own.forEach((c) => taken.add(key(c))); out.push({ x: p.x, y: p.y });
+    }
+    return out;
+  }
+  // the places of a size round a point, none farther than a hex's corner is from its middle: the one snap gives first
+  function hexSpots(g, x, y, size) {
+    const R = g.size / SQ3; const out = [snap(g, x, y, size)];
+    for (let k = 0; k < 12; k++) {
+      const a = (30 * k + (g.angle || 0)) * D2R; const p = snap(g, x + Math.cos(a) * R * 0.9, y + Math.sin(a) * R * 0.9, size);
+      if (Math.hypot(p.x - x, p.y - y) < R * 1.05 && !out.some((o) => Math.hypot(o.x - p.x, o.y - p.y) < R * 0.1)) out.push(p);
+    }
+    return out;
+  }
+  // (Glinn, 25 Dec 2026: "the nearer of the two: a hex's middle or a corner") where a round area starts
+  function hexPoint(g, x, y) { const a = snap(g, x, y, 1); const b = hexCorner(g, x, y); return Math.hypot(a.x - x, a.y - y) <= Math.hypot(b.x - x, b.y - y) ? a : { x: b.x, y: b.y }; }
+
   // ---------- cells (for drawing and for affected squares) ----------
   // Calls fn(cell) for every cell touching the map-space rectangle.
   // cell = { key, cx, cy, poly: [x0,y0,x1,y1,...] }
@@ -73,27 +192,23 @@ const Geom = (() => {
       return;
     }
     // hex: walk axial coordinates whose centres fall inside the padded local rectangle
-    const b = hexBasis(g);
-    const det = b.qx * b.ry - b.rx * b.qy;
-    const pad = s;
-    const toQR = (u, v) => ({ q: (u * b.ry - v * b.rx) / det, r: (v * b.qx - u * b.qy) / det });
-    const cs = [toQR(u0 - pad, v0 - pad), toQR(u1 + pad, v0 - pad), toQR(u0 - pad, v1 + pad), toQR(u1 + pad, v1 + pad)];
-    const q0 = Math.floor(Math.min(...cs.map((c) => c.q))); const q1 = Math.ceil(Math.max(...cs.map((c) => c.q)));
-    const r0 = Math.floor(Math.min(...cs.map((c) => c.r))); const r1 = Math.ceil(Math.max(...cs.map((c) => c.r)));
-    if ((q1 - q0) * (r1 - r0) > 60000) return;
-    for (let q = q0; q <= q1; q++) {
-      for (let r = r0; r <= r1; r++) {
-        const u = q * b.qx + r * b.rx; const v = q * b.qy + r * b.ry;
-        if (u < u0 - pad || u > u1 + pad || v < v0 - pad || v > v1 + pad) continue;
-        const c = fromLocal(g, u, v);
+    // (26 Dec 2026: row by row, only the hexes that are in it. It went over a slanted box several times as large, and the
+    // grid vanished on a big map long before there were too many hexes)
+    const pad = s; const h = (s * SQ3) / 2; const rows = g.type === 'hex-pointy';
+    const [a0, a1, b0, b1] = rows ? [u0 - pad, u1 + pad, v0 - pad, v1 + pad] : [v0 - pad, v1 + pad, u0 - pad, u1 + pad]; // (a: along a row, b: from row to row)
+    if (((a1 - a0) / s) * ((b1 - b0) / h) > 100000) return;
+    for (let n = Math.ceil(b0 / h); n * h <= b1; n++) {
+      for (let k = Math.ceil(a0 / s - n / 2); (k + n / 2) * s <= a1; k++) {
+        const q = rows ? k : n; const r = rows ? n : k; const c = hexCenter(g, q, r);
         fn({ key: `${q},${r}`, cx: c.x, cy: c.y, poly: hexCorners(g, q, r) });
       }
     }
   }
 
-  // Snap a token centre: odd sizes to cell centres, even sizes to square corners.
+  // Snap a token centre: odd sizes to cell centres, even sizes to square corners (on hexes: to a corner of three hexes).
   function snap(g, x, y, sizeCells = 1) {
-    if (isHex(g)) { const { q, r } = hexAt(g, x, y); return hexCenter(g, q, r); }
+    if (onCorner(g, sizeCells)) { const c = hexCorner(g, x, y); return { x: c.x, y: c.y }; }
+    if (isHex(g)) { const E = 0.005 * g.size; const a = ((g.angle || 0) + 15) * D2R; const { q, r } = hexAt(g, x + E * Math.cos(a), y + E * Math.sin(a)); return hexCenter(g, q, r); } // (4.1: a hair to the right, between two sides, so that from a corner, kept to a thousandth, it is always the same hex)
     const { u, v } = toLocal(g, x, y);
     const s = g.size;
     const even = Math.round(sizeCells) % 2 === 0 && Math.round(sizeCells) === sizeCells;
@@ -120,8 +235,12 @@ const Geom = (() => {
   const squaresOf = (metres, g) => metres / metresPerCell(g);
   const dist = (d) => `${d} ${UNIT.unit}`;
 
+  // (24 Dec 2026, a player's report) a square's sample points often lie exactly on a shape's edge, and rounding decided
+  // whether they counted: a cone at 225° marked fewer squares than at 45°. A hair of room, so the edge always counts.
+  const HAIR = 1e-9;
   // sp: { shape, x, y, angle, size, width }   tokenR: radius of the token an aura sits on
   function template(g, sp, at, tokenR = 0) {
+    const EDGE = isHex(g) ? Math.max(5e-4, 1e-3 * g.size) : HAIR; // (4.1: a hex's middle is no round number: more room than a place is rounded by)
     const ox = at ? at.x : sp.x; const oy = at ? at.y : sp.y;
     const a = (sp.angle || 0) * D2R;
     const dx = Math.cos(a); const dy = Math.sin(a);
@@ -130,7 +249,7 @@ const Geom = (() => {
     if (sp.shape === 'sphere' || sp.shape === 'cylinder' || sp.shape === 'aura') {
       const R = L + (sp.shape === 'aura' ? tokenR : 0);
       t = { kind: 'circle', cx: ox, cy: oy, R, origin: { x: ox, y: oy },
-        contains: (x, y) => Math.hypot(x - ox, y - oy) <= R,
+        contains: (x, y) => Math.hypot(x - ox, y - oy) <= R + EDGE,
         bbox: [ox - R, oy - R, ox + R, oy + R] };
     } else if (sp.shape === 'cone' && sp.cone === 'quarter') {
       // 5 Dec 2026: the Pathfinder 2e cone, a quarter circle: as far to each side as it reaches (45°), its far edge an arc
@@ -140,8 +259,8 @@ const Geom = (() => {
         contains: (x, y) => {
           const px = x - ox; const py = y - oy;
           const along = px * dx + py * dy;
-          if (along <= 0 || px * px + py * py > L * L) return false;
-          return Math.abs(-px * dy + py * dx) <= along;
+          if (along <= 0 || px * px + py * py > L * L + EDGE) return false;
+          return Math.abs(-px * dy + py * dx) <= along + EDGE;
         } };
     } else if (sp.shape === 'cone') {
       const hw = L * Math.tan(CONE_HALF);
@@ -151,23 +270,23 @@ const Geom = (() => {
         contains: (x, y) => {
           const px = x - ox; const py = y - oy;
           const along = px * dx + py * dy;
-          if (along <= 0 || along > L) return false;
+          if (along <= 0 || along > L + EDGE) return false;
           const across = Math.abs(-px * dy + py * dx);
-          return across <= along * Math.tan(CONE_HALF);
+          return across <= along * Math.tan(CONE_HALF) + EDGE;
         } };
     } else if (sp.shape === 'line') {
       const W = distToIn(g, sp.width || UNIT.cell) / 2;
       const nx = -dy; const ny = dx;
       t = { kind: 'poly', origin: { x: ox, y: oy },
         poly: [ox + nx * W, oy + ny * W, ox + dx * L + nx * W, oy + dy * L + ny * W, ox + dx * L - nx * W, oy + dy * L - ny * W, ox - nx * W, oy - ny * W],
-        contains: (x, y) => { const px = x - ox; const py = y - oy; const al = px * dx + py * dy; const ac = Math.abs(px * nx + py * ny); return al >= 0 && al <= L && ac <= W; } };
+        contains: (x, y) => { const px = x - ox; const py = y - oy; const al = px * dx + py * dy; const ac = Math.abs(px * nx + py * ny); return al >= -EDGE && al <= L + EDGE && ac <= W + EDGE; } };
     } else { // cube: origin is the centre of one face, the cube extends along the angle
       const h = L / 2;
       const cx = ox + dx * h; const cy = oy + dy * h;
       const nx = -dy; const ny = dx;
       t = { kind: 'poly', origin: { x: ox, y: oy }, cx, cy,
         poly: [ox + nx * h, oy + ny * h, ox + dx * L + nx * h, oy + dy * L + ny * h, ox + dx * L - nx * h, oy + dy * L - ny * h, ox - nx * h, oy - ny * h],
-        contains: (x, y) => { const px = x - cx; const py = y - cy; return Math.abs(px * dx + py * dy) <= h && Math.abs(px * nx + py * ny) <= h; } };
+        contains: (x, y) => { const px = x - cx; const py = y - cy; return Math.abs(px * dx + py * dy) <= h + EDGE && Math.abs(px * nx + py * ny) <= h + EDGE; } };
     }
     if (!t.bbox) {
       const xs = t.poly.filter((_, i) => i % 2 === 0); const ys = t.poly.filter((_, i) => i % 2 === 1);
@@ -186,10 +305,22 @@ const Geom = (() => {
     else { ctx.moveTo(t.poly[0], t.poly[1]); for (let i = 2; i < t.poly.length; i += 2) ctx.lineTo(t.poly[i], t.poly[i + 1]); ctx.closePath(); }
   }
 
+  const HEX_IN = [[1, 1], [4, 1], [1, 4], [2, 2], [7, 1], [4, 4], [1, 7], [5, 2], [2, 5]]; // (the middles of the nine small triangles of one of six, in ninths)
   // DMG rule: a square (or hex) is affected if at least half of it is covered.
   function affected(g, t) {
     const out = [];
     const [x0, y0, x1, y1] = t.bbox;
+    if (isHex(g)) { // (4.1) counted in its six triangles, alike on every side: a square lattice let hexes equally far away differ
+      eachCell(g, x0, y0, x1, y1, (cell) => {
+        const P = cell.poly; let hit = 0;
+        for (let i = 0; i < 12; i += 2) {
+          const ax = (P[i] - cell.cx) / 9; const ay = (P[i + 1] - cell.cy) / 9; const bx = (P[(i + 2) % 12] - cell.cx) / 9; const by = (P[(i + 3) % 12] - cell.cy) / 9;
+          for (const [k, l] of HEX_IN) if (t.contains(cell.cx + ax * k + bx * l, cell.cy + ay * k + by * l)) hit++;
+        }
+        if (hit >= 27) out.push(cell);
+      });
+      return out;
+    }
     eachCell(g, x0, y0, x1, y1, (cell) => {
       // sample a 5x5 lattice spanning the cell's polygon bounding box, keep only points inside the cell
       const xs = cell.poly.filter((_, i) => i % 2 === 0); const ys = cell.poly.filter((_, i) => i % 2 === 1);
@@ -286,6 +417,6 @@ const Geom = (() => {
     }
     return k * (Number(own) > 0 ? Number(own) : 1);
   }
-  return { isHex, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, distToIn, setUnit, unit, dist, gameMetres, metresPerCell, squaresOf, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel, atlasRouteLabel, counts };
+  return { isHex, hexFlat, hexCell, onCorner, hexesOf, hexWord, hexOutline, hexSteps, hexStep, hexUpright, hexGo, hexShift, hexFree, hexSpots, hexPoint, tokenSpan, toLocal, fromLocal, hexAt, hexCenter, hexCorners, eachCell, snap, template, tracePath, affected, ftToIn, distToIn, setUnit, unit, dist, gameMetres, metresPerCell, squaresOf, pointInPoly, measure, D2R, tokenPic, PIC_DEFAULT, plural, unitLabel, routeCells, routeLabel, atlasRouteLabel, counts };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Geom; // (Prototype 1: the main process steps tokens on the grid too)

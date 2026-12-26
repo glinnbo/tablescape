@@ -123,7 +123,9 @@ const FloatPanels = (() => {
       const left = col && col.offsetWidth ? Math.min(b.left, col.getBoundingClientRect().left) : b.left;
       return { x: left - r.left, y: b.top - r.top, w: b.right - left, h: b.height };
     }
+    // (26 Dec 2026, Glinn: Draw's floor tiles may lie on it, to free the workspace: overPreview)
     function besidePreview(p) {
+      if (p.def.overPreview) return false;
       const b = previewBox(host().getBoundingClientRect());
       if (!b) return false;
       const x = parseFloat(p.el.style.left) || 0; const y = parseFloat(p.el.style.top) || 0;

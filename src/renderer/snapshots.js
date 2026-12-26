@@ -26,11 +26,12 @@ const Snapshots = (() => {
     }
 
     // sounds for the transition: Audio/SFX in the library
-    let lib = []; let libAt = 0;
-    async function loadLib() {
-      if (Date.now() - libAt < 5000) return;
+    let lib = []; let libAt = 0; let libJob = null;
+    function loadLib() { // (audit 25 Dec 2026: a second call waits for the list on its way: it came back at once with nothing, and the dialog said "add sounds")
+      if (libJob || Date.now() - libAt < 5000) return libJob || Promise.resolve();
       libAt = Date.now();
-      try { lib = await ts.library('list'); } catch { lib = []; }
+      libJob = (async () => { try { lib = await ts.library('list'); } catch { lib = []; } })().finally(() => { libJob = null; });
+      return libJob;
     }
     const sfx = () => lib.filter((x) => x.cat === 'sounds' && (/^Audio\/SFX\//i.test(x.rel) || /\bsfx\b/i.test(x.rel)));
     let listening = null;
@@ -199,9 +200,9 @@ const Snapshots = (() => {
       const list = snapsOf(s.map.id);
       // (YC36) the first one: the same dialog as later ones, what is kept, no transition; (UI audit VH11: the name
       // first, then the picture: the screen blinked before anything was asked)
-      if (!list.length) { transDialog({ n: 1, first: true, info: infoOfMap(s.map), name: suggestName(s.map, 1) }); return; }
+      if (!list.length) { transDialog({ mapId: s.map.id, n: 1, first: true, info: infoOfMap(s.map), name: suggestName(s.map, 1) }); return; }
       const thumb = await ctx.capture();
-      transDialog({ n: list.length + 1, thumb, info: infoOfMap(s.map), name: suggestName(s.map, list.length + 1) });
+      transDialog({ mapId: s.map.id, n: list.length + 1, thumb, info: infoOfMap(s.map), name: suggestName(s.map, list.length + 1) });
     }
     function done(r) {
       if (r && r.ok) { toast(r.label, { ms: 2600 }); ctx.flash(`snap:${r.id}`); } else if (r && r.error) toast(r.error, { kind: 'error' });
@@ -237,7 +238,6 @@ const Snapshots = (() => {
     }
     // o: { snap } to change one, or { n, thumb, info } to save a new one
     function transDialog(o) {
-      loadLib();
       const editing = !!o.snap;
       const T = o.snap && o.snap.trans ? o.snap.trans : {};
       const t = { moment: T.moment || null, sound: T.soundPath || null, music: T.music || 'keep', mood: T.mood || null, fade: !!T.fade };
@@ -252,7 +252,7 @@ const Snapshots = (() => {
         sound.value = t.sound || '';
       };
       fillSounds();
-      if (!lib.length) setTimeout(() => { loadLib().then(fillSounds); }, 0);
+      loadLib().then(fillSounds); // (audit 25 Dec 2026: always: a sound added since the last time was missing too)
       const spo = S().spotify || {};
       const moods = spo.linked ? spo.moods || [] : [];
       const mood = UI.pick({ 'aria-label': 'Spotify mood', onchange: () => { t.mood = mood.value || null; } }, ...moods.map((m) => h('option', { value: m.id }, m.name)));
@@ -285,7 +285,7 @@ const Snapshots = (() => {
         if (editing) { await cmd('snap.update', { id: o.snap.id, name: nm() || o.snap.name, trans: withTrans ? trans() : null }); d.close(); return; }
         d.close();
         const thumb = o.first ? await ctx.capture() : o.thumb; // (the first: the picture after the name, VH11)
-        done(await cmd('snap.save', { name: nm(), trans: withTrans ? trans() : null, thumb }));
+        done(await cmd('snap.save', { mapId: o.mapId, name: nm(), trans: withTrans ? trans() : null, thumb }));
       }
       box.append(h('div', { class: 'st-actions' },
         h('button', { type: 'button', class: 'btn', 'data-tip': editing ? 'It just switches, nothing plays' : 'Save it without a transition: it just switches', onclick: () => go(false) }, editing ? 'No transition' : 'Just switch'),

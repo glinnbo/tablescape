@@ -184,7 +184,7 @@ const LightsPanel = (() => {
       function moodsTab() {
         const tod = L().ambience !== 'mood' ? ['day', 'dawn', 'dusk', 'night', 'cave'] : []; // YL27: with Colours on the TV these five count only while the table is closed
         return [ // (H4: behind "?")
-          tod.length ? h('p', { class: 'hint rl-mood-note' }, 'Day to Cave: used with Time-of-day colours (Setup → Groups)') : null,
+          tod.length ? h('p', { class: 'hint rl-mood-note' }, 'Day to Cave: used with Light colours (Setup → Groups)') : null,
           h('div', { class: 'rl-moods' }, ...(T.looks || []).map((m) => {
             const save = later((p) => call('look', { id: m.id, ...p }), 200);
             const col = UI.colour({ value: m.rgb, 'aria-label': `Colour for ${m.label}` });

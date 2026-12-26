@@ -1081,7 +1081,7 @@ void main() {
     gl.uniform2f(U.uO, tpl.origin.x, tpl.origin.y);
     gl.uniform2f(U.uDir, Math.cos(a), Math.sin(a));
     gl.uniform1f(U.uCell, cell);
-    const lenSq = tpl.kind === 'circle' ? tpl.R / cell : (sp.size / 5);
+    const lenSq = tpl.kind === 'circle' ? tpl.R / cell : (sp.size / Geom.unit().cell); // (audit 25 Dec 2026: in squares of the ruleset: under Cyberpunk RED, 2 m, a line's bolt stopped after two fifths of it)
     gl.uniform1f(U.uLen, lenSq);
     gl.uniform1f(U.uT, ((now - (sp.t0 || 0)) / 1000) % 14400 + 7.3); // (M4: a spell's time from its own start, wrapped every four hours: still exact to a millisecond as a 32-bit number; an hour made a long-lasting spell jump once an hour)
     gl.uniform1f(U.uAge, env.tb < 1000 ? env.tb : 1000 + ((env.tb - 1000) % (200 / 7))); // (FX3: the age too stays a small number. Only one look still reads it that late: Force's ripple, fract(age * 0.35 + …), which 200 / 7 seconds leave where it was)

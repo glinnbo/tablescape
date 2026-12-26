@@ -7,7 +7,7 @@
 const fs = require('fs');
 const path = require('path');
 const library = require('./library');
-const { emptyMap, normalize, newId, okMeta, History, defaultOs } = require('./mapstate');
+const { emptyMap, normalize, newId, okMeta, History, defaultOs, travelHalt, travelAnew } = require('./mapstate');
 
 const backups = require('./backups');
 const BAD = Symbol('unreadable'); // readJson's answer for a file that is there but can't be read
@@ -18,11 +18,29 @@ function readJson(file, fallback = null) {
 }
 // J4 (open point): written to a .tmp file, pushed onto the disk (fsync), then put in place: after a power cut the file is
 // either the old one or the new one, never empty
-function writeJson(file, data) {
+// (audit 25 Dec 2026: without the keys that are only of this run. JSON.stringify asked a function about every number of the
+// fog, the drawing and the painted effects: twice the time of the whole save, the app held. The file is the same to the byte)
+function bare(v) {
+  let out = null; // (a copy only where something goes)
+  if (Array.isArray(v)) {
+    for (let i = 0; i < v.length; i++) { const x = v[i]; if (!x || typeof x !== 'object') continue; const y = bare(x); if (y !== x) { if (!out) out = v.slice(); out[i] = y; } }
+  } else {
+    for (const k of Object.keys(v)) {
+      const x = v[k];
+      if (RUNTIME_KEYS.has(k)) { if (!out) out = { ...v }; delete out[k]; continue; }
+      if (!x || typeof x !== 'object') continue;
+      const y = bare(x); if (y !== x) { if (!out) out = { ...v }; out[k] = y; }
+    }
+  }
+  return out || v;
+}
+// (Glinn 25 Dec 2026: on one line. Each number stood on a line of its own: more than half of a map's file, and of each of its
+// backups, was spaces. gap: the settings alone keep the lines)
+function writeJson(file, data, gap = 0) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   const tmp = `${file}.tmp`;
   const fd = fs.openSync(tmp, 'w');
-  try { fs.writeSync(fd, JSON.stringify(data, (k, v) => (RUNTIME_KEYS.has(k) ? undefined : v), 1)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
+  try { fs.writeSync(fd, JSON.stringify(bare(data), null, gap)); fs.fsyncSync(fd); } finally { fs.closeSync(fd); }
   // (OneDrive or a virus scanner often holds the file for a moment: a few short tries before it counts as failed)
   for (let i = 0; ; i++) {
     try { fs.renameSync(tmp, file); return; } catch (err) {
@@ -165,6 +183,9 @@ class CampaignStore {
 
   open(id) {
     if (!this.close()) return null; // (J1: the open campaign's changes could not be saved: it stays open)
+    return library.oneGo(() => this.openNow(id)); // (audit 25 Dec 2026: each file asked of the disk once)
+  }
+  openNow(id) {
     const dir = this.findDir(id);
     if (!dir) return null;
     const meta = readJson(path.join(dir, 'campaign.json'));
@@ -192,8 +213,8 @@ class CampaignStore {
         try { if (fs.statSync(path.join(mapDir, f)).mtimeMs <= metaAt) fs.unlinkSync(path.join(mapDir, f)); } catch {}
         continue;
       }
-      const raw = readJson(path.join(mapDir, f), BAD);
-      const m = normalize(raw === BAD ? null : raw);
+      let raw = readJson(path.join(mapDir, f), BAD);
+      let m; try { m = normalize(raw === BAD ? null : raw); } catch (err) { console.error('map file', f, err); raw = BAD; m = normalize(null); } // (audit 25 Dec 2026: a map that cannot be made sense of is a damaged one; the whole campaign did not open)
       if (raw === BAD) { m.broken = true; m.name = 'Damaged map'; } // Beta 1: unreadable; shown as such, and never written over (flush)
       m.id = mapId;
       ownDrawn(m, path.basename(dir));
@@ -215,7 +236,19 @@ class CampaignStore {
     }
     meta.atlas = normAtlas({ ...meta.atlas, maps: meta.atlas.maps.filter((x) => maps.has(x.id)) });
     this.cur = { dir, meta, maps, dirty: new Set(), metaDirty: false, history: new Map(), deletedMaps: new Map(), deletedChapters: new Map() };
+    // (Glinn 25 Dec 2026: still on the way here: after a crash. It halts where it was when the campaign was last saved. Just imported
+    // and opened for the first time: it goes on from there, as the demo's flying map does)
+    const first = !!meta.imported && meta.imported.at === meta.updated;
+    this.haltMaps(Math.min(Date.now(), Number(meta.updated) || 0), first ? travelAnew : travelHalt);
     return this.cur;
+  }
+  // (Glinn 25 Dec 2026: the time a campaign is closed does not count for a map on the way: it travelled on over night) every
+  // such map halts, where it was at that time; the GM presses Go again. true: there was one
+  onTheWay() { return !!this.cur && [...this.cur.maps.values()].some((m) => m.travel && m.travel.go); }
+  haltMaps(at = Date.now(), how = travelHalt) {
+    let n = 0;
+    for (const [id, m] of this.cur ? this.cur.maps : []) if (!m.broken && how(m, at)) { this.touch(id); n++; }
+    return n > 0;
   }
 
   // J1 (open point): a campaign whose changes could not be saved is not closed: the save is tried a few times (a sync
@@ -223,9 +256,11 @@ class CampaignStore {
   // and close() answers false. { force: true } closes anyway (the campaign is being deleted or a backup brought back).
   close({ force = false } = {}) {
     if (!this.cur) return true;
+    if (this.onTheWay()) this.touch(); // (the time of this save is written too: should the halted map below not reach the disk, it halts there when it is opened)
     let ok = this.flush();
     for (let i = 0; !ok && i < 3; i++) { Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 250); ok = this.flush(); }
     if (!ok && !force) return false;
+    if (ok && this.haltMaps()) this.flush(); // (only now: a campaign that stays open goes on as it is)
     if (ok && this.cur.renamed) this.moveFolder(this.cur.dir, this.cur.meta.name); // (audit YA38: renamed while open: its folder follows now)
     this.cur = null;
     clearTimeout(this.retryTimer); this.lastError = null; // (YT4: nothing left to save)
@@ -249,6 +284,7 @@ class CampaignStore {
     this.dirtySince = 0;
     const c = this.cur;
     if (!c) return true;
+    if ((c.dirty.size || c.metaDirty) && !fs.existsSync(path.join(c.dir, 'campaign.json'))) this.refind(c);
     try {
       let held = null; // a map file that cannot be written now: the others and the campaign file are saved all the same
       for (const id of [...c.dirty]) {
@@ -281,6 +317,15 @@ class CampaignStore {
       clearTimeout(this.retryTimer); this.retryTimer = setTimeout(() => { if (this.lastError && this.cur) this.flush(); }, 30000); // (YT4: tried again every 30 s, not only at the next change)
       return false;
     }
+  }
+  // (audit 25 Dec 2026: the open campaign's folder renamed in the Explorer: the next save made the old folder again, with
+  // the campaign file and only the maps changed since: two halves of one campaign, the other maps "Missing" in one of them)
+  // the folder that has this campaign now is the one written to; none: every map is written, not only the changed ones
+  refind(c) {
+    let hit = null;
+    try { hit = fs.readdirSync(this.dir, { withFileTypes: true }).filter((e) => e.isDirectory() && !e.name.startsWith('.')).map((e) => path.join(this.dir, e.name)).find((d) => { const m = d !== c.dir && readJson(path.join(d, 'campaign.json')); return m && m.id === c.meta.id; }) || null; } catch { /* (the library is not there: the save fails and says so) */ }
+    if (hit) { c.dir = hit; for (const m of c.maps.values()) { ownDrawn(m, path.basename(hit)); hydrateMap(m); } } else for (const id of c.maps.keys()) c.dirty.add(id);
+    c.metaDirty = true;
   }
   // Beta 1: a damaged map is given up and starts over as an empty map (its file is written again)
   resetMap(id) {
@@ -322,13 +367,13 @@ class CampaignStore {
   }
   remove(id) {
     const open = this.cur && this.cur.meta.id === id;
-    if (open) this.flush(); // (it goes to Recently deleted as it is on the disk)
+    if (open) { if (this.onTheWay()) this.touch(); this.flush(); } // (it goes to Recently deleted as it is on the disk; a map on the way halts when it is opened again)
     const dir = this.findDir(id);
     if (!dir) return null;
     fs.mkdirSync(this.trashDir, { recursive: true }); // (J6: the folder may have been deleted while Tablescape runs)
     const trash = path.join(this.trashDir, `${path.basename(dir)}-${Date.now()}`);
     fs.renameSync(dir, trash); // (audit YA7: a file in use throws here, and the campaign stays open)
-    if (open) this.cur = null;
+    if (open) { this.cur = null; clearTimeout(this.retryTimer); this.lastError = null; } // (audit 25 Dec 2026: deleted after a save that failed: the next campaign opened with the red "not saved" mark)
     return { trash, dir };
   }
   restore(token) {
@@ -353,7 +398,7 @@ class CampaignStore {
     }
     return dir;
   }
-  trashKey(key) { const k = String(key || ''); return /^[^\\/]+-\d{13}$/.test(k) && !k.includes('..') ? k : null; }
+  trashKey(key) { const k = String(key || ''); return /^[^\\/]+-\d{13}$/.test(k) ? k : null; } // (audit 25 Dec 2026: a name with ".." in it, "Act 1... the fall", was never listed: no slash can be in it, so it stays in the folder)
   deleted() {
     let names = [];
     try { names = fs.readdirSync(this.trashDir); } catch { return []; }
@@ -486,6 +531,7 @@ class CampaignStore {
       case 'map.duplicate': {
         const m = c.maps.get(p.id); const x = this.chapterOf(p.id);
         if (!m || !x) return { ok: false };
+        if (m.broken) return { ok: false, error: 'This map could not be read, so it cannot be duplicated.' }; // (audit 25 Dec 2026: the copy was never written, and was a "Missing map" at the next open)
         const copy = { ...structuredClone(m), id: newId('m'), name: `${m.name} copy` };
         delete copy.floor; // (Floors: a copy is a map of its own, not one more floor of the stack)
         // its snapshots are its own (new ids, their pictures copied)

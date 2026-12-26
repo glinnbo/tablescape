@@ -10,7 +10,7 @@
 'use strict';
 
 const PlayTools = (() => {
-  const { h, iconEl, toast, openMenu, askText, Thumbs, clamp, round } = UI;
+  const { h, iconEl, $, toast, openMenu, askText, Thumbs, clamp, round } = UI;
   const ts = window.ts;
 
   const SIZES = [
@@ -83,8 +83,11 @@ const PlayTools = (() => {
     let routeId = null; // the route being drawn: every click adds a point
     const routeNow = () => (routeId && map() ? map().marks.find((m) => m.id === routeId && m.kind === 'route') || null : null);
     function routeEnd() { if (!routeId) return false; const id = routeId; routeId = null; if (map() && map().marks.some((m) => m.id === id)) selectMark(id); ctx.refreshPop(); return true; } // (picked once it is done: its card would lie in the way of the next click)
+    let lastDown = { t: -1e9, x: 0, y: 0 }; // (audit 25 Dec 2026: a pointer event does not count clicks (e.detail is 0), as in the Map table)
     async function routeClick(pt, e) {
-      if (e.detail >= 2) { routeEnd(); return; } // (a double click ends it)
+      const twice = e.timeStamp - lastDown.t < 400 && Math.hypot(e.clientX - lastDown.x, e.clientY - lastDown.y) < 6;
+      lastDown = twice ? { t: -1e9, x: 0, y: 0 } : { t: e.timeStamp, x: e.clientX, y: e.clientY };
+      if (twice) { routeEnd(); return; } // (a double click ends it)
       const at = e.altKey ? pt : Geom.snap(grid(), pt.x, pt.y, 1);
       const r = routeNow();
       if (r) { cmd('mark.route', { id: r.id, x: at.x, y: at.y, coalesce: `route-${r.id}` }); return; }
@@ -174,6 +177,19 @@ const PlayTools = (() => {
       ctx.openPop('token');
       updateGhost();
     }
+    // (25 Dec 2026) a token without a picture: a coloured disc, numbered by itself. The name is for the next ones placed
+    let plainName = '';
+    function setPlain(hex) {
+      partyArmed = false;
+      if (!(ui.tok.brush && ui.tok.brush.plain)) ui.tok.size = sizeFor('plain');
+      ui.tok.brush = { plain: hex, path: 'plain', name: PlainTokens.labelOf(hex), kind: 'image', url: PlainTokens.url(hex) };
+      save();
+      if (ui.tool !== 'token') ctx.setTool('token');
+      ctx.openPop('token');
+      updateGhost();
+    }
+    const plainNext = (hex) => PlainTokens.next(map() && map().layers, hex);
+    const plainWho = (hex) => `${plainName || PlainTokens.labelOf(hex)} ${plainNext(hex)}`;
     // YD4 (UX audit, 12 Dec 2026): a hero's token goes on the map once. A character's token on this map: one with the
     // picture of its card's Map token (or its Fight picture), as main's charTokOwner finds it
     const normPath = (p) => String(p || '').replace(/\//g, '\\').toLowerCase();
@@ -194,9 +210,11 @@ const PlayTools = (() => {
       updateGhost();
       return true;
     }
+    const onHex = () => !!(map() && Geom.isHex(grid())); // (4.1)
     // free squares around a spot, nearest first: none under a token
     function freeCells(pt, n) {
-      const g = grid(); const s = g.size; const c0 = Geom.snap(g, pt.x, pt.y, 1); const a0 = Geom.toLocal(g, c0.x, c0.y);
+      const g = grid(); if (Geom.isHex(g)) { const V0 = view(); return Geom.hexFree(g, pt, 1, map().layers.filter((l) => l.role === 'token').map((l) => ({ ...((V0 && V0.trv && V0.travelShown && V0.travelShown(l.id)) || { x: l.x, y: l.y }), size: l.size })), n); } // (4.1)
+      const s = g.size; const c0 = Geom.snap(g, pt.x, pt.y, 1); const a0 = Geom.toLocal(g, c0.x, c0.y);
       const V = view(); const toks = map().layers.filter((l) => l.role === 'token').map((l) => { const sh = V && V.trv && V.travelShown ? V.travelShown(l.id) : null; const p = sh || l; return { a: Geom.toLocal(g, p.x, p.y), r: ((l.size || 1) * s) / 2 }; }); // (audit TOKEN-2: where they show)
       const taken = (a) => toks.some((q) => Math.abs(q.a.u - a.u) < q.r + s * 0.45 && Math.abs(q.a.v - a.v) < q.r + s * 0.45); // (the square overlaps the token's)
       const seen = new Set(); const out = [];
@@ -220,16 +238,17 @@ const PlayTools = (() => {
       if (!map() || !list.length) { updateGhost(); ctx.refreshPop(); return null; }
       const at = freeCells(pt, list.length);
       const key = `party-${Date.now()}`; const mapId = S().editMapId;
-      let n = 0; let added = 0; const back = [];
+      const hidden = !!ui.tok.hidden; // (Glinn 25 Dec 2026: Place hidden counts for the party too)
+      let n = 0; let added = 0; let step = null; const back = [];
       for (let i = 0; i < list.length && i < at.length; i++) {
         // (Glinn, 17 Dec 2026: one token a hero on a stack) one on another floor comes here instead of a second one
-        const h = await cmd('hero.here', { path: list[i].token.path, x: at[i].x, y: at[i].y });
+        const h = await cmd('hero.here', { path: list[i].token.path, x: at[i].x, y: at[i].y, hide: hidden });
         if (h && h.moved) { n += 1; if (h.undo) back.push(h.undo); continue; }
-        const r = await cmd('layer.add', { path: list[i].token.path, role: 'token', x: at[i].x, y: at[i].y, size: 1, tag: ui.tok.tag || 'off', coalesce: key, held: true, stepLabel: 'The party' });
-        if (r && r.ok) { n += 1; added += 1; }
+        const r = await cmd('layer.add', { path: list[i].token.path, role: 'token', x: at[i].x, y: at[i].y, size: 1, hidden, tag: ui.tok.tag || 'off', coalesce: key, held: true, stepLabel: 'The party' });
+        if (r && r.ok) { n += 1; added += 1; step = r.step; }
       }
       updateGhost(); ctx.refreshPop();
-      if (n) toast(n === list.length ? 'The party is here' : `${n} of ${list.length} placed: no more free squares`, { ms: 2600, undo: async () => { if (added) await cmd('history.undo', { mapId }); for (const u of back) await cmd(u.type, u.payload); } });
+      if (n) toast(n === list.length ? `The party is here${hidden ? ', hidden' : ''}` : `${n} of ${list.length} placed${hidden ? ' hidden' : ''}: no more free ${onHex() ? 'hexes' : 'squares'}`, { ms: 2600, undo: async () => { let r = added ? await cmd('history.undo', { mapId, step }) : null; for (const u of back) { const q = await cmd(u.type, u.payload); if (!r) r = q; } return r; } }); // (audit 25 Dec 2026: its own step; it took back whatever was newest, or only sent the last hero back to their floor)
       return n;
     }
     // 4.7: the small panel shows the party's tokens and this chapter's Ready list; List … opens every token in a window of its own
@@ -284,12 +303,14 @@ const PlayTools = (() => {
       { value: 'ready', label: 'Ready', icon: 'checklist', tip: 'The tokens you ticked for this chapter' },
       { value: 'party', label: 'Party', icon: 'users', tip: 'The party\'s own tokens, from their cards' },
       { value: 'recent', label: 'Recent', icon: 'clock', tip: 'The tokens you picked last' },
-      { value: 'starred', label: 'Starred', icon: 'star', tip: 'The tokens you starred in All tokens' }]; // (audit TOKEN-12, Glinn 17 Dec 2026: one All, the All tokens window with its folders; the side group All is gone)
+      { value: 'starred', label: 'Starred', icon: 'star', tip: 'The tokens you starred in All tokens' },
+      { value: 'plain', label: 'Plain', icon: 'circle-number-1', tip: 'A coloured disc with a number, no picture needed' }]; // (audit TOKEN-12, Glinn 17 Dec 2026: one All, the All tokens window with its folders; the side group All is gone)
     function tokenGroup(id) {
       if (id === 'party') return (S().chars || []).filter((c) => c.here && c.token).map((c) => ({ path: c.token.path, name: c.name, kind: 'image', url: c.token.url }));
       if (id === 'ready') return ctx.ready.chapter() ? ctx.ready.list('tokens') : [];
       if (id === 'starred') return libTokens.filter((t) => t.fav);
       if (id === 'all') return libTokens;
+      if (id === 'plain') return [];
       const mine = ui.tok.recent || []; const has = new Set(mine.map((b) => b.path));
       return [...mine, ...libTokens.filter((t) => t.recent >= 0 && !has.has(t.path)).sort((x, y) => x.recent - y.recent)].slice(0, 15);
     }
@@ -298,13 +319,26 @@ const PlayTools = (() => {
       loadLibTokens();
       // (opened afresh: the first group that has tokens, so the tray is never empty where another one has some)
       if (!TOK_GROUPS.some((g) => g.value === ui.tok.group)) ui.tok.group = 'ready';
-      if (!o.again && !tokenGroup(ui.tok.group).length) ui.tok.group = (TOK_GROUPS.find((g) => tokenGroup(g.value).length) || { value: ui.tok.group }).value;
+      if (!o.again && ui.tok.group !== 'plain' && !tokenGroup(ui.tok.group).length) ui.tok.group = (TOK_GROUPS.find((g) => tokenGroup(g.value).length) || { value: ui.tok.group }).value;
       tokSides = { els: [c().sideTabs(TOK_GROUPS, () => ui.tok.group, (v) => { ui.tok.group = v; ctx.refreshPop(); }, { groups: true, cls: 'pop-groups tok-groups', again: o.again, label: 'Tokens' })] };
       const strip = h('div', { class: 'tok-strip' });
       c().bind(() => {
         const g = ui.tok.group; const ch = ctx.ready.chapter();
         // H1 (open point): nothing ready yet: every token instead, with the tick that gets one ready (no dead end)
         const own = tokenGroup(g);
+        if (g === 'plain') { // (25 Dec 2026)
+          const hex = ui.tok.brush && !partyArmed ? ui.tok.brush.plain : null;
+          const sig = JSON.stringify(['plain', hex]);
+          if (strip.dataset.sig === sig) return;
+          const was = $('.tok-plain-name', strip);
+          if (was && strip.dataset.sig.startsWith('["plain"')) { for (const b of strip.querySelectorAll('.tok-pick')) { const on = b.dataset.hex === hex; b.classList.toggle('on', on); b.setAttribute('aria-pressed', String(on)); } strip.dataset.sig = sig; return; } // (the name being typed stays)
+          strip.dataset.sig = sig;
+          strip.replaceChildren(h('div', { class: 'tok-group' }, h('span', { class: 'grow ellipsis' }, 'Plain')),
+            h('div', { class: 'tok-row' }, PlainTokens.COLORS.map((c0) => h('button', { class: `tok-pick ${c0.hex === hex ? 'on' : ''}`, 'data-hex': c0.hex, 'aria-label': c0.label, 'aria-pressed': String(c0.hex === hex), onclick: () => setPlain(c0.hex) },
+              h('img', { class: 'thumb loaded', alt: '', src: PlainTokens.url(c0.hex) }), h('span', { class: 'tok-name' }, c0.label)))),
+            h('input', { type: 'text', class: 'tok-plain-name', value: plainName, maxlength: '60', placeholder: 'Name (optional)', 'aria-label': 'Name', spellcheck: 'false', oninput: (e) => { plainName = e.target.value.trim(); }, onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); } }));
+          return;
+        }
         const showAll = g === 'ready' && !own.length && !!ch && libTokens.length > 0;
         const ready = g === 'ready' && !showAll;
         const list = showAll ? libTokens : own;
@@ -344,28 +378,31 @@ const PlayTools = (() => {
       const cap = h('div', { class: 'cap' });
       const ban = h('div', { class: 'os-prev pop-ban tok-ban' });
       c().bind(() => {
-        const b = ui.tok.brush; const sz = SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]; const size = FXDATA.current().squares && sz.cells >= 1 ? `${sz.cells} × ${sz.cells}` : sizeName(sz.cells); // (5 Dec 2026, the review: squares under Cyberpunk RED; YD31: one name for 1 × 1, Small / Medium)
+        const b = ui.tok.brush; const sz = SIZES.find((x) => x.id === ui.tok.size) || SIZES[2]; const size = FXDATA.current().squares && sz.cells >= 1 ? onHex() ? Geom.hexWord(sz.cells) : `${sz.cells} × ${sz.cells}` : sizeName(sz.cells); // (5 Dec 2026, the review: squares under Cyberpunk RED; YD31: one name for 1 × 1, Small / Medium)
         const n = partyArmed ? partyMissing().length : 0;
         const moves = !partyArmed && b && onMapTok(b.path); // (YD4: a hero already on the map moves there)
-        const text = partyArmed ? `a click places ${n}` : moves ? 'a click moves them' : b ? ['a click', size, ui.tok.hidden ? 'hidden' : null].filter(Boolean).join(' · ') : 'pick one below, or in All tokens';
-        const sig = JSON.stringify([partyArmed, b && b.path, text, !!ui.tok.hidden]);
+        const text = partyArmed ? `a click places ${n}${ui.tok.hidden ? ' · hidden' : ''}` : moves ? 'a click moves them' : b ? ['a click', size, ui.tok.hidden ? 'hidden' : null].filter(Boolean).join(' · ') : 'pick one below, or in All tokens';
+        const who = b && (b.plain ? plainWho(b.plain) : b.name);
+        const sig = JSON.stringify([partyArmed, b && b.path, b && b.plain, who, text, !!ui.tok.hidden]);
         if (ban.dataset.sig === sig) return;
         ban.dataset.sig = sig; ban.dataset.path = !partyArmed && b ? b.path : '';
-        cap.replaceChildren(h('b', { class: 'ellipsis' }, partyArmed ? 'All here' : b ? b.name : 'No token in hand'), text);
+        cap.replaceChildren(h('b', { class: 'ellipsis' }, partyArmed ? 'All here' : b ? who : 'No token in hand'), text);
         // (YU17.2) Place hidden one click away, on the banner (the switch under More stays)
         const hid = !!ui.tok.hidden;
         const eye = h('span', { class: 'pop-ban-btn' }, h('button', { class: `btn small tok-hide-eye ${hid ? 'on' : ''}`, 'aria-label': 'Place hidden', 'aria-pressed': String(hid), 'data-tip': hid ? 'Placed hidden: the players don\'t see it yet. Click to place it seen' : 'Place hidden',
           onclick: () => { ui.tok.hidden = !ui.tok.hidden; save(); ctx.refreshPop(); updateGhost(); } }, iconEl(hid ? 'eye-off' : 'eye')));
-        ban.replaceChildren(partyArmed ? h('span', { class: 'pop-ban-none' }, iconEl('users')) : b ? Thumbs.img(b.path, b.kind) : h('span', { class: 'pop-ban-none' }, iconEl('user')), eye, cap);
+        ban.replaceChildren(partyArmed ? h('span', { class: 'pop-ban-none' }, iconEl('users')) : b && b.plain ? h('img', { class: 'thumb loaded', alt: '', src: PlainTokens.url(b.plain, plainNext(b.plain)) }) : b ? Thumbs.img(b.path, b.kind) : h('span', { class: 'pop-ban-none' }, iconEl('user')), eye, cap);
       });
       const count = h('span', { class: 'grow hint' });
       c().bind(() => { const n = map() ? map().layers.filter((l) => l.role === 'token').length : 0; count.textContent = n ? `${n} token${n === 1 ? '' : 's'} on this map` : 'No tokens on this map yet'; });
-      return h('div', { class: 'stack tok-pop' },
-        ban, strip,
-        c().seg({ label: 'Size', cls: 'seg-sizes named', options: SIZES.map((x) => ({ value: x.id, label: x.id === 'garg' ? 'Garg.' : x.label, tip: `${x.label}: ${x.cells === 0.5 ? 'half a square' : `${x.cells} × ${x.cells} squares`}` })),
+      // (4.1) the sizes, named again when the map's cells change between squares and hexes
+      let paintSize = null; const sizeSeg = () => c().seg({ label: 'Size', cls: 'seg-sizes named', options: SIZES.map((x) => ({ value: x.id, label: x.id === 'garg' ? 'Garg.' : x.label, tip: `${x.label}: ${onHex() ? Geom.hexWord(x.cells) : x.cells === 0.5 ? 'half a square' : `${x.cells} × ${x.cells} squares`}` })),
           // (5 Dec 2026) under a ruleset without size names (Cyberpunk RED): squares, one to four, no half
-          ...(FXDATA.rulesOf(S().settings && S().settings.rules).squares ? { label: 'Squares', options: SIZES.filter((x) => x.cells >= 1).map((x) => ({ value: x.id, label: `${x.cells} × ${x.cells}`, tip: x.cells === 1 ? 'One square' : `A vehicle or a big thing: ${x.cells} × ${x.cells} squares` })) } : {}),
-          get: () => (FXDATA.rulesOf(S().settings && S().settings.rules).squares && ['tiny', 'small'].includes(ui.tok.size) ? 'medium' : ui.tok.size), set: (v) => { ui.tok.size = v; if (ui.tok.brush) keepSize(ui.tok.brush.path); save(); ctx.refreshPop(); updateGhost(); } }),
+          ...(FXDATA.rulesOf(S().settings && S().settings.rules).squares ? { label: onHex() ? 'Hexes' : 'Squares', options: SIZES.filter((x) => x.cells >= 1).map((x) => ({ value: x.id, label: onHex() ? Geom.hexWord(x.cells).split(' ')[0] : `${x.cells} × ${x.cells}`, tip: onHex() ? (x.cells === 1 ? 'One hex' : `A vehicle or a big thing: ${Geom.hexWord(x.cells)}`) : x.cells === 1 ? 'One square' : `A vehicle or a big thing: ${x.cells} × ${x.cells} squares` })) } : {}),
+          bind: (f) => { paintSize = f; f(); }, get: () => (FXDATA.rulesOf(S().settings && S().settings.rules).squares && ['tiny', 'small'].includes(ui.tok.size) ? 'medium' : ui.tok.size), set: (v) => { ui.tok.size = v; if (ui.tok.brush) keepSize(ui.tok.brush.path); save(); ctx.refreshPop(); updateGhost(); } });
+      const sizeRow = h('div', {}); c().bind(() => { const k = onHex() ? 'hex' : 'sq'; if (sizeRow.dataset.k !== k) { sizeRow.dataset.k = k; sizeRow.replaceChildren(sizeSeg()); } else paintSize(); });
+      return h('div', { class: 'stack tok-pop' },
+        ban, strip, sizeRow,
         c().popFold('tokMore', 'More', // (audit TOKEN-12: Place hidden only as the banner's eye)
           // (YD19) the next token's name tag (the pref Options → Tokens → New tokens sets); all tokens on the map have a line of their own
           c().seg({ label: 'Name tag', cls: 'tag-next', options: [{ value: 'off', label: 'Off' }, { value: 'gm', label: 'Only me', tip: 'Under the token on your screen' }, { value: 'all', label: 'Players too', tip: 'On the table as well (not while the token is hidden)' }],
@@ -394,6 +431,11 @@ const PlayTools = (() => {
       if (partyArmed) { await placeParty(pt); return; }
       const b = ui.tok.brush;
       if (!b) { toast('Pick a token first.'); ctx.showPanel(tokListDef()); return; } // (N6: opens All tokens, never shuts it)
+      if (b.plain) { // (25 Dec 2026)
+        const r = await cmd('layer.add', { plain: b.plain, role: 'token', ...tokenProps(pt), ...(plainName ? { name: plainName } : {}) });
+        if (r && r.ok) { keepSize('plain'); save(); ui.selected = r.selected; view().setSelected(r.selected); ctx.holdSheet(r.selected); ctx.placeCard(); updateGhost(); }
+        return;
+      }
       const was = onMapTok(b.path);
       if (was) { // YD4: a hero's token goes on the map once: the one there moves to the click
         const q = snapOn() ? Geom.snap(grid(), pt.x, pt.y, was.size || 1) : pt;
@@ -430,12 +472,13 @@ const PlayTools = (() => {
       const show = ui.tool === 'token' && b && !partyArmed && lastPt && map() && !overToken && !ctx.dragging();
       if (!show) { ghost.style.display = 'none'; return; }
       if (ghost.parentNode !== v.marks) v.marks.append(ghost);
-      if (ghost.dataset.src !== b.url) { ghost.src = b.kind === 'video' ? '' : b.url; ghost.dataset.src = b.url; }
+      const url = b.plain ? PlainTokens.url(b.plain, plainNext(b.plain)) : b.url;
+      if (ghost.dataset.src !== url) { ghost.src = b.kind === 'video' ? '' : url; ghost.dataset.src = url; }
       const cells = tokenCells();
       const m = v.toMap(lastPt.x, lastPt.y);
       const p = snapOn() ? Geom.snap(grid(), m.x, m.y, cells) : m;
       const at = v.mapToPx(p.x, p.y);
-      const d = cells * grid().size * zoom() * v.ppi * Geom.tokenPic(cells, tokSet().pic, 1); // (4.10: as big as its picture will be)
+      const d = Geom.tokenSpan(grid(), cells) * grid().size * zoom() * v.ppi * Geom.tokenPic(cells, tokSet().pic, 1); // (4.10: as big as its picture will be)
       Object.assign(ghost.style, { display: '', left: `${at.x}px`, top: `${at.y}px`, width: `${d}px`, height: `${d}px` });
       ghost.classList.toggle('hidden-tok', ui.tok.hidden);
     }
@@ -468,7 +511,7 @@ const PlayTools = (() => {
       return { mapId: S().editMapId, kind: 'measure', a: m.a, b: m.b, ft: m.ft, label, ring: ui.point.ring, done: !!done, shared: !!ui.point.share }; // (YI37.3: shared: the GM's label shows an eye)
     }
     function showMeasure(msg) {
-      if (ui.point.share) ts.ping(msg); else view().measureIn(msg);
+      if (ui.point.share || msg.off) ts.ping(msg); else view().measureIn(msg);
     }
     // (9 Dec 2026) Ruler on the map's wheel: it measures from where the wheel was opened to the pointer, whatever tool is
     // in hand; the next click sets its end, Esc takes it away
@@ -476,24 +519,24 @@ const PlayTools = (() => {
     function rulerFrom(pt) {
       rulerEnd(null);
       const key = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); ev.preventDefault(); rulerEnd(null); } };
-      armed = { a: pt, key };
+      armed = { a: pt, key, mapId: S().editMapId };
       document.addEventListener('keydown', key, true);
       document.body.classList.add('ruler-armed');
       showMeasure(measureMsg(pt, pt, false, false));
     }
     function rulerEnd(pt, alt) {
       if (!armed) return false;
-      const { a, key } = armed; armed = null;
+      const { a, key, mapId } = armed; armed = null;
       document.removeEventListener('keydown', key, true);
       document.body.classList.remove('ruler-armed');
-      showMeasure(pt ? measureMsg(a, pt, !!alt, true) : { ...measureMsg(a, a, false, true), off: true });
+      showMeasure(pt ? measureMsg(a, pt, !!alt, true) : { mapId, kind: 'measure', off: true }); // (audit 25 Dec 2026: taken off the map it was begun on, also when another one is open)
       return true;
     }
     function buildPointPop() {
       const opts = h('div', { class: 'stack' });
       c().bind(() => {
-        if (opts.dataset.mode === ui.point.mode) return;
-        opts.dataset.mode = ui.point.mode;
+        const mode = `${ui.point.mode}${onHex() ? '|hex' : ''}`; if (opts.dataset.mode === mode) return;
+        opts.dataset.mode = mode;
         opts.innerHTML = '';
         if (ui.point.mode === 'spot') {
           opts.append(
@@ -501,7 +544,7 @@ const PlayTools = (() => {
             c().slider({ label: 'Darkness around it', min: 0.3, max: 0.97, step: 0.01, get: () => ui.point.spotDim, set: (v) => { ui.point.spotDim = v; save(); }, fmt: (v) => `${Math.round(v * 100)}%` }));
         } else if (ui.point.mode === 'measure') {
           opts.append(
-            c().seg({ label: 'Diagonals (ruler)', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
+            onHex() ? '' : c().seg({ label: 'Diagonals (ruler)', options: (({ cell: C, unit: u }) => [{ value: 'phb', label: `${C} ${u}`, tip: `Every square counts ${C} ${u}, also diagonally` }, { value: 'dmg', label: `${C}-${2 * C}-${C}`, tip: `Every second diagonal counts ${2 * C} ${u}` }, { value: 'real', label: 'Straight', tip: 'Straight-line distance' }])(Geom.unit()), // (5 Dec 2026, rulesets: 5 ft or 2 m a square; 9 Dec 2026, Glinn: no book titles of Wizards of the Coast on screen)
               get: () => ruleNow(), set: (v) => { ui.point.rule = v; ui.point.ruleSet = true; save(); tellRuler(); ctx.refreshPop(); } }),
             c().toggle({ label: 'Show a range ring around the start', get: () => ui.point.ring, set: (v) => { ui.point.ring = v; save(); } }),
             c().toggle({ label: 'Players see the ruler', get: () => ui.point.share, set: (v) => { ui.point.share = v; save(); } }));
@@ -731,7 +774,7 @@ const PlayTools = (() => {
         if (m === 'measure') {
           const msg = measureMsg(pt, pt, e.altKey, false);
           showMeasure(msg);
-          return { kind: 'measure', a: pt };
+          return { kind: 'measure', a: pt, mapId: S().editMapId };
         }
         if (m === 'spot') { sendSpot(pt); return null; }
         return { kind: 'laser', x: e.clientX, y: e.clientY, moved: false, pt };
@@ -1071,14 +1114,14 @@ const PlayTools = (() => {
     }
     function nextRound() {
       if (S() && S().init && S().init.running) { // in a fight, Enter moves to the next turn (and the next round after the last one)
-        cmd('init.next').then((r) => { if (r && r.ok && r.round) toast(r.label, { undo: () => cmd('init.prev'), ms: 3500 }); }); // (YI21: Undo puts back the round and whose turn it was)
+        cmd('init.next').then((r) => { if (r && r.ok && (r.round || (r.ended && r.ended.length))) toast(r.label, { undo: () => cmd('init.prev'), ms: 3500 }); }); // (YI21: Undo puts back the round and whose turn it was) (audit 25 Dec 2026: also said when an area ends on a turn in the middle of the round: it went without a word)
         return;
       }
       const cb = S() && S().combat;
       if (!cb) return;
-      if (cb.n == null) { cmd('round.set', { mapId: cb.mapId, n: 1 }).then((r) => r && r.ok && toast('Round 1. Next round: Enter', { undo: () => cmd('history.undo', { mapId: cb.mapId }) })); return; }
+      if (cb.n == null) { cmd('round.set', { mapId: cb.mapId, n: 1 }).then((r) => r && r.ok && toast('Round 1. Next round: Enter', { undo: () => cmd('history.undo', { mapId: cb.mapId, step: r.step }) })); return; }
       cmd('round.next', { mapId: cb.mapId }).then((r) => {
-        if (r && r.ok) toast(r.label, { undo: () => cmd('history.undo', { mapId: cb.mapId }), ms: r.ended && r.ended.length ? 7000 : undefined }); // (YI19.9: Undo messages stay the usual 5 s)
+        if (r && r.ok) toast(r.label, { undo: () => cmd('history.undo', { mapId: cb.mapId, step: r.step }), ms: r.ended && r.ended.length ? 7000 : undefined }); // (YI19.9: Undo messages stay the usual 5 s)
       });
     }
     // Beta 3.15: every row has a colour (red: combat; green: what lies on the TV: a world map, handouts, a conversation;
@@ -1314,7 +1357,7 @@ const PlayTools = (() => {
     return {
       buildTokenPop, tokenAround: () => tokSides, buildPointPop, buildDrawPop, buildMarkPop, buildTimerPop, noteMode, tableMarks, normTool, markKind, // (Third Builder (third-marks-tool): no Map notes panel; noteMode for J, normTool for old hotbar items)
       pointerDown, pointerMove, pointerUp, hover, leave, toolChanged, cycle, setMode, owns: (k) => OWN.has(k), leaveNoteMode, rulerFrom, rulerEnd, get rulerOn() { return !!armed; },
-      cancelDrag: (d) => { if (!OWN.has(d.kind)) return; clearTimeout(d.sendT); if (d.kind === 'chalk') flushChalk(d, true); },
+      cancelDrag: (d) => { if (!OWN.has(d.kind)) return; clearTimeout(d.sendT); if (d.kind === 'chalk') flushChalk(d, true); else if (d.kind === 'measure') showMeasure({ mapId: d.mapId, kind: 'measure', off: true }); }, // (audit 25 Dec 2026: a ruler dropped with Esc stayed on the TV until the next one)
       cardTarget, cardAnchor, card, markRadial, removeSelected, toggleSelectedHidden, selectMark, routeEnd, onAtlas,
       setTokenBrush, placeToken, tokenProps, placeParty, armParty, partyMissing, get partyArmed() { return partyArmed; }, counterStep, nextRound, prevTurn, endFight, renderHud, update, spotOff, spotOn: () => !!spotLast, sizeName, SIZES,
       // 4.10: Options → Tokens sets what new tokens get (size, hidden, numbers, name tag)

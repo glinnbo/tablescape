@@ -355,21 +355,21 @@ window.TalkStage = (() => {
       if (e.key === 'Enter' || e.key === ' ') {
         e.preventDefault(); e.stopPropagation();
         picked = path;
-        if (i < list.length - 1) o.cmd('talk.toggle', { path }); else me.draw();
+        if (i < list.length - 1) o.cmd('talk.toggle', { path, in: true }); else me.draw();
         return;
       }
       if (e.key === 'Delete' || e.key === 'Backspace') { e.preventDefault(); e.stopPropagation(); takeOut(path); return; }
       const d = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] }[e.key];
       if (!d) return;
       e.preventDefault(); e.stopPropagation();
-      const k = e.shiftKey ? 0.2 : 0.05; const o0 = offOf(path) || { x: 0, y: 0 };
+      const k = e.shiftKey ? 0.2 : 0.05; const o0 = offNow(path); // (audit 25 Dec 2026: from where it stands now; quick presses were lost while the last one was on its way)
       const v = { x: Math.round(clamp(o0.x + d[0] * k, -4, 4) * 100) / 100, y: Math.round(clamp(o0.y + d[1] * k, -0.8, 0.8) * 100) / 100 };
       picked = path;
       local = { off: { path, v }, t: Date.now() };
       o.cmd('talk.offset', { path, x: v.x, y: v.y });
       redraw();
     }
-    function speak(path) { const list = cast(); const i = list.findIndex((c) => c.path === path); if (i < 0) return; picked = path; if (i < list.length - 1) o.cmd('talk.toggle', { path }); else me.draw(); } // (YK27)
+    function speak(path) { const list = cast(); const i = list.findIndex((c) => c.path === path); if (i < 0) return; picked = path; if (i < list.length - 1) o.cmd('talk.toggle', { path, in: true }); else me.draw(); } // (YK27) (in: audit 25 Dec 2026, a double click never takes it out)
     function takeOut(path) { if (picked === path) picked = null; const r = o.cmd('talk.toggle', { path, out: true }); if (o.outSaid && r && r.then) r.then(o.outSaid); } // (audit YK14: a toast with Undo)
     // Beta 3.56: Ctrl + wheel sizes the picked portrait (the speaker when none is picked) in steps of 5 %: this small TV
     // at once, the TV once the wheel rests
@@ -550,7 +550,7 @@ window.TalkStage = (() => {
             h('button', { class: `btn small ${mirror ? 'on' : ''}`, dataset: { k: 'mirror' }, 'data-tip': 'Mirror (face the other way)', onclick: () => o.cmd('talk.mirror', { path }) }, iconEl('flip-horizontal'), 'Mirror'),
             // YK4: As it came: size, place and looks (blood, shade, hidden) back as the picture came
             moved || looked ? h('button', { class: 'icon-btn', 'aria-label': 'As it came', 'data-tip': 'As it came: 100 %, in its place, no blood, shade or Hidden', onclick: () => {
-              if (moved) { o.cmd('talk.size', { path, scale: 1 }); o.cmd('talk.offset', { path, x: 0, y: 0 }); }
+              if (moved) { local = null; o.cmd('talk.size', { path, scale: 1 }); o.cmd('talk.offset', { path, x: 0, y: 0 }); } // (audit 25 Dec 2026: local: just dragged, the small TV went on showing the old size and place)
               if (looked) { fxNow = null; o.fx.send(path, { reset: true }); }
             } }, iconEl('arrow-back-up')) : null),
           h('div', { class: 'cs-row' },

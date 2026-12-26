@@ -67,6 +67,7 @@ void main() {
   const PFS = `#version 300 es
 precision highp float;
 uniform sampler2D uPic, uA, uB, uC, uD;
+uniform int uOnly; // (24 Dec 2026, the light version) 1: only the dots that hold a magic glow and nothing else, 2: all the others
 uniform vec4 uRect; uniform float uG;
 uniform vec2 uPicSize;   // the picture, in dots
 uniform float uP, uPm;   // dots a square: of the picture, of the living map
@@ -351,7 +352,7 @@ vec4 voidAt(vec2 q, float t) {
   vec2 id0 = floor(q / C);
   float Lmax = 0.55 + 1.35 * uVoid.x;                                   // (the longest arm, squares: 1.36 at the default Reach, 1.9 at the most)
   float reachC = Lmax * 1.2 + 0.25;                                     // (how far a tuft can show from its root)
-  int k = int(ceil(reachC / C)); float dens = 0.15 + 0.85 * uVoidA;      // (Amount: how many of the cells that may hold one do)
+  int k = int(ceil((uOnly == 1 ? Lmax * 1.15 : reachC) / C)); float dens = 0.15 + 0.85 * uVoidA;      // (Amount: how many of the cells that may hold one do)
   for (int j = -3; j <= 3; j++) for (int i = -3; i <= 3; i++) {
     if (abs(i) > k || abs(j) > k) continue;
     vec2 id = id0 + vec2(float(i), float(j)); ivec2 ii = ivec2(id);
@@ -420,6 +421,7 @@ void main() {
   float gs = texture(uB, vUV).r;
   float wv = texture(uC, vUV).r; // (Wet floor: how far under its water line, 0.5 at the line; 0 dry)
   if (m.r + m.g + near + gs + wv < 0.004) discard;
+  if (uOnly > 0 && (gs > 0.003 && m.r + m.g + near + wv < 0.004) != (uOnly == 1)) discard;
   if (uLitOnly == 1 && gs <= 0.003 && m.g + near <= 0.003) discard; // (15 Dec 2026: the light pass, only where the lights may be; 16 Dec: Ember glow's too)
   vec4 pic = texture(uPic, vUV);
   vec3 col = pic.rgb; vec2 q = vQ; vec2 px = vUV * uPicSize;
@@ -3015,7 +3017,7 @@ void main() {
     // onGone: the context was lost and not given back within a few seconds (the view then makes a new layer)
     constructor(el, onChange, onGone) {
       // (10 Dec 2026) dirty: something of the layer's own changed since its last frame (a picture loaded, a strip drawn)
-      this.el = el; this.onChange = () => { this.dirty = true; onChange(); }; this.onGone = onGone || null; this.dead = false; this.lost = false; this.goneT = 0; this.drawn = false; this.src = null; this.want = ''; this.time = 0; this.gustT = 0; this.n = 0; this.kinds = { water: false, lava: false, grass: false, glow: false, drop: false };
+      this.el = el; this.onChange = () => { this.dirty = true; onChange(); }; this.onGone = onGone || null; this.dead = false; this.lost = false; this.goneT = 0; this.drawn = false; this.src = null; this.want = ''; this.time = 0; this.gustT = 0; this.n = 0; this.hold = 20000; this.goT = 0; this.needs = ''; /* (letSoon) */ this.kinds = { water: false, lava: false, grass: false, glow: false, drop: false };
       this.clock = { water: 0, wet: 0, lava: 0, shimmer: 0, pulse: 0, ripple: 0, wob: 0, drop: 0, fog: 0, wind: 0, traffic: 0, gsmoke: 0, wisps: 0, firelight: 0, flicker: 0, zap: 0, void: 0 }; this.smOff = [0, 0]; this.data = null; this.growKey = ''; this.growAt = 0; // (Beta 3.46: each effect at its own speed; the grass grown by its card's rule)
       this.gl = el.getContext('webgl2', ATTRS);
       if (!this.gl) throw new Error('no WebGL 2 for the living tiles');
@@ -3032,7 +3034,7 @@ void main() {
       this.litT = null; this.litOf = -1; // (11 Dec 2026: and an alive map's lights)
       this.sharp = null; this.shNone = null; this.shU = null; // (10 Dec 2026: and a drawing's sharp tiles under the rises)
       if (this.gbuild) clearTimeout(this.gbuild.poll);
-      this.gsp = null; this.gbuild = null; this.cAtlas = null; this.pAtlas = null; this.gField = null; this.stNet = null; this.gNet = null; // (and the Ground's scene: its program, its cars and people, its streets)
+      this.gsp = null; this.gbuild = null; this.cAtlas = null; this.pAtlas = null; this.gField = null; this.stNet = null; this.gNet = null; this.riseSt = null; this.dropSub = null; /* (audit 25 Dec 2026: Rise's own state held textures of the lost context, and Rise stayed away until a restart) */ // (and the Ground's scene: its program, its cars and people, its streets)
       // (audit YB1) the three programs are built in the graphics process's own time, as Drop's are: asked for at once,
       // the first living map of the evening held the GM screen still for about one and a half seconds. Until they are
       // ready (mainProgs) the layer draws nothing and the map shows at once
@@ -3046,7 +3048,7 @@ void main() {
       // should it not build, the simple look shows
       this.bakeZero = new Uint32Array(4); this.bkp = null; this.dcp = null; this.dbuild = null; this.dnoise = null;
       this.sdf = null; this.dcache = null; this.dbake = null; this.glowWant = false; this.glowDraw = null;
-      this.fences = new Set(); this.bkUsed = false; this.still = false; this.sig = ''; this.tqx = undefined; this.tqUsed = false; this.layT = null; this.layT2 = null;
+      this.fences = new Set(); this.bkUsed = false; this.still = false; this.sig = ''; this.tqx = undefined; this.tqUsed = false; this.layT = null; this.layT2 = null; this.cliffPart = null; this.glowPart = null; this.surfPart = null; this.lp = null; this.partKey = '';
       // (10 Dec 2026) where Drop or Rise was used before: its programs built ahead, in the graphics process's own time,
       // so the first one shown has its full look at once (a map that has one starts them sooner, SceneView.drawLiving)
       clearTimeout(this.warmT); this.warmT = dropWasUsed() ? setTimeout(() => { if (!this.dead && this.ok && !this.lost) try { this.dropProgs(true); } catch (err) { console.error(err); } }, 1500) : 0;
@@ -3063,7 +3065,7 @@ void main() {
     source(s) {
       this.wantSrc = s;
       if (this.progFail) { this.state = this.progFail; return; } // (YB1: its programs did not build: it stays failed)
-      if (!s) { this.want = ''; this.src = null; this.state = 'off'; this.free(); return; }
+      if (!s) { this.want = ''; this.src = null; this.state = 'off'; this.free(); this.letSoon(); return; }
       if (s.key === this.want) { if (this.src && !s.make) Object.assign(this.src, { x: s.x, y: s.y, w: s.w, h: s.h, g: s.g, P: s.P }); return; }
       this.want = s.key; this.state = 'loading';
       const keeps = !s.make && !!s.maskKey && s.maskKey === this.maskKey && !!this.kept && !!this.tex[1]; // (WC2: the same living map: no need to read its picture again)
@@ -3072,6 +3074,7 @@ void main() {
         const letGo = () => { if (s.make) return; for (const b of [pic, mask]) if (b && typeof b.close === 'function') { if (this.picOf === b) this.picOf = null; b.close(); } }; // (ours alone: what they hold is freed now)
         if (this.dead || this.want !== s.key || !this.ok) { letGo(); return; }
         try { this.load({ ...s, P }, pic, mask); this.state = 'ready'; } catch (err) { console.error(err); this.src = null; this.state = `failed: ${err && err.message}`; }
+        this.letSoon();
         letGo();
         this.onChange();
       }, (err) => {
@@ -3093,6 +3096,35 @@ void main() {
       this.tex = [null, null, null, null, null]; this.picOf = null; this.data = null; this.growKey = ''; this.maskKey = null; this.kept = null; this.wetPot = null; this.wetMem = null; this.wetMem2 = null; this.dropPot = null; this.gAlpha = null;
       if (this.blades) { gl.deleteVertexArray(this.blades.vao); gl.deleteBuffer(this.blades.vb); gl.deleteBuffer(this.blades.ib); this.blades = null; }
       this.n = 0;
+    }
+    // (Glinn 25 Dec 2026: the pictures of Drop's walls and fronts, the Ground's and the kept drawings stayed on the graphics
+    // card for the rest of the evening, about 150 MB on a 4K screen) some 20 seconds after the map this layer shows does not need
+    // them any more they go. Asked at every map and every new picture of one; the clock starts anew only when what is
+    // needed changes, so drawing on a map does not put it off. The files stay loaded: a Drop that comes back has its walls
+    // in its first frame
+    letSoon() {
+      const K = (this.src && this.kinds) || {}; const needs = `${K.drop ? 'drop' : ''}|${K.glow ? 'glow' : ''}`;
+      if (needs === this.needs) return;
+      this.needs = needs; clearTimeout(this.goT); this.goT = setTimeout(() => this.letUnused(), this.hold);
+    }
+    letUnused() {
+      this.goT = 0; const gl = this.gl;
+      if (this.dead || !this.ok || this.lost || gl.isContextLost()) return; // (a lost context took them along)
+      if (this.state === 'loading') { this.goT = setTimeout(() => this.letUnused(), 2000); return; } // (a map is just coming: it may need them)
+      const K = (this.src && this.kinds) || {};
+      if (!K.glow) this.partGone('glowPart');
+      if (K.drop) return;
+      this.partsGone();
+      const Wd = this.walls; if (Wd && Wd.t) { gl.deleteTexture(Wd.t); Wd.t = null; Wd.key = null; Wd.have = []; }
+      const Fd = this.fronts; if (Fd && Fd.t) { gl.deleteTexture(Fd.t); Fd.t = null; Fd.key = null; Fd.ok = false; }
+      const G = this.ground; if (G && G.t) { gl.deleteTexture(G.t); G.t = null; }
+      if (this.litT) { gl.deleteTexture(this.litT.t); this.litT = null; this.litOf = -1; }
+      this.dropBufFree(this.dcache, this.dbake); this.dcache = null; this.dbake = null;
+      const F = this.sdf; if (F && F.t) gl.deleteTexture(F.t); if (F && F.t2) gl.deleteTexture(F.t2); this.sdf = null;
+      this.riseFree();
+      const N = this.stNet; if (N) for (const t of [N.tp, N.tl, N.tb, N.tw]) if (t) gl.deleteTexture(t); this.stNet = null;
+      if (!this.groundOn) { this.glowDraw = null; this.glowWant = false; } // (a Ground's scene has its own)
+      stats.let = (stats.let || 0) + 1;
     }
     load(s, pic, mask) {
       const gl = this.gl;
@@ -3399,7 +3431,7 @@ void main() {
       // of the new ones' areas reads as Shimmer's)
       if (['gsmoke', 'wisps', 'firelight', 'flicker', 'zap', 'void'].some((x) => kd[x])) gl.uniform3f(P.u('uGPow'), kd.shim ? num(S.shimmer, 'power', 1, 0, 2) : 0, kd.pulse ? num(S.pulse, 'power', 1, 0, 2) : 0, kd.rip ? num(S.ripple, 'power', 1, 0, 2) : 0);
     }
-    frame({ dt, wind, matrix, copies, set, quality = 'high', few, whirls, look, grainOn, drop, force, sharp, dark }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
+    frame({ dt, wind, matrix, copies, set, quality = 'high', few, whirls, look, grainOn, drop, force, sharp, dark, parts = 0, glows = 0 }) { // (grainOn: the wet floor's Grain while its mirror is drawn by wet-glint.js, which then shows the map's lights as glitter)
       this.windNow = wind; // (the smoke's plume reads its strength, newLights)
       if (stats.freeze) dt = 0; // (15 Dec 2026, the self-test: every clock stands, so two frames can be compared. 16 Dec: its own name; stats.still counts the frames not drawn, and the first of those stopped every clock)
       const gl = this.gl; const s = this.src;
@@ -3408,8 +3440,11 @@ void main() {
       // (10 Dec 2026, Glinn: "run effortlessly on low end systems") nothing in the last frame moved (a Rise; a Drop
       // without fog, a scene below or falling water) and nothing else is asked for than it showed: the picture on the
       // screen stays, nothing is drawn. force: the self-test reads the layer's dots right after its frame
-      const sig = this.drawn && !force && !stats.timing ? JSON.stringify([matrix, copies || 0, set, quality, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0]) : '';
+      // (24 Dec 2026, the light version: to a thousandth. A travelling map that was halted creeps on by millionths of a dot for a while)
+      const asked = () => JSON.stringify([matrix, copies || 0, set, quality, few, look, grainOn, drop, (whirls || []).length, this.el.width, this.el.height, !!this.richOff, sharp && !stats.sharpOff ? sharp.key : 0], parts ? (k, v) => (typeof v === 'number' ? Math.round(v * 1000) / 1000 : v) : undefined);
+      const sig = this.drawn && !force && !stats.timing ? asked() : '';
       if (sig && this.still && !this.dirty && sig === this.sig) { stats.still = (stats.still || 0) + 1; return true; }
+      const news = this.dirty;
       this.sig = sig; this.dirty = false; this.still = false;
       const tf = stats.timing ? performance.now() : 0; // (7 Dec 2026, the self-test: how long a frame takes, the graphics card's part too)
       const S = set || {}; const num = (o, k, d, a, b) => { const v = o && Number(o[k]); return Number.isFinite(v) && o[k] != null ? Math.min(b, Math.max(a, v)) : d; };
@@ -3429,8 +3464,9 @@ void main() {
       for (const fx of ['gsmoke', 'wisps', 'firelight', 'flicker', 'void']) this.clock[fx] = wrap(this.clock[fx] + dt * num(S[fx], 'speed', 1, 0.2, 3));
       this.clock.zap = wrap(this.clock.zap + dt);
       if (this.kinds && this.kinds.gsmoke && num(S.gsmoke, 'wind', 1, 0, 1) >= 0.5) { const aw = ((wind.dir || 0) * Math.PI) / 180; const v = dt * num(S.gsmoke, 'speed', 1, 0.2, 3) * Math.max(0.35, Math.min(1.6, (wind.strength || 0) * 0.6)) * 0.6 * 0.55; this.smOff[0] = (this.smOff[0] + Math.cos(aw) * v) % 1000; this.smOff[1] = (this.smOff[1] + Math.sin(aw) * v) % 1000; }
-      this.clock.drop = wrap(this.clock.drop + dt);
-      this.clock.fog = wrap(this.clock.fog + dt * num(S.drop, 'fogV', 1, 0, 2)); // (9 Dec 2026: Drop's fog at its own Drift)
+      const deep = drop && drop.calm ? 0 : dt; // (24 Dec 2026, the TV at 25 %: what moves far down in a Drop stands still, its fog at a moment that shows some)
+      this.clock.drop = wrap(this.clock.drop + deep);
+      this.clock.fog = drop && drop.calm ? 0 : wrap(this.clock.fog + dt * num(S.drop, 'fogV', 1, 0, 2)); // (9 Dec 2026: Drop's fog at its own Drift)
       // the grass's rule changed: it grows again (not at every step of a slider)
       this.lastGrass = G;
       if (s && this.data) { const rule = ['bright', 'dark', 'colour'].includes(G.grow) ? G.grow : 'all'; const key = `${rule}|${rule === 'colour' ? `${G.growColor}|${G.range}` : ''}`; if (key !== this.growKey && performance.now() - this.growAt > 250) this.grow(G); }
@@ -3454,14 +3490,14 @@ void main() {
       // copy (o: map inches from the first)
       const offs = Array.isArray(copies) && copies.length > 1 ? copies : null;
       const mAt = (o) => new Float32Array([M[0], M[1], 0, M[2], M[3], 0, M[4] + M[0] * o[0] + M[2] * o[1], M[5] + M[1] * o[0] + M[3] * o[1], 1]);
-      const each = (u, draw) => { if (!offs) { draw(); return; } for (const o of offs) { gl.uniformMatrix3fv(u, false, mAt(o)); draw(); } gl.uniformMatrix3fv(u, false, m3); };
+      const each = (u, draw, eye = null) => { if (!offs) { draw(); return; } for (const o of offs) { gl.uniformMatrix3fv(u, false, mAt(o)); if (eye && drop && drop.eye > 0 && s.g > 0) gl.uniform3f(eye, (drop.x - o[0]) / s.g, (drop.y - o[1]) / s.g, drop.eye / s.g); draw(); } gl.uniformMatrix3fv(u, false, m3); }; // (audit 25 Dec 2026: the table's eye as each copy sees it, as drawDepth has it: embers and heat ran out from a spot a whole map away)
       const a = ((wind.dir || 0) * Math.PI) / 180;
       const Lk = look && look.length >= 15 ? look : null; // (column-major mat3 of the colour rows; the offsets apart)
       const lookM = Lk ? new Float32Array([Lk[0], Lk[5], Lk[10], Lk[1], Lk[6], Lk[11], Lk[2], Lk[7], Lk[12]]) : new Float32Array([1, 0, 0, 0, 1, 0, 0, 0, 1]);
       const lookOff = Lk ? [Lk[4], Lk[9], Lk[14]] : [0, 0, 0];
       // (9 Dec 2026) the Ground's scene round the map (with Drop: far below, in its pass)
-      this.dropDt = dt;
-      const setMain = (litOnly) => { // (the water, lava, glows program's settings; litOnly: the light pass, 15 Dec 2026)
+      this.dropDt = deep;
+      const setMain = (litOnly, only = 0) => { // (the water, lava, glows program's settings; litOnly: the light pass, 15 Dec 2026)
         const P = this.pp; gl.useProgram(P.p); gl.bindVertexArray(this.quad);
         gl.uniform4f(P.u('uRect'), s.x, s.y, s.w, s.h); gl.uniformMatrix3fv(P.u('uMat'), false, m3); gl.uniform2f(P.u('uView'), this.el.width, this.el.height);
         gl.uniform1f(P.u('uG'), s.g); gl.uniform1i(P.u('uPic'), 0); gl.uniform1i(P.u('uA'), 1); gl.uniform1i(P.u('uB'), 2); gl.uniform1i(P.u('uC'), 3); gl.uniform1i(P.u('uD'), 4); gl.uniform2f(P.u('uPicSize'), s.pw, s.ph);
@@ -3484,7 +3520,7 @@ void main() {
         gl.uniform3f(P.u('uGTime'), this.clock.shimmer, this.clock.pulse, this.clock.ripple);
         gl.uniform3f(P.u('uGRange'), num(S.shimmer, 'range', 0.5, 0, 1), num(S.pulse, 'range', 0.5, 0, 1), num(S.ripple, 'range', 0.5, 0, 1));
         this.newLights(P, S, num, a); // (15 Dec 2026)
-        gl.uniform1i(P.u('uLitOnly'), litOnly);
+        gl.uniform1i(P.u('uLitOnly'), litOnly); gl.uniform1i(P.u('uOnly'), only);
         gl.uniformMatrix3fv(P.u('uLook'), false, lookM); gl.uniform3fv(P.u('uLookOff'), lookOff);
       };
       // (15 Dec 2026, Glinn: Firelight and Wisps "not actually light") where the map is dark, the light of Firelight, Wisps,
@@ -3493,18 +3529,41 @@ void main() {
       const kd0 = this.kinds || {};
       if ((dark || 0) > 0.08 && this.onLitGlow && ((kd0.glow && (kd0.firelight || kd0.wisps || kd0.flicker || kd0.zap) && this.kt && this.kt[0]) || (!stats.litOld && (kd0.lava || (kd0.glow && (kd0.shim || kd0.pulse || kd0.rip)))))) { // (15 Dec 2026: and Shimmer, Pulse, Ripple, Ember glow; stats.litOld: the self-test, as yesterday)
         const w2 = Math.max(1, Math.round(this.el.width / 2)); const h2 = Math.max(1, Math.round(this.el.height / 2));
-        gl.viewport(0, 0, w2, h2); setMain(1); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4)); gl.viewport(0, 0, this.el.width, this.el.height);
+        gl.viewport(0, 0, w2, h2); setMain(1); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4), this.pp.u('uRiseC')); gl.viewport(0, 0, this.el.width, this.el.height);
         try { this.onLitGlow(this.el, { w: w2, h: h2 }); this.litOut = true; } catch (err) { console.error(err); }
         gl.clear(gl.COLOR_BUFFER_BIT);
       } else if (this.litOut) { this.litOut = false; if (this.onLitGlow) try { this.onLitGlow(null); } catch (err) { console.error(err); } }
       const gS = drop && drop.ground && drop.ground.kind === 'scene' && !(this.kinds.drop && !drop.rise) ? drop.ground : null; // (10 Dec 2026: with Rise the Ground stays round the map)
       this.groundOn = !!(gS && this.gAlpha && this.groundPass(s, gS, drop, m3, lookM, lookOff, num));
       if (!this.groundOn) this.groundInfo = null;
-      if (this.kinds.water || this.kinds.lava || this.kinds.glow || this.kinds.wet) {
-        setMain(0); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4));
-      }
       this.shU = this.sharpOf(this.kinds.drop && drop && (drop.rise || drop.both) ? sharp : null); // (10 Dec 2026: a drawing's sharp tiles, for a rise's top)
-      if (this.kinds.drop && drop) this.dropPass(s, S.drop || {}, { ...drop, quality }, m3, few, lookM, lookOff, num); // (9 Dec 2026)
+      const cliffs = () => this.dropPass(s, S.drop || {}, { ...drop, quality }, m3, few, lookM, lookOff, num); // (9 Dec 2026)
+      // (24 Dec 2026, the light version) parts: how fine the water and glows are against the canvas, which cliffs keep
+      // sharp. They are drawn small in a corner of it and laid out from there, and cliffs that stand still over them are
+      // drawn once and kept (keepCliffs). Not over a moving Ground: it is on the canvas already
+      const apart = parts > 0 && !!(this.kinds.drop && drop) && !this.groundOn;
+      if (!apart) this.partsGone();
+      const kept = apart && this.keepCliffs(sig || asked(), news, cliffs);
+      if (this.kinds.water || this.kinds.lava || this.kinds.glow || this.kinds.wet) {
+        // (24 Dec 2026) glows: how fine the magic glows alone are against the canvas (they cost many times what water does
+        // a dot): drawn small in the corner as well, laid out with what else there is. Not over a moving Ground
+        const soft = glows > 0 && glows < 1 && !!this.kinds.glow && !this.groundOn; const rest = !soft || this.kinds.water || this.kinds.lava || this.kinds.wet;
+        if (soft) {
+          const gk = glows * (this.kinds.void ? 0.7 : 1); // (Void tendrils cost the most by far)
+          const w1 = Math.max(1, Math.round(this.el.width * gk)); const h1 = Math.max(1, Math.round(this.el.height * gk));
+          gl.viewport(0, 0, w1, h1); setMain(0, 1); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4), this.pp.u('uRiseC')); this.takePart('glowPart', w1, h1);
+          stats.glowPart = (stats.glowPart || 0) + 1;
+        } else this.partGone('glowPart');
+        const small = apart && parts < 1; const w2 = Math.max(1, Math.round(this.el.width * parts)); const h2 = Math.max(1, Math.round(this.el.height * parts));
+        if (rest) {
+          if (small) gl.viewport(0, 0, w2, h2);
+          setMain(0, soft ? 2 : 0); each(this.pp.u('uMat'), () => gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4), this.pp.u('uRiseC'));
+          if (small) { this.takePart('surfPart', w2, h2); this.layPart(this.surfPart); }
+        }
+        if (soft) this.layPart(this.glowPart);
+      }
+      if (kept) this.layPart(this.cliffPart);
+      else if (this.kinds.drop && drop) cliffs();
       else if (!this.groundOn) this.glowGone();
       let shown = 0;
       if (this.kinds.grass && this.blades && this.blades.n) {
@@ -3523,6 +3582,40 @@ void main() {
       if (stats.timing) { gl.readPixels(0, 0, 1, 1, gl.RGBA, gl.UNSIGNED_BYTE, new Uint8Array(4)); (stats.frames = stats.frames || []).push(performance.now() - tf); if (stats.frames.length > 240) stats.frames.shift(); } // (reading a dot waits for the card to finish)
       return true;
     }
+    // (24 Dec 2026, the light version) the cliffs as a picture of their own, taken on the clear canvas from the second
+    // frame that asks for the same (key) when nothing of them moves (dropStill). false: they are drawn this frame, as ever
+    keepCliffs(key, news, cliffs) {
+      const same = key === this.partKey && !news; this.partKey = key;
+      if (same && this.cliffPart && this.cliffPart.on) return true;
+      if (this.cliffPart) this.cliffPart.on = false;
+      if (!same || !this.dropStill) return false;
+      cliffs(); this.takePart('cliffPart', this.el.width, this.el.height);
+      stats.cliffKept = (stats.cliffKept || 0) + 1;
+      return (this.cliffPart.on = !!this.dropStill);
+    }
+    // the canvas's lower left corner as a picture (slot), the canvas clear again; and such a picture laid over all of it
+    takePart(slot, w, h) {
+      const gl = this.gl; let T = this[slot]; gl.activeTexture(gl.TEXTURE0 + 9);
+      if (!T || T.w !== w || T.h !== h) {
+        if (T) gl.deleteTexture(T.t);
+        T = this[slot] = { t: gl.createTexture(), w, h, on: false }; gl.bindTexture(gl.TEXTURE_2D, T.t); gl.texStorage2D(gl.TEXTURE_2D, 1, gl.RGBA8, w, h);
+        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      }
+      gl.bindTexture(gl.TEXTURE_2D, T.t); gl.copyTexSubImage2D(gl.TEXTURE_2D, 0, 0, 0, 0, 0, w, h);
+      gl.viewport(0, 0, this.el.width, this.el.height); gl.clear(gl.COLOR_BUFFER_BIT);
+    }
+    layPart(T) {
+      const gl = this.gl;
+      if (!this.lp) {
+        const p = gl.createProgram();
+        for (const [type, src] of [[gl.VERTEX_SHADER, '#version 300 es\nlayout(location = 0) in vec2 aPos; out vec2 vUV; void main() { vUV = aPos; gl_Position = vec4(aPos * 2.0 - 1.0, 0.0, 1.0); }'], [gl.FRAGMENT_SHADER, '#version 300 es\nprecision mediump float; uniform sampler2D uPart; in highp vec2 vUV; out vec4 o; void main() { o = texture(uPart, vUV); }']]) { const x = gl.createShader(type); gl.shaderSource(x, src); gl.compileShader(x); gl.attachShader(p, x); }
+        gl.linkProgram(p); this.lp = { p, u: gl.getUniformLocation(p, 'uPart') };
+      }
+      gl.useProgram(this.lp.p); gl.bindVertexArray(this.quad); gl.uniform1i(this.lp.u, 9);
+      gl.activeTexture(gl.TEXTURE0 + 9); gl.bindTexture(gl.TEXTURE_2D, T.t); gl.drawArrays(gl.TRIANGLE_STRIP, 0, 4);
+    }
+    partGone(k) { if (this[k]) { this.gl.deleteTexture(this[k].t); this[k] = null; } }
+    partsGone() { this.partGone('cliffPart'); this.partGone('surfPart'); this.partKey = ''; }
     // (9 Dec 2026) Drop. drop: { x, y } the middle of the TV (map units, the picture unturned), span: the TV's width (map
     // units). Height in storeys of two squares; one looks down from the height the TV's width is seen from at about 60°,
     // so a TV zoomed in looks down more steeply, as one would from closer. sun: where the light comes from (degrees, as
@@ -3673,7 +3766,8 @@ void main() {
       // (at night: what glows, for the canvas over the darkness: again when the drawing, the fog or the map's colours change.
       // 9 Dec 2026: what shines and moves (a glowing fog) anew each frame, at half the size: a glow is soft)
       const B = this.dbake;
-      const moves = (fog > 0.01 && FC.g > 0) || scn === 1 || scn === 3 || scn === 5 || !!AL; // (the scenes far below: cars, lava, stars; 11 Dec 2026: an alive map's lights)
+      const calm = !!drop.calm;
+      const moves = !calm && ((fog > 0.01 && FC.g > 0) || scn === 1 || scn === 3 || scn === 5 || !!AL); // (the scenes far below: cars, lava, stars; 11 Dec 2026: an alive map's lights)
       if (sub === 2) { /* (10 Dec 2026: Rise's pass over Drop's: the glow at night is Drop's) */ } else if (rich && Lt.night > 0.02 && this.onDropGlow) {
         if (moves) {
           B.glowKey = 'moving'; this.glowWant = true;
@@ -3683,13 +3777,13 @@ void main() {
             return { w: w2, h: h2 };
           };
         } else {
-          const gk = `${show.key}|${fog}|${fL.join(',')}|${JSON.stringify(FC)}|${Array.from(lookM).join(',')}|${scn}`;
+          const gk = `${show.key}|${fog}|${fL.join(',')}|${JSON.stringify(FC)}|${Array.from(lookM).join(',')}|${scn}${calm ? JSON.stringify(Dr) : ''}`;
           if (B.glowKey !== gk) { B.glowKey = gk; this.glowWant = true; this.ask(); }
           this.glowDraw = () => { draw(true); return null; };
         }
       } else { this.glowDraw = null; this.glowWant = false; this.glowGone(); if (B) B.glowKey = ''; }
       // (10 Dec 2026) nothing of it moves: the full look, of this view, without fog, a scene below or falling water (frame)
-      const stillNow = rich && !!B && B.cur && !(fog > 0.01) && !scn && !AL && !Array.from(W.u).some((v, i) => i % 4 === 2 && v > 0.5);
+      const stillNow = rich && !!B && B.cur && (calm || (!(fog > 0.01) && !scn && !AL && !Array.from(W.u).some((v, i) => i % 4 === 2 && v > 0.5)));
       this.dropStill = sub === 2 ? !!this.dropStill && stillNow : stillNow;
       const F = this.sdf;
       this[sub === 2 ? 'dropSub' : 'dropInfo'] = { D: Math.round(D * 1000) / 1000, Z, rise, scene: scName || null, busy, alive: AL ? { life, lights: AL.n, streets: AL.streets || 0, traffic: aT, fly: St && !scn ? St.flyN : 0 } : null, streets: St ? St.info : null, fog: { n: fN, at: fL.map((v) => Math.round(v * 100) / 100), c: FC.auto ? 'auto' : FC.c, glow: FC.g, neon: !!FC.neon }, glowMoves: !!(rich && Lt.night > 0.02 && moves), ground: !!gr, walls: W.n, wallPics: W.pics, fronts: W.fronts.ok ? W.fronts.n : 0, rich, baking: !!(B && !B.cur && (B.ck || B.soft)), stale: !!(show && show.stale), soft: show && show.soft ? [show.w, show.h] : null, softN: B ? B.sN || 0 : 0, softQ: show && show.soft && this.dcache ? Math.round((show.w / this.dcache.w) * 100) / 100 : show ? 1 : 0, fullMs: B ? Math.round((B.fullMs || 0) * 100) / 100 : 0, gpuMs: B ? B.gpuMs || 0 : 0, room: B ? Math.round((B.room || 0) * 100) / 100 : 0, pace: Math.round((this.pace || 0) * 100) / 100, layMs: Math.round((((this.layT && this.layT.cost) || 0) + (this.passN > 1 ? (this.layT2 && this.layT2.cost) || 0 : 0)) * 100) / 100, late: B ? B.lateN || 0 : 0, clock: !!this.tqx, fast: !!(B && B.fast), bakeMs: B ? B.ms || 0 : 0, bakes: B ? B.count || 0 : 0, rows: B ? B.n : 0, row: B ? B.row : 0, calls: B ? B.calls || 0 : 0, stripMs: B ? B.stripMs || 0 : 0, size: this.dcache ? [this.dcache.w, this.dcache.h] : null, field: F ? { w: F.w, h: F.h, k: Math.round(F.k * 100) / 100, ms: F.ms, blocks: F.blocks } : null, night: Lt.night, sun: Lt.sun, glow: !!this.glowOut, failed: stats.dropFailed || null };
@@ -3725,7 +3819,7 @@ void main() {
       const gl = this.gl;
       let N = this[slot];
       if (!N || N.of !== of) {
-        if (N) for (const t of [N.tp, N.tl, N.tb]) if (t) gl.deleteTexture(t);
+        if (N) for (const t of [N.tp, N.tl, N.tb, N.tw]) if (t) gl.deleteTexture(t); // (audit 25 Dec 2026: the walkers' too)
         N = this[slot] = { of, net: null };
         try { N.net = of ? mk() : null; } catch (err) { console.error(err); N.net = null; }
         if (N.net) { const T = this.clock.drop; for (let k = 0; k < 40; k++) Streets.step(N.net, 0.25, T - 10 + k * 0.25, busy, 0, people || 0); }
@@ -4280,7 +4374,7 @@ void main() {
       if (F && F.t2) gl.deleteTexture(F.t2);
       this.riseFree();
       this.dcache = null; this.sdf = null; this.dbake = null; this.dropSlot = null; this.glowDraw = null; this.glowWant = false; this.glowGone();
-      for (const k of ['stNet', 'gNet']) { const N = this[k]; if (N) for (const t of [N.tp, N.tl, N.tb]) if (t) gl.deleteTexture(t); this[k] = null; }
+      for (const k of ['stNet', 'gNet']) { const N = this[k]; if (N) for (const t of [N.tp, N.tl, N.tb, N.tw]) if (t) gl.deleteTexture(t); this[k] = null; }
       if (this.gField && this.gField.t) gl.deleteTexture(this.gField.t); this.gField = null;
     }
     // (10 Dec 2026, Glinn: Drop and Rise together) Rise's own mask for its pass over Drop's, from Drop's: b's green open
@@ -4641,23 +4735,26 @@ void main() {
     groundOf(gd) {
       const url = gd && gd.url && gd.w > 0 ? gd.url : null;
       const G = this.ground;
-      if (G && G.url === url) return G.t ? G : null;
+      if (G && G.url === url) { if (!G.t && G.img) this.groundUp(G); return G.t ? G : null; }
       if (G && G.t && this.gl) this.gl.deleteTexture(G.t);
-      this.ground = url ? { url, t: null, w: 1, h: 1 } : null;
+      this.ground = url ? { url, img: null, t: null, w: 1, h: 1 } : null;
       if (!url) return null;
       const me = this.ground; const img = new Image();
       img.onload = () => {
-        if (this.ground !== me || this.dead || !this.gl || this.gl.isContextLost()) return;
-        const gl = this.gl; const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, t);
-        gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
-        gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
-        gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
-        me.t = t; me.w = img.naturalWidth || 1; me.h = img.naturalHeight || 1;
-        this.onChange();
+        if (this.ground !== me || this.dead) return;
+        me.img = img; this.onChange(); // (sent to the card by the next frame that wants it: groundUp)
       };
       img.src = url;
       return null;
+    }
+    // its picture to the graphics card, on unit 6: when it has loaded, and again after it was let go (letUnused)
+    groundUp(G) {
+      const gl = this.gl; const t = gl.createTexture(); gl.activeTexture(gl.TEXTURE0 + 6); gl.bindTexture(gl.TEXTURE_2D, t);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, G.img);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.REPEAT); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.REPEAT);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR); gl.generateMipmap(gl.TEXTURE_2D); gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR_MIPMAP_LINEAR);
+      G.t = t; G.w = G.img.naturalWidth || 1; G.h = G.img.naturalHeight || 1;
     }
     clear() {
       if (!this.drawn || !this.ok || this.gl.isContextLost()) return;
@@ -4706,7 +4803,7 @@ void main() {
     destroy() {
       if (this.dead) return;
       this.dead = true;
-      clearTimeout(this.goneT); clearTimeout(this.fenceT);
+      clearTimeout(this.goneT); clearTimeout(this.fenceT); clearTimeout(this.goT);
       if (this.mbuild) clearTimeout(this.mbuild.poll);
       this.el.removeEventListener('webglcontextlost', this.onLost);
       this.el.removeEventListener('webglcontextrestored', this.back);
@@ -4717,5 +4814,16 @@ void main() {
   }
   // null where it cannot be drawn (the map then shows as it is)
   function layer(el, onChange, onGone) { if (!supported()) return null; try { return new Layer(el, onChange, onGone); } catch (err) { console.error(err); return null; } }
-  return { supported, layer, paint, stats, NOISE, CLOCK_MAX, wetLift, wetDrops, wetStats, makeGlow }; // (NOISE, CLOCK_MAX, wetStats, makeGlow: for the self-test)
+  // (24 Dec 2026) the engine's programs are built once ahead, on a canvas nobody sees: the graphics card needs about five
+  // seconds for them, once in every run of the app, and the first Water, lava or Rise of an evening came that late. After it
+  // both windows get them at once. Built in the graphics process's own time: no picture comes late (measured)
+  let warmed = false;
+  function warm() {
+    if (warmed || !supported()) return; warmed = true;
+    const L = layer(document.createElement('canvas'), () => {}, () => {}); if (!L) return;
+    const t0 = performance.now(); clearTimeout(L.warmT);
+    const look = () => { if (!L.dead && !L.lost && L.mbuild && performance.now() - t0 < 60000 && !L.mainProgs() && L.ok) { setTimeout(look, 200); return; } stats.warmMs = Math.round(performance.now() - t0); L.destroy(); };
+    look();
+  }
+  return { supported, layer, warm, paint, stats, NOISE, CLOCK_MAX, wetLift, wetDrops, wetStats, makeGlow }; // (NOISE, CLOCK_MAX, wetStats, makeGlow: for the self-test)
 })();

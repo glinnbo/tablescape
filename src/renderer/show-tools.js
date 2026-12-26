@@ -223,7 +223,9 @@ const ShowTools = (() => {
       // (bug hunt TV8, 30 Nov 2026: what was just clicked is kept here until the settings have come back with it. A
       // second click within that moment started from the old look and dropped the first)
       const saved = looks()[d.id] || {};
-      if (sheet.pending && JSON.stringify(saved) === JSON.stringify(sheet.pending)) sheet.pending = null;
+      // (audit 25 Dec 2026: compared as the app keeps it, without what is as it came: they never matched, and the sheet lived on its own copy)
+      const tidy = (L) => [L.str ?? 1, (L.col || '').toLowerCase(), L.len ?? 1, L.vol ?? 1].join('|');
+      if (sheet.pending && tidy(saved) === tidy(sheet.pending)) sheet.pending = null;
       const look = sheet.pending || saved;
       const set = (patch) => { const next = { ...look, ...patch }; sheet.pending = next; ts.settings({ momentLook: { id: d.id, look: next } }); setTimeout(fillSheet, 60); };
       const segRow = (label, opts, cur, key) => h('div', { class: 'ps-row' }, h('label', {}, label), h('div', { class: 'seg' }, ...opts.map(([v, t]) => h('button', { class: `seg-btn ${Math.abs((cur ?? 1) - v) < 0.01 ? 'on' : ''}`, onclick: () => set({ [key]: v }) }, h('span', {}, t)))));
@@ -248,7 +250,7 @@ const ShowTools = (() => {
           h('button', { class: `ps-star ${starOn ? 'on' : ''}`, 'aria-label': starOn ? `Unstar ${d.label}` : `Star ${d.label}`, 'data-tip': starOn ? 'Starred: on top, and on Shift + a number' : 'Star it: on top, and on Shift + a number', onclick: () => { setStar(d.id, !starOn); setTimeout(fillSheet, 60); } }, iconEl('star', starOn ? 'fill' : ''), starOn && si < 9 ? `Shift ${si + 1}` : null)),
         body,
         h('div', { class: 'ps-foot' },
-          h('button', { onclick: () => { ts.settings({ momentLook: { id: d.id, look: null }, momentSound: { id: d.id, path: null } }); setTimeout(fillSheet, 60); } }, iconEl('rotate'), 'As it came'),
+          h('button', { onclick: () => { sheet.pending = {}; ts.settings({ momentLook: { id: d.id, look: null }, momentSound: { id: d.id, path: null } }); setTimeout(fillSheet, 60); } }, iconEl('rotate'), 'As it came'),
           h('button', { onclick: () => { Hotbar.add({ kind: 'moment', ref: d.id, label: d.label, icon: d.icon }); closeSheet(); } }, iconEl('plus'), 'Put on the hotbar'))); // (YG37.5: the same words everywhere)
       paintThumb(cv, d, THUMB_AGE[d.id] || 1);
       if (focusAt >= 0) { const f = el.querySelectorAll('button, input')[focusAt]; if (f) f.focus({ preventScroll: true }); }

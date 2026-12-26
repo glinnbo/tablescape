@@ -44,7 +44,8 @@ const DeckEditor = (() => {
     async function save(now = false) {
       clearTimeout(saveT);
       const w = which;
-      const go = async () => { const r = await ts.remote('deck.set', { which: w, deck: D }); if (w === which && r && r.ok && r.deck) { const same = JSON.stringify(r.deck.pages) === JSON.stringify(D.pages); D = r.deck; if (!same) draw(); loadFlags(); } ctx.refresh(); };
+      const go = async () => { const sent = JSON.stringify(D); const r = await ts.remote('deck.set', { which: w, deck: D }); if (w === which && r && r.ok && r.deck && JSON.stringify(D) === sent) { // (audit 25 Dec 2026: changed again meanwhile: the answer is of before, that change has its own save)
+        const same = JSON.stringify(r.deck.pages) === JSON.stringify(D.pages); D = r.deck; if (!same) draw(); loadFlags(); } ctx.refresh(); };
       if (now) await go(); else saveT = setTimeout(go, 250);
     }
     // YN7: every change can be undone (Ctrl+Z): the deck as it was before each one (this deck only; a switch of decks starts afresh)
@@ -60,13 +61,15 @@ const DeckEditor = (() => {
     const cur = () => D.pages[page] || (D.pages[page] = Array(n()).fill(null));
     const firstFree = () => { picked = null; const k = cur().findIndex((x) => !x); return k < 0 ? 0 : k; };
     const nextEmpty = (from) => { const pg = cur(); for (let k = 1; k <= pg.length; k++) { const i = (from + k) % pg.length; if (!pg[i]) return i; } return (from + 1) % pg.length; };
+    // (audit 25 Dec 2026: an Undo in a message belongs to the deck it was made on; after a switch it put the phones' page or button into the tablets' deck)
+    const undoHere = (fn) => { const w = which; return () => { if (which !== w) { toast(`Not undone: that was the ${w} deck`); return undefined; } return fn(); }; };
     // (audit YK16) one button cleared: a toast with Undo, as for pages. (YN7) It is also a step of Ctrl+Z: while it is the last change, Undo is that step; after other changes it puts this one button back
     function clearAt(i) {
       const at = page; const old = cur()[i];
       if (!old) return;
       mark(); const m = hist[hist.length - 1];
       cur()[i] = null; sel = i; save(); draw();
-      toast(`${old.label || 'Button'} cleared`, { undo: () => { if (hist[hist.length - 1] === m) return undo(); const pg = D.pages[at]; if (!pg || pg[i]) return; mark(); pg[i] = old; page = at; sel = i; save(); draw(); } });
+      toast(`${old.label || 'Button'} cleared`, { undo: undoHere(() => { if (hist[hist.length - 1] === m) return undo(); const pg = D.pages[at]; if (!pg || pg[i]) return; mark(); pg[i] = old; page = at; sel = i; save(); draw(); }) });
     }
     async function rename(i) {
       const it = cur()[i]; if (!it) return;
@@ -107,7 +110,7 @@ const DeckEditor = (() => {
       if (pi !== page) { page = pi; toast(`${now.label} is on page ${pi + 1}`, { ms: 2000 }); }
       picked = null; sel = nextEmpty(to);
       save(); draw();
-      if (old) toast(`${old.label || 'Button'} replaced`, { undo: () => { if (hist[hist.length - 1] === m) return undo(); const p2 = D.pages[pi]; if (!p2 || p2[to] !== now) return; mark(); p2[to] = old; page = pi; sel = to; save(); draw(); } });
+      if (old) toast(`${old.label || 'Button'} replaced`, { undo: undoHere(() => { if (hist[hist.length - 1] === m) return undo(); const p2 = D.pages[pi]; if (!p2 || p2[to] !== now) return; mark(); p2[to] = old; page = pi; sel = to; save(); draw(); }) });
     }
 
     // ---- presets (as they are: only lines added or taken away) and one Custom (anything)
@@ -265,8 +268,8 @@ const DeckEditor = (() => {
       const pager = h('div', { class: 'dk-pager' }, pgUp, h('b', {}, String(page + 1)), h('small', {}, `of ${pages.length}`), pgDown);
       const pageBtns = hot ? null : h('div', { class: 'dk-pagebtns' },
         h('button', { class: 'btn small', disabled: D.pages.length >= 20, onclick: () => { mark(); D.pages.splice(page + 1, 0, Array(n()).fill(null)); page += 1; sel = firstFree(); save(); draw(); toast(`Page ${page + 1} added`, { ms: 1600 }); } }, iconEl('plus'), 'New page'), // (audit YN34.6: it says so)
-        h('button', { class: 'btn small ghost', disabled: D.pages.length < 2, onclick: () => { mark(); const at = page; const [old] = D.pages.splice(page, 1); page = Math.max(0, page - 1); sel = firstFree(); save(); draw(); toast('Page deleted', { undo: () => { D.pages.splice(at, 0, old); page = at; sel = firstFree(); save(); draw(); } }); } }, iconEl('trash'), 'Delete this page'), // (UI audit VH5: Undo)
-        h('button', { class: 'btn small ghost', disabled: !cur().some(Boolean), onclick: () => { mark(); const at = page; const old = D.pages[page]; D.pages[page] = Array(n()).fill(null); sel = firstFree(); save(); draw(); toast('Page emptied', { undo: () => { D.pages[at] = old; page = at; sel = firstFree(); save(); draw(); } }); } }, iconEl('x'), 'Empty it'));
+        h('button', { class: 'btn small ghost', disabled: D.pages.length < 2, onclick: () => { mark(); const at = page; const [old] = D.pages.splice(page, 1); page = Math.max(0, page - 1); sel = firstFree(); save(); draw(); toast('Page deleted', { undo: undoHere(() => { D.pages.splice(at, 0, old); page = at; sel = firstFree(); save(); draw(); }) }); } }, iconEl('trash'), 'Delete this page'), // (UI audit VH5: Undo)
+        h('button', { class: 'btn small ghost', disabled: !cur().some(Boolean), onclick: () => { mark(); const at = page; const old = D.pages[page]; D.pages[page] = Array(n()).fill(null); sel = firstFree(); save(); draw(); toast('Page emptied', { undo: undoHere(() => { D.pages[at] = old; page = at; sel = firstFree(); save(); draw(); }) }); } }, iconEl('x'), 'Empty it'));
       return h('div', { class: 'dk-deck' },
         orient,
         h('div', { class: `dk-phone ${which} ${turn ? 'upright' : ''}` }, D.top === 'turn' ? stripEl() : null, D.info ? infoEl() : null, h('div', { class: 'dk-row' }, grid, pager)),
@@ -328,7 +331,7 @@ const DeckEditor = (() => {
       const list = h('div', { class: 'dk-cat-list' });
       const fill = () => {
         const t = query.trim().toLowerCase();
-        if (!groups) { list.replaceChildren(h('p', { class: 'hint' }, failed ? 'Didn\'t load' : 'Loading …'), failed ? h('button', { class: 'btn small dk-retry', onclick: loadCatalog }, iconEl('refresh'), 'Try again') : null); return; } // (audit YK16: never 'Loading …' for ever)
+        if (!groups) { list.replaceChildren(h('p', { class: 'hint' }, failed ? 'Didn\'t load' : 'Loading …'), ...(failed ? [h('button', { class: 'btn small dk-retry', onclick: loadCatalog }, iconEl('refresh'), 'Try again')] : [])); return; } // (audit 25 Dec 2026: replaceChildren writes a null out as the word) (audit YK16: never 'Loading …' for ever)
         const shown = groups.filter((g) => g.items.some((it) => !t || it.label.toLowerCase().includes(t) || (it.sub || '').toLowerCase().includes(t)));
         if (!shown.length) { list.replaceChildren(h('p', { class: 'hint' }, 'Nothing found')); return; } // (audit YN34.3)
         list.replaceChildren(...groups.map((g) => {

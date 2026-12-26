@@ -126,6 +126,9 @@ module.exports = function createRoomLights(o) {
     // Tablescape makes itself: bulbs following the TV caused several full GM states a second)
     const sigOf = (x) => `${x.kind}|${x.name}|${x.sku}|${x.online}|${x.guess}|${x.spectrum || ''}`;
     const was = isNew ? null : sigOf(L);
+    // (audit 25 Dec 2026) a lamp that was gone (switched off at the wall; on the network two scans without an answer) comes back in
+    // its own colour: what the room shows is sent again. In Room, Scene and on a calm map nothing changed, so it stayed as it came
+    if (!isNew && fields.online && modeOf() !== 'off' && (!L.online || (L.kind === 'lan' && Date.now() - L.seen > 130000))) { L.shown = null; L.wantSig = ''; }
     Object.assign(L, fields);
     L.guess = guessRole(L.sku, L.name);
     if (was !== sigOf(L)) changed();
@@ -196,7 +199,7 @@ module.exports = function createRoomLights(o) {
   async function cloudReq(method, url, body) {
     const key = cfg().goveeKey;
     if (!key) throw new Error('no key');
-    const r = await fetch(`${CLOUD}${url}`, { method, headers: { 'Content-Type': 'application/json', 'Govee-API-Key': key }, body: body ? JSON.stringify(body) : undefined });
+    const r = await fetch(`${CLOUD}${url}`, { method, headers: { 'Content-Type': 'application/json', 'Govee-API-Key': key }, signal: AbortSignal.timeout(15000), body: body ? JSON.stringify(body) : undefined });
     if (r.status === 401 || r.status === 403) throw Object.assign(new Error('The Govee key was not accepted'), { auth: true });
     if (r.status === 429) throw Object.assign(new Error('Govee: too many commands, slowing down'), { slow: true });
     const j = await r.json().catch(() => ({}));
@@ -279,11 +282,19 @@ module.exports = function createRoomLights(o) {
     return ikeaConnect();
   }
   const ikeaNow = (light) => ({ on: !!light.onOff, bri: light.dimmer ?? 80, hex: light.spectrum === 'rgb' ? light.color : null, ct: light.spectrum === 'white' ? light.colorTemperature : null });
+  // (audit 25 Dec 2026) an old client let go of for good. The library's connect() tries again without end, also after destroy(),
+  // and each try closes every connection of the PC: a gateway forgotten or paired anew at another address while the old one did
+  // not answer lost its lamps about every minute, all evening
+  function ikeaEnd(c) {
+    if (!c) return;
+    c.tryToConnect = async () => 'auth failed'; // (ends its loop at the next try)
+    try { c.destroy(); } catch {}
+  }
   async function ikeaConnect() {
     const t = cfg().tradfri;
     if (!t) return { ok: false };
     const { TradfriClient, AccessoryTypes } = tradfriLib();
-    if (tradfri) { try { tradfri.destroy(); } catch {} }
+    ikeaEnd(tradfri);
     const me = new TradfriClient(t.host, { watchConnection: true });
     tradfri = me; ikeaLost = false; // (a new connection: the loss of the one before does not count)
     // (the library tries again without end: the GM is told that the gateway does not answer)
@@ -291,7 +302,7 @@ module.exports = function createRoomLights(o) {
     st.ikea = { state: 'searching', msg: 'Connecting …' }; changed();
     try {
       await me.connect(t.identity, t.psk);
-      if (me !== tradfri) { try { me.destroy(); } catch {} return { ok: false }; } // (forgotten or paired anew meanwhile)
+      if (me !== tradfri) { if (tradfri) { try { me.watcher.stop(); } catch {} } else ikeaEnd(me); return { ok: false }; } // (audit 25 Dec 2026: destroy() here would close the new one's connection) (forgotten or paired anew meanwhile)
       tradfri.on('device updated', (d) => {
         if (d.type !== AccessoryTypes.lightbulb || !d.lightList || !d.lightList[0]) return;
         const light = d.lightList[0];
@@ -631,7 +642,7 @@ module.exports = function createRoomLights(o) {
     clearInterval(timer); clearInterval(scanTimer);
     try { if (sock) sock.close(); } catch {}
     sock = null;
-    try { if (tradfri) tradfri.destroy(); } catch {}
+    ikeaEnd(tradfri);
     tradfri = null;
     st.started = false;
   }
@@ -686,7 +697,7 @@ module.exports = function createRoomLights(o) {
       case 'key': c.goveeKey = String(p.key || '').trim().slice(0, 200); o.save(); for (const [id, L] of [...lamps]) if (L.kind === 'cloud') forget(id); await cloudList(); return { ok: st.cloud.state === 'ok', error: st.cloud.msg };
       case 'ikea.find': return ikeaFind();
       case 'ikea.pair': start(); return ikeaPair(p.host, p.code);
-      case 'ikea.forget': c.tradfri = null; o.save(); try { if (tradfri) tradfri.destroy(); } catch {} tradfri = null; for (const [id, L] of [...lamps]) if (L.kind === 'ikea') forget(id); st.ikea = { state: 'off', msg: '' }; changed(); return { ok: true };
+      case 'ikea.forget': c.tradfri = null; o.save(); ikeaEnd(tradfri); tradfri = null; for (const [id, L] of [...lamps]) if (L.kind === 'ikea') forget(id); st.ikea = { state: 'off', msg: '' }; changed(); return { ok: true };
       case 'member': { // drag and drop: a lamp into or out of Effects / Ambience
         const L = lamps.get(p.id);
         if (!L) return { ok: false };

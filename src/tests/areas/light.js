@@ -1703,6 +1703,38 @@ module.exports = (area) => {
     await t.g(`Play.closePop(); Play.setTool('select')`);
   }, { ms: 150000 });
 
+  // 24 Dec 2026: the light Sun through leaves and Dappled light at 50 % and 25 %
+  area.quick('at 50 % and 25 % the TV sways kept pictures of Sun through leaves and Dappled light, 20 times a second; strength and hue follow without new pictures; at 100 % the full ones again', async (t) => {
+    const m = await clean(t); const k = m.grid.size;
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((n) => [n, t.settings[n]]));
+    const ids = { leafsun: 'lite-leaf', dapple: 'lite-dap' };
+    t.handle('fx.shape', { id: ids.leafsun, preset: 'leafsun', sid: 'a', shape: 'rect', x: 3 * k, y: 3 * k, w: 8 * k, h: 7 * k, variant: 'sunlight', leaf: 0.7, blur: 0.2, speed: 1 });
+    t.handle('fx.shape', { id: ids.dapple, preset: 'dapple', sid: 'a', shape: 'rect', x: 13 * k, y: 3 * k, w: 8 * k, h: 7 * k, variant: 'sunlight', speed: 1 });
+    await t.send();
+    // how bright the sun layer is over an area (red, mean), and what is kept
+    const look = () => t.t(`(() => { const v = Table.liveView(); const c = v.cv.sun; const d = (x) => { const a = v.mapToPx(x * ${k}, 4 * ${k}); const b = v.mapToPx((x + 6) * ${k}, 9 * ${k}); const q = c.el.getContext('2d').getImageData(a.x * c.res, a.y * c.res, (b.x - a.x) * c.res, (b.y - a.y) * c.res).data; let r = 0; let u = 0; for (let i = 0; i < q.length; i += 4) { r += q[i] * q[i + 3] / 255; u += q[i + 2] * q[i + 3] / 255; } return [r / (q.length / 4), u / (q.length / 4)]; }; return { lite: v.lite, ...Daylight.kept(), leaf: d(4), dap: d(14) }; })()`);
+    const rate = () => t.t(`(async () => { const v = Table.liveView(); const f = v.drawFrame; let n = 0; v.drawFrame = function () { n++; return f.call(this); }; const t0 = performance.now(); await new Promise((r) => setTimeout(r, 1500)); delete v.drawFrame; return (n * 1000) / (performance.now() - t0); })()`);
+    try {
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100 })`); await t.sleep(1500);
+      const full = await look(); t.ok(!full.lite && full.n === 0 && full.leaf[0] > 8 && full.dap[0] > 1, 'at 100 %: both drawn in full, nothing kept', full);
+      for (const d of [50, 25]) {
+        await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: ${d} })`);
+        const x = await t.until(async () => { const y = await look(); return y.lite && y.n === 2 && y.leaf[0] > 8 && y; }, 8000, `the kept pictures at ${d} %`); await t.sleep(1200);
+        t.ok(Math.abs(x.leaf[0] / full.leaf[0] - 1) < 0.3 && Math.abs(x.dap[0] / full.dap[0] - 1) < 0.5, 'as bright as the full ones', [x, full]);
+        const a = await look(); const n = await rate(); const b = await look();
+        t.ok(n < 24, 'nothing else moves: at most about 20 pictures a second', n);
+        t.ok(b.taken === a.taken && b.leaf[0] !== a.leaf[0] && b.dap[0] !== a.dap[0], 'they sway, no picture is taken again', [a, b]);
+      }
+      const a = await look(); t.handle('fx.update', { id: ids.leafsun, intensity: 0.4 });
+      await t.until(async () => (await look()).leaf[0] < a.leaf[0] * 0.8, 3000, 'half the strength on the TV');
+      t.handle('fx.update', { id: ids.leafsun, intensity: 1, hue: 230 });
+      const b = await t.until(async () => { const y = await look(); return y.leaf[1] > y.leaf[0] && y; }, 3000, 'a blue one on the TV');
+      t.eq(b.taken, a.taken, 'strength and hue need no new picture');
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100 })`);
+      await t.until(async () => { const y = await look(); return !y.lite && y.n === 0 && y.leaf[1] > 8; }, 8000, 'the full ones again, the kept pictures gone');
+    } finally { await t.g(`ts.settings(${JSON.stringify(s0)})`); for (const id of Object.values(ids)) t.handle('fx.remove', { id }); }
+  }, { ms: 60000 });
+
   area.deep('on the TV the effects lie under the fog, the weather above it', async (t) => {
     await clean(t);
     const order = await t.t(`(() => { const w = document.querySelector('.tv-layer.shown .sv-world'); return [...w.querySelectorAll('canvas')].map((e) => (e.className.baseVal ?? e.className).split(' ').pop()); })()`);
@@ -2099,5 +2131,99 @@ module.exports = (area) => {
     await t.until(async () => (await ink()) > 40, 6000, 'the blood on the TV'); await t.sleep(2500); // (at rest: nothing else on the map moves, the TV's loop stops with the last effect)
     t.handle('fx.remove', { mapId: id, id: 'last1' });
     await t.until(async () => (await ink()) === 0, 6000, 'the TV clear again');
+  });
+  area.quick('A wet floor on a travelling map: its mirror on every copy of the picture, a token cut out where it shows; plain, with Grain and Wobble, and at 50 %', async (t) => {
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]]));
+    await t.t('Trees.allowSoft(true)');
+    const was = t.state.editMapId; const id = await t.newMap('Wet travel (test)', { tv: true, blank: true }); t.handle('fog.enabled', { mapId: id, enabled: false });
+    const png = await t.g('(() => { const c = document.createElement("canvas"); c.width = 700; c.height = 1400; const x = c.getContext("2d"); x.fillStyle = "#6b6f74"; x.fillRect(0, 0, 700, 1400); return c.toDataURL("image/png").split(",")[1]; })()');
+    const file = require('path').join(require('os').tmpdir(), `ts-wet-${Date.now()}.png`); require('fs').writeFileSync(file, Buffer.from(png, 'base64'));
+    try {
+      await t.g("ts.settings({ basePreset: 'Custom', tvDetail: 100 })");
+      t.handle('bg.set', { mapId: id, path: file }); await t.until(() => { const m = t.store.map(id); return m.bg && (m.bg.scale != null || m.bg.span); }, 8000, 'the picture placed');
+      const b = await t.until(() => t.t('Table.liveView().bgNode && Table.liveView().bgNode.nw ? Table.liveView().bgBox() : null'), 8000, 'the picture on the TV');
+      const L = { x: b.x + b.w * 0.5, y: b.y + b.h * 0.2 };
+      t.handle('fx.shape', { mapId: id, id: 'wt', preset: 'wet', sid: 's1', shape: 'rect', x: b.x, y: b.y, w: b.w, h: b.h });
+      t.handle('live.set', { mapId: id, fx: 'wet', set: { amount: 1, refl: 0.8 } }); t.handle('light.update', { mapId: id, darkness: 0.7 });
+      t.handle('fx.add', { mapId: id, kind: 'light', preset: 'light', x: L.x, y: L.y, bright: 15, dim: 30, color: '#31e0ff' });
+      const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens', /Goblin/i), role: 'token', x: L.x, y: L.y + b.h * 0.25 }).selected;
+      t.handle('travel.set', { mapId: id, on: true, sq: 12, dir: 'e', go: true });
+      await t.until(() => t.t('Table.liveView().stats.wetFloor > 0'), 25000, 'the wet floor on the TV');
+      await t.until(() => t.t('Table.liveView().trv && Travel.pos(Table.liveView().trv.tr, Date.now())[0] > 1.5'), 15000, 'the ground to slide'); t.handle('travel.set', { mapId: id, go: false });
+      await t.until(async () => !(await t.t('(Table.liveView().stats.travel || {}).moving')), 8000, 'the ground to come to rest'); await t.sleep(500);
+      // (how strong the mirror is just under the lamp on each copy that is wholly on the table; and in the token's middle)
+      const ink = () => t.t(`(() => { const V = Table.liveView(); const T = V.trv; const c = V.cv.wet; const g = c.ctx; const gv = T.gv; const sum = (x, y, r) => { const k = V.ppi * c.res; const X = (gv.x + x * gv.zoom) * k; const Y = (gv.y + y * gv.zoom) * k; const R = Math.max(1, Math.round(r * gv.zoom * k)); if (X < 3 * R || X > c.el.width - 3 * R) return null; const d = g.getImageData(Math.round(X - R), Math.round(Y - R), 2 * R, 2 * R).data; let s = 0; for (let i = 3; i < d.length; i += 4) s += d[i]; return Math.round(s / (d.length / 4)); };
+        const l = V.map.layers.find((x) => x.id === ${JSON.stringify(tok)}); const o = V.travelOff(l);
+        return { n: V.stats.wetCopies, gl: V.stats.wetGL, lamps: T.J.map((j) => sum(${L.x} + j * T.L[0], ${L.y} + 1, 0.5)).filter((x) => x != null), tok: sum(l.x + o[0] + T.s[0], l.y + o[1] + T.s[1], 0.15) }; })()`);
+      const fine = (r) => r.n >= 3 && r.lamps.length >= 2 && Math.min(...r.lamps) > 15 && Math.min(...r.lamps) > 0.4 * Math.max(...r.lamps) && r.tok <= 3;
+      const see = async (what, gl) => { let r; try { await t.until(async () => { r = await ink(); return fine(r) && r.gl === gl; }, 6000, what); } catch { t.ok(false, what, r); } };
+      await see('the plain mirror on every copy, none over the token', false);
+      t.handle('live.set', { mapId: id, fx: 'wet', set: { film: 1, glow: 1.5, grain: 0.3, ripple: 0.2 } }); await see('with Grain and a damp film', true);
+      t.handle('live.set', { mapId: id, fx: 'wet', set: { mwob: 0.5 } }); await see('with Wobble', true);
+      await t.g("ts.settings({ basePreset: 'Custom', tvDetail: 50 })"); await t.until(() => t.t('Table.liveView().detail === 50'), 5000, 'the TV at 50 %'); await t.sleep(900); await see('and at 50 %', true);
+    } finally { await t.t('Trees.allowSoft(false)'); await t.g(`ts.settings(${JSON.stringify(s0)})`); t.handle('edit.open', { id: was }); await t.send(); try { require('fs').unlinkSync(file); } catch {} }
+  }, { ms: 60000 });
+  area.quick('The light wet floor (25 %): drawn in fewer pictures from kept streaks, as strong and in the same place as at 100 %, stopped by a wall; a moved lamp takes its streak along, a moved token its cut', async (t) => {
+    const s0 = Object.fromEntries(['basePreset', 'dmDetail', 'tvDetail'].map((k) => [k, t.settings[k]]));
+    await t.t('Trees.allowSoft(true)');
+    const id = await t.newMap('Light wet floor (test)', { tv: true }); t.handle('fog.enabled', { mapId: id, enabled: false }); await t.settle();
+    const m = t.store.map(id); const k = m.grid.size; const r = await t.t('Table.liveView().tableRectInMap()');
+    const X = r.x + r.w * 0.3; const X2 = r.x + r.w * 0.7; const Y = r.y + r.h * 0.3;
+    const set = async (d) => { await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: ${d} })`); await t.until(() => t.t(`Table.liveView().detail === ${d}`), 5000, `the TV at ${d} %`); await t.sleep(900); };
+    const band = (x, y0, y1) => t.t(`(() => { let s = 0; for (let y = ${y0}; y <= ${y1}; y += ${0.1 * k}) for (let x = ${x - 0.3 * k}; x <= ${x + 0.3 * k}; x += ${0.1 * k}) { const p = window.__table.probeMap('wet', x, y); if (p) s += p[3]; } return Math.round(s); })()`);
+    try {
+      t.handle('fx.shape', { mapId: id, id: 'lw-wet', preset: 'wet', sid: 's1', shape: 'rect', x: r.x, y: r.y, w: r.w, h: r.h });
+      t.handle('live.set', { mapId: id, fx: 'wet', set: { amount: 0.9, refl: 0.6, film: 1, glow: 1.5, grain: 0.3, ripple: 0.2 } });
+      t.handle('light.update', { mapId: id, darkness: 0.7 }); t.handle('weather.add', { mapId: id, type: 'rain' }); // (the rain keeps the TV drawing)
+      t.handle('fx.add', { mapId: id, kind: 'light', preset: 'light', x: X, y: Y, bright: 15, dim: 30, color: '#31e0ff' });
+      t.handle('wall.add', { mapId: id, segs: [[r.x, Y + 3 * k, r.x + r.w, Y + 3 * k]] }); t.handle('vision.update', { mapId: id, on: true });
+      await t.settle(); await set(100);
+      await t.until(async () => (await t.tvDebug()).fx.wetFloor > 0, 25000, 'the wet floor on the TV'); await t.sleep(600);
+      const full = { near: await band(X, Y + 0.5 * k, Y + 2.3 * k), past: await band(X, Y + 3.3 * k, Y + 5 * k), kept: await t.t('!!Table.liveView().wetK') };
+      await set(25);
+      const lite = { near: await band(X, Y + 0.5 * k, Y + 2.3 * k), past: await band(X, Y + 3.3 * k, Y + 5 * k), kept: await t.t('!!Table.liveView().wetK') };
+      t.ok(full.near > 300 && Math.abs(lite.near / full.near - 1) < 0.3 && lite.past <= lite.near * 0.03 && !full.kept && lite.kept, 'as strong as at 100 %, and nothing past the wall', { full, lite });
+      const n = await t.t(`(async () => { const V = Table.liveView(); const o = V.drawWetFloor; let w = 0; V.drawWetFloor = function (...a) { w++; return o.apply(this, a); }; const f = V.stats.frames; const s = Neon.stats.kept; await new Promise((r) => setTimeout(r, 1500)); delete V.drawWetFloor; return { frames: V.stats.frames - f, wet: w, kept: Neon.stats.kept - s }; })()`);
+      t.ok(n.wet > 4 && n.wet <= 31 && n.wet < n.frames * 0.75 && n.kept > 0 && n.kept < n.wet, 'at most 20 pictures a second, its streaks drawn anew more seldom still', n);
+      t.handle('fx.update', { mapId: id, id: t.store.map(id).fx.find((f) => f.kind === 'light').id, x: X2 }); await t.settle(); await t.sleep(300);
+      const moved = [await band(X, Y + 0.5 * k, Y + 2.3 * k), await band(X2, Y + 0.5 * k, Y + 2.3 * k)];
+      t.ok(moved[0] < lite.near * 0.1 && moved[1] > lite.near * 0.5, 'the streak is where the lamp went', moved);
+      await t.cmd('layer.add', { mapId: id, path: t.pic('tokens', /Goblin/i), role: 'token', x: X, y: Y + 1.4 * k, size: 1 }); await t.settle(); await t.sleep(500);
+      const tok = t.store.map(id).layers.find((l) => l.role === 'token' && Math.abs(l.x - X) < 1e-6);
+      t.handle('layer.update', { mapId: id, id: tok.id, x: X2 }); await t.settle(); await t.sleep(300);
+      const cut = await band(X2, Y + 1.2 * k, Y + 1.6 * k); t.ok(cut <= 40, 'a token moved onto the streak: cut out under it', cut);
+    } finally { await t.t('Trees.allowSoft(false)'); await t.g(`ts.settings(${JSON.stringify(s0)})`); }
+  }, { ms: 60000 });
+
+
+  // (Glinn 25 Dec 2026) up to 100 weather mixes of your own; the 25th was dropped and called saved
+  area.quick('Save mix: a 25th mix is kept, up to 100; full, it says so and keeps what is there', async (t) => {
+    await clean(t); const FX = require('../../renderer/fx-data');
+    const was = t.settings.weatherPresets || []; const w0 = structuredClone(M(t).weather);
+    const mix = (i) => ({ name: `Mix ${i}`, layers: [{ type: 'rain', amount: 0.5 }] });
+    const names = () => t.settings.weatherPresets.map((o) => o.name);
+    const save = async (name) => {
+      await t.g(`(() => { Play.closePop(); Play.setTool('fx'); Play.ui.fxMode = 'weather'; Play.openPop('fx'); })()`);
+      await t.until(() => t.g(`!!document.querySelector('#pop .fx-savemix')`), 4000, 'Save mix');
+      await t.g(`document.querySelector('#pop .fx-savemix').click()`);
+      await t.until(() => t.g(`!!document.querySelector('.modal input[aria-label="Name this weather mix"]')`), 3000, 'the name is asked');
+      await t.g(`(() => { const i = document.querySelector('.modal input[aria-label="Name this weather mix"]'); i.value = ${JSON.stringify(name)}; i.closest('form').requestSubmit(); })()`);
+    };
+    try {
+      await t.cmd('weather.preset', { name: 'Rain', layers: FX.WEATHER.find((x) => x.id === 'rain').layers });
+      await t.g(`window.ts.settings({ weatherPresets: ${JSON.stringify(Array.from({ length: 24 }, (_, i) => mix(i + 1)))} })`); await t.settle();
+      await save('Number 25');
+      await t.until(() => names().length === 25 && names()[24] === 'Number 25', 3000, 'the 25th is kept');
+      await t.g(`window.ts.settings({ weatherPresets: ${JSON.stringify(Array.from({ length: 100 }, (_, i) => mix(i + 1)))} })`); await t.settle();
+      await save('One too many');
+      await t.until(() => t.g(`[...document.querySelectorAll('.toast')].some((x) => /100 mixes are kept/.test(x.textContent))`), 3000, 'full: it says so');
+      t.ok(names().length === 100 && !names().includes('One too many') && names()[99] === 'Mix 100', 'nothing dropped, nothing added', names().length);
+      await save('Mix 7');
+      await t.until(() => names().length === 100 && names()[99] === 'Mix 7', 3000, 'one of the same name is still replaced');
+    } finally {
+      await t.g(`window.ts.settings({ weatherPresets: ${JSON.stringify(was)} })`);
+      await t.cmd('weather.preset', { name: w0.name || 'None', layers: w0.layers || [] });
+      await t.g(`Play.closePop(); Play.setTool('select')`);
+    }
   });
 };

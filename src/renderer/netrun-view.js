@@ -88,12 +88,12 @@ class NetView {
     for (const j of (this.info && this.info.jacks) || []) {
       seen.add(j.id);
       let s = this.st.get(j.id);
-      if (!s) { s = { floor: j.floor, at: j.at, from: null, act: !!j.active, actAt: now - 5000, n: j.n }; this.st.set(j.id, s); if (now - j.at < 2000) s.from = null; }
+      if (!s) { s = { floor: j.floor, at: j.at, from: null, act: !!j.active, actAt: now - 5000, n: j.n, map: sv.map.id }; this.st.set(j.id, s); if (now - j.at < 2000) s.from = null; }
       if (j.at !== s.at) { s.from = s.floor && j.at !== j.since ? NETRUN.look(s.floor, s.n) : null; s.at = j.at; }
       if (!!j.active !== s.act) { s.act = !!j.active; s.actAt = now; }
       s.floor = j.floor; s.n = j.n; s.last = j;
     }
-    for (const id of [...this.st.keys()]) if (!seen.has(id)) { const s = this.st.get(id); this.outs.set(id, { at: now, x: s.last ? s.last.x : 0, y: s.last ? s.last.y : 0 }); this.st.delete(id); }
+    for (const id of [...this.st.keys()]) if (!seen.has(id)) { const s = this.st.get(id); this.outs.set(id, { at: now, map: s.map, x: s.last ? s.last.x : 0, y: s.last ? s.last.y : 0 }); this.st.delete(id); }
     this.renderIndicator();
     if (this.st.size && !this.activeJack()) this.warmSoon();
   }
@@ -121,6 +121,13 @@ class NetView {
     if (!on && !this.cleared) { this.cleared = true; this.clearDrawn(); } // (the last frame drawn does not stay)
     if (on) this.cleared = false;
     return on;
+  }
+  // (audit 25 Dec 2026: for a GM screen that stands still) something of the NET is on its way: a runner in or out, the turn, a floor, a broken Black ICE
+  changing() {
+    const now = Date.now(); const near = (t0, ms) => !!t0 && now - t0 < ms;
+    for (const s of this.st.values()) if (near(s.actAt, 1000) || (s.act && s.last && (near(s.last.at, 2400) || (s.last.floors || []).some((f) => near(f.deadAt, 1700))))) return true;
+    for (const o of this.outs.values()) if (near(o.at, 1500)) return true;
+    return false;
   }
   activeJack() { for (const s of this.st.values()) if (s.act || Date.now() - s.actAt < 600) return s; return null; }
 
@@ -156,7 +163,7 @@ class NetView {
     if (act) alpha = act.act ? netEase((now - act.actAt) / 500) : 1 - netEase((now - act.actAt) / 500);
     st.on = this.st.size > 0; st.active = !!(act && act.act); st.floor = j ? j.floor : 0; st.n = j ? j.n : 0;
     const p = sv.bgPlacement();
-    this.ringNow = null;
+    this.ringNow = null; let placed = false;
     const hide = alpha > 0.4;
     if (hide !== st.hidden) { st.hidden = hide; sv.root.classList.toggle('sv-net-on', hide); }
     this.markRunner(hide && j ? j.runner : null);
@@ -188,7 +195,7 @@ class NetView {
         if (L.tear && netHash(Math.floor(t * 2.2) + 0.3) > 0.5) burst = Math.max(burst, L.tear * (0.45 + 0.55 * netHash(Math.floor(t * 9) + 3.1))); // (11: it tears again and again)
         if (act.act && now - act.actAt < 900) rad *= netEase((now - act.actAt) / 900); // (the runner's turn comes: the NET grows from the point)
         const tok = sv.token(j.runner); const rx = tok ? tok.x : j.x; const ry = tok ? tok.y : j.y;
-        this.zoneNow = { all: L.zone >= 99 && rad >= diag, rad, jx: j.x, jy: j.y, rx, ry, g };
+        this.zoneNow = { all: L.zone >= 99 && rad >= diag, rad, jx: j.x, jy: j.y, rx, ry, g }; placed = true;
         this.flowNow = L.flow ? { share: L.flow, t, n: L.drift } : null;
         const pulse = this.pulseNow = L.pulse ? this.pulseOf(g, t) : null;
         const cells = this.cellsFor(j, L, g, p, t, now);
@@ -212,9 +219,10 @@ class NetView {
     st.cable = false; st.ice = null; st.lines = 0; st.texture = null; st.walls = 0; st.doors = 0; st.packets = 0; st.lights = 0; st.carried = 0; st.areas = 0;
     const dt = this.pkAt ? Math.min(0.1, Math.max(0, (now - this.pkAt) / 1000)) : 0; this.pkAt = now;
     if (j && alpha > 0) {
+      // (audit 25 Dec 2026: on a map without a picture the bubble was the first floor's for good: worked out here each time the map's part above did not)
       // (the packets' way along the walls grows by the floor's speed each frame: never the time times a speed, see CLAUDE.md)
       this.pk = (this.pk + dt * (1.1 + 0.32 * j.floor)) % 36000;
-      if (!this.zoneNow || this.zoneNow.jx !== j.x) { const L0 = NETRUN.look(j.floor, j.n); const tk = sv.token(j.runner); this.zoneNow = { all: L0.zone >= 99, rad: L0.zone * g, jx: j.x, jy: j.y, rx: tk ? tk.x : j.x, ry: tk ? tk.y : j.y, g }; this.flowNow = L0.flow ? { share: L0.flow, t, n: L0.drift } : null; this.pulseNow = L0.pulse ? this.pulseOf(g, t) : null; }
+      if (!placed) { const L0 = NETRUN.look(j.floor, j.n); const tk = sv.token(j.runner); this.zoneNow = { all: L0.zone >= 99, rad: L0.zone * g, jx: j.x, jy: j.y, rx: tk ? tk.x : j.x, ry: tk ? tk.y : j.y, g }; this.flowNow = L0.flow ? { share: L0.flow, t, n: L0.drift } : null; this.pulseNow = L0.pulse ? this.pulseOf(g, t) : null; }
       const layers = (jj) => { this.drawWalls(ctx, c, jj, g, t, alpha, gl); this.drawObjects(ctx, jj, g, t, alpha); this.drawLights(ctx, jj, g, t, alpha); };
       const RN = this.ringNow;
       if (RN) {
@@ -235,7 +243,7 @@ class NetView {
     this.maskLayers(hide && j ? this.zoneNow : null);
     this.dimTokens(hide && j ? j.runner : null);
     for (const s of this.st.values()) this.drawPoint(ctx, s.last, g, t, s === act && s.act ? alpha : 0);
-    for (const [, o] of this.outs) this.drawOut(ctx, o, g, (now - o.at) / 1500);
+    for (const [, o] of this.outs) if (o.map === m.id) this.drawOut(ctx, o, g, (now - o.at) / 1500); // (audit 25 Dec 2026: not on another map the GM went on to)
     if (j && alpha > 0) { this.drawRunner(ctx, j, g, t, alpha, gl); this.drawFloor(ctx, act, j, g, t, now, alpha); }
   }
 
@@ -341,7 +349,8 @@ class NetView {
       if (!k.placed && now >= k.born) { // seat it: where the shapes are fullest under the whole skull, on what the table sees of the picture
         let best = null; const T = this.sv.tableRectInMap();
         let x0 = Math.max(p.x, T.x); let y0 = Math.max(p.y, T.y); let x1 = Math.min(p.x + p.w, T.x + T.w); let y1 = Math.min(p.y + p.h, T.y + T.h);
-        if (x1 - x0 < k.h * 1.5 || y1 - y0 < k.h * 1.5) { x0 = p.x; y0 = p.y; x1 = p.x + p.w; y1 = p.y + p.h; }
+        if (x1 - x0 < 12 * g || y1 - y0 < 12 * g) { // (audit 25 Dec 2026: it was one and a half skulls; since they are 22 to 30 squares high no table was big enough, and they came up anywhere on the picture)
+          x0 = p.x; y0 = p.y; x1 = p.x + p.w; y1 = p.y + p.h; }
         const at = (x, y) => NetGL.flowShow((x - j.x) / g, (y - j.y) / g, L.flow, t, L.drift);
         for (const q of [1, 0.5]) { // (a small map: closer to the edge, the runner and each other)
           const mg = k.h * 0.15 * q; // (bigger than the shapes and partly off the table: only parts of it show)
@@ -443,9 +452,9 @@ class NetView {
     const ringA = f >= 12 ? 0.3 : f >= 11 ? 0.6 : 1;
     for (const l of m.layers || []) {
       if (l.role !== 'token' || l.id === j.runner || (!sv.gm && l.hidden)) continue;
-      const tk = sv.token(l.id); if (!tk) continue;
+      const tk0 = sv.token(l.id); if (!tk0) continue; const sh = sv.shares && sv.shares.get(l.id); const f1 = sv.spanOf(tk0); const tk = sh ? { x: tk0.x + sh[0] * f1, y: tk0.y + sh[1] * f1, wide: f1 / 2 } : { ...tk0, wide: f1 }; // (a shared square: round the token as it is drawn)
       const inz = this.zoneAt(tk.x, tk.y); if (inz < 0.05) continue; // (outside the bubble a token stays as it is)
-      const ally = allies.has(l.id); const col = ally ? NETRUN.ALLY : acc; const r = (tk.size || 1) * g * 0.5 * 1.18;
+      const ally = allies.has(l.id); const col = ally ? NETRUN.ALLY : acc; const r = tk.wide * 0.5 * 1.18;
       ctx.globalAlpha = alpha * ringA * inz; ctx.strokeStyle = netRgb(col, 0.95); ctx.lineWidth = g * 0.04;
       const hex = (cx, cy, rr) => { ctx.beginPath(); for (let i = 0; i < 6; i++) { const a = (i * Math.PI) / 3 + Math.PI / 6; const px = cx + Math.cos(a) * rr; const py = cy + Math.sin(a) * rr; if (i) ctx.lineTo(px, py); else ctx.moveTo(px, py); } ctx.closePath(); };
       hex(tk.x, tk.y, r); ctx.stroke();
@@ -475,9 +484,9 @@ class NetView {
   }
   // the runner: a cyan ring; in a glitch it flickers red and a red reticle closes on the token
   drawRunner(ctx, j, g, t, alpha, gl) {
-    const tok = this.sv.token(j.runner); if (!tok) return;
+    const tok0 = this.sv.token(j.runner); if (!tok0) return; const sh = this.sv.shares && this.sv.shares.get(j.runner); const f1 = this.sv.spanOf(tok0); const tok = sh ? { id: tok0.id, x: tok0.x + sh[0] * f1, y: tok0.y + sh[1] * f1, wide: f1 / 2 } : { ...tok0, wide: f1 };
     this.stats.runner = tok.id;
-    const C = gl > 0.3 && netHash(Math.floor(t * 20)) > 0.4 ? NETRUN.RED : NETRUN.CYAN; const r = (tok.size || 1) * g * 0.5 * 1.14;
+    const C = gl > 0.3 && netHash(Math.floor(t * 20)) > 0.4 ? NETRUN.RED : NETRUN.CYAN; const r = tok.wide * 0.5 * 1.14;
     ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha;
     ctx.strokeStyle = netRgb(C, 0.22); ctx.lineWidth = g * 0.16; ctx.beginPath(); ctx.arc(tok.x, tok.y, r, 0, Math.PI * 2); ctx.stroke();
     ctx.strokeStyle = netRgb(C, 0.95); ctx.lineWidth = g * 0.05; ctx.stroke();
@@ -687,7 +696,7 @@ class NetView {
       // (6 Dec 2026, Glinn: "so that the token is not completely covered") a light a token carries is a small node on
       // the token's rim, lower left (the token's own badges are at its right), without the glow and the ping: the portrait stays free
       const tk = f.attachTo ? sv.token(f.attachTo) : null;
-      if (tk) { const rr = (tk.size || 1) * g * 0.5 * 1.16 * Math.SQRT1_2; q = { x: q.x - rr, y: q.y + rr }; this.stats.carried++; }
+      if (tk) { const rr = sv.spanOf(tk) * 0.5 * 1.16 * Math.SQRT1_2; q = { x: q.x - rr, y: q.y + rr }; this.stats.carried++; }
       ctx.globalAlpha = alpha * vis;
       const col = netHex(f.color, f.kind === 'light' ? [255, 207, 138] : [255, 180, 90]);
       const sd = netHash(f.id.length * 13 + q.x * 7 + q.y * 3);
@@ -724,10 +733,10 @@ class NetView {
     gr.addColorStop(0, netRgb(C, 0.55 * pulse)); gr.addColorStop(0.35, netRgb(C, 0.18 * pulse)); gr.addColorStop(1, netRgb(C, 0));
     ctx.fillStyle = gr; ctx.beginPath(); ctx.arc(j.x, j.y, r * 1.8, 0, Math.PI * 2); ctx.fill();
     ctx.lineWidth = g * 0.045; ctx.strokeStyle = netRgb(C, 0.85);
-    const a0 = (t * netTurns(124)) % (Math.PI * 2);
+    const a0 = (t * netTurns(124)) % (Math.PI * 2); const a1 = -((t * netTurns(87)) % (Math.PI * 2)); // (audit 25 Dec 2026: the outer arcs turned by 0.7 of the inner ring's angle and jumped back 18 degrees each time that came round, every 5 s)
     for (let i = 0; i < 3; i++) { ctx.beginPath(); ctx.arc(j.x, j.y, r * 0.62, a0 + i * 2.094, a0 + i * 2.094 + 1.2); ctx.stroke(); }
     ctx.lineWidth = g * 0.025; ctx.strokeStyle = netRgb(C, 0.5);
-    for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(j.x, j.y, r * 0.9, -a0 * 0.7 + i * 1.571, -a0 * 0.7 + i * 1.571 + 0.6); ctx.stroke(); }
+    for (let i = 0; i < 4; i++) { ctx.beginPath(); ctx.arc(j.x, j.y, r * 0.9, a1 + i * 1.571, a1 + i * 1.571 + 0.6); ctx.stroke(); }
     ctx.fillStyle = netRgb([220, 250, 255], 0.9); ctx.beginPath(); ctx.arc(j.x, j.y, g * 0.08, 0, Math.PI * 2); ctx.fill();
     for (let i = 0; i < 5; i++) { // sparks
       const ph = (t * 0.9 + i * 0.37) % 1; const a = netHash(i + Math.floor(t * 0.9 + i * 0.37) * 7) * 6.283;
@@ -833,7 +842,7 @@ class NetView {
     if (f.links && f.links.length) return f.links;
     const sv = this.sv; const m = sv.map; const out = [];
     for (const w of m.walls || []) if (w.door === 1 && w.kind !== 'invisible') out.push(`w:${w.id}`);
-    for (const d of (m.os && m.os.doors) || []) out.push(`w:${d.id}`);
+    for (const d of (m.os && m.os.doors) || []) if (d.door !== 2 && d.kind !== 'window') out.push(`w:${d.id}`); // (audit 25 Dec 2026: a line on the TV gave a drawn map's secret doors away)
     for (const x of m.fx || []) if ((x.kind === 'light' || (x.kind === 'emitter' && x.bright > 0)) && sv.shown(x)) out.push(`f:${x.id}`);
     for (const d of (this.info && this.info.sec) || []) out.push(`m:${d.id}`);
     return out;
@@ -1024,5 +1033,6 @@ class NetView {
     if (this.ind) { for (const el of this.ind) el.remove(); this.ind = null; }
     this.sv.root.classList.remove('sv-net-on');
   }
-  clearDrawn() { if (this.c2) { this.c2.ctx.setTransform(1, 0, 0, 1, 0, 0); this.c2.ctx.clearRect(0, 0, this.c2.el.width, this.c2.el.height); } if (this.gl) this.gl.L.clear(); this.sv.root.classList.remove('sv-net-on'); this.markRunner(null); this.stats.hidden = false; }
+  // (audit 25 Dec 2026: and the hole in the light, the weather and the rest: jacked out while nothing was drawn, under a blackout, it stayed)
+  clearDrawn() { this.maskLayers(null); this.dimTokens(null); if (this.c2) { this.c2.ctx.setTransform(1, 0, 0, 1, 0, 0); this.c2.ctx.clearRect(0, 0, this.c2.el.width, this.c2.el.height); } if (this.gl) this.gl.L.clear(); this.sv.root.classList.remove('sv-net-on'); this.markRunner(null); this.stats.hidden = false; }
 }

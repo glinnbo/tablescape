@@ -215,4 +215,46 @@ module.exports = (area) => {
     t.eq(missing, [], 'labels the search does not know yet (SETTING_LINES in gm.js)');
     t.eq(gone, [], 'lines in SETTING_LINES that no section shows any more');
   }, { ms: 60000 });
+
+  // (Glinn 25 Dec 2026) what is on says "Take off", as Enter then does; also when it changes while the list is open
+  area.quick('Search says Take off for a weather, an overlay or a sound that is on, Set and its own words when it is not', async (t) => {
+    await t.calm();
+    const verb = (key) => t.g(`(() => { const r = [...document.querySelectorAll('#cmdk .ck-row')].find((x) => x.dataset.key === ${JSON.stringify(key)}); return r ? r.querySelector('.ck-verb').textContent.replace(/ ⏎$/, '') : null; })()`);
+    const says = (key, w, what) => t.until(async () => (await verb(key)) === w, 3000, what);
+    const pick = (key) => t.g(`[...document.querySelectorAll('#cmdk .ck-row')].find((x) => x.dataset.key === ${JSON.stringify(key)}).click()`);
+    const raining = () => M(t).weather.name === 'Rain' && M(t).weather.layers.some((l) => !l.dying);
+    const was = structuredClone(M(t).weather);
+    try {
+      await t.cmd('weather.preset', { name: 'None', layers: [] });
+      await type(t, 'rain');
+      await says('wx:rain', 'Set', 'no rain: Set');
+      await pick('wx:rain');
+      await t.until(raining, 3000, 'Set: it rains');
+      await type(t, 'rain');
+      await says('wx:rain', 'Take off', 'it rains: Take off');
+      await t.cmd('weather.preset', { name: 'None', layers: [] });
+      await says('wx:rain', 'Set', 'off meanwhile, the list still open: Set again');
+      await pick('wx:rain');
+      await t.until(raining, 3000, 'it rains again');
+      await type(t, 'rain');
+      await says('wx:rain', 'Take off', 'Take off');
+      await pick('wx:rain');
+      await t.until(() => !raining(), 3000, 'Take off: no rain');
+      await t.g(`Play.Search._loadLib()`);
+      for (const [cat, role] of [['sounds', 'audio'], ['overlays', 'overlay']]) {
+        const x = t.lib(cat).find((y) => !/^Audio\/SFX\//i.test(y.rel) && !L(t).some((l) => l.path === y.path)); if (!x) continue;
+        const key = `lib:${x.rel}`; const on = () => L(t).some((l) => l.role === role && l.path === x.path);
+        const acts = async () => ((await t.g(`Play.Search._results(${JSON.stringify(x.name)})`)).find((r) => r.key === key) || { acts: [] }).acts;
+        const off = await acts();
+        t.ok(off.length && !off.includes('Take off'), `${cat}: not on the map, its own words`, off);
+        await t.cmd('layer.add', { path: x.path, role });
+        await t.until(async () => (await acts())[0] === 'Take off', 3000, `${cat}: on the map, Take off first`);
+        t.eq((await acts()).slice(1), off, 'its other words after it');
+        await type(t, x.name);
+        await t.until(() => verb(key), 3000, 'its line');
+        await pick(key);
+        await t.until(() => !on(), 3000, `${cat}: taken off`);
+      }
+    } finally { await press(t, 'Escape'); await t.cmd('weather.preset', { name: was.name || 'None', layers: was.layers || [] }); }
+  });
 };

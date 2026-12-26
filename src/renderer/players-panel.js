@@ -13,7 +13,7 @@ const PlayersPanel = (() => {
   const { h, iconEl, toast, openMenu, askText } = UI;
   // (audit YM30) no clock counting seconds: "moving" for 5 s after a step, else only the state
   const ago = (t) => (t && Date.now() - t < 5000 ? ' · moving' : '');
-  const WHY = { off: 'moving off', noMap: 'nothing on the table', noToken: 'no token on this map', paused: 'paused', hex: 'hex grid', turn: 'not their turn', world: 'world map on the table' };
+  const WHY = { off: 'moving off', noMap: 'nothing on the table', noToken: 'no token on this map', paused: 'paused', turn: 'not their turn', world: 'world map on the table' };
   // (5 Dec 2026: the carried lights of every ruleset, fx-data.js CARRIES: their names and icons)
   const carryLook = (k) => (k === 'custom' ? { label: 'Own light', icon: 'bulb' } : k === 'none' || !FXDATA.carryOf(k) ? { label: 'No light', icon: 'circle-off' } : FXDATA.carryOf(k));
 
@@ -183,14 +183,13 @@ const PlayersPanel = (() => {
         paint(); placeSide();
       });
 
-      // state chips instead of sentences (audit PHONE-4): a fight, the pace, a hex map
+      // state chips instead of sentences (audit PHONE-4): a fight, the pace
       const chips = h('div', { class: 'pp-chips' });
       c().bind(() => {
-        const v = P(); const sig = JSON.stringify([!!v.fight, v.pace === 'paused', !!v.hex]);
+        const v = P(); const sig = JSON.stringify([!!v.fight, v.pace === 'paused']);
         if (chips.dataset.sig === sig) return; chips.dataset.sig = sig;
         chips.replaceChildren(...[v.fight ? h('span', { class: 'chip on', 'data-tip': 'A turn order is running: only the player whose turn it is moves' }, iconEl('swords'), 'Fight: turns') : null,
-          v.pace === 'paused' ? h('span', { class: 'chip on', 'data-tip': 'Nobody moves until you let them again' }, iconEl('player-pause'), 'Paused') : null,
-          v.hex ? h('span', { class: 'chip warn', 'data-tip': 'The phones can\'t step on a hex grid yet (square grids only)' }, iconEl('hexagon'), 'Hex: no moving') : null].filter(Boolean));
+          v.pace === 'paused' ? h('span', { class: 'chip on', 'data-tip': 'Nobody moves until you let them again' }, iconEl('player-pause'), 'Paused') : null].filter(Boolean));
       });
       const fold = h('details', { class: 'sfx-details pp-rules' }, h('summary', null, 'Phone rules'), h('div', { class: 'stack' },
         pace, rules, h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Message on the join card'), msgBox), other));

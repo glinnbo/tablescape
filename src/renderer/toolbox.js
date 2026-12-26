@@ -26,7 +26,7 @@ const Toolbox = (() => {
       ctx.refreshPop();
     }
     // F5: a sound put into (or taken out of) Audio/SFX shows in the Soundboard by itself (main.js watchSfx)
-    if (ts.onEvent) ts.onEvent((e) => { if (e && e.kind === 'library') loadLib(true); });
+    if (ts.onEvent) ts.onEvent((e) => { if (e && e.kind === 'library' && libAt) loadLib(true); }); // (audit 25 Dec 2026: once a panel here has asked for it, as the other panels)
 
     // =====================================================================
     // Talk
@@ -60,7 +60,7 @@ const Toolbox = (() => {
     }
     async function talkToggle(it) {
       const alpha = await hasAlpha(it);
-      const r = await cmd('talk.toggle', { path: it.path, alpha });
+      const r = await cmd('talk.toggle', { path: it.path, alpha, in: true });
       if (r && r.ok) ts.library('touch', it.path);
       else if (r && r.error) toast(r.error, { kind: 'error', ms: 3500 }); // (Prototype 14: not from the campaign page)
       return r;
@@ -74,11 +74,11 @@ const Toolbox = (() => {
       if (!it || !it.path) return null;
       const t = S().talk; const i = onStage(it.path);
       TalkStage.pick(it.path);
-      if (i >= 0) { if (i < t.cast.length - 1) return cmd('talk.toggle', { path: it.path }); TalkStage.refresh(); if (o.say) toast(`${String(t.cast[i].name || it.name || '').replace(/[_-]+/g, ' ')} speaks`, { ms: 1600 }); return { ok: true }; }
+      if (i >= 0) { if (i < t.cast.length - 1) return cmd('talk.toggle', { path: it.path, in: true }); TalkStage.refresh(); if (o.say) toast(`${String(t.cast[i].name || it.name || '').replace(/[_-]+/g, ' ')} speaks`, { ms: 1600 }); return { ok: true }; }
       const out = t && t.cast.length >= 5 ? t.cast[0] : null;
       if (o.hidden) await cmd('talk.fx', { path: it.path, hidden: true }); // (first: the TV never shows it uncovered)
       const r = await talkToggle(it);
-      if (r && r.ok && out) { // (audit YK14: Undo puts the same five back, each where it stood, the same one speaking)
+      if (r && r.ok && out && !r.front) { // (audit YK14: Undo puts the same five back, each where it stood, the same one speaking)
         toast(r.label || `${out.name} stepped out: five stand there at most`, { ms: 6000, undo: async () => { // (YT10.5: with the arrow, as every Undo)
           if (r.undo) return cmd(r.undo.type, r.undo.payload);
           await cmd('talk.toggle', { path: it.path, out: true });
@@ -251,7 +251,7 @@ const Toolbox = (() => {
         const list = cur === 'all' ? NONE : listOf(cur);
         const rdy = new Set(ready.map((x) => x.path));
         const t = S().talk;
-        const sig = JSON.stringify([cur, ch && ch.id, ch && ch.name, list.map((x) => [x.path, x.missing, rdy.has(x.path)]), t && t.cast.map((x) => x.path), (S().settings && S().settings.portraitSize) || {}, (S().settings && S().settings.portraitOffset) || {}, (S().settings && S().settings.portraitFx) || {}]);
+        const sig = JSON.stringify([cur, ch && ch.id, ch && ch.name, list.map((x) => [x.path, x.missing, rdy.has(x.path)]), t && t.cast.map((x) => x.path), (S().settings && S().settings.portraitSize) || {}, (S().settings && S().settings.portraitOffset) || {}, (S().settings && S().settings.portraitFx) || {}, (S().settings && S().settings.portraitMirror) || {}]); // (audit 25 Dec 2026: and mirrored: the Mirror button did not light up)
         if (strip.dataset.sig === sig) return;
         strip.dataset.sig = sig;
         allEl.hidden = cur !== 'all'; row.hidden = cur === 'all';
@@ -419,8 +419,8 @@ const Toolbox = (() => {
         'Drag a handout onto the hotbar to show it with a number key. Drag the window\'s bottom right corner: the small TV grows with it.'],
       break: ['The map blurs and a dial counts down on the table.', 'At zero a soft chime plays and the map comes back.', '+5 min adds time while it runs.'],
       notes: ['Saved with the campaign as you type.', 'Time stamp writes the time, the map and the round where the cursor is.', 'Export writes it into a text file in the campaign\'s Session logs folder.'],
-      lights: ['The lamps take the colours of the TV and flash with lightning, explosions and spells.', 'Room light: warm and bright. Off: the lamps switch off. Let go: they go back to how they were.', '−20 % and +20 % work on the hotbar too (right-click them).',
-        'Lamps: try a lamp by hand. Brightest and Darkest also limit it in the game.', 'Fine-tuning → Moods: the Ambience lamps in each one; a change shows on the lamps for a few seconds.',
+      lights: ['The lamps take the colours of the TV and flash with lightning, explosions and spells.', 'Room light: warm and bright. Off: the lamps switch off. As before: they go back to how they were.', '−20 % and +20 % work on the hotbar too (right-click them).',
+        'Lamps: try a lamp by hand. Brightest and Darkest also limit it in the game.', 'Fine-tuning → Light: the Ambience lamps in each one; a change shows on the lamps for a few seconds.',
         'Effects: Try plays one on the Effects lamps; switched off, the game no longer flashes it.'],
       get chars() { const C = RL().card; const kept = [C.insp ? 'inspiration' : C.hero ? 'hero points' : null, C.exh ? 'exhaustion' : null, C.ds ? 'death saves' : null].filter(Boolean);
         return ['Only you see this.', `HP and conditions come from the turn order${kept.length ? `; ${kept.join(', ')} stay with the campaign` : ''}.`]; },
@@ -430,7 +430,7 @@ const Toolbox = (() => {
         'Cursor (a corner of the phone\'s stick): the stick becomes a touchpad and the ghost finds its own way to the cursor, round walls and tokens, only through what the table shows. A tap pins the way.',
         'Aim: a line from the token to the cursor and its length, as the ruler measures. Ping pings at the cursor while it is out.',
         'End turn: the player taps it twice on their turn and the turn order moves on. Players set their own conditions in the phone\'s Character tab. Both can be switched off here.', `Sight, ${RL().card.dark === 'switch' ? 'seeing in the dark' : 'darkvision'} and light of a player token: click its name on the map.`,
-        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Right-click a phone: count the turn anew, No character.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks the game\'s usual speed.',
+        'Hand a token: any token on the table (a familiar, a summoned beast) for a phone.', 'Click a character: its card has Count anew, and No character under Another character.', 'These rules belong to this campaign.', 'Speed: each player\'s character card; a card without one walks the game\'s usual speed.',
         'Every phone shows whose turn it is, who comes next and "Next: you". Enemies show as "??" until you click their name in the turn order: Reveal name and picture.',
         'Message on the join card: a line or two on the code on the TV, e.g. the Wi-Fi\'s name and password.',
         'Phones and tablets connect over your home network; Tablescape settings → This screen switches that off.']; },
@@ -650,8 +650,12 @@ const Toolbox = (() => {
       if (!sSheet) return;
       const p = boardPads().find((x) => x.key === sSheet.key);
       if (!p) { closeSoundSheet(); return; }
-      const set = padSet()[p.key] || {};
-      const put = (patch) => { ts.settings({ soundPad: { key: p.key, pad: { ...set, ...patch } } }); setTimeout(fillSoundSheet, 60); };
+      // (audit 25 Dec 2026, as TV8 in the effects' sheet: what was just clicked is kept until the settings are back with it. On a
+      // big campaign they take longer than the 60 ms: the sheet showed the old values, and the next click dropped the first)
+      const saved = padSet()[p.key] || {}; const sig = (q) => JSON.stringify([!!q.loop, q.vol ?? 1, !!q.hidden, !!q.star]);
+      if (sSheet.pending && sig(saved) === sig(sSheet.pending)) sSheet.pending = null;
+      const set = sSheet.pending || saved; if (sSheet.pending) p.fav = !!set.star;
+      const sh = sSheet; const put = (patch) => { const next = { ...(sh.pending || set), ...patch }; sh.pending = next; ts.settings({ soundPad: { key: p.key, pad: next } }); setTimeout(fillSoundSheet, 60); };
       const si = starredPads().findIndex((x) => x.key === p.key);
       const vol = h('input', { type: 'range', min: 0, max: 1, step: 0.01, value: set.vol ?? 1, 'aria-label': 'Its volume' });
       const out = h('output', {}, `${Math.round((set.vol ?? 1) * 100)}%`);
@@ -1212,7 +1216,10 @@ const Toolbox = (() => {
       { kind: 'text', label: 'Your own text …', tip: 'A text column with your name for it' },
     ];
     const baseOf = (n) => String(n).replace(/\s*\d+$/, '').trim() || String(n);
-    const numOrNull = (v) => { const t = String(v ?? '').trim(); return t === '' || !Number.isFinite(Number(t)) ? null : Math.round(Number(t)); };
+    // (Glinn 25 Dec 2026: a comma counts as a dot; "12,5" counted as empty, and the number that was there was gone. notNum: something typed that is no number: what was there stays)
+    const numOrNull = (v) => { const t = String(v ?? '').trim().replace(',', '.'); return t === '' || !Number.isFinite(Number(t)) ? null : Math.round(Number(t)); };
+    const turnOrNull = (v) => (numOrNull(v) == null ? null : Math.round(Number(String(v).trim().replace(',', '.')) * 10) / 10); // (Glinn 26 Dec 2026: 12.5 stays, between 12 and 13)
+    const notNum = (v) => String(v ?? '').trim() !== '' && numOrNull(v) == null;
     const sgn = (n) => (n > 0 ? `+${n}` : n < 0 ? `−${Math.abs(n)}` : '+0');
     let iniFocus = null; // after the list redraws, this field gets the keyboard: { f, value?, pos? }
 
@@ -1383,9 +1390,10 @@ const Toolbox = (() => {
     function initCell(I, e, gid) {
       const key = gid ? `g:${gid}` : e.id;
       const tip = e.roll ? `Rolled ${e.roll.d20} ${sgn(e.roll.bonus)}` : null;
-      const num = h('input', { type: 'text', inputmode: 'numeric', class: `ini-num ${e.roll && e.roll.d20 === (e.roll.die || 20) ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}${iniRolled && Date.now() < iniRolled.until && iniRolled.ids.has(e.id) ? ' rolled' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
+      const num = h('input', { type: 'text', inputmode: 'decimal', class: `ini-num ${e.roll && e.roll.d20 === (e.roll.die || 20) ? 'nat20' : e.roll && e.roll.d20 === 1 ? 'nat1' : ''}${iniRolled && Date.now() < iniRolled.until && iniRolled.ids.has(e.id) ? ' rolled' : ''}`, value: e.init ?? '', placeholder: '–', 'aria-label': `Initiative of ${e.name}`, 'data-tip': tip, dataset: { f: `init:${key}` }, spellcheck: 'false' });
       const commit = (jump) => {
-        const v = numOrNull(num.value);
+        if (notNum(num.value)) { num.value = e.init ?? ''; if (jump) num.select(); toast('A number, like 12'); return; }
+        const v = turnOrNull(num.value);
         const same = v === (e.init ?? null);
         if (jump) { // the next one without a number gets the keyboard
           const fields = [...document.querySelectorAll('.fp[data-id="init"] .ini-num')];
@@ -1451,7 +1459,7 @@ const Toolbox = (() => {
       const inp = h('input', { type: 'text', inputmode: numeric ? 'numeric' : null, class: `ini-in ${numeric ? 'num' : ''}`, value: v ?? '', placeholder: numeric ? '–' : '', 'aria-label': `${col.name} of ${e.name}`, dataset: { f }, spellcheck: 'false' });
       inp.addEventListener('focus', () => inp.select());
       inp.addEventListener('keydown', (ev) => colKey(ev, I, inp, col.id, v ?? ''));
-      inp.addEventListener('change', () => set(numeric ? numOrNull(inp.value) : inp.value));
+      inp.addEventListener('change', () => { if (numeric && notNum(inp.value)) { inp.value = v ?? ''; toast('A number, like 12'); return; } set(numeric ? numOrNull(inp.value) : inp.value); });
       return inp;
     }
 
@@ -1531,7 +1539,7 @@ const Toolbox = (() => {
         openMenu(r.left, r.bottom + 4, [
           ...out.map((n) => ({ icon: 'user', label: n, action: () => cmd('init.addPc', { name: n }).then((x) => { if (x && x.ok && x.label) iniUndo(x); else if (x && x.error) toast(x.error, { kind: 'error' }); }) })),
           ...(out.length ? ['-'] : [{ icon: 'check', label: 'Everyone in the party is in the list', disabled: true }, '-']),
-          { icon: 'user-plus', label: 'A new player for the party …', action: async () => { const n = await askText('A new player', '', { ok: 'Add', placeholder: 'Their character\'s name' }); if (n) cmd('party.set', { names: [...party, n] }); } },
+          { icon: 'user-plus', label: 'A new player for the party …', action: async () => { if (party.length >= 12) { toast('12 players at most'); return; } const n = await askText('A new player', '', { ok: 'Add', placeholder: 'Their character\'s name' }); if (!n) return; if (party.some((x) => x.toLowerCase() === n.toLowerCase())) { toast(`${n} is already in the party`); return; } cmd('party.set', { names: [...party, n] }); } }, // (audit 25 Dec 2026: said, as in Players; "ayla" beside Ayla too)
         ]);
       }, { kind: 'small', tip: out.length ? `Back into the turn order: ${out.join(', ')}` : 'Players of the party who are not in the list; a new player' });
       if (out.length) b.classList.add('has-out');

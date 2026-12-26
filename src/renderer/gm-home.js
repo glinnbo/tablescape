@@ -114,7 +114,7 @@ const Home = (() => {
     if (!p || !el.libLost) return;
     el.libLost.hidden = false;
     el.libLost.replaceChildren(iconEl('alert-triangle'), h('span', {}, `Your library at ${p} is not reachable`),
-      h('button', { class: 'btn small', onclick: async () => { const r = await window.ts.app('library.retry').catch(() => null); if (!r || !r.ok) toast('Still not reachable', { kind: 'error' }); } }, 'Try again'));
+      h('button', { class: 'btn small', onclick: async () => { const r = await window.ts.app('library.retry').catch(() => null); if (r && r.canceled) return; if (!r || !r.ok) toast('Still not reachable', { kind: 'error' }); } }, 'Try again'));
   }
   // scaled to the window like a game: drawn for W0 x H0; a wider or taller window gets more room, not bigger type.
   // The campaign and its menu keep at least AIR above and below: a short window makes it all a bit smaller instead.
@@ -764,11 +764,16 @@ const Home = (() => {
     const add = h('input', { type: 'text', class: 'pl-add', placeholder: 'Names, with commas', 'aria-label': 'New player', spellcheck: 'false' }); // (YA37)
     const addIt = () => {
       const typed = add.value.split(',').map((x) => x.trim()).filter(Boolean);
-      const names = typed.filter((x, i, a) => a.indexOf(x) === i && !C().party.includes(x));
-      const twice = [...new Set(typed.filter((x, i, a) => a.indexOf(x) !== i || C().party.includes(x)))]; // (YA37: a double is said, not dropped silently)
+      const had = (x, i) => { const q = x.toLowerCase(); return typed.findIndex((y) => y.toLowerCase() === q) !== i || C().party.some((y) => y.toLowerCase() === q); }; // (audit 25 Dec 2026: "ayla" beside Ayla too, as Rename says it)
+      const names = typed.filter((x, i) => !had(x, i));
+      const twice = [...new Set(typed.filter(had))]; // (YA37: a double is said, not dropped silently)
       if (twice.length) toast(`${twice.join(', ')} ${twice.length > 1 ? 'are' : 'is'} already in the party`);
       if (!names.length) { add.value = ''; return; }
-      cmd('party.set', { names: [...C().party, ...names] }); add.value = '';
+      add.value = '';
+      cmd('party.set', { names: [...C().party, ...names] }).then((r) => { // (Glinn 25 Dec 2026: the 13th was dropped without a word; the names that did not fit stay in the field)
+        if (!r || !r.over) return;
+        add.value = [...r.over, add.value.trim()].filter(Boolean).join(', '); toast('12 players at most');
+      });
     };
     add.addEventListener('keydown', (e) => { if (e.key === 'Enter') { e.preventDefault(); addIt(); } e.stopPropagation(); });
     // YU7: the phones' one switch (the same as Tablescape settings → This screen) at the foot

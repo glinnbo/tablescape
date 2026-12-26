@@ -70,6 +70,7 @@ const PartyTool = (() => {
       arm(false);
       return true;
     }
+    function dropAim() { if (aim) { aim = null; hideGhost(); } } // (audit 25 Dec 2026: another map is opened: the ring of the first click stayed on it)
     function hideGhost() { if (ghost) ghost.style.display = 'none'; document.body.classList.remove('placing-party'); }
     // how far the new party will see: without walls the circle it reveals, with walls the reach of its torch
     const ringFt = () => (walled() ? (FXDATA.carryOf(R().light.first) || { dim: 40 }).dim : OPEN_FT);
@@ -174,7 +175,7 @@ const PartyTool = (() => {
       const g = map().grid;
       const p = keyAt && keyAt.id === f.id && Date.now() - keyAt.t < 1000 ? keyAt : view().fxPos(f);
       const l = Geom.toLocal(g, p.x, p.y);
-      const n = Geom.fromLocal(g, l.u + dir[0] * g.size, l.v + dir[1] * g.size);
+      const n = Geom.isHex(g) && f.snap !== false ? Geom.hexStep(g, p, dir[0], dir[1], 1) : Geom.fromLocal(g, l.u + dir[0] * g.size, l.v + dir[1] * g.size); // (4.1: hexes as a token walks them)
       const q = at(f, n.x, n.y);
       keyAt = { id: f.id, x: q.x, y: q.y, t: Date.now() };
       cmd('fx.update', { id: f.id, x: q.x, y: q.y, attachTo: null, final: true, coalesce: `party-keys-${f.id}` });
@@ -275,7 +276,7 @@ const PartyTool = (() => {
       else if (ui.party.sel && ui.selFx !== ui.party.sel) view().selectFx(ui.selFx || null);
     }
 
-    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, renameParty, parties, owns: (k) => k === 'partymove', CARRY, carries, arm, cancel, hover, leave, armed, carryOf };
+    return { pointerDown, pointerMove, pointerUp, key, buildPop, toolChanged, addParty, renameParty, parties, owns: (k) => k === 'partymove', CARRY, carries, arm, cancel, dropAim, hover, leave, armed, carryOf };
   }
 
   return { create, CARRY };

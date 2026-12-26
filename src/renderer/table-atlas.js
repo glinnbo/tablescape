@@ -384,7 +384,7 @@ void main() {
     let cam = null; let camT = null; let look = null; let lookT = null;
     let edit = null; // the GM's own way of looking at it: { cam: { cx, cy, S }, plain: true } (null: as on the TV)
     let selected = null; let onDraw = null;
-    let surfRect = null; let surfPpi = 1; let surfSig = ''; let surfOk = false; let texDirty = false;
+    let surfRect = null; let surfPpi = 1; let surfSig = ''; let surfOf = []; let surfOk = false; let texDirty = false;
     let drawnSig = ''; let mistSig = ''; let labelSig = '';
     let quality = 1; let slow = 0; let lastDraw = 0;
     // (Beta 3.13) travelling from one map into another: the camera dives into a place (or pulls away), the mist closes
@@ -771,7 +771,7 @@ void main() {
         out.push({ id: m.id, kind: m.kind, x: m.x, y: m.y, color: m.color || '#e3963e', title: m.title || m.label || '', sub: m.kind === 'counter' ? String(m.value) : m.sub || '', n: m.n, style: STYLES[m.style] ? m.style : 'medallion', icon: m.icon || 'flag',
           note: cur.note && cur.note.id === m.id ? m.note : '', hidden: !!m.hidden, leads: !!(m.to && opts.edit) }); // (Second Builder (second-cartographer-polish): the door mark is the GM's only)
       }
-      for (const l of map.layers || []) if (l.role === 'token' && !l.hidden) out.push({ id: l.id, kind: 'token', x: l.x, y: l.y, url: l.url, size: (l.size || 1) * ((map.grid && map.grid.size) || 1) });
+      for (const l of map.layers || []) if (l.role === 'token' && !l.hidden) out.push({ id: l.id, kind: 'token', x: l.x, y: l.y, url: l.url, size: Geom.tokenSpan(map.grid, l.size || 1) * ((map.grid && map.grid.size) || 1) });
       if (opts.edit) for (const d of map.draw || []) if (d.kind === 'text') out.push({ id: d.id, kind: 'text', x: d.x, y: d.y + (d.size || 0) * 0.62 }); // (the GM grabs a written label by a small handle; Second Builder (second-cartographer-polish): just under its letters, not on them)
       return out;
     }
@@ -906,6 +906,7 @@ void main() {
         // under the mist: the other map
         cur = { ...T.next }; lookT = { ...FLAT, ...cur.look }; camT = camOf(cur.map.view);
         surfSig = ''; surfOk = false; labelSig = ''; drawnSig = ''; mistSig = '';
+        letGo(); // (audit 25 Dec 2026: DR7 for a trip too: travelling through a place, the videos of the map before went on decoding unseen)
         // into a region: it is seen from further away at first and comes nearer; back out: the world map is seen close
         // at the place that led there, and the camera pulls back to where it was
         T.cam0 = T.dir === 'in' ? { cx: camT.cx, cy: camT.cy, S: camT.S * 1.9 } : { cx: T.x ?? camT.cx, cy: T.y ?? camT.cy, S: camT.S * (T.x != null ? 0.25 : 0.45) };
@@ -952,7 +953,11 @@ void main() {
       if (opts.edit) { viewPx = H / 2 / cam.S; viewStep = Math.round(Math.log2(viewPx) * 2); }
       // the surface, when the map changed (a video picture: a few times a second)
       stepWalk(t);
-      const sig = surfaceSig(cur.map);
+      // (audit 25 Dec 2026: what it is made of is only read again when one of its parts is another one: every state brings new
+      // ones, and a picture that has come clears surfSig. It was all written out for every frame, each pen point and road)
+      const of = [cur.map.bg, cur.map.grid, cur.map.layers, cur.map.draw, cur.map.marks, gl, plain(), viewStep, walkTick];
+      const sig = surfSig && of.every((x, i) => x === surfOf[i]) ? surfSig : surfaceSig(cur.map);
+      surfOf = of;
       if (sig !== surfSig || (liveVideo && t - lastVideoT > 80)) { surfSig = sig; lastVideoT = t; if (!paintSurface()) surfOk = false; }
       live = liveAssets(cur.map);
       const A = air();
@@ -989,6 +994,15 @@ void main() {
     }
     function stop() { running = false; if (raf) cancelAnimationFrame(raf); raf = 0; for (const m of media.values()) if (m.kind === 'video' && m.el) { try { m.el.pause(); } catch {} } }
 
+    function letGo() {
+      const used = new Set([cur.map.bg && cur.map.bg.url, ...((cur.map.layers || []).map((l) => l.url))].filter(Boolean));
+      for (const [url, m] of [...media]) {
+        if (used.has(url)) continue;
+        if (m.kind === 'video' && m.el) { try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch { /* (gone already) */ } }
+        if (m.tex && gl) { try { gl.deleteTexture(m.tex); } catch { /* (the context is gone) */ } }
+        media.delete(url);
+      }
+    }
     // the newest state. The map changes at once: on the TV the table's map-switch animation covers it meanwhile (table.js)
     function set(s) {
       viewInfo = s.view || viewInfo;
@@ -1013,15 +1027,7 @@ void main() {
       root.classList.add('on');
       // (bug hunt DR7, 30 Nov 2026: another map: what only the map before used is let go. Every picture and video of the
       // evening was kept, and each visit started all the kept videos again: they went on decoding unseen)
-      if (!same) {
-        const used = new Set([cur.map.bg && cur.map.bg.url, ...((cur.map.layers || []).map((l) => l.url))].filter(Boolean));
-        for (const [url, m] of [...media]) {
-          if (used.has(url)) continue;
-          if (m.kind === 'video' && m.el) { try { m.el.pause(); m.el.removeAttribute('src'); m.el.load(); } catch { /* (gone already) */ } }
-          if (m.tex && gl) { try { gl.deleteTexture(m.tex); } catch { /* (the context is gone) */ } }
-          media.delete(url);
-        }
-      }
+      if (!same) letGo();
       for (const m of media.values()) if (m.kind === 'video' && m.el && m.el.paused && m.ok) m.el.play().catch(() => {});
       start();
     }

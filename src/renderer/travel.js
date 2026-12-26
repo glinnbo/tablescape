@@ -109,10 +109,11 @@
     return t;
   }
   // a round of a fight (n: +1 or -1): the ground slides the speed's distance, from where the last slide was going
-  function slide(tr, n, now = Date.now()) {
+  // (by: that far instead, in squares: on hexes, across the rows, only two rows at a time bring every token onto a hex again)
+  function slide(tr, n, now = Date.now(), by = null) {
     const t = clean(tr); if (!t) return null;
     const from = rest(t) || pos(t, now); const d = DIRS[t.dir];
-    const b = [from[0] + d[0] * t.sq * n, from[1] + d[1] * t.sq * n];
+    const k = (by || t.sq) * n; const b = [from[0] + d[0] * k, from[1] + d[1] * k];
     Object.assign(t, { go: false, on: true, p0: b, v0: [0, 0], u: [0, 0], t0: now, slide: { a: pos(t, now), b, t0: now } });
     return t;
   }

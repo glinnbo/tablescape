@@ -99,14 +99,18 @@ module.exports = (area) => {
   area.quick('Performance → Quality sets the TV and your screen together; each screen has its slider; the single settings are under Advanced', async (t) => {
     const s0 = { followAssets: t.settings.followAssets, basePreset: t.settings.basePreset, dmDetail: t.settings.dmDetail, tvDetail: t.settings.tvDetail, quality: t.settings.quality, gmAnim: t.settings.gmAnim, gmFx: t.settings.gmFx };
     await t.g(`App.openOptions('perf')`);
-    await t.until(() => t.count('.opt-body .perf-card'), 3000, 'the Quality cards');
-    t.eq(await t.g(`[...document.querySelectorAll('.opt-body .perf-card b')].map((e) => e.textContent)`), ['Best', 'Balanced', 'Light', 'Low'], 'four cards');
+    await t.until(() => t.count('.opt-body .perf-card'), 3000, 'the Quality cards'); await t.sleep(700); // (the panel slides in: a click on its way met the card beside it)
+    t.eq(await t.g(`[...document.querySelectorAll('.opt-body .perf-card b')].map((e) => e.textContent)`), ['Best', 'Balanced', 'Light', 'Low', 'Potato PC'], 'five cards');
     const adv = await t.g(`[...document.querySelectorAll('.opt-body details.opt-adv .ctl-label')].map((e) => e.textContent)`);
-    for (const want of ['Maximum TV FPS', 'Effects resolution', 'Preview FPS', 'Animated assets', 'Animation renderer', 'When the TV stutters']) t.has(adv, want, 'under Advanced');
+    for (const want of ['Maximum TV FPS', 'Effects resolution', 'Trees, water and glows', 'Crowds and conditions', 'Behind Talk and handouts', 'While the map moves', 'Preview FPS', 'Animated assets', 'Animation renderer', 'When the TV stutters']) t.has(adv, want, 'under Advanced');
+    { // (Glinn 26 Dec 2026) a switch far down a long page pushed the whole panel up: its hidden box lay outside what scrolls
+      const jump = await t.g(`(() => { const b = document.querySelector('.opt-body'); const d = [...b.querySelectorAll('details.opt-adv')]; for (const x of d) x.open = true; const all = [...b.querySelectorAll('.ctl-toggle input')]; const p = document.querySelector('.modal.options'); const out = []; for (const i of all) { i.closest('.ctl-toggle').scrollIntoView({ block: 'center' }); i.focus(); out.push(p.scrollTop + document.querySelector('.opt-main').scrollTop); p.scrollTop = 0; } for (const x of d) x.open = false; b.scrollTop = 0; return out; })()`);
+      t.ok(jump.length >= 2 && jump.every((n) => n === 0), 'the panel stays where it is when a switch far down is used', jump);
+    }
     const lit = () => t.g(`[...document.querySelectorAll('.opt-body .perf-card[aria-pressed="true"] b, .opt-body .perf-custom[aria-pressed="true"]')].map((e) => e.textContent).join()`);
     try {
       await t.g(`window.ts.settings({ followAssets: true })`);
-      for (const [name, dm, tv, q, v] of [['Light', 0, 75, 'high', 'still'], ['Low', 0, 25, 'low', 'still'], ['Best', 100, 100, 'high', 'smooth'], ['Balanced', 25, 100, 'high', 'still']]) {
+      for (const [name, dm, tv, q, v] of [['Light', 25, 25, 'low', 'light'], ['Low', 0, 0, 'low', 'still'], ['Potato PC', -25, -25, 'low', 'still'], ['Best', 100, 100, 'high', 'smooth'], ['Balanced', 25, 50, 'medium', 'light']]) {
         await t.clickText('.opt-body .perf-card', name);
         await t.until(() => t.settings.dmDetail === dm && t.settings.tvDetail === tv && t.settings.quality === q && t.settings.gmAnim === v && t.settings.gmFx === v, 3000, `${name} to set the TV and your screen`).catch((e) => { throw new Error(`${e.message}: ${JSON.stringify([t.settings.dmDetail, t.settings.tvDetail, t.settings.quality, t.settings.gmAnim, t.settings.gmFx])}`); });
         await t.until(async () => (await lit()) === name, 2000, `${name} lit, and only that`);
@@ -125,6 +129,171 @@ module.exports = (area) => {
       const bench = await t.g(`(() => { const b = [...document.querySelectorAll('.opt-body .bench .btn')].find((x) => x.textContent.includes('Run benchmark')); const s = App.state.table; return b && { off: b.disabled, want: !s.open || !s.liveMapId || !!s.blackout, tip: b.dataset.tip }; })()`);
       t.ok(bench && bench.off === bench.want && (!bench.off || /first|Blackout/.test(bench.tip)), 'the benchmark is grey with the reason while there is nothing to measure (YQ24.2)', bench);
     } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); }
+  });
+
+  // 24 Dec 2026: the stop left of 0 % on both sliders
+  area.quick('Potato PC: the TV shows what the players must see and stands still, the small TV picture comes on a click; the stutter message ends there; asked at a first start', async (t) => {
+    const s0 = Object.fromEntries(['followAssets', 'basePreset', 'dmDetail', 'tvDetail', 'quality', 'gmAnim', 'gmFx', 'autoLower', 'fpsWatch'].map((k) => [k, t.settings[k]]));
+    await t.g(`App.closeOptions()`);
+    const own = await t.newMap('Potato', { tv: true }); const k = t.store.map(own).grid.size;
+    const view = (js) => t.t(`(() => { const v = Table.liveView(); return ${js}; })()`);
+    try {
+      t.handle('fog.enabled', { enabled: false });
+      for (const [i, preset] of ['lava', 'web', 'ice', 'darkness', 'critters', 'glow'].entries()) t.handle('fx.stroke', { mapId: own, id: `pot-${preset}`, preset, sid: 's1', r: k, pts: [(4 + 3 * i) * k, 5 * k, (5 + 3 * i) * k, 5 * k] });
+      t.handle('fx.add', { mapId: own, kind: 'emitter', preset: 'campfire', x: 8 * k, y: 10 * k, r: k, bright: 20, dim: 40 });
+      t.handle('spell.add', { mapId: own, name: 'Fire', shape: 'sphere', size: 10, x: 14 * k, y: 10 * k, mode: 'stay', skin: 'fire' });
+      for (const tv of [0, -25]) {
+        await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: ${tv}, dmDetail: -25 })`);
+        await t.until(() => view(`v.detail === ${tv} && v.stats.regions === 4 && v.stats.emitters === 1`), 4000, `lava, webs, ice, darkness and the fire on the TV at ${tv}`).catch(async (e) => { throw new Error(`${e.message}: ${JSON.stringify(await view('[v.detail, v.stats.regions, v.stats.emitters]'))}`); });
+      }
+      await t.until(() => view('!v.hasAnimation() && !v.raf && v.stats.critters === 0'), 6000, 'nothing moves on the TV, also with a spell area');
+      let n = -1; // (the area just placed fades in first)
+      await t.until(async () => { const was = n; await t.sleep(700); n = await view('v.stats.frames'); return n === was; }, 9000, 'no picture drawn while nothing happens');
+      const asleep = () => t.g(`document.querySelector('.tc-shot').classList.contains('asleep')`);
+      await t.until(asleep, 3000, 'the small TV picture rests');
+      await t.g(`document.querySelector('.tc-look').click()`);
+      await t.until(async () => !(await asleep()), 5000, 'a click brings it');
+      await t.g(`ts.settings({ dmDetail: 0, tvDetail: 25, fpsWatch: true, autoLower: false })`);
+      await t.until(async () => (await t.g('App.state.settings.tvDetail')) === 25 && !(await asleep()), 3000, 'back at 25 % it is there by itself');
+      await t.g(`(() => { for (let i = 0; i < 5; i++) Play.simFps(9); })()`);
+      await t.until(() => t.g(`/Potato PC/.test((document.querySelector('.fps-ask') || {}).textContent || '')`), 3000, 'after Low the message offers Potato PC');
+      await t.g(`document.querySelector('.fps-ask .primary').click()`);
+      await t.until(() => t.settings.tvDetail === -25 && t.settings.dmDetail === -25, 3000, 'both screens go there');
+      await t.g(`ts.settings({ basePreset: 'Balanced', dmDetail: 25, tvDetail: 50 })`);
+      await t.g(`void App.askPotato()`);
+      await t.until(() => t.count('.modal.ask'), 3000, 'the question of a first start');
+      await t.clickText('.modal.ask .btn', 'Potato PC');
+      await t.until(() => t.settings.basePreset === 'Potato PC' && t.settings.dmDetail === -25 && t.settings.tvDetail === -25, 3000, 'both sliders far left');
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); }
+  });
+
+  area.quick('Advanced: the TV\'s light versions are set by hand, each on its own, against the slider; a Quality card puts them back to Auto', async (t) => {
+    const KEYS = ['fxLight', 'fxSteps', 'backdrop', 'mapRest'];
+    const s0 = Object.fromEntries(['followAssets', 'basePreset', 'dmDetail', 'tvDetail', ...KEYS].map((k) => [k, t.settings[k]]));
+    const own = await t.newMap('By hand', { tv: true });
+    const look = () => t.t(`(() => { const v = Table.liveView(); return [!!v.lite, !!v.crowdLite, !!v.condT, document.getElementById('table-stage').classList.contains('plain'), !!v.restLite].map(Number).join(''); })()`);
+    const is = (want, what) => t.until(async () => (await look()) === want, 4000, what).catch(async (e) => { throw new Error(`${e.message}: ${await look()}`); });
+    const pick = (label, v) => t.g(`[...document.querySelectorAll('.opt-body .opt-adv .ctl')].find((e) => (e.querySelector('.ctl-label') || {}).textContent === ${JSON.stringify(label)}).querySelector('.seg-btn[data-v="${v}"]').click()`);
+    try {
+      await t.send(own); await t.g(`App.openOptions('perf')`); await t.until(() => t.count('.opt-body .perf-card'), 3000, 'Performance'); await t.sleep(700);
+      await t.g(`ts.settings({ basePreset: 'Custom', tvDetail: 100, fxLight: 'auto', fxSteps: 'auto', backdrop: 'auto', mapRest: 'auto' })`);
+      await is('00000', 'all full at 100 %');
+      await pick('Trees, water and glows', 'light'); await is('10000', 'only the trees, water and glows');
+      await pick('Crowds and conditions', 'steps'); await is('11100', 'crowds and conditions too');
+      await pick('Behind Talk and handouts', 'dim'); await is('11110', 'darkened behind Talk');
+      await pick('While the map moves', 'rest'); await is('11111', 'resting while the map moves');
+      await t.g(`ts.settings({ tvDetail: 25, fxLight: 'full', fxSteps: 'smooth', backdrop: 'blur', mapRest: 'move' })`); await is('00000', 'all full at 25 %');
+      t.ok(await t.t('(() => { const v = Table.liveView(); return v.fullFx && v.quality === "low"; })()'), 'the full ones, on Low');
+      await t.clickText('.opt-body .perf-card', 'Light');
+      await t.until(() => KEYS.every((k) => t.settings[k] === 'auto'), 3000, 'a card: all on Auto'); await is('11111', 'as the slider says');
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); await t.g('App.closeOptions()'); }
+  });
+
+  area.quick('The GM preview at its smoothest draws its effects and travel in even steps, about 60 a second whatever the monitor shows; a change by hand is not held back', async (t) => {
+    const s0 = { dmDetail: t.settings.dmDetail, travelRate: t.settings.travelRate };
+    const own = await t.newMap('Sixty');
+    try {
+      await t.send(own); await t.g("ts.settings({ dmDetail: 100, travelRate: 'auto' })");
+      await t.until(() => t.g("Play.view() && Play.view().fxMode === 'smooth'"), 4000, 'the smooth preview');
+      // the refreshes between two pictures on a monitor of so many hertz, one refresh missed on the way
+      const n = (hz, sliding) => t.g(`(() => { const V = Object.getPrototypeOf(Play.view()); const o = { gm: true, fxMode: 'smooth', travelRate: 'auto', frameDue: V.frameDue, beat: V.beat, previewGap: V.previewGap }; const seen = new Set(); let was = 0; let last = 0; for (let i = 1; i <= ${hz * 5}; i++) { if (i === ${hz * 2}) continue; const ms = 1000 + i * 1000 / ${hz} + (i % 3) * 0.05; o.beat(ms); if (o.frameDue(ms, 'next', last, o.previewGap(${sliding}))) { if (i > 60 && Math.abs(i - ${hz * 2}) > 9) seen.add(i - was); was = i; last = ms; } } return [...seen]; })()`);
+      for (const [hz, want] of [[60, 1], [75, 1], [120, 2], [144, 2], [165, 2], [240, 4]]) for (const sliding of [false, true]) t.eq(await n(hz, sliding), [want], `${hz} Hz: a picture every ${want}. refresh`);
+      // by hand: a picture on every refresh, though the last effect picture was only just drawn
+      const by = await t.g(`(async () => { const v = Play.view(); const draw = v.drawFrame; let n = 0; v.drawFrame = function () { n++; return draw.call(this); }; try { for (let i = 0; i < 10; i++) { v.nextScene = performance.now() + 1000; v.redrawSoon(); await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))); } } finally { delete v.drawFrame; v.nextScene = 0; } return n; })()`);
+      t.ok(by >= 10, 'a change by hand is drawn at once', by);
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); }
+  });
+
+  area.quick('Advanced shows what each Quality card sets, as the TV and the preview draw it; picking the card\'s own value gives the row back to it', async (t) => {
+    const KEYS = ['tvFps', 'fxRes', 'particles', 'treeShade', 'fxLight', 'fxSteps', 'backdrop', 'mapRest', 'travelRate'];
+    const s0 = Object.fromEntries(['followAssets', 'basePreset', 'dmDetail', 'tvDetail', ...KEYS].map((k) => [k, t.settings[k]]));
+    const own = await t.newMap('Rows', { tv: true });
+    const ROWS = ['Maximum TV FPS', 'Effects resolution', 'Particle density', 'Living tree shadows', 'Trees, water and glows', 'Crowds and conditions', 'Behind Talk and handouts', 'While the map moves', 'Travel preview FPS'];
+    const rows = () => t.g(`(() => { const all = [...document.querySelectorAll('.opt-body .opt-adv .ctl')]; return ${JSON.stringify(ROWS)}.map((n) => { const e = all.find((x) => (x.querySelector('.ctl-label') || {}).textContent === n); const on = e.querySelector('.seg-btn.on'); return on ? on.dataset.v : e.querySelector('.ctl-label').dataset.custom; }); })()`);
+    // the same from what the two views really run with
+    const real = async () => {
+      const a = await t.t(`(() => { const v = Table.liveView(); return [String(v.tvFps), String(Math.round(v.qres * 100)), null, v.treeShadows === true ? 'full' : v.treeShadows || 'off', v.flatPreview ? 'Flat' : v.lite ? 'light' : 'full', v.condT ? 'steps' : 'smooth', document.getElementById('table-stage').classList.contains('plain') ? 'dim' : 'blur', v.restLite ? 'rest' : 'move']; })()`);
+      const gap = await t.g("(() => { const v = Play.view(); const g = v.previewGap(true); return g === v.evenGap ? 17 : Math.round(g); })()"); return [...a, { 17: 'smooth', 33: '30', 50: '20', 83: 'light', 5000: 'Still' }[gap]];
+    };
+    const PART = { Best: '100', Balanced: '70', Light: '45', Low: '45', 'Potato PC': '45' };
+    try {
+      await t.send(own); await t.g(`App.openOptions('perf')`); await t.until(() => t.count('.opt-body .perf-card'), 3000, 'Performance'); await t.sleep(700);
+      const seen = new Set();
+      for (const name of Object.keys(PART)) {
+        await t.clickText('.opt-body .perf-card', name); let r; let v;
+        await t.until(async () => { r = await rows(); v = await real(); v[2] = PART[name]; return t.settings.basePreset === name && JSON.stringify(r) === JSON.stringify(v); }, 5000, `${name}: the rows as drawn`).catch(() => t.ok(false, `${name}: the rows as drawn`, { rows: r, drawn: v }));
+        seen.add(r.join());
+      }
+      t.eq(seen.size, 5, 'every card shows rows of its own');
+      // (Glinn 26 Dec 2026) this map limited: the slider, the cards and the rows show what the TV draws, the preview has its sign
+      const tvAt = () => t.g(`(() => { const e = [...document.querySelectorAll('.perf-menu > .ctl')].find((x) => /^Player TV/.test((x.querySelector('.ctl-label') || {}).textContent || '')); return [Number(e.querySelector('input').value), e.querySelector('.perf-only').textContent, (document.querySelector('.perf-card[aria-pressed="true"] b') || {}).textContent || 'Custom', document.querySelector('.tc-low').hidden ? '' : document.querySelector('.tc-low').dataset.tip]; })()`);
+      for (const [from, at, level, n, card, part] of [['Best', 100, 'medium', 50, 'Custom', '70'], ['Balanced', 50, 'low', 25, 'Light', '45']]) {
+        await t.clickText('.opt-body .perf-card', from); await t.until(async () => t.settings.basePreset === from && (await tvAt()).join('|') === `${at}||${from}|`, 4000, `no limit: ${from}, no sign`);
+        await t.g(`ts.settings({ mapQuality: { mapId: ${JSON.stringify(own)}, level: '${level}' } })`); let r; let v; let a;
+        await t.until(async () => { r = await rows(); v = await real(); v[2] = part; a = await tvAt(); return JSON.stringify(r) === JSON.stringify(v) && a[0] === n && a[1] === 'Only Rows' && a[2] === card && a[3] === `Map performance lowered: ${level === 'low' ? 'Low' : 'Medium'}`; }, 5000, `limited to ${level}: the page as drawn`).catch(() => t.ok(false, `limited to ${level}: the page as drawn`, { rows: r, drawn: v, at: a }));
+      }
+      await t.g(`(() => { const i = [...document.querySelectorAll('.perf-menu > .ctl')].find((x) => /^Player TV/.test((x.querySelector('.ctl-label') || {}).textContent || '')).querySelector('input'); i.value = 100; i.dispatchEvent(new Event('input')); })()`);
+      await t.until(async () => t.settings.tvDetail === 100 && !(t.settings.mapQuality || {})[own] && (await tvAt()).join('|') === '100||Custom|', 4000, 'the slider moved: for all maps, the limit gone');
+      // the live display: both screens and the PC, in the fixed strip outside what scrolls
+      const strip = () => t.g(`(() => { const e = document.querySelector('.opt-pin .perf-live'); return e && [...e.querySelectorAll('.pl-n b, .pl-load > span:nth-child(3n)')].map((x) => x.textContent); })()`);
+      let s; await t.until(async () => { s = await strip(); return s && s.length === 4 && s.slice(0, 2).every((x) => /^(\d+|Idle)$/.test(x)) && /^\d+ %$/.test(s[3]); }, 12000, 'the live numbers').catch(() => t.ok(false, 'the live numbers', s));
+      t.eq(await t.g(`document.querySelector('.opt-body').contains(document.querySelector('.perf-live'))`), false, 'fixed over the page');
+      t.ok(require('../../pc-load').on(), 'the PC is measured while the page is open');
+      await t.g(`App.openOptions('sound')`); await t.until(() => !require('../../pc-load').on(), 5000, 'and no longer on another page');
+      await t.g(`App.openOptions('perf')`); await t.until(() => t.count('.opt-body .perf-card'), 3000, 'Performance again');
+      const pick = (label, v) => t.g(`[...document.querySelectorAll('.opt-body .opt-adv .ctl')].find((e) => (e.querySelector('.ctl-label') || {}).textContent === ${JSON.stringify(label)}).querySelector('.seg-btn[data-v="${v}"]').click()`);
+      await t.clickText('.opt-body .perf-card', 'Light'); await t.until(async () => t.settings.basePreset === 'Light' && (await rows())[1] === '60', 3000, 'Light');
+      await pick('Effects resolution', 80); await t.until(async () => t.settings.fxRes === 80 && (await rows())[1] === '80' && (await real())[1] === '80', 3000, '80 % by hand');
+      await pick('Effects resolution', 60); await t.until(async () => t.settings.fxRes === 0 && (await rows())[1] === '60', 3000, 'Light\'s own again');
+      await t.until(() => t.g(`document.querySelector('.opt-body .perf-card[aria-pressed="true"] b')?.textContent === 'Light'`), 2000, 'the card is lit again');
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); await t.g('App.closeOptions()'); }
+  });
+
+  area.quick('The TV stutters: the GM screen and the TV go down in turns, the GM screen first; all keeps moving until Potato PC; a 4K TV has half resolution before Medium; Automatic does the same', async (t) => {
+    const s0 = Object.fromEntries(['followAssets', 'basePreset', 'dmDetail', 'tvDetail', 'gmFx', 'gmAnim', 'fxRes', 'autoLower', 'fpsWatch'].map((k) => [k, t.settings[k]]));
+    await t.g(`App.closeOptions()`); const own = await t.newMap('Stutter 4K', { tv: true });
+    const bad = (w) => t.g(`(() => { for (let i = 0; i < 5; i++) { const v = App.state.view; v.world = { ...v.world, w: ${w} }; v.dpr = 1; Play.simFps(9); } const b = document.querySelector('.fps-ask'); return b ? b.textContent : ''; })()`);
+    const now = () => { const x = t.settings; return [x.dmDetail, x.gmFx, x.fxRes, (x.mapQuality || {})[own] || '', x.tvDetail].join('|'); };
+    const seen = (want) => t.until(() => now() === want && t.g(`(() => { const x = App.state.settings; return [x.dmDetail, x.gmFx, x.fxRes, (x.mapQuality || {})[${JSON.stringify(own)}] || '', x.tvDetail].join('|') === ${JSON.stringify(want)}; })()`), 4000, want).catch(() => t.eq(now(), want, 'the step'));
+    const begin = async (auto) => { await t.g(`ts.settings({ followAssets: true, basePreset: 'Custom', dmDetail: 100, tvDetail: 100, fxRes: 0, fpsWatch: true, autoLower: ${auto}, mapQuality: { mapId: ${JSON.stringify(own)}, level: null } })`); await seen('100|smooth|0||100'); };
+    const STEPS = [[/GM screen lighter/, '50|light|0||100'], [/half resolution/, '50|light|50||100'], [/Medium effects/, '50|light|50|medium|100'], [/GM screen simpler/, '25|light|50|medium|100'], [/Low effects/, '25|light|50|low|100'], [/both screens to Potato PC/, '-25|still|50|low|-25']];
+    try {
+      await t.until(() => t.g(`App.state.table.liveMapId === ${JSON.stringify(own)} && !App.state.table.loading`), 5000, 'the map on the TV');
+      await begin(false);
+      for (const [say, want] of STEPS) {
+        const a = await bad(3840); t.ok(say.test(a), `the message before ${want}`, a); t.eq(/1920 × 1080/.test(a), /Medium effects|Low effects|Potato/.test(a), 'the word about 1080p with the steps of the TV\'s quality');
+        await t.g(`document.querySelector('.fps-ask .primary').click()`); await seen(want);
+      }
+      await t.sleep(300); t.eq(await bad(3840), '', 'then nothing is left to ask');
+      // a smaller TV: Medium at once after the GM screen; a preview standing still by hand stays so
+      await begin(false); await t.g(`ts.settings({ gmFx: 'still', gmAnim: 'still' })`); await seen('100|still|0||100');
+      await bad(1920); await t.g(`document.querySelector('.fps-ask .primary').click()`); await seen('50|still|0||100');
+      const c = await bad(1920); t.ok(/Medium/.test(c) && !/1920/.test(c), 'a 1080p TV: Medium at once', c);
+      await t.g(`(() => { document.querySelector('.fps-ask').remove(); Play.ui.fpsAsk = null; })()`);
+      await begin(true); for (const [, want] of STEPS.slice(0, 5)) { t.eq(await bad(3840), '', 'Automatic does not ask'); await seen(want); }
+      t.ok(/Potato PC/.test(await bad(3840)), 'only Potato PC is asked');
+    } finally { await t.g(`(() => { const b = document.querySelector('.fps-ask'); if (b) b.remove(); Play.ui.fpsAsk = null; })()`); await t.g(`window.ts.settings(${JSON.stringify({ ...s0 })})`); }
+  });
+
+  // (Glinn 26 Dec 2026: "why do we not have the same slider for the GM screen?")
+  area.quick('the GM screen\'s slider means what the TV\'s means, at 25 % it is light and moves; its rows under Advanced show and set what it draws', async (t) => {
+    const KEYS = ['gmRes', 'gmParticles', 'gmTreeShade', 'gmLight', 'gmSteps'];
+    const s0 = Object.fromEntries(['followAssets', 'basePreset', 'dmDetail', 'tvDetail', 'gmFx', 'gmAnim', ...KEYS].map((k) => [k, t.settings[k]]));
+    const own = await t.newMap('Twin', { tv: true });
+    const look = (v) => `(() => { const v = ${v}; return [v.detail, v.quality, Math.round(v.qres * 100), v.treeShadows === true ? 'full' : v.treeShadows || 'off', v.flatPreview, !!v.lite, !!v.condT, !!v.minimal].join('|'); })()`;
+    const rows = () => t.g(`(() => { const g = [...document.querySelectorAll('.perf-group')].find((x) => x.querySelector('.opt-h').textContent === 'GM preview'); return ['Effects resolution', 'Particle density', 'Living tree shadows', 'Trees, water and glows', 'Crowds and conditions'].map((n) => { const e = [...g.querySelectorAll('.ctl')].find((x) => (x.querySelector('.ctl-label') || {}).textContent === n); const on = e.querySelector('.seg-btn.on'); return on ? on.dataset.v : e.querySelector('.ctl-label').dataset.custom; }).join('|'); })()`);
+    const ROWS = { 100: '100|100|full|full|smooth', 75: '88|85|full|full|smooth', 50: '80|70|full|light|steps', 25: '60|45|full|light|steps', 0: '50|45|off|Flat|steps' };
+    try {
+      await t.send(own); await t.g(`App.openOptions('perf')`); await t.until(() => t.count('.opt-body .perf-card'), 3000, 'Performance'); await t.sleep(500);
+      for (const n of [100, 75, 50, 25, 0]) {
+        await t.g(`ts.settings({ followAssets: true, basePreset: 'Custom', dmDetail: ${n}, tvDetail: ${n}, gmRes: 0, gmParticles: 0, gmTreeShade: 'auto', gmLight: 'auto', gmSteps: 'auto' })`); let a; let b; let r;
+        await t.until(async () => { a = await t.g(look('Play.view()')); b = await t.t(look('Table.liveView()')); r = await rows(); return a === b && a.startsWith(`${n}|`) && r === ROWS[n]; }, 5000, `${n} %`).catch(() => t.ok(false, `${n} %: both screens alike, and the rows`, { gm: a, tv: b, rows: r }));
+      }
+      await t.g(`ts.settings({ dmDetail: 25 })`); await t.until(() => t.g(`Play.view().fxMode === 'light' && !Play.view().flatPreview && !Play.view().stillVideo`), 3000, 'at 25 % it moves, 12 a second');
+      await t.g(`ts.settings({ gmLight: 'full', gmRes: 100, gmTreeShade: 'ground', gmSteps: 'smooth', gmParticles: 25 })`);
+      await t.until(async () => (await rows()) === '100|25|ground|full|smooth' && (await t.g(look('Play.view()'))) === '25|low|100|ground|false|false|false|false', 4000, 'set by hand').catch(async () => t.ok(false, 'set by hand', [await rows(), await t.g(look('Play.view()'))]));
+      t.ok((await t.t(look('Table.liveView()'))).startsWith('0|'), 'the TV is not touched');
+    } finally { await t.g(`window.ts.settings(${JSON.stringify(s0)})`); await t.g('App.closeOptions()'); }
   });
 
   area.quick('a setting made in Options is saved', async (t) => {
@@ -337,5 +506,34 @@ module.exports = (area) => {
     await t.sleep(300);
     await t.g(`window.ts.settings({ corners: 'sharp' })`); // (back to the default)
     await t.until(() => t.g(`document.body.classList.contains('corners-sharp')`), 3000, 'Sharp again');
+  });
+
+
+  // (Glinn 25 Dec 2026) the calibration is kept per TV: another resolution of it scales, another TV goes by its diagonal
+  area.quick('The calibration is kept per TV: it scales with the resolution, another TV reads Not calibrated, the old number still counts', async (t) => {
+    const { screen } = require('electron');
+    const was = { tvPpi: structuredClone(t.settings.tvPpi || {}), ppi: t.settings.ppi, tips: structuredClone(t.settings.tips || {}) };
+    const d = screen.getDisplayMatching(t.gm().getBounds()); const key = `${d.label || 'Display'}|${d.size.width}x${d.size.height}`;
+    const view = async () => { t.broadcast(); await t.settle(); return t.g(`(() => { const v = Play.state().view; return { cal: v.calibrated, ppi: v.ppi, w: v.inches.w, diag: Math.hypot(v.world.w, v.world.h) / v.diagonal }; })()`); };
+    const near = (a, b, what) => t.ok(Math.abs(a - b) < 0.01, what, [a, b]);
+    try {
+      t.settings.tvPpi = {}; t.settings.ppi = null;
+      await t.g(`window.ts.settings({ ppi: 100 })`);
+      let v = await view();
+      t.ok(v.cal && t.settings.tvPpi[key] && t.settings.ppi === null, 'calibrated: kept with this display', t.settings.tvPpi);
+      near(v.ppi, 100, 'the number set is the number used');
+      await t.g(`window.ts.settings({ ppi: null })`);
+      v = await view(); t.ok(!v.cal, 'Use the diagonal'); near(v.ppi, v.diag, 'the size from the diagonal');
+      await t.g(`window.ts.settings({ ppiBack: true })`);
+      v = await view(); t.ok(v.cal, 'its Undo'); near(v.ppi, 100, 'the same number again');
+      if (d.label) { // (the table is a window here: it shows the display's whole table, 1920 wide)
+        t.settings.tvPpi = { [`${d.label}|3840x2160`]: { ppi: 96, w: 3840 } };
+        v = await view(); t.ok(v.cal, 'the same TV at another resolution: calibrated'); near(v.w, 40, 'the table is as wide as it was: 40 inches');
+      }
+      t.settings.tvPpi = { 'Another TV|3840x2160': { ppi: 96, w: 3840 } };
+      v = await view(); t.ok(!v.cal, 'another TV\'s number is not this one\'s'); near(v.ppi, v.diag, 'by the diagonal');
+      t.settings.tvPpi = {}; t.settings.ppi = 90;
+      v = await view(); t.ok(v.cal, 'the one number of before still counts, until a TV takes it'); near(v.ppi, 90, 'as it was');
+    } finally { t.settings.tvPpi = was.tvPpi; t.settings.ppi = was.ppi; t.settings.tips = was.tips; t.broadcast(); await t.settle(); }
   });
 };

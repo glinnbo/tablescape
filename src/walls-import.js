@@ -16,6 +16,8 @@ const isVtt = (file) => VTT_EXT.has(path.extname(String(file)).toLowerCase());
 const isFoundry = (file) => /\.(json|db)$/i.test(String(file));
 
 // ---------- helpers ----------
+// (Glinn 25 Dec 2026: an editor may put a byte order mark before the text; JSON does not take it)
+const textOf = (file) => { const s = fs.readFileSync(file, 'utf8'); return s.charCodeAt(0) === 0xfeff ? s.slice(1) : s; };
 const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d);
 function hexColor(c, fallback = '#ffd9a0') {
   if (typeof c === 'number') return `#${(c & 0xffffff).toString(16).padStart(6, '0')}`;
@@ -30,11 +32,12 @@ function polySegs(points, tol) {
   const keep = [p[0]]; let from = 0;
   for (let i = 1; i < p.length - 1; i++) {
     const a = keep[keep.length - 1]; const c = p[i + 1];
-    const len = Math.hypot(c[0] - a[0], c[1] - a[1]) || 1;
     // (every point since the last kept one counts: a finely drawn curve became a few long straight pieces)
     for (let j = from + 1; j <= i; j++) {
-      const off = Math.abs((p[j][0] - a[0]) * (c[1] - a[1]) - (p[j][1] - a[1]) * (c[0] - a[0])) / len;
-      if (off > tol) { keep.push(p[i]); from = i; break; }
+      // (audit 25 Dec 2026: from the piece a to c itself, not from the endless line through it: a wall drawn out and back
+      // along itself, a stub off a corridor, lost the part beyond c)
+      const ex = c[0] - a[0]; const ey = c[1] - a[1]; const t = Math.max(0, Math.min(1, ((p[j][0] - a[0]) * ex + (p[j][1] - a[1]) * ey) / (ex * ex + ey * ey || 1)));
+      if (Math.hypot(p[j][0] - a[0] - ex * t, p[j][1] - a[1] - ey * t) > tol) { keep.push(p[i]); from = i; break; }
     }
   }
   keep.push(p[p.length - 1]);
@@ -93,7 +96,7 @@ function carveDoors(walls, doors, tol) {
 
 // ---------- Universal VTT ----------
 function readVtt(file, { image = false } = {}) {
-  const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const j = JSON.parse(textOf(file));
   const out = vttNeutral(j, file);
   if (image && out.hasImage) out.image = j.image;
   return out;
@@ -115,6 +118,12 @@ function vttNeutral(j, file) {
     doors.push([num(b[0].x), num(b[0].y), num(b[1].x), num(b[1].y), 1, 0]);
   }
   walls = carveDoors(weld(walls, 0.01), doors, 0.05);
+  // (audit 25 Dec 2026: a door's ends go onto the wall ends beside them, or light slips past a closed door through a hair's gap)
+  for (const d of doors) for (const e of [0, 2]) {
+    let best = null; let bd = 0.075;
+    for (const s of walls) for (const k of [0, 2]) { const q = Math.hypot(s[k] - d[e], s[k + 1] - d[e + 1]); if (q < bd && Math.hypot(s[k] - d[2 - e], s[k + 1] - d[3 - e]) > 0.1) { bd = q; best = [s[k], s[k + 1]]; } }
+    if (best) { d[e] = best[0]; d[e + 1] = best[1]; }
+  }
   const lights = (j.lights || []).map((L) => {
     const range = num(L.range, 4);
     const dim = Math.max(5, Math.round(range * 5));
@@ -128,10 +137,10 @@ function vttNeutral(j, file) {
   return out;
 }
 // the map picture inside a Universal VTT file
-function vttImage(file) { return vttImageOf(JSON.parse(fs.readFileSync(file, 'utf8'))); }
+function vttImage(file) { return vttImageOf(JSON.parse(textOf(file))); }
 // (Speed 4, WD6) the picture and the walls from one reading of the file (20 to 60 MB): { img, neutral }
 function vttBoth(file) {
-  const j = JSON.parse(fs.readFileSync(file, 'utf8'));
+  const j = JSON.parse(textOf(file));
   let neutral = null;
   try { neutral = vttNeutral(j, file); } catch { /* (no map size: a picture without walls) */ }
   return { img: vttImageOf(j), neutral };
@@ -146,7 +155,7 @@ function vttImageOf(j) {
 
 // ---------- Foundry VTT ----------
 function foundryScenes(file) {
-  const text = fs.readFileSync(file, 'utf8');
+  const text = textOf(file);
   let docs = [];
   try {
     const j = JSON.parse(text);
@@ -164,11 +173,21 @@ function blocksSight(w) {
   if ('sense' in w) return w.sense === 1 || w.sense === 2; // v9: 0 none, 1 normal, 2 limited
   return true;
 }
+// (Glinn 25 Dec 2026) the names for "Which scene?": equal ones (and those without a name) get a number each
+function sceneNames(scenes) {
+  const base = scenes.map((x) => String(x.name || '').trim() || 'Scene'); const taken = new Set(base);
+  return base.map((b, i) => {
+    if (base.indexOf(b) === base.lastIndexOf(b)) return b;
+    let k = base.slice(0, i).filter((x) => x === b).length + 1; while (taken.has(`${b} ${k}`)) k++;
+    taken.add(`${b} ${k}`); return `${b} ${k}`;
+  });
+}
+// scene: which one, by its place among the file's scenes with walls (choose: at). By name two of one name were always the first
 function readFoundry(file, { scene, prefer } = {}) {
   const scenes = foundryScenes(file);
   if (!scenes.length) throw new Error('No Foundry scene with walls in this file.');
   let s = null;
-  if (scene) s = scenes.find((x) => x.name === scene);
+  if (Number.isInteger(scene)) s = scenes[scene] || null; else if (scene) s = scenes.find((x) => x.name === scene);
   if (!s && scenes.length > 1 && prefer) {
     const words = String(prefer).toLowerCase().split(/[^a-z0-9]+/).filter((x) => x.length > 2);
     const score = (x) => { const n = `${x.name || ''} ${(x.background && x.background.src) || x.img || ''}`.toLowerCase(); return words.filter((wd) => n.includes(wd)).length; };
@@ -176,7 +195,7 @@ function readFoundry(file, { scene, prefer } = {}) {
     if (score(best) > 0) s = best;
   }
   if (!s && scenes.length === 1) s = scenes[0];
-  if (!s) return { choose: scenes.map((x) => ({ name: x.name || 'Scene', walls: x.walls.length })) };
+  if (!s) { const names = sceneNames(scenes); return { choose: scenes.map((x, i) => ({ at: i, name: names[i], walls: x.walls.length })) }; }
   const gridPx = num(typeof s.grid === 'object' && s.grid ? s.grid.size : s.grid, 100) || 100;
   const dist = num(typeof s.grid === 'object' && s.grid ? s.grid.distance : s.gridDistance, 5) || 5;
   const width = num(s.width, 0) || gridPx * 30; const height = num(s.height, 0) || gridPx * 20;

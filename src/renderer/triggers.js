@@ -121,7 +121,7 @@ const Triggers = (() => {
     const menuBelow = (e) => { const r = e.currentTarget.getBoundingClientRect(); return [r.left, r.bottom + 4]; };
     function addStep(e, t) {
       const [x, y] = menuBelow(e);
-      openMenu(x, y, KINDS.flatMap(([head, l]) => [{ header: head }, ...l.map(([k, label, icon]) => ({ icon, label, action: () => { ui.trigOpen = t.steps.length; save(t, [...t.steps, { kind: k, ...structuredClone(NEW[k]) }]); } }))]));
+      openMenu(x, y, KINDS.flatMap(([head, l]) => [{ header: head }, ...l.map(([k, label, icon]) => ({ icon, label, action: () => { ui.trigOpen = t.steps.length; ui.trigPick = null; save(t, [...t.steps, { kind: k, ...structuredClone(NEW[k]) }]); } }))]));
     }
     // a step's few choices
     function detail(t, i, s) {
@@ -285,10 +285,10 @@ const Triggers = (() => {
             ondragstart: (e) => { dragFrom = i; e.dataTransfer.effectAllowed = 'move'; },
             ondragover: (e) => { e.preventDefault(); if (dragFrom != null && dragFrom !== i && !row.classList.contains('drop-here')) { unmark(); row.classList.add('drop-here'); } },
             ondragend: () => { row.draggable = false; dragFrom = null; unmark(); },
-            ondrop: (e) => { e.preventDefault(); unmark(); if (dragFrom == null || dragFrom === i) return; const l = tt.steps.slice(); const [x] = l.splice(dragFrom, 1); l.splice(i, 0, x); ui.trigOpen = null; save(tt, l); } },
+            ondrop: (e) => { e.preventDefault(); unmark(); if (dragFrom == null || dragFrom === i) return; const l = tt.steps.slice(); const [x] = l.splice(dragFrom, 1); l.splice(i, 0, x); ui.trigOpen = null; ui.trigPick = null; save(tt, l); } },
           iconEl('grip-vertical', 'tg-grip'), h('span', { class: 'tg-ic' }, iconEl(KIND[s.kind].icon)),
           h('button', { class: 'tg-what', onclick: () => { ui.trigOpen = open ? null : i; ui.trigPick = null; steps.dataset.sig = ''; ctx.refresh(); } }, s.kind === 'wait' ? null : h('b', {}, KIND[s.kind].label), h('small', {}, sub(s))),
-          h('button', { class: 'icon-btn tg-x', 'aria-label': 'Take this step out', 'data-tip': 'Take this step out', onclick: () => { const before = tt.steps; ui.trigOpen = null; save(tt, tt.steps.filter((_, j) => j !== i)).then((r) => { if (r && r.ok !== false) toast(`${s.kind === 'wait' ? 'Wait' : KIND[s.kind].label} taken out`, { undo: () => save(tt, before) }); }); } }, iconEl('x'))); // (YG40.5: with Undo)
+          h('button', { class: 'icon-btn tg-x', 'aria-label': 'Take this step out', 'data-tip': 'Take this step out', onclick: () => { const before = tt.steps; ui.trigOpen = null; ui.trigPick = null; /* (audit 25 Dec 2026: the next click on the map set whatever step now had this number) */ save(tt, tt.steps.filter((_, j) => j !== i)).then((r) => { if (r && r.ok !== false) toast(`${s.kind === 'wait' ? 'Wait' : KIND[s.kind].label} taken out`, { undo: () => { ui.trigPick = null; save(tt, before); } }); }); } }, iconEl('x'))); // (YG40.5: with Undo)
           const grip = row.querySelector('.tg-grip');
           if (grip) { grip.addEventListener('pointerdown', () => { row.draggable = true; }); grip.addEventListener('pointerup', () => { row.draggable = false; }); }
           if (!open) return [row];

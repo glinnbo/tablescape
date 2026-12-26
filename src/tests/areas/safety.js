@@ -129,16 +129,33 @@ module.exports = (area) => {
     await t.openDemo();
   }, { allow: /damaged|broken|JSON|parse|Unexpected/i });
 
-  area.deep('the problem report holds no key, pass or code, in any of its files', async (t) => {
+  // (24 Dec 2026, Glinn: the report is posted in a public channel) no names, folders or addresses either; Copy log the same
+  area.deep('the problem report holds no key, pass, code, name, folder or address, in any of its files; Copy log neither', async (t) => {
     await t.openDemo();
+    const os = require('os'); const { clipboard } = require('electron');
+    const meta = t.store.cur.meta; const applog = require('../../applog');
+    const was = { name: meta.name, chapter: meta.chapters[0].name, party: meta.party, export: t.settings.lastExportDir, pads: t.settings.soundPads, fx: t.settings.portraitFx, out: t.settings.soundOutLabel, addr: t.settings.remote && t.settings.remote.addr, roles: (t.settings.roomLights || {}).roles };
+    const added = t.handle('map.add', { chapterId: meta.chapters[0].id, name: 'Zorbans Lair' });
+    meta.name = 'Curse of Quillmoor'; meta.chapters[0].name = 'Act Wexford'; meta.party = ['Brunhildis'];
     const ph = await t.phonesOn();
-    const A = await ph.pair(t.settings.remote.playerKey, 'st-a', 'Phone A');
+    const A = await ph.pair(t.settings.remote.playerKey, 'st-a', 'Yvettes iPhone');
     const D = await ph.pair(t.settings.remote.key, 'st-dm', 'DM phone');
     t.settings.roomLights = t.settings.roomLights || {};
     const old = { goveeKey: t.settings.roomLights.goveeKey, tradfri: t.settings.roomLights.tradfri };
     t.settings.roomLights.goveeKey = 'GOVEE-SECRET-123'; t.settings.roomLights.tradfri = { host: '192.168.1.50', identity: 'tradfri-identity-abc', psk: 'tradfri-psk-xyz' };
     const join0 = t.settings.joinMsg; t.settings.joinMsg = 'Wi-Fi: Tavern\nPassword: dragons123'; // (bug hunt MA5: what a GM writes on the join card)
+    Object.assign(t.settings, { lastExportDir: 'E:\\Hobbyraum\\Exports', soundPads: { 'Fiends/Grumbold roar': { loop: true } }, portraitFx: { 'C:\\Bilder\\Mirabella.png': { bloodOn: true } }, soundOutLabel: 'Kopfhoerer Ulrich' });
+    t.settings.remote.addr = '192.168.1.77';
+    t.settings.roomLights.roles = { 'gv:AA:BB:CC:DD:EE:FF:00:11': { room: 'Wintergarten' } };
+    applog.log.info('import "E:\\Hobbyraum\\Tomb of Vexna.tablescape": Tomb of Vexna, 12 files (3 already there, 0 renamed)');
+    applog.log.warn("trigger Ozrics Rache, step sound: ENOENT: no such file or directory, open 'E:\\Hobbyraum\\Ozric's laugh.mp3'");
+    applog.log.info('Zorbans Lair: played with Brunhildis at 192.168.1.33');
+    applog.log.error(new Error('self-test: where it happened stays'));
+    const write = clipboard.writeText; let copied = '';
     try {
+      clipboard.writeText = (x) => { copied = x; }; // (never the real clipboard)
+      await t.g(`window.ts.app('log.copy')`);
+      clipboard.writeText = write;
       const rep = await t.g(`window.ts.app('report.make', { note: 'self-test: secrets' })`);
       t.ok(rep && rep.file && fs.existsSync(rep.file), 'the report is written', rep);
       const zip = fs.readFileSync(rep.file);
@@ -154,16 +171,27 @@ module.exports = (area) => {
       t.ok(Object.keys(files).length >= 3 && (files['settings.json'] || '').length > 100, 'the report has its files, the settings among them', Object.keys(files));
       const secrets = { 'the DM\'s code': t.settings.remote.key, 'the players\' code': t.settings.remote.playerKey, 'a player phone\'s pass': A.token, 'the DM phone\'s pass': D.token, 'the Govee key': 'GOVEE-SECRET-123', 'the IKEA identity': 'tradfri-identity-abc', 'the IKEA key': 'tradfri-psk-xyz' };
       secrets['the join card\'s message'] = 'dragons123';
+      Object.assign(secrets, { 'the folder of the user': os.homedir(), 'the folder of the user in JSON': os.homedir().replace(/\\/g, '\\\\'), 'the campaign': 'Quillmoor', 'a chapter': 'Wexford', 'a map': 'Zorban', 'a player': 'Brunhildis', 'a phone\'s name': 'Yvette', 'another campaign': 'Vexna',
+        'a trigger': 'Ozric', 'a folder': 'Hobbyraum', 'a sound pad': 'Grumbold', 'a portrait': 'Mirabella', 'the headset': 'Ulrich', 'a room': 'Wintergarten', 'a lamp': 'AA:BB:CC', 'an address': '192.168.1.' });
+      t.ok(copied.length > 200, 'Copy log has the log');
+      files['Copy log'] = copied;
       const leaks = [];
-      for (const [name, text] of Object.entries(files)) for (const [what, v] of Object.entries(secrets)) if (v && text.includes(v)) leaks.push(`${what} in ${name}`);
-      t.eq(leaks, [], 'secrets found in the report');
-      t.ok(files['settings.json'].includes('192.168.1.50'), 'the lamp bridge\'s address stays (it helps to find a problem)');
+      for (const [name, text] of Object.entries(files)) for (const [what, v] of Object.entries(secrets)) if (v && text.toLowerCase().includes(String(v).toLowerCase())) leaks.push(`${what} in ${name}`);
+      t.eq(leaks, [], 'private things found in the report');
+      // and it is still of use: the same stand-in everywhere, the app's own files, the words of the settings
+      const mapIs = (JSON.parse(files['campaign-structure.json']).chapters[0].maps.find((m) => m.id === added.selected || m.id === added.id) || JSON.parse(files['campaign-structure.json']).chapters[0].maps.slice(-1)[0]).name;
+      t.ok(/^Map \d+$/.test(mapIs) && files['tablescape.log'].includes(`${mapIs}: played with Player `), 'the map has one stand-in in all files', mapIs);
+      t.ok(/where it happened stays[\s\S]*\(app\)[\\/]src[\\/]tests[\\/]areas[\\/]safety\.js:\d+/.test(files['tablescape.log']), 'where an error happened stays');
+      t.eq([JSON.parse(files['settings.json']).quality, JSON.parse(files['settings.json']).icons], [t.settings.quality, t.settings.icons], 'the settings themselves stay');
     } finally {
+      clipboard.writeText = write;
+      meta.name = was.name; meta.chapters[0].name = was.chapter; meta.party = was.party;
+      Object.assign(t.settings, { lastExportDir: was.export, soundPads: was.pads, portraitFx: was.fx, soundOutLabel: was.out }); t.settings.remote.addr = was.addr; t.settings.roomLights.roles = was.roles;
       t.settings.roomLights.goveeKey = old.goveeKey || ''; t.settings.roomLights.tradfri = old.tradfri || null;
       if (join0 === undefined) delete t.settings.joinMsg; else t.settings.joinMsg = join0;
       t.settings.remote.devices = [];
     }
-  });
+  }, { allow: /where it happened stays/ });
 
   // J1 (open point): a campaign whose changes don't save is not closed: Home and opening another campaign are refused
   // with the reason, the changes stay in memory; once the save works again, Home goes
@@ -249,6 +277,24 @@ module.exports = (area) => {
     await t.until(() => t.g(`document.body.dataset.screen === 'play' && !!Play.state() && !!Play.state().map`), 8000, 'the campaign to open again');
     t.ok(t.store.allMapIds().some((m) => (t.store.map(m) || {}).name === name), 'read from the disk again: the change is there');
   });
+
+  // (Glinn 25 Dec 2026: after the third time the GM window stayed blank without a word)
+  area.quick('A GM window that keeps stopping: loaded again three times, then a question: Load it again or Quit; one question at a time', async (t) => {
+    let loads = 0; let asked = 0; let quits = 0; let answer = null;
+    const win = { isDestroyed: () => false, webContents: { reload: () => { loads += 1; }, once: () => {} } }; // (a pretend window: the real one stays as it is)
+    const o = { ask: () => { asked += 1; return new Promise((ok) => { answer = (n) => ok({ response: n }); }); }, quit: () => { quits += 1; } };
+    const stop = async () => { t.env.windowStopped(win, 'gm', 'crashed', o); await t.sleep(500); };
+    for (let i = 0; i < 3; i++) await stop();
+    t.eq([loads, asked], [3, 0], 'three times loaded again by itself');
+    await stop(); await stop();
+    t.eq([loads, asked], [3, 1], 'then it asks, once');
+    answer(0); await t.sleep(500);
+    t.eq([loads, quits, win.restarts], [4, 0, 0], 'Load it again: loaded, and counted afresh');
+    for (let i = 0; i < 4; i++) await stop();
+    t.eq([loads, asked], [7, 2], 'three more by itself, then it asks again');
+    answer(1); await t.sleep(500);
+    t.eq([loads, quits], [7, 1], 'Quit: the app quits, nothing is loaded');
+  }, { allow: /window (stopped|loaded again)|keeps stopping/i });
 
   // bug hunt PH2 (30 Nov 2026): any failed refresh unlinked Spotify for good
   area.quick('Spotify stays linked when it cannot be reached; only its own word that the link was taken back ends it', async (t) => {
@@ -476,4 +522,59 @@ module.exports = (area) => {
     t.ok(fs.existsSync(f), 'library.json is there');
     t.eq(Object.keys(JSON.parse(fs.readFileSync(f, 'utf8'))), ['root'], 'it holds the folder and nothing else');
   });
+
+  // (Glinn 25 Dec 2026) the closed time counted as travelled: the whole ground was days away the next evening
+  area.quick('a travelling map halts where it is when the campaign closes; after a crash it lies where it was last saved', async (t) => {
+    const Travel = require('../../renderer/travel.js');
+    const id = t.store.cur.meta.id; const mid = await t.newMap('On the way (test)');
+    try {
+      const M = () => t.store.map(mid);
+      const boat = t.handle('layer.add', { mapId: mid, path: t.pic('assets'), role: 'asset', x: 5, y: 5, w: 1 }).selected;
+      t.handle('travel.layer', { mapId: mid, id: boat, goes: true }); t.handle('travel.own', { mapId: mid, id: boat, own: 60 });
+      t.handle('travel.set', { mapId: mid, go: true, dir: 'e', sq: 30 });
+      await t.sleep(1200);
+      const see = (at) => { const l = M().layers.find((x) => x.id === boat); const o = Travel.tokOff(l, M().travel, M().layers, at); return [Travel.pos(M().travel, at)[0], l.x + o[0], l.y + o[1]]; };
+      const file = path.join(t.store.cur.dir, 'maps', `${mid}.json`);
+      const a = see(Date.now());
+      await reopen(t, id);
+      t.eq(M().travel.go, false, 'opened again: it stands');
+      const b = see(Date.now()); const later = see(Date.now() + 8 * 3600000);
+      t.ok(b[0] >= a[0] && b[0] - a[0] < 3, 'where it was when it closed', [a, b]);
+      t.eq(later, b, 'and hours later still there');
+      // a crash: the file still says it goes, with a start long ago
+      t.handle('campaign.home');
+      await t.until(() => t.g(`document.body.dataset.screen === 'home'`), 5000, 'the home screen');
+      const j = JSON.parse(fs.readFileSync(file, 'utf8')); const cf = path.join(path.dirname(path.dirname(file)), 'campaign.json');
+      const saved = Number(JSON.parse(fs.readFileSync(cf, 'utf8')).updated);
+      j.travel.go = true; j.travel.t0 = saved - 10000; fs.writeFileSync(file, JSON.stringify(j));
+      const went = Travel.pos(j.travel, saved)[0];
+      t.handle('campaign.open', { id }); t.handle('campaign.play');
+      await t.until(() => t.g(`document.body.dataset.screen === 'play' && !!Play.state() && !!Play.state().map`), 8000, 'the campaign to open again');
+      t.eq(M().travel.go, false, 'after a crash it stands too');
+      t.near(see(Date.now())[0], went, 0.05, 'where it was when it was last saved');
+    } finally { if (t.store.cur && t.store.map(mid)) t.handle('map.remove', { id: mid }); }
+  });
+  // (Glinn 25 Dec 2026) a backup that could not be made was only in the log
+  area.quick('a backup that cannot be made is said once with its reason, not at every opening; a backup that works again clears it', async (t) => {
+    const id = t.store.cur.meta.id;
+    const said = []; const gm = t.gm(); const real = gm.webContents.send.bind(gm.webContents);
+    gm.webContents.send = (ch, ...a) => { if (ch === 'event' && a[0] && a[0].kind === 'toast' && /backup/i.test(a[0].text)) said.push(a[0].text); return real(ch, ...a); };
+    const copy = fs.copyFileSync; const code = { now: 'ENOSPC' };
+    const change = (name) => t.handle('map.add', { chapterId: t.store.cur.meta.chapters[0].id, name });
+    fs.copyFileSync = (a, b, ...r) => { if (code.now && /[\\/]\.backups[\\/]/.test(String(b))) throw Object.assign(new Error('refused by the check'), { code: code.now }); return copy(a, b, ...r); };
+    try {
+      change('No room 1'); await reopen(t, id);
+      t.eq(said, [`No backup of ${t.store.cur.meta.name} could be made: the disk is full`], 'said, with the reason');
+      await reopen(t, id);
+      t.eq(said.length, 1, 'opened again: not said again');
+      code.now = 'EBUSY'; await reopen(t, id);
+      t.ok(said.length === 2 && /a file is locked/.test(said[1]), 'another reason is said', said);
+      code.now = null; await reopen(t, id);
+      code.now = 'ENOSPC'; change('No room 2'); await reopen(t, id);
+      t.ok(said.length === 3 && /the disk is full/.test(said[2]), 'after a backup that worked it is said anew', said);
+    } finally {
+      fs.copyFileSync = copy; gm.webContents.send = real;
+      await reopen(t, id);
+    }
+  }, { allow: /backup failed|refused by the check/ }); // (the refusal is the check's own)
 };

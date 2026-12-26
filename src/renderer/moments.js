@@ -406,10 +406,11 @@
       const flash = age < 0.06 ? 0.75 : Math.max(0, 0.75 * (1 - (age - 0.06) / 0.4));
       if (flash > 0) { ctx.globalAlpha = 1; ctx.fillStyle = `rgba(255,240,215,${(flash * k).toFixed(3)})`; ctx.fillRect(-1, -1, W + 2, H + 2); }
       // the dust thrown out along the ground
-      for (let i = 0; i < Math.round(18 * Q); i++) {
+      const nd = Math.max(8, Math.round(18 * Q)); // (audit 25 Dec 2026: fewer puffs still go all the way round; at half quality it was half a ring)
+      for (let i = 0; i < nd; i++) {
         const v = age / (1.4 + hs(i * 2.1) * 0.6);
         if (v > 1) continue;
-        const an = (i / 18) * TAU + hs(s + i) * 0.3;
+        const an = (i / nd) * TAU + hs(s + i) * 0.3;
         const d = R * (0.5 + ease(v) * 1.3);
         cloud(ctx, cx + Math.cos(an) * d, cy + Math.sin(an) * d, R * (0.25 + 0.3 * ease(v)), Math.sin(Math.PI * Math.min(1, v * 1.5)) * 0.35 * k, an, 'rgb(150,136,118)', i);
       }
@@ -472,7 +473,7 @@
         const im0 = pic(`looks/blood/${q.f}.webp`);
         if (u < 0 || !im0) continue;
         const img = P.col && P.col !== '#8e1010' ? tint(im0, q.f, P.col, 0.8) : im0;
-        const sz = q.size * (1.18 - 0.18 * ease(u)); const ar = img.naturalHeight / img.naturalWidth;
+        const sz = q.size * (1.18 - 0.18 * ease(u)); const ar = im0.naturalHeight / im0.naturalWidth; // (audit 25 Dec 2026: of the picture itself: a coloured copy is a canvas, and blood in any colour but red was not drawn)
         ctx.globalAlpha = Math.min(1, u) * 0.95 * k;
         ctx.save(); ctx.translate(q.x, q.y); ctx.rotate(q.turn); ctx.drawImage(img, -sz / 2, (-sz * ar) / 2, sz, sz * ar); ctx.restore();
       }

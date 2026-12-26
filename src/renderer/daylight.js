@@ -150,6 +150,45 @@ const Daylight = (() => {
   }
   const strengthOf = (f) => (f.intensity ?? 1) * (f.outK ?? 1);
 
+  // ---- the light version (24 Dec 2026, SceneView.lite: 50 % and 25 %): a canopy or a field of spots is drawn once, at rest,
+  // onto GROUPS pictures that lie on the ground; each picture then sways a little on its own, laid down as one picture
+  // instead of some hundreds of branches or spots. Colour, strength, the lights going out and Wind are not in the
+  // pictures, so they follow at once. A picture reaches past the screen, so a map that is moved or travels keeps it; it is
+  // taken again past its edge and after a zoom (while the zoom runs the old one is scaled).
+  const GROUPS = 6;
+  const kept = new Map(); // (an area's id → its pictures; those not drawn for 2 s go when others are taken)
+  let taken = 0;
+  const drop = (id) => { const e = kept.get(id); if (e) { for (const c of e.c) c.width = c.height = 0; kept.delete(id); } };
+  const free = () => { for (const id of [...kept.keys()]) drop(id); };
+  // m: squares → screen; B: the area's box on the screen; pad: how far a picture may sway (squares); hold: what is worked
+  // out from the box (how big the leaves, how many spots) and stays while only the box moves; paint(ctx[], m, box, hold)
+  // returns true when it is not yet as it should be (branch pictures still to be made)
+  function keep(f, sig, m, B, pad, hold, paint) {
+    const v = { x0: (B.x - m.e) / m.a, y0: (B.y - m.f) / m.d, x1: (B.x + B.w - m.e) / m.a, y1: (B.y + B.h - m.f) / m.d };
+    let e = kept.get(f.id); const zooming = !!e && e.seen !== m.a; const same = !!e && e.sig === sig;
+    const holds = same && !e.rough && e.x0 <= v.x0 - pad + 1e-6 && e.y0 <= v.y0 - pad + 1e-6 && e.x1 >= v.x1 + pad - 1e-6 && e.y1 >= v.y1 + pad - 1e-6;
+    if (holds && (e.k === m.a || (zooming && m.a < e.k * 2 && m.a > e.k / 2))) { e.seen = m.a; e.at = performance.now(); return e; }
+    if (same && e.k === m.a) hold = e.hold;
+    // the room for a moving map: a quarter of the screen each way, no further than the area goes
+    const b = f.at0; const rx = (0.25 * f.W) / m.a; const ry = (0.25 * f.H) / m.d;
+    const x0 = Math.min(v.x0, Math.max(b.x0, v.x0 - rx)) - pad; const x1 = Math.max(v.x1, Math.min(b.x1, v.x1 + rx)) + pad;
+    const y0 = Math.min(v.y0, Math.max(b.y0, v.y0 - ry)) - pad; const y1 = Math.max(v.y1, Math.min(b.y1, v.y1 + ry)) + pad;
+    const q = m.a * Math.min(1, 2400 / (Math.max(x1 - x0, y1 - y0) * m.a)); const w = Math.max(1, Math.ceil((x1 - x0) * q)); const hh = Math.max(1, Math.ceil((y1 - y0) * q));
+    const cs = e ? e.c : Array.from({ length: GROUPS }, () => canvas(1, 1));
+    const gs = cs.map((c) => { if (c.width !== w || c.height !== hh) { c.width = w; c.height = hh; } const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, w, hh); return g; });
+    e = { sig, k: m.a, seen: m.a, hold, x0, y0, x1: x0 + w / q, y1: y0 + hh / q, c: cs };
+    e.rough = paint(gs, new DOMMatrix([q, 0, 0, q, -x0 * q, -y0 * q]), { x: 0, y: 0, w, h: hh }, hold); taken++;
+    e.at = performance.now(); kept.set(f.id, e); for (const [id, o] of [...kept]) if (e.at - o.at > 2000) drop(id);
+    return e;
+  }
+  // lays picture i down, moved by dx, dy squares, and stretched and sheared a hair round the area's middle (ex, ey), so
+  // not every branch of it goes the same way
+  function lay(g, e, i, m, b, dx, dy, ex = 0, ey = 0) {
+    const cx = (b.x0 + b.x1) / 2; const cy = (b.y0 + b.y1) / 2;
+    g.setTransform(m.a * (1 + ex), m.d * ey, m.a * ey, m.d * (1 - ex), m.e + m.a * (cx + dx), m.f + m.d * (cy + dy));
+    g.drawImage(e.c[i], e.x0 - cx, e.y0 - cy, e.x1 - e.x0, e.y1 - e.y0);
+  }
+
   // =====================================================================
   // Sun through leaves ('leafsun', painted; review 14 Dec 2026, Glinn: "make it feel like it's projecting shadow and
   // light"; the mock-up he approved: notes/mockups/review-2026-12-14/motion/25c-leaf-wave.html). The light is the sun
@@ -266,12 +305,13 @@ const Daylight = (() => {
     const LENS = SPECS.map(([, o]) => o.len);
     const bases = [];
     const base = (i) => bases[i] || (bases[i] = branchBase(...SPECS[i]));
+    let late = false; // (a branch was drawn with another blur's picture for now)
     let budget = 0; // ms of picture making left this frame (the first pictures of a branch are always made)
     function pieces(i, si) {
       const P = base(i);
       if (P.steps[si]) return P.steps[si];
       if (budget > 0 || !P.steps.some(Boolean)) { const t0 = performance.now(); P.steps[si] = branchStep(P, si); budget -= performance.now() - t0; return P.steps[si]; }
-      let best = -1; for (let j = 0; j < STEPS.length; j++) if (P.steps[j] && (best < 0 || Math.abs(j - si) < Math.abs(best - si))) best = j; // (meanwhile the nearest made)
+      late = true; let best = -1; for (let j = 0; j < STEPS.length; j++) if (P.steps[j] && (best < 0 || Math.abs(j - si) < Math.abs(best - si))) best = j; // (meanwhile the nearest made)
       return P.steps[best];
     }
     const stepFor = (px) => { let best = 0; for (let i = 1; i < STEPS.length; i++) if (Math.abs(STEPS[i] - px) < Math.abs(STEPS[best] - px)) best = i; return best; };
@@ -313,7 +353,7 @@ const Daylight = (() => {
     const GAIN = { sun: [3.3, 2.9, 2.2], moon: [2.6, 3.0, 3.9] }; // (the mock-up's lit floor over its shade; a little less, so a bright floor does not burn white)
     let last = { draws: 0, ms: 0, built: 0 };
     // draws the light into g (screen px, m: squares → screen), B the box on the screen
-    function draw(g, f, t, B, m) {
+    function draw(g, f, t, B, m, lite) {
       const moon = f.variant === 'moonlight'; const I = strengthOf(f); const hu = hueOf(f);
       const gk = Math.round(clamp(I, 0, 2.5) * 20) / 20;
       const col = hu == null ? gain(...GAIN[moon ? 'moon' : 'sun'].map((v) => 1 + (v - 1) * gk)) : hueGain(hu, 2.3 * gk);
@@ -326,8 +366,31 @@ const Daylight = (() => {
       let sz = clamp(Number(f.leaf ?? 0.7) || 0.7, 0.3, 1.8); const M = 420; // (14 Dec 2026, Glinn: "The leaf size needs to be able to go further down. And our middle of the road should be … 0.7")
       const est = (s) => 4 * DENS * ((sx1 - sx0) * CPS / s + 2 * M) * ((sy1 - sy0) * CPS / s + 2 * M);
       for (let i = 0; i < 4 && est(sz) > CAP; i++) sz *= Math.sqrt(est(sz) / CAP);
-      const q = sz / CPS; const x0 = sx0 / q - M; const x1 = sx1 / q + M; const y0 = sy0 / q - M; const y1 = sy1 / q + M;
-      const seed = FX.seedOf(f.id || 'l') % 1000;
+      if (lite) light(g, f, t, B, m, sz, wind, blur);
+      else hang(() => g, m, sz, [sx0, sy0, sx1, sy1], FX.seedOf(f.id || 'l') % 1000, wind, blur, t, CAP * 1.3);
+      g.restore();
+    }
+    // (24 Dec 2026) the light version: the canopy hung once in still air, its heights on two pictures each; each sways as its
+    // branches do on the whole: the slow swing, the push of a gust, above half Wind the wave
+    function light(g, f, t, B, m, sz, wind, blur) {
+      const b = f.at0; const q = sz / CPS;
+      const e = keep(f, `leaf|${f.leaf}|${blur}`, m, B, 130 * q, sz, (gs, pm, box, s) => {
+        late = false;
+        hang((br, hi) => gs[hi * 2 + (br.ph > Math.PI ? 1 : 0)], pm, s, [-pm.e / pm.a, -pm.f / pm.d, (box.w - pm.e) / pm.a, (box.h - pm.f) / pm.d], FX.seedOf(f.routeSeed || f.id || 'l') % 1000, 0, blur, 0, CAP * 4);
+        return late;
+      });
+      const cw = Math.cos(WD); const sw = Math.sin(WD); const rw = clamp((wind - 0.5) / 0.7, 0, 1); const wamp = 28 * rw * rw * (3 - 2 * rw) * wind;
+      const half = Math.max(5, (b.x1 - b.x0) / 2, (b.y1 - b.y0) / 2); const u = e.hold / CPS; // (canopy px → squares)
+      for (let i = 0; i < GROUPS; i++) {
+        const hk = 0.6 + 0.4 * HEIGHTS[i >> 1].hgt; const p = i * 2.4; const w = 0.85 + 0.17 * i;
+        const along = wind * hk * (6 * Math.sin(t * w + p) + 2 * Math.sin(t * w * 2.37 + p * 1.7) + 9 * gust(t - 0.25 * i)) + wamp * hk * (0.45 * Math.sin(p - 1.25 * t) + 0.3 * Math.sin(p * 0.6 - 0.62 * t));
+        const across = wind * hk * 3.5 * Math.sin(t * w * 0.8 + p * 2.1); const e1 = (wind * 6 * u) / half;
+        lay(g, e, i, m, b, (along * cw - across * sw) * u, (along * sw + across * cw) * u, e1 * Math.sin(t * w * 0.7 + p * 1.3), e1 * Math.sin(t * w * 0.9 + p * 0.7));
+      }
+    }
+    // the branches over a box (squares), drawn where to() says; m: squares → that picture
+    function hang(to, m, sz, [sx0, sy0, sx1, sy1], seed, wind, blur, t, most) {
+      const M = 420; const q = sz / CPS; const x0 = sx0 / q - M; const x1 = sx1 / q + M; const y0 = sy0 / q - M; const y1 = sy1 / q + M;
       const cw = Math.cos(WD); const sw = Math.sin(WD);
       // the wave over the whole canopy (none below Wind 0.5, in fully at 1.2), carried along the wind
       const rw = clamp((wind - 0.5) / 0.7, 0, 1); const wamp = 28 * rw * rw * (3 - 2 * rw) * wind; const gt = gust(t);
@@ -340,7 +403,8 @@ const Daylight = (() => {
             const L = LENS[b.pic]; const reach = b.sc * (L * 0.55 + 70 + BP) + wamp * 1.5;
             const mx = b.x + Math.cos(b.phi) * b.sc * L * 0.55; const my = b.y + Math.sin(b.phi) * b.sc * L * 0.55;
             if (mx + reach < x0 + M || mx - reach > x1 - M || my + reach < y0 + M || my - reach > y1 - M) continue;
-            if (draws >= CAP * 1.3) continue;
+            if (draws >= most) continue;
+            const g = to(b, hi);
             let bx = b.x; let by = b.y; const s = Math.sin(WD - b.phi);
             if (wind > 0) {
               const pr = (b.x * cw + b.y * sw) / 220; const A = wind * b.A;
@@ -370,7 +434,6 @@ const Daylight = (() => {
           }
         }
       }
-      g.restore();
       last = { draws, ms: performance.now() - t0, size: sz };
     }
     return { draw, setWind, SHADE, stats: () => last, built: () => bases.reduce((n, P) => n + (P ? P.steps.filter(Boolean).length : 0), 0) };
@@ -447,12 +510,16 @@ const Daylight = (() => {
     }
     return out;
   }
-  function areaLight(ctx, f, t) {
+  function areaLight(ctx, f, t, lite) {
     const B = FX.regionBox(ctx, f, 0.4); if (!B) return;
     const W = ctx.canvas.width; const H = ctx.canvas.height; const m = ctx.getTransform();
     const sc = FX.scratch(30, W, H, B); const g = sc.g; g.setTransform(m); g.globalCompositeOperation = 'lighter';
     const I = strengthOf(f); const tt = FXDATA.phaseT(f, t);
-    if (f.preset === 'leafsun') LEAF.draw(g, f, t, B, m); // (its own clock: Wind sets how far, never how fast)
+    if (lite && !raysOf(f)) { // (lite: how many squares, whole lengths of the map's picture, a travelling map has moved the area: its pictures go along)
+      const b = bounds(f); const [x, y] = lite; const mm = m.translate(x, y);
+      const u = { ...f, W, H, at0: b && { x0: b.x0 - x, y0: b.y0 - y, x1: b.x1 - x, y1: b.y1 - y } };
+      if (b) { if (f.preset === 'leafsun') LEAF.draw(g, u, t, B, mm, true); else liteDapples(g, u, tt, B, mm, I); }
+    } else if (f.preset === 'leafsun') LEAF.draw(g, f, t, B, m); // (its own clock: Wind sets how far, never how fast)
     else if (raysOf(f)) {
       const hu = hueOf(f); const band = FX.tinted(bandPic(), hu == null ? SUN : hueGain(hu));
       for (const q of bands(f, tt) || []) { g.save(); g.translate(q.x, q.y); g.rotate(q.a); g.globalAlpha = Math.min(1, q.br * I); g.drawImage(band, -q.L / 2, -q.w, q.L, 2 * q.w); g.restore(); }
@@ -461,13 +528,13 @@ const Daylight = (() => {
   }
   // Sun through leaves: spots in every square of the area on the screen (the same ones every frame: from the square's
   // place), more of them and brighter under the canopy's gaps (a slow noise over the map)
-  function dapples(g, f, t, B, m, I) {
+  function dapples(g, f, t, B, m, I, to = null, part = 0) { // (to, part: the light version's pictures, below)
     const moon = f.variant === 'moonlight'; const hu = hueOf(f); const col = hu == null ? (moon ? LEAF_MOON : LEAF_SUN) : hueGain(hu, moon ? 0.85 : 1.35); const k = moon ? 0.85 : 1;
     const spot = clamp(Number(f.spot ?? 1) || 1, 0.3, 3); const wind = clamp(Number(f.speed ?? 1), 0, 3); const amp = 0.1 * Math.min(1.6, 0.25 + wind);
-    const s = FX.seedOf(f.id || 'd');
+    const s = FX.seedOf((to && f.routeSeed) || f.id || 'd');
     const x0 = Math.floor((B.x - m.e) / m.a); const x1 = Math.ceil((B.x + B.w - m.e) / m.a);
     const y0 = Math.floor((B.y - m.f) / m.d); const y1 = Math.ceil((B.y + B.h - m.f) / m.d);
-    const cells = Math.max(1, (x1 - x0) * (y1 - y0)); const per = 2.6 / spot; const keep = Math.min(1, 640 / (cells * per)); // (at most some 640 spots on the screen)
+    const cells = Math.max(1, (x1 - x0) * (y1 - y0)); const per = 2.6 / spot; const share = part || Math.min(1, 640 / (cells * per)); if (to && !part) return share; // (at most some 640 spots on the screen)
     // (14 Dec 2026, Glinn: "one slider that determines how blurry the sun through leaves are") Blur (f.blur, 0 … 1; a half
     // is the look as built): at 0 every spot is a crisp disc, at 1 every spot is soft and a little wider
     // (f.blur, not f.soft: "soft" is the commands' own flag for a move in the hand (gm-play.js send), which overwrote the
@@ -478,6 +545,7 @@ const Daylight = (() => {
     // the large soft gaps of the canopy, one per four squares, drifting a little
     for (let cy = Math.floor(y0 / 4); cy <= Math.ceil(y1 / 4); cy++) for (let cx = Math.floor(x0 / 4); cx <= Math.ceil(x1 / 4); cx++) {
       const hs = cx * 157.3 + cy * 311.7 + s; const x = cx * 4 + 4 * h(hs); const y = cy * 4 + 4 * h(hs + 1.3); const gp = gapAt(x, y); if (gp < 0.05) continue;
+      if (to) { dot(to(hs), soft, x, y, 2.2 * spot, 0.3 * k * I * gp); continue; }
       dot(g, soft, x + Math.sin(t * 0.21 + hs) * amp * 2, y + Math.cos(t * 0.17 + hs) * amp * 1.6, 2.2 * spot, 0.3 * k * I * gp * (0.6 + 0.4 * Math.sin(t * 0.13 + hs)));
     }
     for (let cy = y0; cy < y1; cy++) for (let cx = x0; cx < x1; cx++) {
@@ -485,9 +553,10 @@ const Daylight = (() => {
       const n = Math.floor(per + h(hs + 0.7));
       for (let j = 0; j < n; j++) {
         const q = hs + j * 17.1;
-        if (keep < 1 && h(q + 9.1) > keep) continue;
+        if (share < 1 && h(q + 9.1) > share) continue;
         const x = cx + h(q + 0.1); const y = cy + h(q + 0.2); const gp = 0.45 + 0.55 * gapAt(x, y);
         const ph = h(q + 0.3) * TAU; const sp = 0.2 + 0.35 * h(q + 0.4); const sharp = h(q + 0.5) < 0.16;
+        if (to) { dot(to(q), sharp ? hard : soft, x, y, (0.1 + 0.42 * h(q + 0.6) ** 2) * spot * wide, (sharp ? 0.9 : 0.77) * gp * k * I, 1.3); continue; }
         const life = 0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * sp * 0.6 + ph)) ** 1.6;
         const sway = Math.sin(t * (0.6 + sp) + ph) * amp + Math.sin(t * 2.3 + ph * 3) * amp * 0.25;
         const flutter = 1 - Math.min(0.5, wind * 0.2) * (0.5 + 0.5 * Math.sin(t * 6.1 + ph * 5));
@@ -496,9 +565,27 @@ const Daylight = (() => {
       }
     }
   }
-  function light(ctx, f, t, k = 1, at = null) {
+  // (24 Dec 2026) the light version: the spots shared out over the pictures; each picture sways, comes and goes for itself.
+  // A Strength above 1 is in the pictures (in steps: there each spot stops at its full colour)
+  function liteDapples(g, f, t, B, m, I) {
+    const wind = clamp(Number(f.speed ?? 1), 0, 3); const amp = 0.1 * Math.min(1.6, 0.25 + wind); const top = Math.max(1, Math.ceil(I * 4) / 4); const b = f.at0;
+    const e = keep(f, `spots|${f.variant}|${hueOf(f)}|${f.spot}|${f.blur}|${top}`, m, B, 0.6, dapples(null, f, 0, B, m, 1, true), (gs, pm, box, part) => {
+      for (const c of gs) { c.setTransform(pm); c.globalCompositeOperation = 'lighter'; }
+      dapples(null, f, 0, box, pm, top, (n) => gs[Math.floor(h(n + 0.9) * GROUPS)], part);
+    });
+    for (let i = 0; i < GROUPS; i++) {
+      const p = i * 2.4; const sp = 0.2 + 0.07 * i;
+      g.globalAlpha = (I / top) * (0.35 + 0.65 * (0.5 + 0.5 * Math.sin(t * sp * 0.6 + p)) ** 1.6);
+      const x = Math.sin(t * (0.6 + sp) + p) * amp;
+      lay(g, e, i, m, b, x * 0.9, x * 0.45);
+    }
+    g.globalAlpha = 1;
+  }
+  // lite: the light version of the painted kinds that are many small things (Sun through leaves, Dappled light); on a
+  // travelling map [x, y], how far its ground had come when the areas were last written down (its base, map units)
+  function light(ctx, f, t, k = 1, at = null, lite = false) {
     if (f.kind === 'emitter') { if (at) emitterLight(ctx, f, at.x, at.y, t); return; }
-    if ((f.strokes || []).length) scaled(ctx, f, k, (u) => areaLight(ctx, u, t));
+    if ((f.strokes || []).length) scaled(ctx, f, k, (u) => areaLight(ctx, u, t, lite && (f.routeOrigin ? [(f.routeOrigin.x - lite[0]) / k, (f.routeOrigin.y - lite[1]) / k] : [0, 0])));
   }
 
   // =====================================================================
@@ -595,6 +682,6 @@ const Daylight = (() => {
     if (id === 'leafsun') Object.assign(base, { leaf: 1, intensity: 0.7, blur: 0.35, id: 'th-leafsun-4' }); // (a tile is a few squares wide: the biggest leaves read there)
     return { ...base, angle: id === 'godrays' ? 35 : undefined, strokes: [{ sid: 'a', r: H * 0.46, pts, t0: 0 }] };
   }
-  return { isSun, light, sparks, areaTop, lights, thumb, EMIT, AREA, PALS, wind: LEAF.setWind, leafStats: LEAF.stats, leafBuilt: LEAF.built };
+  return { isSun, light, sparks, areaTop, lights, thumb, EMIT, AREA, PALS, wind: LEAF.setWind, leafStats: LEAF.stats, leafBuilt: LEAF.built, free, kept: () => ({ n: kept.size, taken }) };
 })();
 if (typeof module !== 'undefined' && module.exports) module.exports = Daylight;

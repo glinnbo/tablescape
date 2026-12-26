@@ -180,7 +180,9 @@ const Grenades = (() => {
     put(ctx, blob(0, 0, 0, 0.6), ox + 0.15 * k, oy + 0.2 * k, rc * 1.12, 0.25 * A);
     // a thick even body, then puffs on rings that turn slowly (slower further out); the rim pushed in and out
     put(ctx, blob(v, v * 1.03, v * 1.1, 0.55), ox, oy, rc * 0.95, 0.92 * A);
-    const rings = Math.max(3, Math.round(R / k * 1.2));
+    // (Glinn 25 Dec 2026: at most 12 rings, what a smoke of 20 m has, about 520 puffs; at 100 m it was 12 000 in every
+    // frame. A larger one has the same puffs, as much larger as the cloud is, so it stays as thick)
+    const rings = clamp(Math.round(R / k * 1.2), 3, 12); const wide = Math.max(1, R / k / 10); const pr = k * (0.6 + 0.6 * (R / k / wide) / 4) * wide;
     for (let j = 0; j < rings; j++) {
       const f = (j + 0.5) / rings; const r0 = f * rc;
       const n = Math.max(5, Math.round(TAU * f * rings * 1.1));
@@ -191,7 +193,7 @@ const Grenades = (() => {
         const x = ox + Math.cos(a) * r0 * push; const y = oy + Math.sin(a) * r0 * push;
         const breath = 1 + 0.06 * Math.sin(u * 0.7 + i * 1.3 + j);
         const shade = v * (0.72 + 0.38 * hash(s, j, i + 99));
-        put(ctx, puff(shade, i * 7 + j), x, y, (0.75 + 0.5 * hash(s, i, j + 3)) * k * (0.6 + 0.6 * (R / k) / 4) * breath, (f > 0.85 ? 0.6 : 0.85) * A);
+        put(ctx, puff(shade, i * 7 + j), x, y, (0.75 + 0.5 * hash(s, i, j + 3)) * pr * breath, (f > 0.85 ? 0.6 : 0.85) * A);
       }
     }
   }
@@ -715,8 +717,8 @@ const Grenades = (() => {
     if (!gl) { // (no shader: rings of soft puffs, as the smoke grenade)
       const R0 = g.kind === 'circle' ? g.L : g.W; const rc = R0 * (1 - Math.exp(-u / (poison ? 1.6 : 0.85))); const col = poison ? '120,150,40' : '228,222,170';
       ctx.save(); shapePath(ctx, g); ctx.clip(); ctx.globalCompositeOperation = 'source-over';
-      const rings = Math.max(3, Math.round((R0 / M) * 0.6));
-      for (let j = 0; j < rings; j++) { const f = (j + 0.5) / rings; const n = Math.max(5, Math.round(TAU * f * rings * 1.1)); const turn = ((poison ? 0.05 : 0.12) * u) / (1 + 0.2 * j); for (let i = 0; i < n; i++) { const a = (i / n) * TAU + turn + hash(s, j, i) * 0.6; const r = f * rc; puffAt(ctx, cx + Math.cos(a) * r, Math.sin(a) * r * (g.kind === 'circle' ? 1 : g.W / Math.max(g.W, g.L / 2)), (0.7 + 0.5 * hash(s, i, j + 3)) * M * 1.3, col, (poison ? 0.45 : 0.5) * A, i * 7 + j); } }
+      const rings = clamp(Math.round((R0 / M) * 0.6), 3, 12); const wide = Math.max(1, R0 / M / 20); // (Glinn 25 Dec 2026: no more puffs than at 20 m; a larger area has larger ones, as the smoke)
+      for (let j = 0; j < rings; j++) { const f = (j + 0.5) / rings; const n = Math.max(5, Math.round(TAU * f * rings * 1.1)); const turn = ((poison ? 0.05 : 0.12) * u) / (1 + 0.2 * j); for (let i = 0; i < n; i++) { const a = (i / n) * TAU + turn + hash(s, j, i) * 0.6; const r = f * rc; puffAt(ctx, cx + Math.cos(a) * r, Math.sin(a) * r * (g.kind === 'circle' ? 1 : g.W / Math.max(g.W, g.L / 2)), (0.7 + 0.5 * hash(s, i, j + 3)) * M * wide * 1.3, col, (poison ? 0.45 : 0.5) * A, i * 7 + j); } }
       ctx.restore();
     }
     if (u < 0.5) { const p = Math.min(1, u / 0.35); ctx.globalCompositeOperation = 'source-over'; ctx.globalAlpha = (1 - p) * 0.6 * A; ctx.strokeStyle = 'rgb(220,224,230)'; ctx.lineWidth = 0.12 * M; ctx.beginPath(); ctx.arc(cx, 0, Math.max(0.01, 3.6 * M * (1 - (1 - p) ** 2)), 0, TAU); ctx.stroke(); } // (the pop as the can lands)

@@ -333,4 +333,126 @@ module.exports = (area) => {
     await t.until(async () => !(await loops()), 4000, 'Home: its sound stops');
     await t.openDemo();
   });
+
+
+  // a stand-in for Spotify's servers, and the app linked to it: on() is the song that plays, null when it is silent
+  async function fakeSpotify(t) {
+    const http = require('http'); const { REDIRECT } = require('../../spotify');
+    const env0 = {}; let on = null; let last = null; const starts = [];
+    const dev = { id: 'd1', name: 'Test speaker', type: 'Computer', is_active: true, volume_percent: 50, supports_volume: true };
+    const srv = http.createServer((req, res) => {
+      let body = ''; req.on('data', (c) => { body += c; }); req.on('end', () => {
+        const p = req.url.split('?')[0]; const say = (o) => { res.writeHead(o ? 200 : 204, { 'Content-Type': 'application/json' }); res.end(o ? JSON.stringify(o) : undefined); };
+        if (p === '/api/token') return say({ access_token: 'a', refresh_token: 'r', expires_in: 3600 });
+        if (p === '/v1/me') return say({ id: 'tester', display_name: 'Tester' });
+        if (p === '/v1/me/player/devices') return say({ devices: [dev] });
+        if (p === '/v1/me/player/play') { const j = body ? JSON.parse(body) : {}; on = last = (j.uris && j.uris[0]) || last; starts.push(on); return say(null); }
+        if (p === '/v1/me/player/pause') { on = null; return say(null); }
+        if (p === '/v1/me/player' && req.method === 'GET') return say({ is_playing: !!on, item: last ? { name: last, uri: last } : null, device: dev });
+        return say(null);
+      });
+    });
+    await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+    for (const k of ['TS_SPOTIFY_ACCOUNTS', 'TS_SPOTIFY_API']) { env0[k] = process.env[k]; process.env[k] = `http://127.0.0.1:${srv.address().port}`; }
+    const sp = t.settings.spotify; const moodsWas = sp.moods;
+    const end = async () => {
+      await t.g(`ts.spotify('unlink')`); t.settings.spotify.moods = moodsWas;
+      for (const k of Object.keys(env0)) if (env0[k] === undefined) delete process.env[k]; else process.env[k] = env0[k];
+      if (srv.closeAllConnections) srv.closeAllConnections();
+      await new Promise((r) => srv.close(r));
+    };
+    try {
+      const r = await t.g(`ts.spotify('link', { clientId: '${'0'.repeat(32)}' })`);
+      t.ok(r && r.url, 'linking begins', r);
+      await fetch(`${REDIRECT}?code=x&state=${new URL(r.url).searchParams.get('state')}`).then((x) => x.text());
+      await t.until(() => t.g(`!!(Play.state().spotify || {}).linked`), 5000, 'linked to the stand-in');
+      sp.moods = [...(moodsWas || []), ...['calm', 'fighta', 'fightb'].map((id) => ({ id, name: id, items: [{ uri: `spotify:track:${id}`, kind: 'track', name: id }] }))];
+    } catch (e) { await end(); throw e; }
+    return { on: () => (on ? on.split(':').pop() : null), starts, end };
+  }
+  const fighters = [{ name: 'Mira', init: 15, pc: true }, { name: 'Goblin', init: 12 }];
+
+  // (Glinn 25 Dec 2026) the table goes to a map of another chapter in a fight: that chapter's Spotify mood takes over
+  area.quick('Spotify in a fight: another chapter\'s map brings its fight mood, the mood from before comes back at the end', async (t) => {
+    await t.openDemo(); await t.send();
+    const S = await fakeSpotify(t); const a = t.L(); const chA = t.store.chapterOf(a.id); const wasA = chA.fightMood;
+    const chB = t.handle('chapter.add', { name: 'Fight mood test' }).id; const b = t.handle('map.add', { chapterId: chB, name: 'Fight mood map' }).id;
+    const is = (id, what) => t.until(() => S.on() === id, 6000, what);
+    try {
+      t.handle('edit.open', { id: a.id });
+      await t.cmd('chapter.fight', { id: chA.id, mood: 'fighta' }); await t.cmd('chapter.fight', { id: chB, mood: 'fightb' });
+      await t.g(`ts.spotify('play', { mood: 'calm' })`);
+      await is('calm', 'a calm mood');
+      await t.until(() => t.g(`((Play.state().spotify || {}).now || {}).playing === true`), 5000, 'the app knows it plays');
+      t.handle('init.start', { mapId: a.id, list: fighters });
+      await is('fighta', 'the fight\'s mood');
+      t.handle('table.send', { id: b });
+      await is('fightb', 'the other chapter\'s mood');
+      const n = S.starts.length;
+      await t.cmd('chapter.fight', { id: chA.id, mood: 'fightb' });
+      t.handle('table.send', { id: a.id });
+      await t.sleep(900);
+      t.eq([S.on(), S.starts.length], ['fightb', n], 'back on a map with the same mood: it plays on, no new start');
+      t.handle('init.end', {});
+      await is('calm', 'the fight is over: the calm mood again');
+    } finally {
+      t.handle('init.end', {});
+      await t.cmd('chapter.fight', { id: chA.id, mood: wasA || null });
+      await t.send(a.id); t.handle('edit.open', { id: a.id });
+      t.handle('map.remove', { id: b }); t.handle('chapter.remove', { id: chB });
+      await S.end();
+    }
+  }, { ms: 60000 });
+
+  // (Glinn 25 Dec 2026) music that starts by itself while the table is muted waits for Unmute
+  area.quick('Spotify and Mute: a fight\'s mood waits for Unmute, and is forgotten when the fight is over; one clicked by hand plays at once', async (t) => {
+    await t.openDemo(); await t.send();
+    const S = await fakeSpotify(t); const m = t.L(); const ch = t.store.chapterOf(m.id); const was = ch.fightMood; let trig = null;
+    const is = (id, what) => t.until(() => S.on() === id, 6000, what);
+    try {
+      await t.cmd('chapter.fight', { id: ch.id, mood: 'fighta' });
+      await t.g(`ts.spotify('play', { mood: 'calm' })`);
+      await is('calm', 'a calm mood');
+      await t.cmd('sound.quiet', { on: true });
+      await is(null, 'Mute: silent');
+      t.handle('init.start', { mapId: m.id, list: fighters });
+      await t.sleep(900);
+      t.eq(S.on(), null, 'the fight begins: still silent');
+      t.handle('init.end', {}); await t.settle();
+      await t.cmd('sound.quiet', { on: false });
+      await is('calm', 'over before Unmute: the calm mood plays on');
+      await t.cmd('sound.quiet', { on: true });
+      await is(null, 'Mute again');
+      t.handle('init.start', { mapId: m.id, list: fighters }); await t.settle();
+      await t.cmd('sound.quiet', { on: false });
+      await is('fighta', 'Unmute: the fight\'s mood');
+      await t.cmd('sound.quiet', { on: true });
+      await is(null, 'muted in the fight');
+      await t.g(`ts.spotify('play', { mood: 'calm' })`);
+      await is('calm', 'clicked by hand: at once');
+      // (review 25 Dec 2026) a trigger taken back before Unmute: its mood goes, what waited before it waits again
+      t.handle('init.end', {}); await t.settle();
+      trig = t.handle('trigger.add', { mapId: m.id, name: 'Mood (test)' }).selected; t.handle('trigger.update', { mapId: m.id, id: trig, steps: [{ kind: 'spotify', mood: 'fightb' }] }); await t.settle();
+      const click = async () => { const r = await t.cmd('trigger.run', { mapId: m.id, id: trig }); await t.settle(); return r; };
+      await t.cmd('sound.quiet', { on: false }); await t.cmd('sound.quiet', { on: true }); await is(null, 'muted');
+      const back = async (r) => { t.ok(r.undo, 'it can be taken back', r); await t.cmd(r.undo.type, r.undo.payload); await t.settle(); };
+      const r1 = await click(); t.handle('init.start', { mapId: m.id, list: fighters }); await t.settle();
+      await back(r1); t.handle('init.end', {}); await t.settle();
+      await t.cmd('sound.quiet', { on: false }); await is('calm', 'a fight came on top of it: the calm mood, not the trigger\'s');
+      await t.cmd('sound.quiet', { on: true }); await is(null, 'muted');
+      t.handle('init.start', { mapId: m.id, list: fighters }); await t.settle();
+      await back(await click());
+      await t.cmd('sound.quiet', { on: false }); await is('fighta', 'the fight\'s mood waits again');
+      // two runs taken back, the first one first: neither comes back
+      await t.cmd('sound.quiet', { on: true }); await is(null, 'muted'); t.handle('init.end', {}); await t.settle();
+      const [x1, x2] = [await click(), await click()]; await back(x1); await back(x2);
+      await t.cmd('sound.quiet', { on: false }); await is('calm', 'both taken back: the calm mood');
+    } finally {
+      if (trig) t.handle('trigger.remove', { mapId: m.id, id: trig });
+      t.handle('init.end', {}); await t.settle();
+      await t.cmd('sound.quiet', { on: false });
+      await t.cmd('chapter.fight', { id: ch.id, mood: was || null });
+      await S.end();
+    }
+  }, { ms: 60000 });
 };
