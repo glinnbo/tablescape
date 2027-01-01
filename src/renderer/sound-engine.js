@@ -24,6 +24,9 @@ const SoundEngine = (() => {
   const music = bus(world); // ambience and the map's sounds
   const fightBus = bus(world); // fight music
   const netBus = bus(duck); // (6 Dec 2026) the NET's own loops: hum, beeps, drone, Black ICE
+  // (Map sounds, 1 Jan 2027) sounds placed on the map: over the ambience; a limiter, so a few loud ones at once do not crackle
+  const limit = ctx.createDynamicsCompressor(); limit.threshold.value = -9; limit.knee.value = 6; limit.ratio.value = 12; limit.attack.value = 0.004; limit.release.value = 0.2; limit.connect(world);
+  const placedBus = bus(limit);
   const fxMaster = bus(out(fxCtx));
   const sfxBus = bus(fxMaster);
   const synth = Synth.make(fxCtx, sfxBus);
@@ -129,6 +132,68 @@ const SoundEngine = (() => {
         t: v ? r2(v.el.currentTime) : 0, playing: !!v && !v.el.paused && v.el.readyState >= 2, gain: v ? r2(v.g.gain.value) : 0, out: r2(this.out.gain.value),
       };
     }
+  }
+
+  // ---------- Map sounds (1 Jan 2027): one player a file, as loud and as dull as main works it out ----------
+  // The file is read whole, evened to one loudness, and its end is faded over its own start, so the loop has no seam.
+  // A file longer than LONG s plays as a Track, its loop point crossfaded there
+  const LONG = 150; const EVEN = 0.11; const SEAM = 1.5; const KEEP = 12;
+  const baked = new Map(); // url → a promise of its buffer; null: a long one
+  function seamless(b) {
+    const n = b.length; const sr = b.sampleRate; const x = new Float32Array(n);
+    for (let c = 0; c < b.numberOfChannels; c++) { const d = b.getChannelData(c); for (let i = 0; i < n; i++) x[i] += d[i] / b.numberOfChannels; }
+    const k = Math.min(Math.round(SEAM * sr), n >> 2); const m = n - k; let e = 0;
+    for (let i = 0; i < n; i++) e += x[i] * x[i];
+    const g = Math.min(12, EVEN / Math.max(1e-5, Math.sqrt(e / Math.max(1, n))));
+    const o = ctx.createBuffer(1, Math.max(1, m), sr); const d = o.getChannelData(0);
+    for (let i = 0; i < m; i++) { const q = i < k ? (i / k) * Math.PI / 2 : 0; d[i] = g * (i < k ? x[i] * Math.sin(q) + x[m + i] * Math.cos(q) : x[i]); }
+    return o;
+  }
+  const lengthOf = (url) => new Promise((ok, no) => { const a = new Audio(); a.preload = 'metadata'; a.onloadedmetadata = () => { ok(a.duration); a.removeAttribute('src'); }; a.onerror = () => no(new Error('cannot be read')); a.src = url; });
+  function bake(url) {
+    let p = baked.get(url);
+    if (p) baked.delete(url);
+    else {
+      p = lengthOf(url).then(async (len) => { if (len > LONG) return null; const r = await fetch(url); const b = await ctx.decodeAudioData(await r.arrayBuffer()); return /\/sfx\/loop_[a-z]+\.ogg$/.test(url) ? b : seamless(b); }); // (the app's own loops are made without a seam, all equally loud)
+      p.catch(() => { if (baked.get(url) === p) baked.delete(url); });
+    }
+    baked.set(url, p); // (the newest last: the one not asked for the longest goes first)
+    for (const u of baked.keys()) { if (baked.size <= KEEP) break; if (!loops.has(u)) baked.delete(u); }
+    return p;
+  }
+  const loops = new Map(); // url → Loop
+  class Loop {
+    constructor(url, v, f) {
+      Object.assign(this, { url, v: 0, f: 20000, src: null, track: null, len: 0, ready: false, stopped: false, hush: 0 });
+      this.lp = ctx.createBiquadFilter(); this.lp.type = 'lowpass'; this.lp.Q.value = 0.4; this.lp.frequency.value = f;
+      this.g = ctx.createGain(); this.g.gain.value = 0; this.lp.connect(this.g).connect(placedBus);
+      this.set(v, f); wake();
+      bake(url).then((buf) => {
+        if (this.stopped) return;
+        if (!buf) this.track = new Track(`placed:${nameOf(url)}`, url, this.lp, { volume: 0.7 });
+        else { const q = ctx.createBufferSource(); q.buffer = buf; q.loop = true; q.connect(this.lp); q.start(0, Math.random() * buf.duration); this.src = q; this.len = buf.duration; }
+        this.ready = true;
+      }).catch(() => { if (!this.stopped) bad(url, `placed:${url}`); });
+    }
+    set(v, f) {
+      const t = ctx.currentTime;
+      if (v !== this.v) { this.v = v; this.g.gain.cancelScheduledValues(t); this.g.gain.setTargetAtTime(v, t, 0.14); }
+      if (f !== this.f) { this.f = f; this.lp.frequency.cancelScheduledValues(t); this.lp.frequency.setTargetAtTime(Math.max(60, f), t, 0.12); }
+      this.hush = v > 0 ? 0 : this.hush || Date.now();
+    }
+    stop() {
+      if (this.stopped) return;
+      this.stopped = true; loops.delete(this.url); const t = ctx.currentTime;
+      this.g.gain.cancelScheduledValues(t); this.g.gain.setTargetAtTime(0, t, 0.35);
+      if (this.track) this.track.stop(1.5);
+      setTimeout(() => { if (this.src) { this.src.stop(); this.src.disconnect(); } this.lp.disconnect(); this.g.disconnect(); }, 2200);
+    }
+    info() { return { name: nameOf(this.url), v: this.v, f: this.f, gain: Math.round(this.g.gain.value * 1000) / 1000, lp: Math.round(this.lp.frequency.value), ready: this.ready, len: r2(this.len), long: !!this.track }; }
+  }
+  function placed(list) {
+    const by = new Map(list.map((x) => [x.url, x]));
+    for (const [u, l] of loops) if (!by.has(u)) l.stop();
+    for (const x of list) { const l = loops.get(x.url); if (l) l.set(x.v, x.f); else if (x.v > 0.0005) loops.set(x.url, new Loop(x.url, x.v, x.f)); } // (one nobody hears is not read at all)
   }
 
   // ---------- ducking: the ambience and fight music dip while an effect plays ----------
@@ -270,7 +335,7 @@ const SoundEngine = (() => {
 
   // ---------- state from the main process ----------
   const tracks = new Map(); // key -> Track
-  let quietNow = null; let fightNow = null; let worldNow = null; let wallNow = 20000; let netWas = false;
+  let quietNow = null; let fightNow = null; let placedNow = 1; let worldNow = null; let wallNow = 20000; let netWas = false;
   function apply(s) {
     if (!s) return;
     S = s;
@@ -285,6 +350,7 @@ const SoundEngine = (() => {
     // the ambience waits underneath: quietly while fight music plays, at the GM's level while Spotify plays
     const fighting = !!(s.open && s.fight);
     const under = fighting ? 0.15 : s.open && s.spotify != null ? s.spotify : 1;
+    const hush = fighting ? 0.5 : 1; if (hush !== placedNow) { placedNow = hush; ramp(placedBus.gain, hush, 2.5); } // (Map sounds: softer under fight music, still there)
     if (under !== fightNow) { fightNow = under; ramp(music.gain, under, under < 1 ? 2.5 : 3); }
     const N = s.open && s.netrun && s.netrun.on ? s.netrun : null; // (6 Dec 2026) the runner's turn in the NET
     const wv = N ? clamp(N.map) : 1;
@@ -315,6 +381,7 @@ const SoundEngine = (() => {
       if (t) t.set(w.volume, w.muted);
       else tracks.set(k, new Track(k, w.url, w.out, w));
     }
+    placed(s.open ? s.placed || [] : []);
     spellSounds(s);
     netSounds(s);
   }
@@ -336,7 +403,7 @@ const SoundEngine = (() => {
       played.synth[e.name] = (played.synth[e.name] || 0) + 1;
     }
   }
-  setInterval(() => { for (const t of looping) t.check(); }, 150);
+  setInterval(() => { for (const t of looping) t.check(); for (const l of [...loops.values()]) if (l.hush && Date.now() - l.hush > 30000) l.stop(); }, 150); // (a placed sound unheard for half a minute lets its player go)
 
   // read-only snapshot for the self-test
   function debug() {
@@ -344,6 +411,7 @@ const SoundEngine = (() => {
       state: ctx.state, fxState: fxCtx.state, ducking,
       device: outs.music.now, deviceError: outs.music.error, fxDevice: outs.fx.now, fxDeviceError: outs.fx.error,
       testVolume: TEST_VOL, gains: { master: r2(master.gain.value), fx: r2(fxMaster.gain.value), duck: r2(duck.gain.value), music: r2(music.gain.value), fight: r2(fightBus.gain.value), world: r2(world.gain.value), net: r2(netBus.gain.value), lp: wallNow }, net: played.net.slice(), crowd: tracks.has('crowd') ? r2(tracks.get('crowd').volume ?? 0) : 0, traffic: tracks.has('traffic') ? r2(tracks.get('traffic').volume ?? 0) : 0,
+      placed: [...loops.values()].map((l) => l.info()), placedBus: r2(placedBus.gain.value),
       tracks: [...tracks.values()].map((t) => t.info()),
       board: played.board.slice(), boardNow: [...board].map((it) => ({ key: it.key, loop: it.el.loop, vol: r2(it.g.gain.value) })), spells: played.spells.slice(), spellsOk: played.spellsOk.slice(), src: played.src.slice(), asked: played.asked.slice(-40), thunders: played.thunders, synth: { ...played.synth }, ducks: played.ducks, tests: { ...played.tests },
       errors: errors.slice(),
@@ -354,5 +422,5 @@ const SoundEngine = (() => {
   window.ts.onSoundEvent(onEvent);
   window.ts.state().then(apply);
   // _test: the looping player on its own, for the self-test
-  return { debug, devices, apply, onEvent, _test: { Track, music } };
+  return { debug, devices, apply, onEvent, _test: { Track, music, seamless, ctx } };
 })();

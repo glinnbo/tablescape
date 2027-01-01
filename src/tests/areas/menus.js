@@ -196,7 +196,7 @@ module.exports = (area) => {
     await checkFits(t, 'Walls');
     await tab(t, '.wl-modes', 'door');
     await t.until(async () => (await t.g('Play.ui.walls.mode')) === 'door', 2000, 'Door');
-    t.eq(await tabs(t, '.wl-kinds'), ['Door', 'Secret door'], 'a door\'s two kinds');
+    t.eq(await tabs(t, '.wl-kinds'), ['Door', 'See-through', 'Secret door'], 'a door\'s three kinds');
     await tab(t, '.wl-kinds', '2');
     t.eq(await t.g('Play.ui.walls.door'), 2, 'Secret door picked');
     await tab(t, '.wl-kinds', '1');
@@ -269,9 +269,11 @@ module.exports = (area) => {
       await t.clickText('#pop .os-status .btn', 'Unmute');
       await t.until(async () => (await t.text('#pop .snd-card[data-v="chapter"] .snd-state')) === 'Playing', 3000, 'Unmute brings it back');
       // its volume
-      await t.g(`(() => { const i = document.querySelector('#pop .snd-card[data-v="chapter"] input.snd-vol'); i.value = 0.3; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      await t.g(`(() => { const i = document.querySelector('#pop .snd-card[data-v="chapter"] input.snd-vol'); i.value = 100; i.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       await t.until(async () => Math.abs((await chOf()).vol - 0.3) < 0.011, 3000, 'the volume slider sets the ambience');
       t.eq(await t.text('#pop .snd-card[data-v="chapter"] .snd-vol2 output'), '30%', 'and says so');
+      // (1 Jan 2027, Glinn) the quiet end has the room: a third of the way is 10 %, two thirds 40 %
+      t.eq(await t.g(`(() => { const i = document.querySelector('#pop .snd-card[data-v="chapter"] input.snd-vol'); const o = i.closest('.snd-vol2').querySelector('output'); return [0, 15, 60, 120, 150, 180].map((n) => { i.value = n; i.dispatchEvent(new Event('input', { bubbles: true })); return o.textContent; }); })()`), ['0%', '2.5%', '10%', '40%', '70%', '100%'], 'the slider\'s thirds');
       // (YL10) a typed number, as every other slider
       await t.g(`(() => { document.querySelector('#pop .snd-card[data-v="chapter"] .snd-vol2 output').click(); const f = document.querySelector('#pop .snd-card[data-v="chapter"] .snd-vol2 input.ctl-type'); f.value = '35'; f.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true })); })()`);
       await t.until(async () => Math.abs((await chOf()).vol - 0.35) < 0.011, 3000, 'typing 35 sets the ambience to 35 %');
@@ -445,14 +447,15 @@ module.exports = (area) => {
       await t.g(`(() => { Play.closePop(); Play.setTool('oldschool'); Play.openPop('oldschool'); })()`); await t.sleep(600);
       const group = async (g) => { await t.g(`document.querySelector('#pop .os-groups .tile[data-g="${g}"]').click()`); await t.sleep(350); };
       const tab = async (v) => { await t.g(`document.querySelector('#pop .os-tabs2 .tile[data-v="${v}"]').click()`); await t.sleep(350); };
-      const segs = () => t.g(`[...document.querySelectorAll('#pop .seg button')].map((b) => b.textContent.trim()).filter((x) => ['Box', 'Round', 'Brush'].includes(x))`);
-      // YH10: the same three shapes in Terrain, Texture and Style
-      await group('terrain'); await tab('erase'); t.eq(await segs(), ['Box', 'Round', 'Brush'], 'Terrain → Erase: Box, Round, Brush');
-      await group('texture'); await tab('tx-erase'); t.eq(await segs(), ['Box', 'Round', 'Brush'], 'Texture → Erase: Box, Round, Brush');
-      await t.clickText('#pop .seg button', 'Brush'); await t.sleep(300);
+      const segs = () => t.g(`[...document.querySelectorAll('#pop .os-tabs3:not(.out) .tile')].map((b) => b.textContent.trim())`); // (27 Dec 2026: tabs beside Erase)
+      const by = async (v) => { await t.sleep(300); await t.clickSel(`#pop .os-tabs3:not(.out) [data-v="${v}"]`); await t.sleep(300); };
+      // YH10: the same four shapes in Terrain, Texture and Style
+      await group('terrain'); await tab('erase'); t.eq(await segs(), ['Box', 'Round', 'Shape', 'Brush'], 'Terrain → Erase: Box, Round, Shape, Brush');
+      await group('texture'); await tab('tx-erase'); t.eq(await segs(), ['Box', 'Round', 'Shape', 'Brush'], 'Texture → Erase: Box, Round, Shape, Brush');
+      await by('er-brush');
       t.eq(await OSq('[O.tool, O.erase]'), ['brush', 'brush'], 'Brush picked: the brush in hand');
-      await group('style'); await tab('fxs-erase'); t.eq(await segs(), ['Box', 'Round', 'Brush'], 'Style → Erase: Box, Round, Brush');
-      await t.clickText('#pop .seg button', 'Round'); await t.sleep(300);
+      await group('style'); await tab('fxs-erase'); t.eq(await segs(), ['Box', 'Round', 'Shape', 'Brush'], 'Style → Erase: Box, Round, Shape, Brush');
+      await by('er-round');
       t.eq(await OSq('[O.tool, O.erase]'), ['round', 'round'], 'Round picked: a round in hand');
       // YH25: Living effects off: Style says so, and Turn on turns them on
       t.handle('live.set', { mapId: id, on: false }); await t.sleep(400);
@@ -462,7 +465,7 @@ module.exports = (area) => {
       // Texture → Erase with the brush: only the painted patch it passes over goes
       t.handle('os.add', { mapId: id, items: [{ kind: 'area', shape: 'rect', pts: [[0, 0], [20 * k, 10 * k]], edge: 'walls', mat: 'stone_wall', level: 0, tile: { rel: 'Tiles/Tablescape/Slate.webp' } },
         { kind: 'paint', shape: 'rect', pts: [[2 * k, 2 * k], [4 * k, 4 * k]], tile: { rel: 'Tiles/Tablescape/Slate.webp' } }, { kind: 'paint', shape: 'rect', pts: [[10 * k, 2 * k], [12 * k, 4 * k]], tile: { rel: 'Tiles/Tablescape/Slate.webp' } }] }); await t.settle();
-      await group('texture'); await tab('tx-erase'); await t.clickText('#pop .seg button', 'Brush'); await t.sleep(300);
+      await group('texture'); await tab('tx-erase'); await by('er-brush');
       await t.g(`(() => { const d = Play.OS.pointerDown({}, { x: ${1 * k}, y: ${3 * k} }); Play.OS.pointerMove(d, {}, { x: ${3 * k}, y: ${3 * k} }); Play.OS.pointerMove(d, {}, { x: ${5 * k}, y: ${3 * k} }); window.__hits = document.querySelectorAll('.os-preview polyline, .os-preview rect').length; Play.OS.pointerUp(d); })()`);
       await t.until(() => M().os.items.filter((x) => x.kind === 'paint').length === 1, 4000, 'the brushed patch to go');
       t.eq(M().os.items.filter((x) => x.kind === 'paint')[0].pts[0][0], 10 * k, 'the other patch stays');
@@ -568,7 +571,8 @@ module.exports = (area) => {
       t.eq(await t.g(`[document.querySelector('#pop .os-groups .tile.open').hasAttribute('data-tip'), document.querySelector('#pop .os-groups .tile[data-g="terrain"]').hasAttribute('data-tip')]`), [false, true], 'YH31: no tip on the open group, the others keep theirs');
       // YH30: the door's kinds are pictures of the leaves
       await tab('door');
-      t.eq(await t.g(`[...document.querySelectorAll('#pop .os-leaf.os-picks .os-pick')].map((b) => [b.textContent.trim(), /leaf_|portcullis/.test(b.querySelector('.os-leafart').style.backgroundImage)])`), [['Wood', true], ['Iron', true], ['Stone', true], ['Portcullis', true]], 'YH30: the door kinds as pictures');
+      t.eq(await t.g(`[...document.querySelectorAll('#pop .os-leaf.os-picks .os-pick')].map((b) => [b.textContent.trim(), /leaf_|portcullis/.test(b.querySelector('.os-leafart').style.backgroundImage)])`), [['Wood', true], ['Iron', true], ['Stone', true]], 'YH30: the door kinds as pictures');
+      await t.clickText('#pop .seg-btn', 'See-through'); await t.sleep(300); t.eq(await t.g(`[...document.querySelectorAll('#pop .os-leaf.os-picks .os-pick')].map((b) => b.textContent.trim())`), ['Portcullis', 'Wire'], 'the see-through ones are a kind of their own'); await t.clickText('#pop .seg-btn', 'Door'); await t.sleep(300);
       // YH31.5: another tool: the card's picture before fades over the new one for a moment
       t.eq(await t.g(`new Promise((ok) => { document.querySelector('#pop .os-tabs2 .tile[data-v="window"]').click(); setTimeout(() => ok(document.querySelectorAll('#pop .os-prev .os-art').length), 50); })`), 2, 'YH31: both pictures in the card just after a pick');
       await t.sleep(300);

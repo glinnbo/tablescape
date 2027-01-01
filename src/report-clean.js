@@ -110,7 +110,7 @@ function make({ home = '', user = '', host = '', app = [], library = '', names =
       if (x && typeof x === 'object') {
         return Object.fromEntries(Object.entries(x).map(([k, y]) => {
           let nk = k;
-          if (/^(?:gv|ik):/.test(k)) nk = name('Lamp', k);
+          if (/^(?:gv|ik|hu):/.test(k)) nk = name('Lamp', k);
           else if (isPath(k)) nk = file(k);
           else if (LISTS.test(key) || !/^[\w-]{1,40}$/.test(k)) nk = name('name', k);
           return [nk, go(y, k)];

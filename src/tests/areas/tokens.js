@@ -296,6 +296,64 @@ module.exports = (area) => {
     }
   });
 
+  // (1 Jan 2027, Glinn: a left drag is a selection) one card for all that is in the box
+  area.quick('Select: a box picks tokens, doors and lights; one card hides, gives conditions, sizes, locks and puts out, each one undo step; Shift adds, Esc lets go', async (t) => {
+    const was = t.state.editMapId; const own = await t.newMap('Box test');
+    const M = () => t.store.map(own); const s = M().grid.size; const L = (id) => M().layers.find((l) => l.id === id);
+    const steps = () => t.store.history(own).ul.length;
+    const put = (cx, cy) => t.handle('layer.add', { mapId: own, path: t.pic('tokens', /Goblin/i), role: 'token', x: (cx + 0.5) * s, y: (cy + 0.5) * s, size: 1 }).selected;
+    const a = put(5, 4); const b = put(7, 4); const c = put(5, 9);
+    t.handle('wall.add', { mapId: own, segs: [[9 * s, 4 * s, 9 * s, 5 * s]], door: 1 }); const d = M().walls[0].id;
+    t.handle('fx.add', { mapId: own, kind: 'light', preset: 'torch', x: 6 * s, y: 6 * s, bright: 10, dim: 20 }); const f = M().fx[0].id;
+    const at = (x, y) => t.scr(x * s, y * s); const card = () => t.g(`(() => { const e = document.querySelector('#token-sheet.on .ts-bars'); return e ? e.textContent : null; })()`);
+    const part = (k) => t.clickSel(`#token-sheet .ts-p-${k}`);
+    const box = async (x0, y0, x1, y1, mod) => { await t.drag(await at(x0, y0), await at(x1, y1), 8, mod); await t.sleep(900); };
+    try {
+      await t.g(`Play.setTool('select'); Play.view().fit()`); await t.sleep(400); t.gm().webContents.focus();
+      await t.until(() => t.rect(`.sv-door[data-id="${d}"]`), 4000, 'the door on the GM screen');
+      const u0 = steps();
+      await box(4.2, 3.2, 9.6, 7);
+      t.eq(steps(), u0, 'picking changes nothing');
+      t.ok(/2 tokens/.test(await card() || '') && /1 light/.test(await card()) && /1 door/.test(await card()), 'the card: tokens first, the rest on a line', await card());
+      t.eq(await t.g(`[document.querySelectorAll('.sv-token.is-selected').length, document.querySelectorAll('.sv-door.picked').length, document.querySelectorAll('.sv-pick').length]`), [2, 1, 1], 'all marked on the map');
+      await part('hide'); await t.until(() => L(a).hidden && L(b).hidden, 2000, 'both hidden'); t.eq(steps(), u0 + 1, 'one step');
+      await t.sleep(200); await part('hide'); await t.until(() => !L(a).hidden && !L(b).hidden, 2000, 'both shown');
+      // a condition one of them has: a click gives it to both, the next takes it from both
+      const chip = 'Prone';
+      await t.cmd('layer.update', { mapId: own, id: a, cond: [chip] }); const u1 = steps();
+      await t.sleep(200); await part('conds'); await t.sleep(300);
+      t.ok(await t.g(`!!document.querySelector('#token-sheet .cond-chip.some[data-v="${chip}"]')`), 'marked as had by some');
+      await t.clickSel(`#token-sheet .cond-chip[data-v="${chip}"]`); await t.until(() => (L(b).cond || []).includes(chip), 2000, 'given to the other');
+      t.eq([L(a).cond, steps()], [[chip], u1 + 1], 'once, in one step');
+      await t.sleep(200); await t.clickSel(`#token-sheet .cond-chip[data-v="${chip}"]`); await t.until(() => !L(a).cond && !L(b).cond, 2000, 'taken from both');
+      await part('size'); await t.sleep(300); await t.clickSel('#token-sheet .tsf-tile[data-v="2"]'); await t.until(() => L(a).size === 2 && L(b).size === 2, 2000, 'both larger');
+      t.handle('history.undo', { mapId: own }); await t.until(() => L(a).size === 1 && L(b).size === 1, 2000, 'one Undo: both back');
+      await t.sleep(200); await part('turn'); await t.until(() => { const I = t.state.init; return I && [a, b].every((id) => I.entries.some((e) => e.tokens.includes(id))); }, 2000, 'both in the turn order');
+      // the door, the light
+      await t.sleep(200); await t.clickSel('#token-sheet .ts-also [data-k="doors"]'); await t.sleep(200);
+      await part('open'); await t.until(() => M().walls[0].open, 2000, 'opened'); await t.sleep(200);
+      await part('lock'); await t.until(() => M().walls[0].locked && !M().walls[0].open, 2000, 'locked, and so shut'); await t.sleep(200);
+      await part('open'); await t.sleep(300); t.ok(!M().walls[0].open, 'Open leaves a locked one shut');
+      await t.key('Delete'); await t.sleep(200); t.ok(L(a) && L(b) && M().walls.length === 1, 'Delete takes no token while the card is about the door');
+      await t.clickSel('#token-sheet .ts-also [data-k="lights"]'); await t.sleep(200);
+      await part('out'); await t.until(() => M().fx[0].lit === false, 2000, 'put out'); await t.sleep(200);
+      await part('lit'); await t.until(() => M().fx[0].lit !== false, 2000, 'lit');
+      // Shift adds, by a box and by a click; a click on one alone; Esc
+      await box(4.2, 8.2, 6.8, 10.6, ['shift']); t.ok(/3 tokens/.test(await card() || ''), 'Shift + box adds', await card());
+      const q = await at(5.5, 9.5); await t.click(q.x, q.y, 'left', ['shift']); await t.sleep(300); t.ok(/2 tokens/.test(await card() || ''), 'Shift + click takes one out', await card());
+      const p = await at(5.5, 4.5); await t.click(p.x, p.y); await t.sleep(500);
+      t.eq(await t.g(`[document.querySelectorAll('.sv-token.is-selected').length, document.querySelectorAll('.sv-door.picked, .sv-pick').length]`), [1, 0], 'a click on one: that one alone');
+      await box(4.2, 3.2, 9.6, 7); await t.key('Escape'); await t.sleep(400);
+      t.eq([await card(), await t.g(`document.querySelectorAll('.is-selected, .sv-door.picked, .sv-pick').length`)], [null, 0], 'Esc lets all go');
+      await box(8.6, 3.8, 9.6, 5.4); t.ok(/^1 door/.test(await card() || ''), 'a door alone', await card());
+      const e = await at(12, 8); await t.click(e.x, e.y); await t.sleep(400); t.eq(await t.g(`document.querySelectorAll('.sv-door.picked').length`), 0, 'a click on empty map lets go');
+      await box(4.2, 3.2, 8.4, 5.2); await part('remove'); await t.until(() => !L(a) && !L(b), 2000, 'both removed'); t.ok(L(c), 'the third stays');
+      t.handle('history.undo', { mapId: own }); await t.until(() => L(a) && L(b), 2000, 'one Undo brings both back');
+    } finally {
+      t.handle('init.end', {}); t.handle('edit.open', { id: was }); await t.settle(); t.handle('map.remove', { id: own });
+    }
+  });
+
   area.quick('a token\'s sheet: a right-click opens the big list; its parts fold out; conditions show on the TV and in the turn order; no hit points or AC on it', async (t) => {
     const id = add(t, 7, 3);
     const has = (c) => JSON.stringify(tok(t, id).cond || []) === JSON.stringify(c);

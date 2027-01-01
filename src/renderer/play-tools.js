@@ -1159,9 +1159,8 @@ const PlayTools = (() => {
         const sound = (key, cls, o) => {
           let vol = null;
           if (o.volume != null) {
-            const pct = (v) => `${Math.round(v * 100)}%`;
-            vol = h('input', { type: 'range', class: 'hud-vol', min: 0, max: 1, step: 0.01, value: o.volume, 'aria-label': `Volume of ${o.name}`, 'data-tip': pct(o.volume),
-              oninput() { this.dataset.tip = pct(Number(this.value)); this.__held = performance.now(); this.__run(Number(this.value), false); }, onchange() { this.__run(Number(this.value), true); } });
+            vol = h('input', { type: 'range', class: 'hud-vol', min: 0, max: 180, step: 1, value: UI.volPos(o.volume), 'aria-label': `Volume of ${o.name}`, 'data-tip': UI.volText(o.volume), 'aria-valuetext': UI.volText(o.volume), // (as the Sound panel's: room at the quiet end)
+              oninput() { const v = UI.volAt(this.value); this.dataset.tip = UI.volText(v); this.setAttribute('aria-valuetext', UI.volText(v)); this.__held = performance.now(); this.__run(v, false); }, onchange() { this.__run(UI.volAt(this.value), true); } });
             vol.__run = o.set;
           }
           const off = !!o.muted || quiet;
@@ -1234,14 +1233,16 @@ const PlayTools = (() => {
         for (const m of mix) {
           const mapId = run && run.mapId; const amb = () => ctx.openPop('sound');
           sound(`snd:${m.k}`, '', { name: m.name, kind: m.kind, volume: m.volume, muted: m.muted, icon: 'swords', open: amb,
-            from: { map: 'this map\'s sound', video: 'this map\'s video', chapter: 'the chapter\'s ambience', fight: 'the fight music', crowd: 'the crowds on this map', traffic: 'the traffic on this map' }[m.kind],
+            from: { map: 'this map\'s sound', video: 'this map\'s video', chapter: 'the chapter\'s ambience', fight: 'the fight music', crowd: 'the crowds on this map', traffic: 'the traffic on this map', placed: 'the sounds placed on this map' }[m.kind],
             mute: m.kind === 'map' ? () => cmd('layer.update', { mapId, id: m.id, muted: !m.muted })
               : m.kind === 'video' ? () => cmd('sound.video', { mapId, muted: !m.muted })
                 : m.kind === 'chapter' ? () => cmd('chapter.mute', { id: m.chapterId, on: !m.muted })
+                  : m.kind === 'placed' ? () => cmd('hear.set', { mapId, muted: !m.muted })
                   : m.kind === 'fight' ? null : () => cmd('fx.murmur', { mapId, which: m.k, muted: !m.muted }),
             set: (v) => (m.kind === 'map' ? ctx.send(`tsnd-${m.id}`, 'layer.update', { mapId, id: m.id, volume: v })
               : m.kind === 'video' ? ctx.send('tbg-vol', 'sound.video', { mapId, volume: v })
                 : m.kind === 'chapter' ? ctx.send('tamb', 'chapter.ambience', { id: m.chapterId, volume: v })
+                  : m.kind === 'placed' ? ctx.send('thear', 'hear.set', { mapId, vol: v })
                   : m.kind === 'fight' ? ctx.send('tfight', 'chapter.fight', { id: m.chapterId, volume: v })
                     : ctx.send(`mm-${m.k}`, 'fx.murmur', { mapId, which: m.k, volume: v })),
             stopTip: 'Stop the fight music', stop: m.kind === 'fight' && m.byHand ? () => cmd('sound.fight', { on: false }) : null });

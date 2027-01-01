@@ -673,10 +673,10 @@ const Play = (() => {
       ui.trigPlace = null; ui.trigPick = null; ui.netPick = null; // (VD5: a trigger of the other map no longer waits for a click)
       ui.expanded = null;
       pv = null;
-      // (bug hunt GM3, 30 Nov 2026) the Draw tool has no work on a map that is not drawn: no button was lit, a click did
-      // nothing and Enter did not advance the turn, until V or Esc
-      if (ui.tool === 'oldschool' && !(m && m.os)) setTool('select');
     }
+    // (bug hunt GM3, 30 Nov 2026) the Draw tool has no work on a map that is not drawn: no button was lit, a click did
+    // nothing and Enter did not advance the turn, until V or Esc (1 Jan 2027: also when Undo takes the drawing away)
+    if (ui.tool === 'oldschool' && !(m && m.os)) { if (popId === 'oldschool') closePop(); setTool('select'); }
     const q = (s.settings && (s.settings.editQuality || s.settings.quality)) || 'high';
     const detail = s.settings.dmDetail;
     const density = s.settings.gmParticles || (detail === 75 ? 85 : 0);
@@ -837,6 +837,7 @@ const Play = (() => {
     endTrigAim(); // (VD5)
     if (t === 'fog' && opts.mode) ui.fogMode = opts.mode;
     document.body.dataset.tool = t;
+    if (t !== 'select') dropPicks();
     if (t !== 'select' && t !== 'token') { ui.selected = null; view.setSelected(null); }
     if (t !== 'fx') { ui.selFx = null; ui.selFxs = []; view.selectFx(null); }
     if (t !== 'spell' && t !== 'select') { ui.selSpell = null; view.selectSpell(null); }
@@ -845,6 +846,7 @@ const Play = (() => {
     Tools.toolChanged(t);
     Walls.toolChanged(t);
     // effect markers: all of them in the Effects tool, party lights also while selecting
+    if (t !== 'fx') view.setSounds(null); // (Map sounds: the ears and the area go with the tool)
     view.setHandles(t === 'fx' ? 'all' : WallsTool.PLAY_TOOLS.includes(t) ? 'party' : false); // (Prototype 4: the party's marker in every Play tool)
     syncAreas(); // (Beta 3.64: the outlines of the painted areas, only in Effects → Elements)
     view.setGizmo(t === 'asset'); // (Beta 3.10: the frame round a picked asset)
@@ -1057,7 +1059,7 @@ const Play = (() => {
         `Sight on a player's line: their token reveals the fog by its own line of sight, light and ${dvSwitch() ? 'whether it sees in the dark' : 'darkvision'}; the party marker on that map rests.`,
         'Ctrl + wheel turns a token (with Shift: in small steps).'];
   const HELP_VARIANTS = {
-    fx: [{ fxMode: 'wind' }, { fxMode: 'place' }, { fxMode: 'light', lightTab: 'sources' }, { fxMode: 'weather' }],
+    fx: [{ fxMode: 'wind' }, { fxMode: 'sound' }, { fxMode: 'place' }, { fxMode: 'light', lightTab: 'sources' }, { fxMode: 'weather' }],
     walls: ['wall', 'room', 'door', 'edit', 'erase'].map((m) => ({ 'walls.mode': m })),
     point: ['ping', 'laser', 'spot', 'measure'].map((m) => ({ 'point.mode': m })),
     draw: ['chalk', 'pen', 'erase'].map((m) => ({ 'draw.mode': m })),
@@ -1107,10 +1109,11 @@ const Play = (() => {
   }
   // Prototype 25: one line with what you cannot guess, shown for a few seconds when a tool is picked (Options → This screen)
   const TOOL_HINTS = {
-    select: 'Click a token for its sheet · drag it to move it · drag the map to move your view · F: whole table in view', // (UI audit VK10: Select had no hint; how to move the view was nowhere)
-    oldschool: () => (() => { try { return OS.shapeHint(); } catch { return null; } })() || ({ room: 'Drag a box · Shift: square · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', round: 'Drag a round room · Shift: circle', brush: 'Paint a cave · Alt: erase', erase: 'Drag over what should go', wall: 'Drag a wall from corner to corner · Shift: straight', pillar: `Click a ${cellWord()}`, stairs: 'Drag: they climb toward where you drag', door: 'Click a wall · drag: a longer one · again: the door goes', window: 'Click a wall · drag: a longer one · again: the window goes', light: 'Click: a light (a wall light on the wall) · click a light: pick it, drag it · Ctrl + wheel turns it · Delete: it goes' }[ui.os && !ui.os.gTab && ui.os.tool] || ''), // (Draw → Ground: nothing to draw, no hint)
+    select: 'Click a token for its sheet · drag it to move it · drag a box to pick several · right-drag moves your view · F: whole table in view', // (UI audit VK10: Select had no hint; how to move the view was nowhere)
+    oldschool: () => (() => { try { return OS.shapeHint(); } catch { return null; } })() || ({ room: 'Drag a box · Shift: square · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', round: 'Drag a round room · Shift: circle', brush: 'Paint a cave · Alt: erase', bucket: 'Point at a room: what lights up gets the floor', erase: 'Drag over what should go', wall: 'Drag a wall, or click corner by corner · Enter ends it · Shift: straight · on one there: click, change it', pillar: `Click a ${cellWord()} · on one there: click, change it; drag, it moves`, stairs: 'Drag: they climb toward where you drag · on some there: click, change them', door: 'Click a wall · drag: a longer one · on a door: click, it goes; drag, it moves', window: 'Click a wall · drag: a longer one · on a window: click, it goes; drag, it moves', light: 'Click: a light (a wall light on the wall) · click a light: pick it, drag it · Ctrl + wheel turns it · Delete: it goes' }[ui.os && !ui.os.gTab && ui.os.tool] || ''), // (Draw → Ground: nothing to draw, no hint)
     map: 'Drag moves the map · Alt + wheel scales it (only here) · Space-drag moves your view',
     fx: () => (ui.fxSel && ui.fxMode !== 'weather' ? 'Click an effect: pick it · Shift: pick more · drag its marker: move it · right-click for more · Esc lets go'
+      : ui.fxMode === 'sound' ? 'Click places it · on a token: it carries it · [ and ] reach' // (Map sounds)
       : ui.fxMode === 'place' ? 'Click places it · Select picks and moves what is on the map'
       : ui.fxMode === 'paint' ? ({ box: 'Drag a box · Shift: square · Alt: erase', round: 'Drag a round · Shift: circle · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it · Alt: erase', erase: 'Drag over what should go · [ and ] change the size', text: 'Click the map, then type the sign · Select moves it and pulls its corners' }[ui.paintShape] || '[ and ] change the brush size · Alt: erase')
         : ui.fxMode === 'light' && ui.lightTab === 'sources' ? 'Click: a light · Ctrl + wheel turns it · Just light on a token: it carries it · Select picks and moves a light' : ''),
@@ -1373,7 +1376,7 @@ const Play = (() => {
     if (!els) return;
     if (Hot && Hot.place) Hot.place();
     const pop = popId && els.pop.classList.contains('on') ? els.pop : null;
-    const right = pop ? pop.offsetLeft + Math.max(pop.offsetWidth, ...[...pop.children].map((c) => c.offsetLeft + c.offsetWidth)) : 0;
+    const right = pop ? pop.offsetLeft + Math.max(pop.offsetWidth, ...[...pop.children].filter((c) => !c.classList.contains('out')).map((c) => c.offsetLeft + c.offsetWidth)) : 0;
     const side = $('.fl-col', els.tctl) || els.tctl; // (Floors and Travel beside the table preview: "Send to table" never goes under them)
     for (const el of [els.hint, els.topbar]) {
       if (!el) continue;
@@ -1552,10 +1555,13 @@ const Play = (() => {
   // of its own (its row, Draw's drawer) brings it as wrap._place
   function placeCards() {
     if (!popId) return;
+    for (const w of els.pop.querySelectorAll(':scope > .os-tabs3')) if (w._place) w._place(); // (Erase's column in Draw)
     for (const w of els.pop.querySelectorAll(':scope > .os-flywrap')) { if (w.classList.contains('docked')) continue; if (w._place) w._place(); else placeBeside(w); }
     fitFlies();
     if (Hot && Hot.place) Hot.place(); // (the bar was placed before the card had its place: the card lay on its first slots)
   }
+  // how far down from the open panel's top there is room beside it: to the map bar
+  const roomUnder = () => { const sr = els.stage.getBoundingClientRect(); return sr.bottom - (els.roster ? els.roster.getBoundingClientRect().height : 0) - 12 - els.pop.getBoundingClientRect().top - (els.pop.clientTop || 0); };
   const popFoot = (text, ...btns) => h('div', { class: 'row os-status' }, typeof text === 'string' ? h('span', { class: 'grow hint' }, text) : text, ...btns.filter(Boolean));
   const secLabel = (t) => h('span', { class: 'ctl-label pop-sec' }, t);
 
@@ -1643,9 +1649,11 @@ const Play = (() => {
     const twoBtns = h('div', { class: 'pop-two' },
       btn('Fit to table', 'maximize', fitTable, { tip: 'Show the whole map on the table' }),
       btn('Scale to 1 inch', 'ruler-measure', oneInch, { tip: 'Scale the map so one grid cell is one inch on the table' }));
+    const over = btn('Draw over it', 'pencil', () => drawOver(), { kind: 'wide map-over', tip: 'The picture goes under a drawing; its walls and doors stay' }); // (1 Jan 2027)
+    bind(() => { const bg = map() && map().bg; over.hidden = drawn() || !bg || bg.kind !== 'image' || view.broken.has('bg'); });
     // (11 Dec 2026, Glinn: "We don't need the ground option here anymore given that we can set everything in the drop and
     // rise effect now. You can leave it for the oldschool tool") no Ground here: a drawn map has it in Draw → Ground
-    const has = h('div', { class: 'stack map-has' }, size, twoBtns, videoBox,
+    const has = h('div', { class: 'stack map-has' }, size, twoBtns, over, videoBox,
       h('div', { class: 'ctl' }, secLabel('Colours'), L.presets),
       popFold('mapFine', 'Fine-tune the colours', ...L.sliders),
       popFold('mapTurn', 'Turn the map', mode, turn, quarter, straight)); // (YC32: what turns, first)
@@ -1807,7 +1815,8 @@ const Play = (() => {
     // YE7: every sight setting in one place, beside the fog (the same settings stay where they were too)
     const sight = popFold('fogSight', 'Sight',
       toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }),
-      slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }),
+      slider({ label: 'Explored, out of sight', min: 0, max: 1, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: Vision.dimWord }),
+      toggle({ label: 'Tokens out of sight', get: () => !!map().vision.toks, set: (v) => cmd('vision.update', { toks: v }), tip: 'On: the TV also shows the tokens the party does not see right now. Player tokens always show' }),
       toggle({ label: 'Remember lit areas', get: () => map().light.memory, set: (v) => cmd('light.update', { memory: v }) }),
       greyIf(() => !map().light.memory, row(btn('Forget lit areas', 'eraser', () => undoable('light.forget', {}), { kind: 'small', tip: 'What the lights showed goes dark again' }))), // (YE17: named for what it empties, greyed while Remember lit areas is off; the fog's explored ground is not touched. Review 14 Dec, second walkthrough: moved here from Map light → More, right under Remember lit areas)
       map().os ? slider({ label: 'Rock behind walls', min: 0, max: 4, step: 0.5, get: () => (map() && map().vision ? map().vision.rock ?? Vision.ROCK : null), set: (v, k) => send(k || 'os-rock', 'vision.update', { rock: v }), fmt: (v) => (v > 0 ? `${v} ${v === 1 ? cellWord() : cellsWord().toLowerCase()}` : 'off') }) : null,
@@ -2031,6 +2040,7 @@ const Play = (() => {
   const PLACE = EMITTERS.filter((d) => !d.light);
   if (!PLACE.some((d) => d.id === ui.emitter)) ui.emitter = PLACE[0].id;
   const fxLabel = (f) => {
+    if (f.kind === 'sound') return sndName(f); // (Map sounds)
     if (Fixtures.isLight(f)) return Fixtures.labelOf(f, map());
     const d = (f.kind === 'region' ? REGIONS : EMITTERS).find((x) => x.id === f.preset);
     return d ? d.label : f.preset;
@@ -2064,7 +2074,7 @@ const Play = (() => {
   }
 
   // ---------- effects popover ----------
-  const LOOK_GROUP = { emitter: 'place', region: 'paint', light: 'light' };
+  const LOOK_GROUP = { emitter: 'place', region: 'paint', light: 'light', sound: 'sound' };
   // the options edit the selected effect, or the next one you place
   const lookGroup = (f) => (Fixtures.isLight(f) ? 'light' : LOOK_GROUP[f.kind]); // (Beta 3.54: a flame that gives light is a light)
   const lookTarget = () => { const f = fxOf(ui.selFx); return f && lookGroup(f) === ui.fxMode ? f : null; };
@@ -2094,7 +2104,7 @@ const Play = (() => {
   // area: two effects, one picked with the other's look) and Height
   const BEASTS = new Set(['circling', 'birdflight', 'batflight', 'bats', 'critters', 'crowd', 'traffic', 'insects', 'fish', 'web']);
   const BIRDS = new Set(['circling', 'birdflight']);
-  const beastLook = (id) => ({ ...sunLook(id), ...(BEASTS.has(id) && ui.look.critter != null && Math.abs(ui.look.critter - 1) > 0.001 ? { critter: ui.look.critter } : {}), ...(BIRDS.has(id) && ui.look.height != null ? { height: ui.look.height } : {}), ...(id === 'crowd' ? crowdLook() : {}), ...(id === 'traffic' ? trafficLook() : {}), ...(id === 'neon' ? neonLook() : {}) });
+  const beastLook = (id) => ({ ...sunLook(id), ...(BEASTS.has(id) && ui.look.critter != null && Math.abs(ui.look.critter - 1) > 0.001 ? { critter: ui.look.critter } : {}), ...(BIRDS.has(id) && ui.look.height != null ? { height: ui.look.height } : {}), ...(id === 'crowd' ? crowdLook() : {}), ...(id === 'traffic' ? trafficLook() : {}), ...(id === 'neon' ? neonLook() : {}), ...(ui.look.snd && Hearing.ownOf({ preset: id }) ? { snd: ui.look.snd } : {}) });
   // (review 14 Dec 2026) Daylight's new kinds: their own settings, for the next one (Direction, the angle, goes with
   // a turned one as for every other; the Wind of Sun through leaves is its Speed)
   const sunLook = (id) => {
@@ -2253,8 +2263,8 @@ const Play = (() => {
       shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.lights, label: 'Headlights', min: 0, max: 2, step: 0.05, get: () => lookGet('lights'), set: (v, k) => lookSet('lights', v, k), fmt: pct })),
       shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.flare, label: 'Lens flare', min: 0, max: 1, step: 0.05, get: () => lookGet('flare'), set: (v, k) => lookSet('flare', v, k), fmt: pct })), // (8 Dec 2026, Glinn)
       shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.dim, label: 'Car shade', min: 0, max: 0.9, step: 0.05, get: () => lookGet('dim'), set: (v, k) => lookSet('dim', v, k), fmt: pct })),
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic'); }, slider({ def: LOOK_DEFAULT.hum, label: 'Engine hum', min: 0, max: 2, step: 0.05, get: () => lookGet('hum'), set: (v, k) => lookSet('hum', v, k), fmt: pct })), // (Traffic, 8 Dec 2026)
-      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd'); }, slider({ def: LOOK_DEFAULT.murmur, label: 'Murmur', min: 0, max: 2, step: 0.05, get: () => lookGet('murmur'), set: (v, k) => lookSet('murmur', v, k), fmt: pct })),
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'traffic' && !lookGet('snd')); }, slider({ def: LOOK_DEFAULT.hum, label: 'Engine hum', min: 0, max: 2, step: 0.05, get: () => lookGet('hum'), set: (v, k) => lookSet('hum', v, k), fmt: pct })), // (Traffic, 8 Dec 2026)
+      shownIf(() => { const d = lookDef(); return !!(d && d.id === 'crowd' && !lookGet('snd')); }, slider({ def: LOOK_DEFAULT.murmur, label: 'Murmur', min: 0, max: 2, step: 0.05, get: () => lookGet('murmur'), set: (v, k) => lookSet('murmur', v, k), fmt: pct })),
       // C14: how high birds fly (low: bigger, the shadow close and dark)
       shownIf(() => { const d = lookDef(); return !!(d && BIRDS.has(d.id)); }, slider({ def: LOOK_DEFAULT.height, label: 'Height', min: 0, max: 1, step: 0.05, get: () => lookGet('height') ?? 0.6, set: (v, k) => lookSet('height', v, k), fmt: (v) => (v < 0.3 ? 'low' : v < 0.7 ? 'middle' : 'high') })),
     ];
@@ -2375,6 +2385,11 @@ const Play = (() => {
       get: () => { const f = P(); return f ? f.bright || 5 : ui.lt.reach || ltDef().bright; },
       set: (v, k) => { const f = P(); if (f) send(k, 'fx.lightSet', { id: f.id, bright: v }); else { ui.lt.reach = v; saveLt(); } },
       fmt: (v) => lightWord(v, v * 2) }));
+    { // (Map sounds) a flame can sound: off unless switched on
+      const preset = () => { const f = P(); const d = ltDef(); return f ? f.preset : (d.fx && d.fx.preset) || d.id; };
+      const box = h('div', { class: 'stack' }, ...ownSoundRows(preset, () => { const f = P(); return f ? f.snd || null : ui.lt.snd ? {} : null; }, (v, k) => { if (P()) upd({ snd: v }, k); else next({ snd: !!v }); }, !!f0));
+      out.push(shownIf(() => !!Hearing.ownOf({ preset: preset() }), box));
+    }
     // More: how it lives (closed unless opened; it stays as it was left)
     const grp = () => { const f = P(); return f ? Fixtures.groupOf(f) : ui.lt.group; };
     const cone = () => { const f = P(); return f ? !!f.cone : !!ltDef().cone; };
@@ -2415,7 +2430,7 @@ const Play = (() => {
     const L = ui.lt; const d = ltDef(); const k = cellK();
     const color = /^#[0-9a-f]{6}$/i.test(L.color || '') ? L.color.toLowerCase() : null;
     const wave = L.wave != null ? L.wave : d.wave; // (5 Dec 2026: the kind's own, unless chosen: the emergency light pulses)
-    const more = { intensity: L.intensity ?? d.intensity ?? 1, flicker: L.flicker ?? d.flicker ?? true, lit: d.group !== 'holder' || L.lit !== false, ...(wave ? { wave } : {}), ...(L.sat != null ? { sat: L.sat } : color ? { sat: 0.7 } : {}) };
+    const more = { intensity: L.intensity ?? d.intensity ?? 1, flicker: L.flicker ?? d.flicker ?? true, lit: d.group !== 'holder' || L.lit !== false, ...(L.snd ? { snd: {} } : {}), ...(wave ? { wave } : {}), ...(L.sat != null ? { sat: L.sat } : color ? { sat: 0.7 } : {}) };
     const bright = L.reach || d.bright; const dim = L.reach ? L.reach * 2 : d.dim;
     if (d.group === 'holder') {
       const q = ltTurned(Fixtures.at(map(), pt, d.id));
@@ -2435,9 +2450,11 @@ const Play = (() => {
     { id: 'scene', label: 'Scene', icon: 'sun-moon', tip: 'Weather and indoors' }, // (review 14 Dec, point 13: the light went to Lights)
     { id: 'lights', label: 'Lights', icon: 'bulb', tip: 'Lamps, lanterns, torches, candles, fires and plain light, and the map\'s light' },
     { id: 'elements', label: 'Elements', icon: 'flame', get tip() { return rules().elements.tip; } },
-    { id: 'wind', label: 'Wind', icon: 'wind', tip: 'Wind across the map and how the trees respond' }]; // (5 Dec 2026, the review: no magic under Cyberpunk RED)
+    { id: 'wind', label: 'Wind', icon: 'wind', tip: 'Wind across the map and how the trees respond' },
+    { id: 'sounds', label: 'Sounds', icon: 'volume', tip: 'Sounds with a place: louder the closer the heroes are' }]; // (Map sounds, 1 Jan 2027)
+  // (5 Dec 2026, the review: no magic under Cyberpunk RED)
   const indoors = () => ui.fxMode === 'paint' && ui.region === 'roof';
-  const fxGroup = () => (ui.fxMode === 'wind' ? 'wind' : ui.fxMode === 'light' ? (ui.lightTab === 'sources' ? 'lights' : 'scene') : ui.fxMode === 'weather' || indoors() ? 'scene' : dayNow() ? 'lights' : 'elements'); // (Beta 3.64: Daylight is part of Lights)
+  const fxGroup = () => (ui.fxMode === 'wind' ? 'wind' : ui.fxMode === 'sound' ? 'sounds' : ui.fxMode === 'light' ? (ui.lightTab === 'sources' ? 'lights' : 'scene') : ui.fxMode === 'weather' || indoors() ? 'scene' : dayNow() ? 'lights' : 'elements'); // (Beta 3.64: Daylight is part of Lights)
   const elKey = (el) => `${el.kind === 'region' ? 'r' : 'e'}:${el.id}`; // (YF10: as FXDATA.ELEMENTS' keys)
   const elOf = (kind, id) => FXDATA.ELEMENTS.find((x) => x.kind === kind && x.id === id) || (kind === 'region' && id === 'birdflight' ? { key: 'r:birdflight', kind, id, family: 'life', label: 'Circling birds' } : null); // (C14: no tile of its own: Circling birds → Over an area)
   // Beta 3.64: painted areas show a thin outline while Elements is open (Indoors: the roofs), and a click inside one
@@ -2447,7 +2464,7 @@ const Play = (() => {
   const areaTest = () => { if (ui.tool !== 'fx' || !ui.fxSel || !S || !S.map) return null; const g = fxGroup(); return indoors() ? (f) => f.preset === 'roof' : g === 'elements' ? (f) => f.preset !== 'roof' && !DAY_AREA.has(f.preset) : g === 'lights' ? (f) => DAY_AREA.has(f.preset) : null; }; // (review 14 Dec 2026: Daylight's painted kinds are picked in Lights)
   function syncAreas() {
     view.setAreas(areaTest() || (ui.tool === 'fx' && indoors() ? (f) => f.preset === 'roof' : null)); if (!areaTest()) setAreaHover(null); // (YF26: with Indoors in hand the roofs show as outlines)
-    if (ui.tool === 'fx') view.setHandles(ui.fxSel ? 'all' : 'party'); // (the markers too; the party's stays, as in every tool)
+    if (ui.tool === 'fx') { const snd = fxGroup() === 'sounds'; view.setHandles(snd ? 'sounds' : ui.fxSel ? 'all' : 'party'); view.setSounds(snd ? { heroes: sndHeroes() } : null); } // (the markers too; the party's stays, as in every tool)
     document.body.classList.toggle('fx-select', ui.tool === 'fx' && !!ui.fxSel);
   }
   function setFxSel(on) {
@@ -2478,6 +2495,7 @@ const Play = (() => {
     if (ui.selFx || ui.selFxs.length) { ui.selFx = null; ui.selFxs = []; view.selectFx(null); placeCard(); }
     if (g !== 'scene') ui.wxOpen = null; // (a weather layer's card beside Scene goes with it)
     if (g === 'wind') { fxPolySettle(); ui.fxMode = 'wind'; ui.fxSel = false; ui.fxFly = false; }
+    else if (g === 'sounds') { fxPolySettle(); ui.fxMode = 'sound'; }
     else if (g === 'scene') ui.fxMode = 'weather';
     else if (g === 'lights') { if (ui.ltDay) armDaylight(); else { ui.fxMode = 'light'; ui.lightTab = 'sources'; } } else armElement(ui.fxEl);
     openPop('fx'); updateBrushCursor(); showToolHint();
@@ -2506,6 +2524,7 @@ const Play = (() => {
     syncAreas();
     let body = []; let fly = null; let om = null;
     if (group === 'wind') body = windSection();
+    else if (group === 'sounds') body = soundRows(); // (Map sounds)
     else if (group === 'scene') ({ body, fly, om } = sceneRows(o));
     else if (group === 'lights' && dayNow()) { ({ body, fly } = elementRows({ day: true })); body = [mapLightRows(), ...body]; } // (review 14 Dec, point 13: Map light on top)
     else if (group === 'lights') body = [mapLightRows(), h('div', { class: 'light-card' }, ...lightPanel({ picked: () => lookTarget(), rebuild: () => openPop('fx'), head: true, remove: true, day: () => { armDaylight(); openPop('fx'); updateBrushCursor(); showToolHint(); } }))];
@@ -2522,7 +2541,7 @@ const Play = (() => {
     // (Beta 3.66: the tools beside the panel: Select first, then how the effect in hand goes down: Box, Round, Brush,
     // Erase for a painted one, Place for a click effect or a light)
     const paints = ((group === 'elements' || group === 'lights') && ui.fxMode === 'paint') || indoors(); // (review 14 Dec 2026: Sun through leaves and God rays are painted in Lights → Daylight)
-    const tools = group === 'elements' || group === 'lights' || indoors();
+    const tools = group === 'elements' || group === 'lights' || group === 'sounds' || indoors();
     const toolList = [['select', 'Select', 'pointer', 'Pick what is on the map: click an effect\'s marker or inside a painted area to change it, drag a marker to move it'],
       ...(paints ? SHAPE_TOOLS.filter(([v]) => !(v === 'brush' && noBrush())).flatMap((t) => (t[0] === 'erase' && textTool() ? [TEXT_TOOL, t] : t[0] === 'brush' && polyTool() ? [POLY_TOOL, t] : [t])) : [['place', 'Place', 'map-pin', 'Click the map to place it']])];
     const toolOn = (v) => (v === 'select' ? !!ui.fxSel : !ui.fxSel && (v === 'place' || ui.paintShape === v));
@@ -2590,7 +2609,7 @@ const Play = (() => {
       }
       const kinds = new Map();
       for (const f of m.fx) {
-        if (f.os || f.preset === 'roof' || Fixtures.isLight(f)) continue;
+        if (f.os || f.preset === 'roof' || f.kind === 'sound' || Fixtures.isLight(f)) continue;
         const key = `${f.kind}:${f.preset}`;
         if (!kinds.has(key)) kinds.set(key, []);
         kinds.get(key).push(f);
@@ -2598,6 +2617,8 @@ const Play = (() => {
       for (const [key, fs] of kinds) out.push({ k: `fx:${key}`, kind: 'element', name: fxLabel(fs[0]), f: fs[0], hidden: fs.every((f) => f.hidden), n: fs.length, ids: fs.map((f) => f.id), sub: 'element' });
       const lights = m.fx.filter((f) => Fixtures.isLight(f) && f.preset !== 'party' && !f.eye); // (YF1: the party's marker and the players' eyes are not lamps; hiding Lights never blinds the party)
       if (lights.length) out.push({ k: 'lights', kind: 'lights', name: 'Lights', icon: 'bulb', tint: '#ffcf70', hidden: lights.every((f) => f.hidden), n: lights.length, ids: lights.map((f) => f.id), sub: `${lights.length} light${lights.length === 1 ? '' : 's'}` });
+      const snds = m.fx.filter((f) => f.kind === 'sound'); // (Map sounds: one tile for all of them, as the lights)
+      if (snds.length) out.push({ k: 'sounds', kind: 'sounds', name: 'Sounds', icon: 'volume', tint: '#9ecbff', hidden: snds.every((f) => f.hidden), n: snds.length, ids: snds.map((f) => f.id), sub: `${snds.length} sound${snds.length === 1 ? '' : 's'}` });
       return out;
     };
     const grid = h('div', { class: 'fx-onmap', role: 'list', 'aria-label': 'On this map' });
@@ -2612,7 +2633,7 @@ const Play = (() => {
     const open = (it) => {
       if (it.kind === 'weather' && fxGroup() !== 'scene') { ui.wxOpen = it.L.id; setFxGroup('scene'); return; } // (YF9: from Elements, its card in Scene)
       if (it.kind === 'weather') { ui.wxOpen = ui.wxOpen === it.L.id ? null : it.L.id; openPop('fx'); return; }
-      if (it.kind === 'lights') { setFxGroup('lights'); return; }
+      if (it.kind === 'lights' || it.kind === 'sounds') { setFxGroup(it.kind); return; }
       ui.wxOpen = null;
       if (ui.region === 'roof') { if (ui.fxMode === 'paint') ui.fxMode = 'weather'; ui.region = ui.fxEl.kind === 'region' ? ui.fxEl.id : 'mist'; } // (Indoors, in hand or left over, would keep it in Scene)
       const at = it.ids.indexOf(ui.selFx); selectFx(it.ids[(at + 1) % it.ids.length]); // (the Elements card of the first of them; YF16: again, the next)
@@ -2628,7 +2649,7 @@ const Play = (() => {
     };
     const tap = (it) => { const now = performance.now(); const two = !!omTap && omTap.k === it.k && now - omTap.at < 450; omTap = two ? null : { k: it.k, at: now }; if (two) settings(it); else open(it); };
     const eye = (it) => (it.kind === 'weather' ? cmd('weather.update', { id: it.L.id, hidden: !it.hidden }) : cmd('fx.many', { cmd: 'fx.update', ids: it.ids, patch: { hidden: !it.hidden } }));
-    const tip = (it) => (it.kind === 'weather' ? `${it.name}: its settings` : it.kind === 'lights' ? 'The lights: Effects → Lights' : `${it.name}${it.n > 1 ? ` (${it.n})` : ''}: pick it; double-click: its settings`);
+    const tip = (it) => (it.kind === 'weather' ? `${it.name}: its settings` : it.kind === 'lights' ? 'The lights: Effects → Lights' : it.kind === 'sounds' ? 'The sounds: Effects → Sounds' : `${it.name}${it.n > 1 ? ` (${it.n})` : ''}: pick it; double-click: its settings`);
     const add = h('button', { class: 'om-t om-add', 'aria-label': 'Add a weather layer', 'data-tip': 'Add a single weather layer',
       onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); openMenu(r.left, r.bottom + 6, FXDATA.WEATHER_TYPES.map((t) => ({ icon: t.icon, label: t.label, checked: W.has(t.id), action: () => W.toggleLayer(t) }))); } }, iconEl('plus'), h('span', {}, 'Add'));
     let sig = '';
@@ -2703,6 +2724,84 @@ const Play = (() => {
       wxDetail(L, def, bind));
     return { els: side, fly, place, clear, cardOff: off + W_SO + 10 };
   }
+  // ---------- Map sounds (1 Jan 2027): Effects → Sounds (the rules: hearing.js) ----------
+  // ui.snd: the sound in hand { kind, file (the GM's own instead), reach (null: the kind's), vol, walls }
+  const sndHand = () => ui.snd || (ui.snd = { kind: 'campfire', file: null, reach: null, vol: Hearing.VOL, walls: 'muffle' });
+  const sndKind = (id) => Hearing.kind(id) || Hearing.kind('file');
+  const sndName = (f) => (f.file && f.file.name) || sndKind(f.preset).label;
+  const sndHeroes = () => { const on = new Set(((map() || {}).layers || []).map((l) => l.id)); return Object.keys((S && S.pcTokens) || {}).filter((id) => on.has(id)); };
+  const sndWord = (v) => { const U = Geom.unit(); return `${round(v * U.cell, 1)} ${U.unit}`; };
+  const sndLevels = () => { const t = view.tableRectInMap(); return Hearing.levels(map(), sndHeroes(), { x: t.x + t.w / 2, y: t.y + t.h / 2, h: t.h }); };
+  const SND_REACH = { label: 'Reach', min: 1, max: 40, step: 1, fmt: (v) => sndWord(v), typed: { show: (v) => round(v * Geom.unit().cell, 1), take: (n) => n / Geom.unit().cell } };
+  // which file it plays: its own, else the kind's (main: LOOPS)
+  const sndPlays = (o) => (o.file ? o.file : ((S && S.loops) || {})[o.preset || o.kind] || null); // (o: a sound of the map, or the one in hand)
+  const sndChoose = (to) => { ui.sndFor = to; Drawer.open({ filter: 'sounds', purpose: 'placeSound', back: { pop: 'fx', tool: 'fx' } }); };
+  function soundPicked(it) {
+    const to = ui.sndFor || {}; ui.sndFor = null; const f = to.id ? fxOf(to.id) : null;
+    if (f) cmd('fx.update', { id: f.id, preset: f.preset, path: it.path, name: it.name });
+    else { Object.assign(sndHand(), { kind: 'file', file: { path: it.path, name: it.name }, reach: null }); setFxSel(false); }
+  }
+  function armSound(id) { Object.assign(sndHand(), { kind: id, file: null, reach: null }); ui.fxMode = 'sound'; setFxSel(false); }
+  function placeSound(pt, e) {
+    const H = sndHand();
+    if (!sndPlays(H)) { sndChoose({}); return; }
+    const tok = e.altKey ? null : tokenUnder(e.clientX, e.clientY); const name = H.file ? H.file.name : sndKind(H.kind).label;
+    cmd('fx.add', { kind: 'sound', preset: H.kind, x: round(tok ? tok.x : pt.x, 3), y: round(tok ? tok.y : pt.y, 3), attachTo: tok ? tok.id : null, vol: H.vol, walls: H.walls, ...(H.reach ? { reach: H.reach } : {}), ...(H.file ? { path: H.file.path, name: H.file.name } : {}) })
+      .then((r) => placedToast(r, name, tok ? `${tok.name || 'The token'} carries ${name.toLowerCase()}` : null));
+  }
+  function soundRows() {
+    const f = lookTarget(); const was = f ? f.id : null;
+    bind(() => { if (ui.tool === 'fx' && fxGroup() === 'sounds') view.setSounds({ heroes: sndHeroes() }); const x = lookTarget(); if ((x ? x.id : null) !== was && popId === 'fx' && fxGroup() === 'sounds') setTimeout(() => { if (popId === 'fx' && fxGroup() === 'sounds' && ((lookTarget() || {}).id || null) !== was) openPop('fx'); }, 0); });
+    const get = (k) => { const x = f ? fxOf(f.id) : null; if (x) return k === 'walls' ? x.walls || 'muffle' : x[k]; const H = sndHand(); return k === 'reach' ? H.reach ?? sndKind(H.kind).reach : H[k]; };
+    const set = (k, v, key) => { if (!f) { sndHand()[k] = v; refreshPop(); } else if (key) send(key, 'fx.update', { id: f.id, [k]: v }); else cmd('fx.update', { id: f.id, [k]: v }); };
+    const K = sndKind(f ? f.preset : sndHand().kind);
+    // the banner: its name, how it goes down
+    const ban = h('div', { class: 'os-prev fx-ban snd-ban', style: `--c:${K.c}` }); let banSig = '';
+    const wave = (id) => { let n = 7; for (const ch of id) n = (n * 31 + ch.charCodeAt(0)) | 0; return h('span', { class: 'snd-wave' }, ...Array.from({ length: 62 }, (_, i) => { n = (n * 1103515245 + 12345) & 0x7fffffff; return h('i', { style: `height:${Math.round(12 + (n % 1000) / 1000 * (34 + 30 * Math.sin(i / 7) ** 2))}%` }); })); };
+    bind(() => {
+      const x = f ? fxOf(f.id) : null; if (f && !x) return; const H = sndHand(); const name = x ? sndName(x) : H.file ? H.file.name : K.label;
+      const ns = JSON.stringify([name, x && x.hidden, x && !!x.attachTo]); if (ns === banSig) return; banSig = ns;
+      ban.replaceChildren(wave(K.id), ...(x ? [h('span', { class: 'fx-ban-tag' }, x.hidden ? 'muted' : 'picked')] : []), h('div', { class: 'cap' }, h('b', {}, name), x ? (x.attachTo ? 'carried by a token' : 'on the map · drag it to move') : 'click the map to place it'));
+    });
+    const sliders = [slider({ ...SND_REACH, get: () => get('reach'), set: (v, k) => set('reach', v, k) }), slider({ def: Hearing.VOL, label: 'Volume', min: 0, max: 1, step: 0.01, get: () => get('vol'), set: (v, k) => set('vol', v, k), fmt: pct })];
+    const walls = seg({ label: 'Walls', options: [{ value: 'muffle', label: 'Muffle', tip: 'Dull behind a door, softer round a corner' }, { value: 'silence', label: 'Silence', tip: 'Heard only in sight' }, { value: 'ignore', label: 'Ignore', tip: 'Only the distance counts' }], get: () => get('walls'), set: (v) => set('walls', v) });
+    if (f) {
+      const file = h('div', { class: 'snd-item' }); let fs = '';
+      bind(() => {
+        const x = fxOf(f.id); if (!x) return; const p = sndPlays(x); const ns = JSON.stringify([p && p.path, p && p.name, p && p.missing, !!x.file]); if (ns === fs) return; fs = ns;
+        file.replaceChildren(h('div', { class: 'snd-row' }, iconEl('music'), h('span', { class: `ellipsis grow ${!p || p.missing ? 'danger-text' : ''}` }, p ? `${p.name}${p.missing ? ' (missing)' : ''}` : 'No file'),
+          ...[p && p.path && !p.missing ? ib('player-play', `Listen to ${p.name}`, (e) => Drawer.togglePreview({ path: p.path }, e.currentTarget), { tip: 'Listen here on the PC' }) : null,
+            ib('refresh', 'Choose another', () => sndChoose({ id: f.id })),
+            x.file && x.preset !== 'file' ? ib('arrow-back-up', `Back to ${K.label}`, () => cmd('fx.update', { id: f.id, preset: f.preset })) : null].filter(Boolean)));
+      });
+      return [ban, sliders[1], sliders[0], walls, h('div', { class: 'ctl' }, h('span', { class: 'ctl-label' }, 'Sound'), file),
+        row(btn('All sounds', 'arrow-left', () => selectFx(null), { kind: 'small ghost fx-back', tip: 'Let go of it (also Esc, or a click on the empty map)' }))];
+    }
+    // who hears: the heroes (the one who hears a sound best), one of them, or the table's view from above
+    const hearNow = () => map().hear || {};
+    const heroOf = () => { const ids = sndHeroes(); const id = ids.includes(hearNow().who) ? hearNow().who : ids[0]; return id ? layer(id) : null; };
+    const from = seg({ label: 'Heard from', options: [{ value: 'heroes', label: 'Heroes', tip: 'The hero who hears a sound best' }, { value: 'one', label: 'One hero' }, { value: 'table', label: 'Table view', tip: 'The middle of the TV\'s picture, from above: closer when you zoom in' }],
+      get: () => hearNow().from || 'heroes', set: (v) => cmd('hear.set', { from: v === 'heroes' ? null : v, who: v === 'one' ? (heroOf() || {}).id || null : null }) });
+    const who = h('button', { class: 'btn small snd-who', onclick: (e) => { const r = e.currentTarget.getBoundingClientRect(); const now = (heroOf() || {}).id; openMenu(r.left, r.bottom + 4, sndHeroes().map((id) => ({ icon: 'user', label: (layer(id) || {}).name || 'Hero', checked: id === now, action: () => cmd('hear.set', { from: 'one', who: id }) }))); } });
+    bind(() => { const l = heroOf(); who.hidden = hearNow().from !== 'one'; who.disabled = !l; const t = l ? l.name || 'Hero' : 'No hero on this map'; if (who.dataset.t !== t) { who.dataset.t = t; who.replaceChildren(iconEl('ear'), h('span', { class: 'ellipsis' }, t), iconEl('chevron-down')); } });
+    const gal = h('div', { class: 'fx-gal snd-gal', role: 'radiogroup', 'aria-label': 'Sounds' }); let gs = '';
+    bind(() => {
+      const H = sndHand(); const ns = JSON.stringify([H.kind, H.file && H.file.path, ui.fxSel]); if (ns === gs) return; gs = ns;
+      const tile = (id, label, icon, c, o) => h('button', { class: `fx-t snd-t ${o.on ? 'on' : ''}`, role: 'radio', 'aria-checked': String(!!o.on), dataset: { v: id }, 'aria-label': label, style: `--c:${c}`, onclick: o.run }, iconEl(icon), h('span', {}, label));
+      gal.replaceChildren(...Hearing.KINDS.filter((k) => !k.effect).map((k) => tile(k.id, k.label, k.icon, k.c, { on: H.kind === k.id, run: () => armSound(k.id) })),
+        tile('file', H.kind === 'file' && H.file ? H.file.name : 'From the Library', 'folder', '#e2b36a', { on: H.kind === 'file', run: () => sndChoose({}) }));
+    });
+    return [from, who, ban, gal, ...sliders, walls];
+  }
+  // an effect's own sound (a fire, water, a crowd): a switch, and while it is on how loud and how far. get: its snd or null
+  function ownSoundRows(preset, get, set, picked) {
+    const def = () => Hearing.ownOf({ preset: preset() }) || { reach: 9 }; const loud = ['crowd', 'traffic'].includes(preset());
+    const put = (p, k) => set(picked ? p : { ...get(), ...p }, k);
+    const on = () => !!get();
+    return [toggle({ label: loud ? 'Heard by distance' : 'Sound', get: on, set: (v) => set(v ? {} : null) }), // (a crowd and traffic murmur over the whole map already)
+      ...(picked || popId === 'fx' && ui.fxMode !== 'light' ? [shownIf(on, slider({ def: Hearing.VOL, label: 'Volume', min: 0, max: 1, step: 0.01, get: () => (get() || {}).vol ?? Hearing.VOL, set: (v, k) => put({ vol: v }, k), fmt: pct })),
+        shownIf(on, slider({ ...SND_REACH, label: 'Heard as far as', get: () => (get() || {}).reach ?? def().reach, set: (v, k) => put({ reach: v }, k) }))] : [])];
+  }
   // Elements. Nothing picked: the banner shows the effect in hand, the tiles pick another, the rows are its look.
   // An effect picked on the map: the panel is its card (eye, copy, bin; the tiles fold away); a click on the empty map,
   // Esc or "All elements" lets go.
@@ -2773,6 +2872,7 @@ const Play = (() => {
       rows.push(slider({ def: LOOK_DEFAULT.speed, label: 'Speed', min: 0.25, max: 3, step: 0.05, get: () => lookGet('speed'), set: (v, k) => lookSet('speed', v, k), fmt: (v) => `${round(v, 2)}×` }));
       rows.push(toggle({ label: 'Stops for tokens', get: () => lookGet('stop') !== false, set: (v) => lookSet('stop', !!v) })); // (YF15: a switch, was Yes · No)
     }
+    if (def && !erase && Hearing.ownOf({ preset: def.id })) rows.push(...ownSoundRows(() => def.id, () => lookGet('snd') || null, (v, k) => lookSet('snd', v, k), !!f)); // (Map sounds)
     if (!f && kind === 'region' && (ui.paintShape === 'brush' || ui.paintShape === 'erase' || !noBrush())) { // (YF14: the row stays, greyed for Box, so the panel does not jump)
       const sl = slider({ label: 'Brush size', min: 0.5, max: 8, step: 0.25, get: () => ui.paintIn, set: (v) => { ui.paintIn = v; peekBrush(); }, fmt: (v) => `${v}″` });
       if (ui.paintShape !== 'brush' && ui.paintShape !== 'erase') { sl.classList.add('ctl-grey'); for (const i of sl.querySelectorAll('input')) i.disabled = true; }
@@ -3572,6 +3672,14 @@ const Play = (() => {
       const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => many('fx.update', { flicker: e.target.checked }) });
       local(() => { const f = first(); fl.checked = !!(f && f.flicker); });
       box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Flicker'), fl, h('span', { class: 'switch' })));
+      const flames = () => ids.map(fxOf).filter((f) => f && Hearing.ownOf(f)); // (Map sounds: all the torches of a hall at once)
+      if (flames().length) {
+        const so = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('fx.many', { cmd: 'fx.update', ids: flames().map((f) => f.id), patch: { snd: e.target.checked ? {} : null } }) });
+        local(() => { const fs2 = flames(); so.checked = fs2.length > 0 && fs2.every((f) => f.snd); });
+        box.append(h('label', { class: 'ctl ctl-toggle' }, h('span', { class: 'ctl-label' }, 'Sound'), so, h('span', { class: 'switch' })));
+      }
+    } else if (ids.map(fxOf).filter(Boolean).every((f) => f.kind === 'sound')) { // (Map sounds)
+      box.append(asl({ label: 'Volume', k: 'vol', min: 0, max: 1, step: 0.01, of: (f) => f.vol, set: (v, k2) => many('fx.update', { vol: v }, k2), fmt: pct }), asl({ ...SND_REACH, k: 'reach', of: (f) => f.reach, set: (v, k2) => many('fx.update', { reach: v }, k2) }));
     } else {
       const turn = ids.map(fxOf).filter(Boolean).every((f) => f.preset === 'turn'); // (review 14 Dec, second walkthrough: Turning parts: Opacity, up to 100 %)
       box.append(asl({ label: turn ? 'Opacity' : 'Strength', k: 'intensity', min: 0.1, max: turn ? 1 : 2, step: 0.05, of: (f) => (turn ? Math.min(1, f.intensity ?? 1) : f.intensity ?? 1), set: (v, k2) => many('fx.update', { intensity: v }, k2), fmt: pct }));
@@ -3636,7 +3744,7 @@ const Play = (() => {
         })); })(m.fx.filter((f) => Fixtures.isLight(f)))],
         ['Atmosphere', [
           ...m.fx.filter((f) => !Fixtures.isLight(f)).reverse().map((f) => ({
-            id: f.id, pk: 'fx', kind: fxLabel(f), icon: SceneView.fxIcon(f), name: fxLabel(f), hidden: f.hidden, sel: ui.selFx === f.id,
+            id: f.id, pk: 'fx', kind: fxLabel(f), icon: SceneView.fxIcon(f), name: fxLabel(f), hidden: f.hidden, sound: f.kind === 'sound', sel: ui.selFx === f.id,
             eye: () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), remove: () => undoable('fx.remove', { id: f.id }),
             detail: () => fxDetail(f),
           })),
@@ -3682,7 +3790,7 @@ const Play = (() => {
             off && !off.fixed ? h('button', { class: 'icon-btn off-bring', 'aria-label': `Bring ${it.name} onto the table`, 'data-tip': 'Bring it onto the table', onclick: () => bringHere(it.id, off) }, iconEl('focus-centered')) : null,
             it.lock ? h('button', { class: `icon-btn ${it.locked ? 'on' : ''}`, 'aria-label': it.locked ? 'Unlock' : 'Lock', 'data-tip': it.locked ? 'Locked: clicks go through it. Click to unlock' : 'Lock it in place', onclick: it.lock }, iconEl(it.locked ? 'lock' : 'lock-open')) : null,
             it.lit ? h('button', { class: `icon-btn lt-bulb ${it.isLit ? 'on' : ''}`, 'aria-label': it.isLit ? 'Put it out' : 'Light it', 'data-tip': it.isLit ? 'Lit. Click to put it out' : 'Put out. Click to light it', onclick: it.lit }, iconEl(it.isLit ? 'bulb' : 'bulb-off')) : null,
-            it.noEye ? null : h('button', { class: 'icon-btn', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden' : 'Seen', onclick: it.eye }, iconEl(it.hidden ? 'eye-off' : 'eye')),
+            it.sound ? ib(it.hidden ? 'volume-off' : 'volume', it.hidden ? `Unmute ${it.name}` : `Mute ${it.name}`, it.eye) : it.noEye ? null : h('button', { class: 'icon-btn', 'aria-label': it.hidden ? 'Show to players' : 'Hide from players', 'data-tip': it.hidden ? 'Hidden' : 'Seen', onclick: it.eye }, iconEl(it.hidden ? 'eye-off' : 'eye')),
             it.remove ? h('button', { class: 'icon-btn', 'aria-label': 'Remove', 'data-tip': 'Remove', onclick: it.remove }, iconEl('trash')) : null));
         if (open && it.detail) list.append(it.detail());
       };
@@ -3791,6 +3899,7 @@ const Play = (() => {
       const fr = (k) => { const x = fxOf(f.id); return x ? x[k] : null; };
       const fsl = (o) => sl({ ...o, key: `${f.id}-${o.k}`, get: () => fr(o.k), set: (v, key) => send(key, 'fx.update', { id: f.id, [o.k]: v }) });
       const box = h('div', { class: 'layer-detail' });
+      if (f.kind === 'sound') { box.append(fsl({ label: 'Volume', k: 'vol', min: 0, max: 1, step: 0.01, fmt: pct }), fsl({ ...SND_REACH, k: 'reach' })); return box; } // (Map sounds)
       if (Fixtures.isLight(f)) { // (Beta 3.54: every light: its reach, dim twice the bright)
         box.append(sl({ label: 'Reach', key: `${f.id}-reach`, min: 5, max: 60, step: 5, get: () => fr('bright'), set: (v, key) => send(key, 'fx.lightSet', { id: f.id, bright: v }), fmt: (v) => lightWord(v, v * 2), typed: REACH_TYPED }));
         const fl = h('input', { type: 'checkbox', role: 'switch', onchange: (e) => cmd('fx.update', { id: f.id, flicker: e.target.checked }) });
@@ -3876,8 +3985,15 @@ const Play = (() => {
     updateBrushCursor(); showToolHint(true);
   }
   // Fit in hand: Match the print without closing the panel; a drag on the map matches it, and it stays in hand
+  // (1 Jan 2027, Glinn: a drawn map with a picture as its Ground) there the picture is brought onto the grid, not the grid
+  // onto the picture: what is drawn stays on its squares
+  const groundPic = () => { const d = S.map && S.map.os && S.map.ground; return d && d.kind === 'picture' && !d.missing && d.w > 0 ? d : null; };
+  function canMatch() {
+    if (S.map && (S.map.bg || groundPic())) return true;
+    toast(S.map && S.map.os ? 'Pick a picture first: Draw, Ground' : 'Load a background first.'); return false;
+  }
   function armFit() {
-    if (!S.map || !S.map.bg) { toast('Load a background first.'); return false; }
+    if (!canMatch()) return false;
     if (!(ui.align && ui.align.fit)) { ui.align = { cells: (ui.align && ui.align.cells) || 3, fit: true }; document.body.classList.add('aligning'); renderTopbar(); }
     return true;
   }
@@ -4113,26 +4229,18 @@ const Play = (() => {
     const chNow = () => chapterOfMap(S.editMapId);
     const sound = () => S.sound || {};
     const pick = (purpose, tab) => Drawer.open({ filter: 'sounds', purpose, back: { pop: 'sound', tab } });
+    const { volPos: posOf, volAt, volText } = UI; // (the quiet end has the room)
     const vol = (id, v, label, set, def = 0.6) => {
       const out = h('output');
-      const inp = h('input', { type: 'range', class: 'snd-vol', min: 0, max: 1, step: 0.01, value: v, dataset: { id }, 'aria-label': label });
-      inp.addEventListener('input', () => { out.textContent = pct(Number(inp.value)); set(Number(inp.value)); });
-      UI.rangeKit(inp, out, { fmt: pct, label }); // (YS9)
-      out.textContent = pct(v);
+      const inp = h('input', { type: 'range', class: 'snd-vol', min: 0, max: 180, step: 1, value: posOf(v), dataset: { id }, 'aria-label': label });
+      const say = (x) => { out.textContent = volText(x); inp.setAttribute('aria-valuetext', volText(x)); };
+      inp.addEventListener('input', () => { const x = volAt(Number(inp.value)); say(x); set(x); });
       // YL10: a typed number and a double-click back, as every other slider
-      const put = (n) => { inp.value = clamp(n, 0, 1); out.textContent = pct(Number(inp.value)); set(Number(inp.value)); };
-      out.classList.add('typed'); out.dataset.tip = 'Click to type it';
-      out.addEventListener('click', (e) => {
-        e.preventDefault(); e.stopPropagation();
-        const field = h('input', { type: 'text', class: 'ctl-type', inputmode: 'decimal', value: String(Math.round(Number(inp.value) * 100)), 'aria-label': label, spellcheck: 'false' });
-        let over = false;
-        const done = (take) => { if (over || !field.isConnected) return; over = true; const n = Number(String(field.value).replace(',', '.').replace(/[^0-9.-]/g, '')); field.replaceWith(out); if (take && String(field.value).trim() !== '' && Number.isFinite(n)) put(n / 100); };
-        field.addEventListener('keydown', (ev) => { ev.stopPropagation(); if (ev.key === 'Enter') { ev.preventDefault(); done(true); } else if (ev.key === 'Escape') { ev.preventDefault(); done(false); } });
-        field.addEventListener('blur', () => done(true));
-        out.replaceWith(field); field.focus(); field.select();
-      });
+      UI.rangeKit(inp, out, { fmt: (n) => volText(volAt(n)), label, typed: { show: (n) => volAt(n) * 100, take: (n) => posOf(clamp(n / 100, 0, 1)) } }); // (YS9)
+      inp.say = (x) => { inp.value = posOf(x); say(x); }; // (the volume came from elsewhere)
+      say(v);
       const ic = iconEl('volume'); ic.dataset.tip = 'Double click: back to how it came';
-      ic.addEventListener('dblclick', (e) => { e.preventDefault(); put(def); });
+      ic.addEventListener('dblclick', (e) => { e.preventDefault(); inp.say(def); set(def); });
       return h('label', { class: 'snd-vol2' }, ic, inp, out);
     };
     const item = (icon, name, o) => h('div', { class: `snd-item ${o.muted ? 'is-muted' : ''}`, dataset: { flash: o.flash || '' } },
@@ -4160,7 +4268,19 @@ const Play = (() => {
     };
     const mapSounds = () => map().layers.filter((l) => l.role === 'audio');
     // YL32: painted crowds and traffic murmur on the table: a row each, with the map's own mute and volume
-    const murmurs = () => ['crowd', 'traffic'].filter((k) => (map().fx || []).some((f) => f.kind === 'region' && f.preset === k && !f.hidden)).map((k) => ({ k, name: k === 'crowd' ? 'Crowd' : 'Traffic', ...((map().murmur || {})[k]) }));
+    const murmurs = () => ['crowd', 'traffic'].filter((k) => (map().fx || []).some((f) => f.kind === 'region' && f.preset === k && !f.hidden && !f.snd)).map((k) => ({ k, name: k === 'crowd' ? 'Crowd' : 'Traffic', ...((map().murmur || {})[k]) }));
+    // (Map sounds) the sounds with a place: one mute, one volume; a bar for each shows how loud it is heard now
+    const placed = () => (Hearing.any(map()) ? Hearing.sources(map()).map((x) => ({ id: x.id, icon: sndKind(x.what).icon, name: fxLabel(fxOf(x.id) || { kind: 'sound', preset: x.what }), off: x.off })) : []);
+    function placedItem() {
+      const list = placed(); if (!list.length) return null; const H = map().hear || {};
+      const el = item('map-pin', 'Placed sounds', { muted: !!H.muted, acts: [ib(H.muted ? 'volume-off' : 'volume', H.muted ? 'Unmute the placed sounds' : 'Mute the placed sounds', () => cmd('hear.set', { muted: !H.muted }))],
+        vol: vol('placed', H.vol ?? 1, 'Volume of the placed sounds', (v) => send('hear-vol', 'hear.set', { vol: v }), 1) });
+      const bars = new Map();
+      for (const x of list.slice(0, 12)) { const i = h('i'); bars.set(x.id, i); el.append(h('button', { class: `snd-lvl${x.off ? ' off' : ''}`, dataset: { id: x.id }, 'data-tip': 'Show it on the map', onclick: () => { setTool('fx'); selectFx(x.id); if (popId !== 'fx') openPop('fx'); } }, iconEl(x.icon), h('span', { class: 'ellipsis' }, x.name), h('span', { class: 'snd-bar' }, i))); }
+      const tick = () => { if (!el.isConnected || !map()) { clearInterval(t); return; } for (const q of sndLevels()) { const i = bars.get(q.id); if (i) i.style.width = `${Math.round(Math.min(1, q.v) * 100)}%`; } };
+      const t = setInterval(tick, 250); requestAnimationFrame(tick);
+      return el;
+    }
     // YL4: the card for the map on the table (only while another map is open and the table is open)
     const tab = () => (S.table.open && sound().table) || null;
     const tableSig = () => { const t = tab(); return t && [t.mapId, t.name, t.sounds.map((l) => [l.id, l.name, l.muted, l.missing]), t.video != null, t.ambience && [t.ambience.name, t.ambience.missing]]; };
@@ -4184,7 +4304,7 @@ const Play = (() => {
     bind(() => {
       const ch = chNow(); const spo = S.spotify || {}; const sounds = mapSounds(); const bg = map().bg; const video = !!(bg && bg.kind === 'video');
       const nsig = JSON.stringify([ch && [ch.id, ch.name, ch.ambience && [ch.ambience.name, ch.ambience.missing, ch.ambience.path], ch.fight && [ch.fight.name, ch.fight.missing, ch.fight.path] /* (audit 25 Dec 2026: Listen played the old file when the new one has the same name) */, ch.fightMood], map().id,
-        sounds.map((l) => [l.id, l.name, !!l.muted, !!l.missing]), murmurs().map((x) => [x.k, !!x.muted]), video, sound().fightNow, sound().chMuted, spo.linked, (spo.moods || []).map((m) => [m.id, m.name]), tableSig(), !!S.table.open, chapters().length]);
+        sounds.map((l) => [l.id, l.name, !!l.muted, !!l.missing]), murmurs().map((x) => [x.k, !!x.muted]), placed(), !!(map().hear || {}).muted, video, sound().fightNow, sound().chMuted, spo.linked, (spo.moods || []).map((m) => [m.id, m.name]), tableSig(), !!S.table.open, chapters().length]);
       if (nsig !== sig) {
         sig = nsig;
         renderTable();
@@ -4214,14 +4334,15 @@ const Play = (() => {
           ...murmurs().map((x) => item(x.k === 'crowd' ? 'users-group' : 'car', x.name, { muted: x.muted,
             acts: [ib(x.muted ? 'volume-off' : 'volume', x.muted ? `Unmute ${x.name}` : `Mute ${x.name}`, () => cmd('fx.murmur', { which: x.k, muted: !x.muted }))],
             vol: vol(`mm:${x.k}`, x.vol ?? 1, `Volume of ${x.name}`, (v) => send(`mm-${x.k}`, 'fx.murmur', { which: x.k, volume: v }), 1) })),
+          placedItem(),
           add('Add a sound', 'plus', () => pick('mapSound', 'map'), 'A sound that plays while this map is on the table')].filter(Boolean));
       } else {
         // the same sounds: only their volumes follow (not the one being dragged)
         for (const inp of els.pop.querySelectorAll('input.snd-vol')) {
           const id = inp.dataset.id; const l = sounds.find((x) => x.id === id);
           const tl = id.startsWith('t:') && tab(); const tv = tl && (id === 't:bg' ? tl.video : id === 't:amb' ? tl.ambience && tl.ambience.volume : (tl.sounds.find((x) => `t:${x.id}` === id) || {}).volume);
-          const v = tl ? tv : id === 'bg' ? (bg && bg.volume) || 0 : id === 'ambience' ? ch && ch.ambience && ch.ambience.volume : id === 'fight' ? ch && ch.fight && ch.fight.volume : id.startsWith('mm:') ? (murmurs().find((x) => `mm:${x.k}` === id) || {}).vol ?? 1 /* (audit 25 Dec 2026: the crowd's and the traffic's stayed after an Undo) */ : l ? l.volume ?? 0.6 : null;
-          if (v != null && document.activeElement !== inp) { inp.value = v; inp.nextSibling.textContent = pct(Number(v)); }
+          const v = tl ? tv : id === 'placed' ? (map().hear || {}).vol ?? 1 : id === 'bg' ? (bg && bg.volume) || 0 : id === 'ambience' ? ch && ch.ambience && ch.ambience.volume : id === 'fight' ? ch && ch.fight && ch.fight.volume : id.startsWith('mm:') ? (murmurs().find((x) => `mm:${x.k}` === id) || {}).vol ?? 1 /* (audit 25 Dec 2026: the crowd's and the traffic's stayed after an Undo) */ : l ? l.volume ?? 0.6 : null;
+          if (v != null && document.activeElement !== inp) inp.say(Number(v));
         }
       }
       // what sounds on the table right now
@@ -4233,7 +4354,8 @@ const Play = (() => {
       // (YL10: in a fight both the map and the chapter wait; while Spotify plays they are under it)
       const under = !fighting && !!(spo.linked && spo.now && spo.now.playing);
       const murmur = open && here && S.settings.sfxOn !== false ? murmurs().find((x) => !x.muted && (x.vol ?? 1) > 0) : null; // (YL32: a crowd or traffic murmurs)
-      const st = { fight: fighting ? 'on' : '', map: mapOn || murmur ? (fighting ? 'wait' : under ? 'under' : 'on') : '', chapter: chOn ? (fighting ? 'wait' : under ? 'under' : 'on') : '' };
+      const placedOn = open && here && !(map().hear || {}).muted && placed().some((x) => !x.off); // (Map sounds: they go on in a fight and under Spotify)
+      const st = { fight: fighting ? 'on' : '', map: placedOn ? 'on' : mapOn || murmur ? (fighting ? 'wait' : under ? 'under' : 'on') : '', chapter: chOn ? (fighting ? 'wait' : under ? 'under' : 'on') : '' };
       for (const k of ['chapter', 'map', 'fight']) {
         const v = st[k] ? (quiet ? 'muted' : st[k]) : '';
         if (C[k].state.dataset.s === v) continue;
@@ -4241,7 +4363,7 @@ const Play = (() => {
         C[k].el.classList.toggle('live', v === 'on');
         C[k].state.replaceChildren(...(v === 'on' ? [h('i', { class: 'dot' }), 'Playing'] : v === 'wait' ? ['Waits'] : v === 'under' ? ['Under Spotify'] : v === 'muted' ? ['Muted'] : []));
       }
-      const name = fighting ? (ch && ch.fight && !(ch.fightMood && spo.linked) ? ch.fight.name : 'Fight music') : mapOn ? (own.find((l) => !l.muted) || { name: 'Video sound' }).name : chOn ? ch.ambience.name : murmur ? murmur.name : '';
+      const name = fighting ? (ch && ch.fight && !(ch.fightMood && spo.linked) ? ch.fight.name : 'Fight music') : mapOn ? (own.find((l) => !l.muted) || { name: 'Video sound' }).name : chOn ? ch.ambience.name : murmur ? murmur.name : placedOn ? 'Placed sounds' : '';
       const t = !open ? 'The table is closed' : quiet ? 'Everything is muted' : name || (here ? 'Nothing is playing' : 'Another map is on the table');
       if (foot.textContent !== t) foot.textContent = t;
       foot.classList.toggle('on', open && !quiet && !!name);
@@ -6112,6 +6234,18 @@ const Play = (() => {
     setTool('oldschool');
     openPop('oldschool');
   }
+  // (1 Jan 2027, Glinn: "Load UVTT file -> Fill sections based on walls") a map with a picture becomes a drawn one: the
+  // picture lies under the drawing where it was, its walls and doors are there, and Draw opens with the bucket in hand
+  async function drawOver() {
+    const m = S && S.map; const p = m && m.bg && view.bgPlacement(); if (!m || m.os || !p) return;
+    if (view.bgTurn()) { toast('Turn the picture back to 0° first', { ms: 2400 }); return; }
+    const r = await cmd('os.over', { mapId: m.id, x: p.x, y: p.y, w: p.w }); if (!r || r.ok === false) return;
+    for (let i = 0; i < 40 && !(S.map && S.map.id === m.id && S.map.os); i++) await new Promise((ok) => setTimeout(ok, 50));
+    if (!(S.map && S.map.os)) return;
+    if (ui.os) Object.assign(ui.os, { gTab: false, fx: null, tex: false, tool: 'bucket', lastTerrain: 'bucket' });
+    setTool('oldschool'); openPop('oldschool');
+    toast('Draw over the map', { undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) });
+  }
 
   // =====================================================================
   // Selection card: token, spell area or effect
@@ -6124,6 +6258,8 @@ const Play = (() => {
   const tokSet = () => (S && S.settings && S.settings.tokens) || { pic: Geom.PIC_DEFAULT, card: 'compact', ring: 'thin', snap: true };
 
   function cardTarget() {
+    const many = groupPick();
+    if (many) return { kind: 'group', item: { id: 'group' }, many };
     const tok = ui.selected && layer(ui.selected);
     if (tok && tok.role === 'token' && (ui.tool === 'select' || ui.tool === 'token' || ui.pickAny)) return { kind: 'token', item: tok };
     const sm = secOf(ui.selSec); // (8 Dec 2026: a security piece or cover, picked with Select)
@@ -6167,8 +6303,10 @@ const Play = (() => {
     if (view && view.setSelectedMark && (secPick || (secMarked && view.selectedMark === secMarked))) view.setSelectedMark(secPick);
     secMarked = secPick;
     // Beta 3.68: a picked token has its sheet instead of the toolbar (5 Dec 2026: the party marker too)
-    placeSheet(t && (t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') ? t : null);
-    if (!t || t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') { c.classList.remove('on'); c.innerHTML = ''; c.dataset.sig = ''; cardPin = null; return; }
+    const many = t && t.kind === 'group' ? t.many : null;
+    if (view) view.setPicks(many ? many.doors.map((w) => w.id) : [], many ? many.lights.map((f) => view.fxPos(f)) : []);
+    placeSheet(t && (many || t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') ? t : null);
+    if (!t || many || t.kind === 'token' || t.kind === 'party' || t.kind === 'sec') { c.classList.remove('on'); c.innerHTML = ''; c.dataset.sig = ''; cardPin = null; return; }
     // (an asset's opacity is left out, so its slider in the card isn't rebuilt while it is dragged)
     const sigItem = t.kind === 'assets' ? t.items.map((a) => ({ ...a, opacity: 0, x: 0, y: 0 })) : t.kind === 'fxs' ? t.items.map((a) => ({ ...a, x: 0, y: 0 })) : t.kind === 'asset' ? { ...t.item, opacity: 0 } : t.item;
     const sig = JSON.stringify([t.kind, sigItem]);
@@ -6598,12 +6736,12 @@ const Play = (() => {
   let gridEl = null;
   const tokGridOpen = () => !!gridEl;
   const gridOff = (e) => { if (gridEl && !gridEl.contains(e.target)) closeTokGrid(); };
-  function closeTokGrid() { if (!gridEl) return; gridEl.remove(); gridEl = null; document.removeEventListener('pointerdown', gridOff, true); }
+  function closeTokGrid() { if (!gridEl) return; gridEl.remove(); gridEl = null; document.removeEventListener('pointerdown', gridOff, true); if (groupPick()) placeCard(); }
   function tokGrid(l) {
     closeTokGrid(); closeTokCard();
     const pc = pcOf(l); const c = pc ? pcCard(pc) || {} : null;
     const at = (r) => ({ isConnected: true, getBoundingClientRect: () => r }); // (the tile is gone when its menu opens: its place stays)
-    const foldTo = (k) => () => { sheetHold = null; sheetFold = { id: l.id, k }; placeCard(); };
+    const foldTo = (k) => () => { soloPick(l.id); sheetHold = null; sheetFold = { id: l.id, k }; placeCard(); };
     const tile = (icon, label, run, o = {}) => h('button', { class: `tg-t ${o.danger ? 'danger' : ''}`, 'data-tip': o.tip || null, 'data-key': o.key || null, disabled: o.disabled ? '' : null, onclick: (ev) => { const r = ev.currentTarget.getBoundingClientRect(); closeTokGrid(); run(at(r)); } }, iconEl(icon), h('span', {}, label));
     const fromItem = (x) => tile(x.icon, x.label, (a) => x.action(a), { disabled: x.disabled, danger: x.danger, tip: x.tip });
     const groups = [
@@ -6663,7 +6801,7 @@ const Play = (() => {
     }
     return null;
   }
-  function selectSec(id) { ui.selSec = id || null; placeCard(); }
+  function selectSec(id) { if (id) dropPicks(); ui.selSec = id || null; placeCard(); }
   // (audit YJ25) a piece's sheet with another tool in hand: like a token's, the tool stays and the next click closes it
   function pickSec(id) {
     if (ui.tool === 'mark') { Tools.selectMark(id); return; }
@@ -6752,14 +6890,152 @@ const Play = (() => {
     out.push(h('button', { class: 'ts-bar ts-more', 'data-tip': 'More', onclick: (ev) => clickMore(m, ev.currentTarget, secMore(m)) }, iconEl('dots'), h('span', {}, 'More'), iconEl('chevron-right')));
     return out;
   }
+  // ---------- several things picked with Select (1 Jan 2027, Glinn: a left drag is a box) ----------
+  // The tokens are the group of D5 (view.selToks, ui.selected its lead). Doors and lights are kept here; lead: the token
+  // that led when they were picked, so they go as soon as something else is picked. show: what the card is about
+  let picks = { doors: [], lights: [], lead: null, map: null, show: null };
+  const dropPicks = () => { picks = { doors: [], lights: [], lead: null, map: null, show: null }; };
+  const PICK_KINDS = ['toks', 'lights', 'doors'];
+  const PICK_WORDS = { toks: ['token', 'tokens'], lights: ['light', 'lights'], doors: ['door', 'doors'] };
+  const pickWord = (k, n) => `${n} ${PICK_WORDS[k][n === 1 ? 0 : 1]}`;
+  function pickedNow() {
+    const m = map(); const none = { toks: [], doors: [], lights: [] };
+    if (!m || !view) return none;
+    const g = view.selToks; const lead = ui.selected || null;
+    if (picks.map !== m.id || (lead ? !(g && g.has(lead)) : picks.lead !== null)) { if (picks.map) dropPicks(); } else picks.lead = lead;
+    return {
+      toks: (g && g.size ? [...g] : lead ? [lead] : []).map(layer).filter((l) => l && l.role === 'token'),
+      doors: picks.doors.map((id) => m.walls.find((w) => w.id === id && w.door)).filter(Boolean),
+      lights: picks.lights.map(fxOf).filter((f) => f && Fixtures.isLight(f)),
+    };
+  }
+  // what the group's card shows, or null: one token alone has its own sheet
+  function groupPick() {
+    if (ui.tool !== 'select' || ui.pickAny) return null;
+    const p = pickedNow();
+    if (p.toks.length < 2 && !p.doors.length && !p.lights.length) return null;
+    const kinds = PICK_KINDS.filter((k) => p[k].length);
+    return { ...p, kinds, k: kinds.includes(picks.show) ? picks.show : kinds[0] };
+  }
+  function setPicked(p) {
+    const toks = [...new Set(p.toks || [])]; const doors = [...new Set(p.doors || [])]; const lights = [...new Set(p.lights || [])];
+    const more = doors.length + lights.length > 0;
+    if (ui.selSpell) selectSpell(null);
+    if (ui.selSec) selectSec(null);
+    if (ui.selFx) selectFx(null);
+    const lead = toks.includes(ui.selected) ? ui.selected : toks[0] || null;
+    view.setTokenGroup(toks.length > 1 || (more && toks.length) ? toks : []);
+    ui.selected = lead; view.setSelected(lead);
+    picks = { doors, lights, lead, map: map().id, show: null };
+    sheetHold = null; sheetFold = null; placeCard();
+    if (popId === 'layers') refreshPop();
+  }
+  const letPicksGo = () => { dropPicks(); view.setTokenGroup([]); ui.selected = null; view.setSelected(null); placeCard(); };
+  function soloPick(id) { if (!groupPick()) return; dropPicks(); view.setTokenGroup([]); ui.selected = id; view.setSelected(id); }
+  const pickIds = () => { const p = pickedNow(); return { toks: p.toks.map((l) => l.id), doors: p.doors.map((w) => w.id), lights: p.lights.map((f) => f.id) }; };
+  function togglePick(k, id) { const p = pickIds(); p[k] = p[k].includes(id) ? p[k].filter((x) => x !== id) : [...p[k], id]; setPicked(p); }
+  // what stands in a box: tokens by their middle, doors whose mark shows, placed lights (not those carried, nor the party's)
+  function picksInBox(r) {
+    const t = view.trv;
+    const inside = (x, y, free) => {
+      if (t && !free) { if (!t.ax || t.cross) x = Travel.near(x, r.x + r.w / 2, t.L[0]); if (t.ax || t.cross) y = Travel.near(y, r.y + r.h / 2, t.L[1]); }
+      return x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+    };
+    const marks = new Set([...view.wallsEl.querySelectorAll('.sv-door')].map((el) => el.dataset.id));
+    return {
+      toks: map().layers.filter((l) => { if (l.role !== 'token' || !view.nodes.has(l.id)) return false; const at = shownAt(l); return inside(at.x, at.y, Travel.rides(l)); }).map((l) => l.id),
+      doors: map().walls.filter((w) => w.door && marks.has(w.id) && inside((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2, true)).map((w) => w.id),
+      lights: fxInBox(r).filter((id) => Fixtures.isLight(fxOf(id))),
+    };
+  }
+  // the group on the screen, as far as it is in view: the card stands beside it
+  function groupBox(g) {
+    const rs = [...g.toks.map((l) => { const n = view.nodes.get(l.id); return n && (n.box || n.el); }), ...g.doors.map((w) => view.wallsEl.querySelector(`.sv-door[data-id="${w.id}"]`))].filter(Boolean).map((e) => e.getBoundingClientRect());
+    for (const f of g.lights) { const p = view.fxPos(f); const q = view.mapToScreen(p.x, p.y); rs.push({ left: q.x - 18, right: q.x + 18, top: q.y - 18, bottom: q.y + 18 }); }
+    if (!rs.length) return null;
+    const v = els.stage.getBoundingClientRect();
+    const left = clamp(Math.min(...rs.map((r) => r.left)), v.left, v.right); const right = clamp(Math.max(...rs.map((r) => r.right)), v.left, v.right);
+    const top = clamp(Math.min(...rs.map((r) => r.top)), v.top, v.bottom); const bottom = clamp(Math.max(...rs.map((r) => r.bottom)), v.top, v.bottom);
+    return { getBoundingClientRect: () => ({ left, right, top, bottom, width: right - left, height: bottom - top }) };
+  }
+  const groupSig = (g) => JSON.stringify(['group', g.k, foldOf({ id: 'group' }), onHexes(), g.toks.map((l) => [l.id, l.name, l.n, !!l.hidden, l.cond, l.size, !!entryOf(l)]), g.doors.map((w) => [w.id, !!w.open, !!w.locked]), g.lights.map((f) => [f.id, f.lit !== false, !!f.hidden])]);
+  // one click gives a condition to all of them, or takes it from all when all have it
+  function groupConds(toks) {
+    const lists = new Map(toks.map((l) => [l.id, [...(l.cond || [])]])); const nameOf = (c) => FXDATA.condParts(c).name; const id = rules().id;
+    const had = new Set([...lists.values()].flat().map(nameOf));
+    const all = [...had].filter((n) => toks.every((l) => lists.get(l.id).some((c) => nameOf(c) === n)));
+    const word = (n) => (FXDATA.condValued(id, n) ? `${n} ${Math.min(...toks.map((l) => FXDATA.condParts(lists.get(l.id).find((c) => nameOf(c) === n)).value || 1))}` : n);
+    let now = all.map(word);
+    const save = (list, clear) => {
+      const gone = clear ? null : now.map(nameOf).filter((n) => !list.some((c) => nameOf(c) === n));
+      const set = list.filter((c) => !now.includes(c)); now = [...list];
+      const patches = toks.map((l) => {
+        const cur = lists.get(l.id); const names = new Set(set.map(nameOf));
+        const next = clear ? [] : [...cur.filter((c) => !gone.includes(nameOf(c)) && !names.has(nameOf(c))), ...set];
+        lists.set(l.id, next); return { id: l.id, cond: next };
+      });
+      cmd('layer.many', { patches, stepLabel: 'Conditions' });
+    };
+    const box = h('div', { class: 'tc-conds' });
+    const cp = condPicker(null, { id: 'group', name: pickWord('toks', toks.length), cond: now, some: [...had].filter((n) => !all.includes(n)) }, save, box);
+    return [box, had.size ? h('div', { class: 'tsf-btns' }, h('button', { class: 'tsf-btn', onclick: () => cp.clear() }, iconEl('eraser'), h('span', {}, 'Clear'))) : null];
+  }
+  function groupSizes(toks) {
+    const sizes = rules().sizes.map(([v, label]) => [v, onHexes() && rules().squares ? Geom.hexWord(v) : label]); const most = Math.max(...sizes.map(([v]) => v));
+    return [h('div', { class: 'tsf-tiles', style: `grid-template-columns:repeat(${Math.min(5, sizes.length)},minmax(0,1fr))` }, ...sizes.map(([v, label]) => {
+      const px = Math.round(8 + 22 * Math.sqrt(v / most)); const on = toks.every((l) => (l.size || 1) === v);
+      return h('button', { class: `tsf-tile ${on ? 'on' : ''}`, dataset: { v: String(v) }, 'data-tip': label, 'aria-pressed': String(on), onclick: () => cmd('layer.many', { patches: toks.map((l) => ({ id: l.id, size: v, ...snapFor(l, v) })), stepLabel: 'Size' }) },
+        h('span', { class: 'tsf-sq', style: `width:${px}px;height:${px}px` }), h('span', {}, shortSize(v)));
+    }))];
+  }
+  function groupTurn(toks) {
+    const es = [...new Set(toks.map(entryOf).filter(Boolean))];
+    return toks.every(entryOf) ? structural('init.remove', { ids: es.map((e) => e.id) })
+      : cmd('init.addToken', { ids: toks.filter((l) => !entryOf(l)).map((l) => l.id) }).then((r) => { if (r && r.ok) toast(r.label, r.undo ? { undo: () => cmd(r.undo.type, r.undo.payload) } : { ms: 1800 }); else if (r && r.error) toast(r.error, { kind: 'error' }); });
+  }
+  function groupDoors(doors, what) {
+    const free = doors.filter((w) => !w.locked); const allLocked = !free.length;
+    const list = what === 'open' ? free.filter((w) => !w.open) : what === 'close' ? doors.filter((w) => w.open) : allLocked ? doors : free;
+    const kept = what === 'open' ? doors.length - free.length : 0; // (a locked one stays shut)
+    if (kept) toast(kept === 1 ? '1 door is locked' : `${kept} doors are locked`, { ms: 1800 });
+    if (!list.length) return;
+    const patch = what === 'open' ? { open: true } : what === 'close' ? { open: false } : { locked: !allLocked };
+    cmd('wall.many', { patches: list.map((w) => ({ id: w.id, ...patch })), stepLabel: `${list.length === 1 ? 'Door' : 'Doors'} ${what === 'open' ? 'opened' : what === 'close' ? 'closed' : allLocked ? 'unlocked' : 'locked'}` });
+  }
+  const groupLights = (lights, c, patch, stepLabel) => cmd('fx.many', { cmd: c, ids: lights.map((f) => f.id), patch, stepLabel });
+  function groupParts(g) {
+    const list = g[g.k]; const out = list.every((x) => x.hidden);
+    const hide = { k: 'hide', icon: out ? 'eye' : 'eye-off', word: out ? 'Show' : 'Hide', run: toggleSelHidden };
+    if (g.k === 'toks') {
+      const ids = list.map((l) => l.id);
+      return [hide, { k: 'conds', icon: 'tags', word: 'Conditions' }, { k: 'turn', icon: 'list-numbers', word: 'Turn order', on: list.every(entryOf), run: () => groupTurn(list) }, { k: 'size', icon: 'arrows-maximize', word: 'Size' },
+        { k: 'remove', icon: 'trash', word: 'Remove', run: () => undoable('layer.removeMany', { ids }) }];
+    }
+    if (g.k === 'doors') {
+      const locked = list.every((w) => w.locked);
+      return [{ k: 'open', icon: 'door-enter', word: 'Open', on: list.every((w) => w.open), run: () => groupDoors(list, 'open') }, { k: 'close', icon: 'door', word: 'Close', run: () => groupDoors(list, 'close') },
+        { k: 'lock', icon: locked ? 'lock-open' : 'lock', word: locked ? 'Unlock' : 'Lock', on: locked, run: () => groupDoors(list, 'lock') }];
+    }
+    return [{ k: 'lit', icon: 'bulb', word: 'Light', on: list.every((f) => f.lit !== false), run: () => groupLights(list, 'fx.lit', { on: true }, 'Lights lit') },
+      { k: 'out', icon: 'bulb-off', word: 'Put out', on: list.every((f) => f.lit === false), run: () => groupLights(list, 'fx.lit', { on: false }, 'Lights put out') }, hide];
+  }
+  function groupLines(g) {
+    const open = foldOf({ id: 'group' }); const list = g[g.k]; const rest = g.kinds.filter((k) => k !== g.k);
+    const out = [h('div', { class: 'ts-bar ts-name' }, h('span', { class: 'ts-namebtn plain' }, h('b', {}, g.k === 'toks' && list.length === 1 ? tokLabel(list[0]) : pickWord(g.k, list.length)))),
+      h('div', { class: 'ts-bar ts-parts' }, ...groupParts(g).map((p) => h('button', { class: `ts-part ts-p-${p.k} ${p.on ? 'on' : ''} ${open === p.k ? 'open' : ''}`, 'aria-label': p.word, 'aria-expanded': p.run ? null : String(open === p.k), onclick: p.run || (() => setFold({ id: 'group' }, p.k)) }, iconEl(p.icon), h('span', {}, p.word))))];
+    if (g.k === 'toks' && (open === 'conds' || open === 'size')) out.push(h('div', { class: `ts-bar ts-fold ts-fold-${open}` }, h('div', { class: 'tsf-body' }, ...(open === 'conds' ? groupConds(list) : groupSizes(list)).filter(Boolean))));
+    if (rest.length) out.push(h('div', { class: 'ts-bar ts-also' }, h('span', {}, 'Also in the box:'), ...rest.map((k) => h('button', { dataset: { k }, onclick: () => { picks.show = k; sheetFold = null; placeCard(); } }, pickWord(k, g[k].length)))));
+    return out;
+  }
   let sheetEl = null; let sheetFor = null; let slideT = 0; let sheetHold = null; let closeT = 0;
   function placeSheet(t) { // (a token, or the party marker: { kind: 'party', item })
     if (!sheetEl) { sheetEl = h('div', { id: 'token-sheet', 'aria-label': 'Token' }); els.stage.append(sheetEl); }
     const party = !!(t && t.kind === 'party'); const sec = !!(t && t.kind === 'sec'); let l = t ? t.item : null;
-    if (l && sheetHold && sheetHold !== l.id) sheetHold = null;
+    const many = t && t.kind === 'group' ? t.many : null; if (many && tokGridOpen()) l = null; // (the right-click's list of one of them has the room)
+    if (l && !many && sheetHold && sheetHold !== l.id) sheetHold = null;
     if (l && sheetHold === l.id) l = null;
-    const n = !party && !sec && l && view.nodes && view.nodes.get(l.id);
-    const box = party ? l && view.handlesEl.querySelector(`.sv-handle.party[data-id="${l.id}"]`) : sec ? l && view.annoEl.querySelector(`.sv-mark[data-id="${l.id}"]`) : n && (n.box || n.el);
+    const n = !party && !sec && !many && l && view.nodes && view.nodes.get(l.id);
+    const box = many ? l && groupBox(many) : party ? l && view.handlesEl.querySelector(`.sv-handle.party[data-id="${l.id}"]`) : sec ? l && view.annoEl.querySelector(`.sv-mark[data-id="${l.id}"]`) : n && (n.box || n.el);
     if (!l || !box) {
       // (YD10.9) it tucks back quickly (0.2 s, all bars at once) instead of vanishing in one frame; faded by a drag: at once
       const tuck = sheetEl.classList.contains('on') && !sheetEl.classList.contains('moving') && !!sheetEl.querySelector('.ts-bars');
@@ -6771,13 +7047,13 @@ const Play = (() => {
       return;
     }
     if (sheetEl.classList.contains('closing')) { clearTimeout(closeT); sheetEl.classList.remove('closing'); sheetEl.replaceChildren(); }
-    const pc = party || sec ? null : pcOf(l);
-    const sig = sec ? JSON.stringify(['sec', { ...l, x: 0, y: 0, fireAt: 0 }]) : party ? JSON.stringify(['party', l, Characters.darkvision(S), !!(S.map && Vision.markersIdle(S.map)), foldOf(l)]) : JSON.stringify([l, pc ? [pcCard(pc), ((S.players || {}).moves || {})[pc], !!(S.players && S.players.on)] : 0, (({ preset, bright, dim } = {}) => [preset, bright, dim])(tokenLight(l.id) || {}), entryOf(l),
+    const pc = party || sec || many ? null : pcOf(l);
+    const sig = many ? groupSig(many) : sec ? JSON.stringify(['sec', { ...l, x: 0, y: 0, fireAt: 0 }]) : party ? JSON.stringify(['party', l, Characters.darkvision(S), !!(S.map && Vision.markersIdle(S.map)), foldOf(l)]) : JSON.stringify([l, pc ? [pcCard(pc), ((S.players || {}).moves || {})[pc], !!(S.players && S.players.on)] : 0, (({ preset, bright, dim } = {}) => [preset, bright, dim])(tokenLight(l.id) || {}), entryOf(l),
       foldOf(l), showItems(l).map((x) => `${x.label}${x.disabled ? '-' : ''}`), l.named ? 0 : copiesOf(l).length, onHexes()]);
     const fresh = sheetFor !== l.id;
     if (sheetEl.dataset.sig !== sig) {
       sheetEl.dataset.sig = sig;
-      const bars = h('div', { class: `ts-bars ${fresh ? '' : 'still'}` }, ...(sec ? secLines(l) : party ? partyLines(l) : sheetLines(l))); // (a change on the same token: no slide again)
+      const bars = h('div', { class: `ts-bars ${fresh ? '' : 'still'}` }, ...(many ? groupLines(many) : sec ? secLines(l) : party ? partyLines(l) : sheetLines(l))); // (a change on the same token: no slide again)
       [...bars.children].forEach((b, i) => b.style.setProperty('--k', i));
       // YD9: a change on the same token keeps the keyboard where it was, and the HP bar drains from where it stood
       const was = fresh ? null : sheetEl.querySelector('.ts-hpbar > i');
@@ -6816,7 +7092,7 @@ const Play = (() => {
     sheetEl.classList.toggle('left', left);
     sheetEl.style.left = `${Math.round(cx)}px`;
     sheetEl.style.top = `${Math.round(clamp(cy, H + 8, Math.max(H + 8, sr.height - (bh - H) - 12)))}px`;
-    sheetEl.classList.toggle('moving', !!(drag && (drag.kind === 'token' || drag.kind === 'fxmove' || drag.kind === 'secmove') && drag.id === l.id));
+    sheetEl.classList.toggle('moving', many ? !!(drag && drag.kind === 'token' && drag.moved) : !!(drag && (drag.kind === 'token' || drag.kind === 'fxmove' || drag.kind === 'secmove') && drag.id === l.id));
     sheetEl.classList.add('on');
     refreshTokCard(); // (audit TOKEN-11: the card beside it follows)
   }
@@ -6849,7 +7125,18 @@ const Play = (() => {
     })));
   }
   const normAngle = (a) => { let x = ((a % 360) + 360) % 360; if (x > 180) x -= 360; return Math.round(x * 100) / 100; };
+  function soundCard(f) { // (Map sounds)
+    return [h('span', { class: 'card-title ellipsis' }, iconEl(SceneView.fxIcon(f)), sndName(f)),
+      ib(f.hidden ? 'volume-off' : 'volume', f.hidden ? 'Unmute' : 'Mute', () => cmd('fx.update', { id: f.id, hidden: !f.hidden }), { on: f.hidden, key: 'H' }),
+      ib('minus', 'Less far', () => cmd('fx.update', { id: f.id, reach: Math.max(1, Math.round(f.reach) - 1) })),
+      h('span', { class: 'card-size wide', 'data-tip': 'How far it is heard' }, sndWord(f.reach)),
+      ib('plus', 'Farther', () => cmd('fx.update', { id: f.id, reach: Math.min(40, Math.round(f.reach) + 1) })), cardSep(),
+      f.attachTo ? ib('user-circle', 'Carried by a token. Click to leave it here', () => { const p = view.fxPos(f); cmd('fx.update', { id: f.id, attachTo: null, x: p.x, y: p.y }); }, { on: true }) : null,
+      ib('copy', 'Duplicate', () => cmd('fx.duplicate', { id: f.id, dx: grid().size, dy: 0 })),
+      ib('trash', 'Remove', () => { selectFx(null); undoable('fx.remove', { id: f.id }); }, { danger: true, key: 'Del' })].filter(Boolean);
+  }
   function fxCard(f) {
+    if (f.kind === 'sound') return soundCard(f);
     const light = Fixtures.isLight(f);
     const out = [h('span', { class: 'card-title ellipsis' }, iconEl(SceneView.fxIcon(f)), fxLabel(f)),
       ib('adjustments-horizontal', 'Colour, strength and more', () => { ui.fxMode = lookGroup(f) || 'place'; if (light) ui.lightTab = 'sources'; else ui.fxFly = true; openPop('fx'); })];
@@ -6932,6 +7219,7 @@ const Play = (() => {
     if (r.selected) { ui.selected = r.selected; view.setSelected(r.selected); placeCard(); }
   }
   function selectSpell(id) {
+    if (id) dropPicks();
     ui.selSpell = id;
     view.selectSpell(id);
     if (id) { ui.selected = null; view.setSelected(null); }
@@ -6974,6 +7262,7 @@ const Play = (() => {
     return true;
   }
   function selectFx(id) {
+    if (id) dropPicks();
     const hadMany = ui.selFxs.length > 0; if (hadMany) ui.selFxs = []; // (one picked: the several let go; the view's selectFx forgets them too)
     const was = fxOf(ui.selFx);
     if (id && ui.tool === 'fx' && !ui.fxSel) { ui.fxSel = true; syncAreas(); } // (Beta 3.66: whatever picks an effect in Effects (Layers, a right-click) is the Select tool)
@@ -7079,6 +7368,7 @@ const Play = (() => {
     ui.selected = l.id; view.setSelected(l.id);
     sheetHold = l.id; placeCard(); // (the list alone: the sheet stays shut until a click)
     tokGrid(l);
+    if (groupPick()) placeCard();
   }
   const strayPick = () => !!(ui.pickAny && (ui.selected || ui.selSpell || secOf(ui.selSec)));
   function dropStrayPick() {
@@ -7145,7 +7435,7 @@ const Play = (() => {
     // (5 Dec 2026: a valued condition (Clumsy, Frightened … under Pathfinder) counts: a tap turns it on at 1, each tap raises it, at 4 a tap turns it off)
     const valued = (c) => FXDATA.condValued(rules().id, c);
     const valueOf = (c) => { const e = list.find((q) => FXDATA.condParts(q).name === c); return e ? (valued(c) ? FXDATA.condParts(e).value || 1 : 1) : 0; };
-    const paint = () => { for (const b of chipsOf()) { const v = valueOf(b.dataset.v); b.classList.toggle('on', v > 0); b.setAttribute('aria-pressed', String(v > 0)); const s = b.querySelector('.cond-val'); if (s) s.textContent = v ? String(v) : ''; } };
+    const paint = () => { for (const b of chipsOf()) { const v = valueOf(b.dataset.v); b.classList.toggle('on', v > 0); b.classList.toggle('some', !v && !!l.some && l.some.includes(b.dataset.v)); b.setAttribute('aria-pressed', String(v > 0)); const s = b.querySelector('.cond-val'); if (s) s.textContent = v ? String(v) : ''; } };
     blocks.forEach(([, names], i) => { for (const c of names) {
       grids[i].append(h('button', { class: `cond-chip ${condCls(c)}`, dataset: { v: c }, 'data-tip': valued(c) ? 'Click: 1, then 2, 3, 4, then off · Shift + click: one lower' : c.length > 13 ? c : null, onclick: (ev) => {
         const v = valueOf(c); const rest = list.filter((q) => FXDATA.condParts(q).name !== c);
@@ -7156,7 +7446,7 @@ const Play = (() => {
       } }, c, valued(c) ? h('span', { class: 'cond-val' }) : null));
     } });
     // (YD27) Clear: the token without any
-    const clearNow = () => { if (!list.length) return; list = []; paint(); if (save) { save(list); return; } undoable('layer.update', { id: l.id, cond: [], stepLabel: 'Conditions' }, 'Conditions cleared'); };
+    const clearNow = () => { if (!list.length && !(l.some || []).length) return; list = []; paint(); if (save) { save(list, true); return; } undoable('layer.update', { id: l.id, cond: [], stepLabel: 'Conditions' }, 'Conditions cleared'); };
     if (into) {
       into.replaceChildren(...blocks.flatMap(([head], i) => [head ? h('div', { class: 'cond-sub' }, head) : null, grids[i]]).filter(Boolean));
       paint();
@@ -7229,6 +7519,13 @@ const Play = (() => {
   function fxRadial(f, x, y) {
     if (!f) return;
     selectFx(f.id);
+    if (f.kind === 'sound') { // (Map sounds)
+      const far = (d) => cmd('fx.update', { id: f.id, reach: clamp(Math.round(f.reach) + d, 1, 40) });
+      Radial.open(x, y, [{ icon: 'plus', label: 'Farther', run: () => far(2) }, { icon: f.hidden ? 'volume' : 'volume-off', label: f.hidden ? 'Unmute' : 'Mute', run: () => cmd('fx.update', { id: f.id, hidden: !f.hidden }) },
+        f.attachTo ? { icon: 'user-circle', label: 'Leave here', run: () => { const p = view.fxPos(f); cmd('fx.update', { id: f.id, attachTo: null, x: p.x, y: p.y }); } } : { icon: 'copy', label: 'Duplicate', run: () => cmd('fx.duplicate', { id: f.id, dx: grid().size, dy: 0 }) },
+        { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('fx.remove', { id: f.id }) }, { icon: 'minus', label: 'Less far', run: () => far(-2) }], sndName(f));
+      return;
+    }
     const light = Fixtures.isLight(f); // (Beta 3.54: every light, its reach and lit or put out)
     Radial.open(x, y, [
       // N9 (open point): the same words and limits as the effect's card: a painted area is Stronger / Weaker, a placed one
@@ -7452,7 +7749,8 @@ const Play = (() => {
     ghostState = { p, o };
     const sp = spellFromPointer(p, { ...o, origin: ui.aimFrom || (o && o.origin) });
     if (!sp) { view.setGhost(null); return; } // (YI28: an aura beside a token: no ghost)
-    if (sp.attachTo) { const t = layer(sp.attachTo); view.setGhost(sp, { x: t.x, y: t.y }, view.spanOf(t) / 2); } else view.setGhost(sp);
+    if (sp.attachTo) { const t = layer(sp.attachTo); const c = view.travelCorr(t); view.setGhost(sp, { x: t.x + c[0], y: t.y + c[1], size: t.size || 1 }, view.spanOf(t) / 2); } // (c: on a travelling map where it shows)
+    else view.setGhost(sp);
   }
   // a screen moment as the spell lands (an explosion for a fireball, holy light for a blessing)
   function impactCtl() {
@@ -7466,7 +7764,8 @@ const Play = (() => {
     const counted = !!(ui.spell.count || ui.spell.duration);
     const r = await cmd('spell.add', { ...sp, ...(counted ? { mode: 'stay' } : {}), rounds: counted ? 1 : null, duration: ui.spell.duration || null, hidden: !!ui.spell.hidden }); // (YI4: an area with rounds stays for them; YI26: placed hidden)
     if (r && r.ok && !ui.spell.hidden && ui.spell.impact && Moments.BY[ui.spell.impact]) {
-      const tpl = Geom.template(grid(), sp, null, 0);
+      const tk = sp.attachTo ? layer(sp.attachTo) : null; const c = tk ? view.travelCorr(tk) : null;
+      const tpl = Geom.template(grid(), c ? { ...sp, x: tk.x + c[0], y: tk.y + c[1] } : sp, null, 0);
       cmd('moment.play', { id: ui.spell.impact, x: tpl.cx, y: tpl.cy, mapId: S.editMapId });
     }
     if (r && r.ok) {
@@ -7667,6 +7966,8 @@ const Play = (() => {
     Object.defineProperty(ui, k, { enumerable: true, get: () => v, set: (x) => { const was = !!v; v = x || null; if (was !== !!v) { try { renderTopbar(); } catch { /* (not built yet) */ } } } });
   }
   function toggleSelHidden() {
+    const many = groupPick();
+    if (many && many.k !== 'toks') { if (many.k === 'doors') return false; const hid = !many.lights.every((f) => f.hidden); groupLights(many.lights, 'fx.update', { hidden: hid }, hid ? 'Lights hidden' : 'Lights shown'); return true; }
     if (ui.selected) { // (YB12: a token shown or hidden says so, with Undo)
       const l = layer(ui.selected); const g = l ? [l, ...groupOf(l.id)] : [];
       if (g.length > 1) { const hid = !g.every((x) => x.hidden); cmd('layer.many', { patches: g.map((x) => ({ id: x.id, hidden: hid })) }).then((r) => { if (r && r.ok) toast(`${g.length} tokens: ${hid ? 'hidden' : 'shown'}`, { undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) }); }); } // (Shift-picked together: all of them)
@@ -7932,6 +8233,7 @@ const Play = (() => {
       }
       case 'door': { // Prototype 25: a door of this map, opened or closed from the hotbar
         if (!S.map || !r || r.map !== S.map.id) { toast(`That ${String(it.label || '').startsWith('Window') ? 'window' : 'door'} is on another map`, { ms: 1800 }); break; }
+        if (((S.map.walls || []).find((w) => w.id === r.id) || {}).locked) { refuse('The door is locked', { ms: 1400 }); break; }
         const x = await cmd('wall.door', { id: r.id });
         if (x && x.label) toast(x.label, { ms: 1200 });
         break;
@@ -7985,7 +8287,7 @@ const Play = (() => {
     setGround: (it, kind) => setGround(it, kind), // (9 Dec 2026)
     atlasAsset: (it, at) => AtlasP.addAsset(it, at), // Beta 3.12
     talkToggle: (it) => TB.bringIn(it), // (YK3: the Library brings in, never takes out)
-    returnTo: (back, key) => returnTo(back, key),
+    returnTo: (back, key) => returnTo(back, key), soundPicked: (it) => soundPicked(it), // (Map sounds)
     replaceBg: (path) => replaceBg(path), asNewMap: (...a) => asNewMap(...a), // (YC8)
     openMissing: () => openMissing(), // (YR37: the Library's Missing shelf)
     classifyCat: async (p) => { const k = kindOfName(p); return k ? ROLE_CAT[await classify(p, k, p.split(/[\\/]/).pop(), false)] || null : null; }, // (YR20: the Library's drop guesses as the map's)
@@ -8169,6 +8471,7 @@ const Play = (() => {
     removeToken: (l) => removeToken(l.id, `${l.name || 'Token'}${l.n ? ` ${l.n}` : ''} removed`), // (YD24)
     runTrigger: (id) => Trig.run(id, null, 'search'),
     spells: () => SPELLS.all(), areasWord: () => rules().areas.tool, rules: () => rules(), // (5 Dec 2026: 'Spells' or 'Areas'; the review: the ruleset for the search's words)
+    armSound: (id) => { setTool('fx'); armSound(id); showToolHint(true); }, // (Map sounds)
     armEffect: (e) => { setTool('fx'); armElement({ kind: e.kind, id: e.id }); openPop('fx'); updateBrushCursor(); showToolHint(true); toast(`${e.label}: ${e.kind === 'region' ? 'paint it on the map' : 'click on the map to place it'}`, { ms: 1800 }); },
     boardPads: () => (TB.boardPads ? TB.boardPads() : []), playPad: (p) => TB.playPad(p),
     place: (x, role) => { const v = els.viewport.getBoundingClientRect(); const pt = view.toMap(v.left + v.width / 2, v.top + v.height / 2); return dropAsset(x.path, x.kind, role, pt, x.name); },
@@ -8269,15 +8572,16 @@ const Play = (() => {
   const OS = OldschoolTool.create({
     ui, cmd, send, state: () => S, view: () => view,
     ctl: { slider, toggle, seg, tiles, stepper, btn, row, hint, sep, bind, ib },
-    refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), setTool: (t) => setTool(t),
+    refreshPop: () => { refreshPop(); renderRail(); }, openPop: (id) => openPop(id), popOpen: () => popId === 'oldschool', setTool: (t) => setTool(t),
     // (Beta 3.54) Structure → Light: the Light panel of Effects → Light → Light sources, and the next light it sets
     foldTake: () => foldTake(), foldDrop: () => foldDrop(), // (review 14 Dec, point 8: the light's More card)
-    placeBeside: (wrap, o) => placeBeside(wrap, o), // (review 14 Dec, second walkthrough: Draw's cards follow the one rule)
+    roomUnder, placeBeside: (wrap, o) => placeBeside(wrap, o), // (review 14 Dec, second walkthrough: Draw's cards follow the one rule)
     lightPanel: (o) => lightPanel(o), placeLight: (pt) => placeLightAt(pt, null), lightDef: () => ltDef(), lightNext: () => ui.lt, lightTurned: (q) => ltTurned(q),
 
     openLibrary: () => Drawer.open({ cat: 'tiles', purpose: 'tile', back: { pop: 'oldschool', tool: 'oldschool' } }),
     // (9 Dec 2026) Draw → Ground: the Ground and Drop's Below in one step; a tile or a picture from the Library
     groundSet: (p) => undoable('ground.set', p, 'Ground set'), setGround: (it, kind, extra) => setGround(it, kind, extra),
+    matchGround: () => fitGridNow(), // (1 Jan 2027)
     pickGround: (kind) => { ui.groundBelow = 'ground'; Drawer.open({ cat: kind === 'tile' ? 'tiles' : 'maps', purpose: kind === 'tile' ? 'groundTile' : 'groundPic', back: { pop: 'oldschool', tool: 'oldschool' } }); },
     togglePanel: (def) => { Floats.toggle(def); renderRail(); }, panelOpen: (id) => !!(Floats && Floats.isOpen(id)), // (Beta 3.35: Draw → Tiles → List)
     hidePanel: (id) => { if (Floats && Floats.isOpen(id)) { Floats.hide(id); renderRail(); } }, // (YH27: Draw's lists close with Draw)
@@ -8387,6 +8691,12 @@ const Play = (() => {
     if (ltGhost.parentNode !== view.marks) view.marks.appendChild(ltGhost);
     ltGhost.replaceChildren();
     const m = S && S.map ? map() : null;
+    if (pt && m && !ui.align && ui.tool === 'fx' && ui.fxMode === 'sound' && !ui.fxSel && !drag) { // (Map sounds: a ring as far as it is heard)
+      const H = sndHand(); const K = sndKind(H.kind); const tok = tokenUnder(clientX, clientY); const at = tok ? { x: tok.x, y: tok.y } : pt;
+      const c = view.mapToPx(at.x, at.y); const e = view.mapToPx(at.x + (H.reach ?? K.reach) * cellK(), at.y); const thin = 1.5 / (view.cam.s || 1);
+      ltGhost.append(el('circle', { class: 'lt-ghost-ring snd-ghost-ring', cx: c.x, cy: c.y, r: Math.hypot(e.x - c.x, e.y - c.y), fill: 'none', stroke: K.c, 'stroke-width': thin, 'stroke-dasharray': `${thin * 6} ${thin * 4}` }));
+      return;
+    }
     if (pt && m && !ui.align && ui.tool === 'fx' && ui.fxMode === 'place' && !ui.fxSel && !drag) { // (YF19: a click effect in hand: a ring where and how big it lands, a tick for its facing)
       const d = EMITTERS.find((x) => x.id === ui.emitter); if (!d || !(d.r > 0)) return;
       const tok = carriable(d) ? tokenUnder(clientX, clientY) : null; const at = tok ? { x: tok.x, y: tok.y } : pt;
@@ -8515,10 +8825,12 @@ const Play = (() => {
       // Prototype 4: in every Play tool a door's lock asks before it opens, and the party's marker can be dragged
       if (WallsTool.PLAY_TOOLS.includes(ui.tool)) {
         const doorEl = e.target.closest('.sv-door');
+        if (doorEl && ui.tool === 'select' && e.shiftKey && map().walls.some((w) => w.id === doorEl.dataset.id && w.door)) { togglePick('doors', doorEl.dataset.id); return; }
         if (doorEl) { Walls.askDoor(doorEl.dataset.id); return; }
         // Beta 3.49: a light asks the same way before it is lit or put out. Beta 3.54: every placed light, and only with
         // the Select tool (a fog stroke, a token or a spell that starts on a torch does its own job)
         const lamp = ui.tool === 'select' && !e.target.closest('.sv-token') ? routeLight(map(), pt) : null;
+        if (lamp && e.shiftKey && Fixtures.isLight(lamp)) { togglePick('lights', lamp.id); return; }
         if (lamp) { const lp = view.mapToScreen(lamp.x, lamp.y); Fixtures.askLit(map(), lamp, cmd, lp.x, lp.y); return; } // (YD28: over the light, as the door's ask)
         const pEl = ui.tool !== 'select' && ui.tool !== 'party' ? e.target.closest('.sv-handle.party') : null;
         const pf = pEl && fxOf(pEl.dataset.id);
@@ -8562,13 +8874,17 @@ const Play = (() => {
           if (ui.selSec) selectSec(null);
           const sid = view.spellAt(pt.x, pt.y);
           if (sid) { startSpellMove(sid, pt, e); break; }
-          if (ui.selected || ui.selSpell) {
-            ui.selected = null; view.setSelected(null);
-            selectSpell(null);
-            if (popId === 'layers') refreshPop();
+          if (!e.shiftKey) { // (Shift: what is picked stays, the box adds to it)
+            if (groupPick()) letPicksGo();
+            if (ui.selected || ui.selSpell) {
+              ui.selected = null; view.setSelected(null);
+              selectSpell(null);
+              if (popId === 'layers') refreshPop();
+            }
           }
-          // UI audit VK1 (Glinn: move the view): a left drag on empty map pans, as a right-drag does
-          drag = { kind: 'lpan', x: e.clientX, y: e.clientY, moved: false };
+          // (1 Jan 2027, Glinn: a left drag on empty map picks what is in its box; the view moves with the right button or
+          // Space, VK1 had it here. A finger has no right button: it still moves the view)
+          drag = e.pointerType === 'touch' ? { kind: 'lpan', x: e.clientX, y: e.clientY, moved: false } : { kind: 'selbox', x0: pt.x, y0: pt.y, sx: e.clientX, sy: e.clientY, moved: false, add: e.shiftKey };
           break;
         }
         case 'map': {
@@ -8754,6 +9070,9 @@ const Play = (() => {
       } else if (drag.kind === 'assetmove') {
         if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) drag.moved = true;
         if (drag.moved) moveAssets(drag, pt, false);
+      } else if (drag.kind === 'selbox') {
+        if (!drag.moved && Math.hypot(e.clientX - drag.sx, e.clientY - drag.sy) > 4) { drag.moved = true; drag.rect = h('div', { class: 'rect-preview pick' }); view.marks.appendChild(drag.rect); }
+        if (drag.moved) updateRect(drag, pt);
       } else if (drag.kind === 'assetbox' || drag.kind === 'fxbox') {
         updateRect(drag, pt);
       } else if (drag.kind === 'fxmovemany') {
@@ -8794,6 +9113,7 @@ const Play = (() => {
       else if (d.kind === 'token') {
         pending.delete(d.key);
         if (!d.moved) { // (VA4) a click: the sheet opens, the token stays exactly where it is
+          if (e.type === 'pointerup' && !d.quiet && groupPick()) { soloPick(d.id); sheetHold = null; placeCard(); } // (a click on one of several: that one alone)
           if (sheetHold === d.id && e.type === 'pointerup' && !d.quiet) { sheetHold = null; placeCard(); }
           view.hold(d.id, null);
         } else {
@@ -8804,6 +9124,7 @@ const Play = (() => {
           const hair = onHexes() ? 2e-3 : 1e-6; const back = Number.isFinite(d.x0) && Math.abs(p.x - d.x0) < hair && Math.abs(p.y - d.y0) < hair; // (4.1: a hex's middle is no round number, a place kept is)
           const gs = (d.group || []).map((g) => { pending.delete(`${d.key}-${g.id}`); const q = free ? { x: p.x + g.ox, y: p.y + g.oy } : mateAt(d, g, p); view.dragLive(g.id, q.x, q.y, false); return cmd('layer.update', { id: g.id, x: q.x, y: q.y, coalesce: d.key, final: true }).finally(() => view.hold(g.id, null)); }); // (D5: the group, in the same undo step)
           cmd('layer.update', { id: d.id, x: p.x, y: p.y, coalesce: d.key, final: true }).then(() => Promise.all(gs)).then(() => (back ? cmd('history.cancel', { key: d.key }) : null)).finally(() => view.hold(d.id, null));
+          if (sheetFor === 'group') placeCard(); // (several: their card comes back where they are now)
           if (sheetFor === d.id) { sheetHold = d.id; placeCard(); } // (Glinn, 5 Dec 2026: a drag shuts its sheet; the next click opens it again)
         }
       } else if (d.kind === 'rect') {
@@ -8876,6 +9197,8 @@ const Play = (() => {
         const r = rectOf(d, pt);
         const inside = map().layers.filter((l) => { if (l.role !== 'asset' || l.locked) return false; const at = shownAt(l); const t = view.trv; if (t && !Travel.rides(l)) { if (!t.ax || t.cross) at.x = Travel.near(at.x, r.x + r.w / 2, t.L[0]); if (t.ax || t.cross) at.y = Travel.near(at.y, r.y + r.h / 2, t.L[1]); } return at.x >= r.x && at.x <= r.x + r.w && at.y >= r.y && at.y <= r.y + r.h; }).map((l) => l.id); // (audit TRAVEL-29)
         setAssetSelection([...d.add, ...inside]);
+      } else if (d.kind === 'selbox') {
+        if (d.moved) { d.rect.remove(); const q = picksInBox(rectOf(d, pt)); const a = d.add ? pickIds() : { toks: [], doors: [], lights: [] }; setPicked({ toks: [...a.toks, ...q.toks], doors: [...a.doors, ...q.doors], lights: [...a.lights, ...q.lights] }); }
       } else if (d.kind === 'fxbox') { // (XA7)
         d.rect.remove();
         setFxSelection([...d.add, ...fxInBox(rectOf(d, pt))]);
@@ -9028,7 +9351,7 @@ const Play = (() => {
   function groupToggle(l) { // → the token to show as picked when l itself left the group
     const sel = ui.selected && layer(ui.selected);
     const g = new Set(view.selToks && view.selToks.size ? view.selToks : sel && sel.role === 'token' ? [sel.id] : []);
-    if (g.has(l.id) && g.size > 1) { g.delete(l.id); view.setTokenGroup(g.size > 1 ? [...g] : []); return [...g][g.size - 1]; }
+    if (g.has(l.id) && g.size > 1) { g.delete(l.id); view.setTokenGroup(g.size > 1 || picks.doors.length || picks.lights.length ? [...g] : []); return [...g][g.size - 1]; }
     g.add(l.id); view.setTokenGroup([...g]); return null;
   }
   const groupDrag = (lead, at) => groupOf(lead).map((o) => { const a = shownAt(o); return { id: o.id, ox: a.x - at.x, oy: a.y - at.y, size: o.size }; });
@@ -9155,6 +9478,7 @@ const Play = (() => {
     // Beta 3.66 (Glinn): picking is the Select tool's alone. There a click on a light's holder or flame picks it (and a
     // drag moves it), a click inside a painted area picks that (3.64), a click beside lets go; nothing is ever made
     if (ui.fxSel) {
+      if (fxGroup() === 'sounds') { selectFx(null); return; } // (Map sounds: beside the markers)
       const hit = routeLight(map(), pt);
       // (XA7) Shift: one more picked (or let go), or a box on empty map; one of several picked: they move together
       if (hit && e.shiftKey) { toggleFxPick(hit.id); return; }
@@ -9178,7 +9502,8 @@ const Play = (() => {
       if (a && a.sign) drag = signDrag(a, e, pt, -1);
       return;
     }
-    if (ui.fxMode === 'place') {
+    if (ui.fxMode === 'sound') placeSound(pt, e);
+    else if (ui.fxMode === 'place') {
       const d = EMITTERS.find((x) => x.id === ui.emitter) || PLACE[0];
       const tok = carriable(d) && !e.altKey ? tokenUnder(e.clientX, e.clientY) : null; // (YF12: on a token, it rides along)
       placeEmitter(d, pt, tok).then((r) => placedToast(r, d.label, tok ? `${tok.name || 'The token'} carries ${d.label.toLowerCase()}` : null)); // (a flame from the hotbar still comes this way)
@@ -10064,7 +10389,7 @@ const Play = (() => {
 
   // ---------- match the map's printed grid (only the grid changes) ----------
   function startAlign() {
-    if (!S.map || !S.map.bg) { toast('Load a background first.'); return; }
+    if (!canMatch()) return;
     closePop();
     ui.align = { cells: (ui.align && ui.align.cells) || 3 };
     document.body.classList.add('aligning');
@@ -10093,13 +10418,20 @@ const Play = (() => {
     const a = view.mapToPx(d.p0.x, d.p0.y); const b = view.mapToPx(pt.x, pt.y);
     const len = Math.hypot(b.x - a.x, b.y - a.y);
     Object.assign(d.line.style, { left: `${a.x}px`, top: `${a.y}px`, width: `${len}px`, transform: `rotate(${Math.atan2(b.y - a.y, b.x - a.x)}rad)`, height: `${Math.max(2, 3 / view.cam.s)}px` });
-    if (len * view.cam.s > 12) view.setGridPreview(alignGrid(d.p0, pt, ui.align.cells));
+    if (len * view.cam.s > 12) { const q = alignGrid(d.p0, pt, ui.align.cells); view.setGridPreview(groundPic() ? { ...q, angle: 0 } : q); }
   }
   async function finishAlign(p0, p1) {
     const n = ui.align ? ui.align.cells : 3; const alignMap = S.editMapId;
     if (ui.align && ui.align.fit) view.setGridPreview(null); else stopAlign(); // (Fit in hand: it stays, for another try)
     if (Math.hypot(p1.x - p0.x, p1.y - p0.y) * zoom() < 0.2) return;
     const g = alignGrid(p0, p1, n);
+    if (groundPic()) {
+      const d = groundPic(); const G = grid(); const f = G.size / g.size; // (the printed corner, or hex, goes to the nearest one of the grid)
+      const k = Geom.isHex(G) ? (() => { const c = Geom.hexAt(G, p0.x, p0.y); return Geom.hexCenter(G, c.q, c.r); })() : { x: G.ox + Math.round((p0.x - G.ox) / G.size) * G.size, y: G.oy + Math.round((p0.y - G.oy) / G.size) * G.size };
+      const r = await cmd('ground.update', { w: round(d.w * f, 4), x: round(k.x - (p0.x - d.x) * f, 4), y: round(k.y - (p0.y - d.y) * f, 4), label: 'Picture matched to the grid', coalesce: `align-${Date.now()}` });
+      if (r && r.ok) toast('Picture matched to the grid', { undo: () => cmd('history.undo', { mapId: alignMap, step: r.step }), ms: 8000 });
+      return;
+    }
     const r = await cmd('grid.update', { type: g.type, size: g.size, angle: g.angle, ox: g.ox, oy: g.oy, show: true, matched: true, coalesce: `align-${Date.now()}` });
     const phys = g.size * zoom();
     toast(`Grid matched${Math.abs(g.angle) > 0.2 ? ` (tilted ${round(g.angle, 1)}°)` : ''}. One cell is ${round(phys, 2)}″ on the table${Math.abs(phys - 1) > 0.05 ? ': use "Scale to 1 inch" for miniatures' : ''}.`, { undo: () => cmd('history.undo', { mapId: alignMap, step: r && r.step }), ms: 8000 }); // (audit 25 Dec 2026: its own step)
@@ -10442,13 +10774,14 @@ const Play = (() => {
         }
         else if (popId === 'grid' && ui.gridCard) gridShowCard(null);
         else if (popId === 'fx' && (ui.selFx || ui.selFxs.length)) selectFx(null); // (VD3: a picked effect is let go first, as its tip says; the panel stays)
-        else if (popId === 'oldschool' && ui.os && ui.os.lightSel) { OS.leaveTool(); openPop('oldschool'); } // (YH18: in Draw too a picked light is let go first; the panel stays)
+        else if (ui.tool === 'oldschool' && ui.os && (ui.os.lightSel && popId === 'oldschool' || ui.os.pick)) { OS.leaveTool(); if (popId === 'oldschool') openPop('oldschool'); } /* (1 Jan 2027: and a picked wall, room, pillar or stairs) */ // (YH18: in Draw too a picked light is let go first; the panel stays)
         else if (popId === 'fx' && (ui.fxFly || ui.wxOpen) && document.querySelector('.fx-fly')) { ui.fxFly = false; ui.wxOpen = null; openPop('fx'); } // (YF15: an open settings card goes first)
         else if (popId && foldNow && els.pop.querySelector('.fold-fly:not(.out)')) foldShut(); // (review 14 Dec, point 8: a fold's card goes first)
         else if (popId) closePop();
         else if (route && !ui.drawer && !ui.selAsset && !ui.selected) endRoute(); // (as its Done)
         else if (ui.drawer && Drawer.closeLook()) { /* (YR1) the big look at a file closes first */ }
         else if (ui.drawer) Drawer.cancel();
+        else if (groupPick()) letPicksGo();
         else if (ui.selected) { ui.selected = null; view.setSelected(null); placeCard(); }
         else if (ui.selSpell) selectSpell(null);
         else if (ui.selFx || ui.selFxs.length) selectFx(null);
@@ -10615,7 +10948,7 @@ const Play = (() => {
           break;
         case 'y': // YH13 (audit 12 Dec 2026): Draw; pressed again, the next tool of its open group
           if (!S.map.os) { toast('Draw is for drawn maps', { ms: 1600 }); break; }
-          if (ui.tool === 'oldschool') { if (drag && OS.owns(drag.kind)) cancelDrag(); const name = OS.cycle(); if (popId === 'oldschool') openPop('oldschool'); if (name) toast(name, { ms: 1200 }); } else { setTool('oldschool'); if (popId !== 'oldschool') openPop('oldschool'); }
+          if (ui.tool === 'oldschool') { if (drag && OS.owns(drag.kind)) cancelDrag(); if (e.shiftKey) { OS.dipKey(); break; } /* (26 Dec 2026: Shift + Y, the pipette; with a tool that has none: nothing) */ const name = OS.cycle(); if (popId === 'oldschool') openPop('oldschool'); if (name) toast(name, { ms: 1200 }); } else { setTool('oldschool'); if (popId !== 'oldschool') openPop('oldschool'); }
           break;
         case 'o': if (e.shiftKey) { TB.togglePanel('handouts'); renderRail(); } else togglePop('talk'); break; // (YK25: Shift + O, Handouts)
         case 'q': if (popId === 'toolbox') closePop(); else { ui.tb = 'home'; openPop('toolbox'); } break;
@@ -10663,7 +10996,9 @@ const Play = (() => {
             else { ui.assetCells = clamp(ui.assetCells + (k === ']' ? 0.25 : -0.25), 0.25, 8); updateAssetGhost(); }
           } else if (ui.tool === 'fx') { // (YF14: what is in hand: a picked effect as its wheel, Place's Size, else the brush)
             const up = k === ']'; const pf = ui.selFx ? fxOf(ui.selFx) : null;
-            if (pf && pf.kind === 'region') cmd('fx.update', { id: pf.id, intensity: round(clamp((pf.intensity ?? 1) + (up ? 0.2 : -0.2), 0.2, 2), 2), coalesce: `str-${pf.id}` });
+            if (pf && pf.kind === 'sound') cmd('fx.update', { id: pf.id, reach: clamp(Math.round(pf.reach) + (up ? 1 : -1), 1, 40), coalesce: `reach-${pf.id}` }); // (Map sounds)
+            else if (!pf && ui.fxMode === 'sound') { const H = sndHand(); H.reach = clamp((H.reach ?? sndKind(H.kind).reach) + (up ? 1 : -1), 1, 40); }
+            else if (pf && pf.kind === 'region') cmd('fx.update', { id: pf.id, intensity: round(clamp((pf.intensity ?? 1) + (up ? 0.2 : -0.2), 0.2, 2), 2), coalesce: `str-${pf.id}` });
             else if (pf && pf.kind === 'emitter' && !Fixtures.isLight(pf)) cmd('fx.update', { id: pf.id, r: round(clamp(pf.r * (up ? 1.25 : 0.8), 0.1, 8), 3), coalesce: `size-${pf.id}` });
             else if (!pf && !ui.fxSel && ui.fxMode === 'place') { ui.look.size = round(clamp((ui.look.size || 1) + (up ? 0.1 : -0.1), 0.4, 3), 2); saveLooks(); }
             else ui.paintIn = clamp(ui.paintIn + (up ? BRUSH.step : -BRUSH.step), BRUSH.min, BRUSH.max);
@@ -10679,6 +11014,7 @@ const Play = (() => {
           if (Walls.key(k)) break;
           if (areaBack()) break;
           if (fxPolyBack()) break; // (11 Dec 2026)
+          if ((groupPick() || { k: 'toks' }).k !== 'toks') break; // (the card is about doors or lights: the tokens picked with them stay)
           if (ui.selected && groupOf(ui.selected).length) { const ids = [ui.selected, ...groupOf(ui.selected).map((l) => l.id)]; undoable('layer.removeMany', { ids }); }
           else if (ui.selected) removeToken(ui.selected); // (YD24)
           else if (ui.selMark) Tools.removeSelected();

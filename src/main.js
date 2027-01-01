@@ -7,6 +7,7 @@ const { pathToFileURL, fileURLToPath } = require('url');
 const library = require('./library');
 const MdText = require('./mdtext'); // (6 Dec 2026: text handouts)
 const mapstate = require('./mapstate');
+const Hearing = require('./renderer/hearing'); // (Map sounds, 1 Jan 2027)
 const Geom = require('./renderer/geom'); // (4.1)
 // (7 Dec 2026) the GM's own looks of a Wet floor: a name and the card's values (not Layout, which is the map's), twelve at most
 const cleanWetLooks = (list) => (Array.isArray(list) ? list : []).map((l) => { const name = String((l && l.name) || '').replace(/\s+/g, ' ').trim().slice(0, 18); if (!name || !l.v || typeof l.v !== 'object') return null; const { lies, ...v } = mapstate.cleanLive({ wet: l.v }).wet; return { name, v }; })
@@ -657,7 +658,7 @@ function campaignSummary() {
     party: c.meta.party || [],
     away: (c.meta.away || []).filter((n) => (c.meta.party || []).includes(n)), // players not here today (not in Initiative)
     preview: state.screen !== 'play' ? campPreview(c.meta, c.dir, true) : null, // Beta 3.17: the home screen (not needed on the maps)
-    coverPick: c.meta.coverPick ? { path: (mapPic(c.meta.coverPick) || {}).path || null, name: c.meta.coverPick.name || null } : null, // (Beta 3.18: Campaign settings on the maps too)
+    coverPick: c.meta.coverPick ? { path: (mapPic(c.meta.coverPick) || {}).path || null, kind: c.meta.coverPick.kind || 'image', name: c.meta.coverPick.name || null } : null, // (Beta 3.18: Campaign settings on the maps too)
     lastSession: c.meta.lastSession || 0,
     session: state.session,
     notSaved: store.lastError ? saveWhy(store.lastError) : null, // (YT4: the red mark on the rail's Campaign button)
@@ -1045,7 +1046,10 @@ function fightOf(name, map, tok) {
 }
 function dressToks(map, layers) {
   const looks = tokLooks(map);
-  const out = looks.size ? layers.map((l) => (looks.has(l.id) ? { ...l, url: looks.get(l.id), fightLook: true } : l)) : layers;
+  const out = layers.map((l) => { // (pc, 1 Jan 2027: a player's token, always on the TV: vision.js outOfSight)
+    const pc = l.role === 'token' && !!playerOf(map.id, l); const look = looks.get(l.id);
+    return pc || look ? { ...l, ...(pc ? { pc } : {}), ...(look ? { url: look, fightLook: true } : {}) } : l;
+  });
   return ringToks(out);
 }
 // (review 14 Dec 2026, point 21) a token picture's own middle and ring (library.ringOf, set in the Library): the screens get
@@ -2062,7 +2066,7 @@ function snapList(m) {
   return list.map((s, i) => {
     const D = s.data;
     const fx = {}; let lights = 0;
-    for (const f of D.fx || []) { if (f.hidden) continue; if (f.kind === 'light') lights++; else fx[f.preset] = (fx[f.preset] || 0) + 1; }
+    for (const f of D.fx || []) { if (f.hidden || f.kind === 'sound') continue; if (f.kind === 'light') lights++; else fx[f.preset] = (fx[f.preset] || 0) + 1; }
     const L = D.layers || [];
     const on = (l) => !l.hidden;
     const t = s.trans || {};
@@ -2074,7 +2078,7 @@ function snapList(m) {
       mood: D.light ? D.light.mood : null, dark: D.light ? D.light.darkness : 0,
       weather: D.weather && D.weather.layers.length ? D.weather.name : null,
       fx, lights, assets: L.filter((l) => l.role === 'asset' && on(l)).length,
-      films: L.filter((l) => l.role === 'overlay' && on(l)).map((l) => l.name), sounds: L.filter((l) => l.role === 'audio' && on(l) && !l.muted).map((l) => l.name),
+      films: L.filter((l) => l.role === 'overlay' && on(l)).map((l) => l.name), sounds: [...L.filter((l) => l.role === 'audio' && on(l) && !l.muted).map((l) => l.name), ...(D.fx || []).filter((f) => f.kind === 'sound' && !f.hidden).map(mapstate.soundName)],
       missing: L.filter((l) => l.missing).length + (D.bg && D.bg.missing ? 1 : 0),
       trans: hasTrans(t) ? { moment: t.moment || null, sound: t.sound ? path.parse(t.sound).name : null, soundPath: t.sound || null, music: t.music || 'keep', mood: t.mood || null, fade: !!t.fade } : null,
     };
@@ -2304,6 +2308,7 @@ function gmState() {
     netrun: netrunInfo(), // (6 Dec 2026: the GM's view shows the NET as the TV does)
     init: initInfo(true),
     chars: charCards(),
+    loops: LOOPS, // (Map sounds: the file each sound of Effects → Sounds plays)
     pcTokens: edit ? pcTokens(edit) : {}, // Prototype 17: which tokens are players'
     update: { ...state.update, current: PKG.version, currentLabel: LABEL }, // Prototype 20
     players: Players ? { ...Players.view(), join: !!state.join, joinUntil: state.join ? state.join.until : null } : null, // Prototype 1 (joinUntil, Beta 3.15: for the row under the preview)
@@ -2377,6 +2382,7 @@ function tableMix() {
   if (settings.sfxOn !== false) {
     for (const [k, name, heard] of [['crowd', 'Crowd', crowdSound], ['traffic', 'Traffic', trafficSound]]) if (heard(live) > 0) { const o = (live.murmur || {})[k] || {}; out.push({ k, kind: k, name, volume: o.vol ?? 1, muted: !!o.muted }); }
   }
+  if (Hearing.any(live)) { const H = live.hear || {}; out.push({ k: 'placed', kind: 'placed', name: 'Placed', volume: H.vol ?? 1, muted: !!H.muted }); } // (Map sounds: one row for all of them)
   return out;
 }
 // the areas that count rounds on the table's map (the one that ends first on top), and its travelling
@@ -2399,6 +2405,7 @@ function tableSounds() {
   const own = live.layers.filter((l) => l.role === 'audio' && !l.hidden);
   return { mapId: live.id, name: live.name, sounds: own.map((l) => ({ id: l.id, name: l.name, volume: l.volume ?? 0.6, muted: !!l.muted, missing: !!l.missing })),
     video: live.bg && live.bg.kind === 'video' ? live.bg.volume || 0 : null,
+    placed: Hearing.any(live) ? { volume: (live.hear || {}).vol ?? 1, muted: !!(live.hear || {}).muted } : null,
     ambience: !own.some((l) => !l.muted && !l.missing) && ch && ch.ambience ? { chapterId: ch.id, name: ch.ambience.name, volume: ch.ambience.volume ?? 0.5, missing: !!ch.ambience.missing } : null };
 }
 
@@ -2456,13 +2463,35 @@ function soundState() {
     netrun: open ? netrunSound() : null, // (6 Dec 2026)
     crowd: open && live ? murmurOf(live, 'crowd', crowdSound(live)) : 0, // (Crowd, 6 Dec 2026)
     traffic: open && live ? murmurOf(live, 'traffic', trafficSound(live)) : 0, // (Traffic, 8 Dec 2026)
+    placed: open && live ? placedSound(live) : [], // (Map sounds, 1 Jan 2027)
   };
 }
+// ---------- Map sounds (1 Jan 2027): sounds placed on the map, heard by where the heroes stand (renderer/hearing.js) ----------
+// the loop of the app each kind plays (renderer/sfx)
+const LOOPS = Object.fromEntries(Hearing.KINDS.filter((k) => Hearing.loopFile(k.id)).map((k) => { const p = path.join(__dirname, 'renderer', 'sfx', Hearing.loopFile(k.id)); return [k.id, { name: k.label, path: p, url: pathToFileURL(p).href, app: true }]; }));
+const loopUrl = (s) => (s.file ? (s.file.missing ? null : s.file.url) : (LOOPS[s.what] || {}).url || null);
+// the middle of the TV's picture and its height, on the map
+function tableEye(map) { const v = view().inches; const q = map.view || { x: 0, y: 0, zoom: 1 }; return { x: (v.w / 2 - q.x) / q.zoom, y: (v.h / 2 - q.y) / q.zoom, h: v.h / q.zoom }; }
+// one player a file, however many sounds use it: as loud as all of them together, as dull as the loudest
+function placedSound(map) {
+  if (!Hearing.any(map)) return [];
+  const H = map.hear || {}; const all = H.muted ? 0 : H.vol ?? 1; const by = new Map();
+  for (const s of Hearing.levels(map, Object.keys(pcTokens(map)), tableEye(map))) {
+    const url = loopUrl(s); if (!url) continue;
+    const o = by.get(url) || { url, sum: 0, top: -1, f: 20000 }; by.set(url, o);
+    o.sum += s.v * s.v; if (s.v > o.top) { o.top = s.v; o.f = s.f; }
+  }
+  return [...by.values()].map((o) => ({ url: o.url, v: Math.round(Math.min(1, Math.sqrt(o.sum)) * all * 1000) / 1000, f: Math.round(o.f / 10) * 10 }));
+}
+// while a token, a sound or the map is in the hand, and while the ground travels: the sound follows, at most 12 times a second
+let soundT = null;
+function soundSoon(ms = 80) { if (!soundT) soundT = setTimeout(() => { soundT = null; sendSound(); }, ms); }
+function soundFollow(map) { if (map && map.id === state.liveMapId && Hearing.any(map)) soundSoon(); }
 // (Crowd, 6 Dec 2026) the murmur of the crowds shown on the TV: louder with more of them and more people, never loud
 // (6 Dec 2026) each crowd's Murmur (0 silent … 2 loud, 1 by itself) weighs its share: a crowd at 0 is not heard, all
 // at 0 is silence; Amount counts at its look's 1× (FXDATA.CROWD: a crowd painted before was rewritten to match)
 function crowdSound(map) {
-  const shown = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'crowd' && !f.hidden);
+  const shown = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'crowd' && !f.hidden && !f.snd); // (one with a sound of its own is heard by where it is: placedSound)
   const loud = (f) => { const m = Number(f.murmur ?? 1); return Number.isFinite(m) ? Math.min(2, Math.max(0, m)) : 1; };
   const heard = shown.filter((f) => loud(f) > 0);
   if (!heard.length) return 0;
@@ -2481,7 +2510,7 @@ function murmurOf(map, which, v) {
 // each one's Engine hum (0 silent … 2 loud, 1 by itself) weighs its share
 function trafficSound(map) {
   const loud = (f) => { const m = Number(f.hum ?? 1); return Number.isFinite(m) ? Math.min(2, Math.max(0, m)) : 1; };
-  const heard = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'traffic' && !f.hidden && loud(f) > 0);
+  const heard = (map.fx || []).filter((f) => f.kind === 'region' && f.preset === 'traffic' && !f.hidden && !f.snd && loud(f) > 0);
   if (!heard.length) return 0;
   const share = (f) => Math.min(2, Number(f.density ?? 1) || 1);
   const much = heard.reduce((q, f) => q + share(f), 0);
@@ -2514,6 +2543,7 @@ function sendSound() {
   syncSpotifyFight();
   if (!soundWin || soundWin.isDestroyed() || soundWin.webContents.isLoading()) return;
   const s = soundState();
+  { const m = player && store.map(state.liveMapId); if (m && m.travel && Hearing.any(m) && require('./renderer/travel').moving(m.travel)) soundSoon(250); } // (Map sounds: the ground goes by)
   const sig = JSON.stringify(s);
   if (sig === lastSound) return;
   lastSound = sig;
@@ -2966,10 +2996,10 @@ function runTrigger(m, tr, key, from, alphas = {}, u0 = null) {
         case 'music': { const was = !!state.fightNow; handle('sound.fight', { on: s.on }); if (was !== !!s.on) back(() => !!state.fightNow === !!s.on, () => handle('sound.fight', { on: was })); break; }
         case 'spotify': if (s.mood && spotifyMood(s.mood)) { const w = spotifyAuto(s.mood); if (!w) stays('Spotify'); else if (u) (u.noted || (u.noted = [])).push(w); } break; // (muted: it waits for Unmute, and goes when the run is taken back)
         case 'doors': {
-          const isOpen = (w) => (w.door ? !!w.open : !w.shut); const set = [];
-          for (const id of s.ids) { const w = M().walls.find((x) => x.id === id); if (!w || isOpen(w) === !!s.open) continue; onMap('wall.door', { id, open: s.open }); set.push(id); }
+          const isOpen = (w) => (w.door ? !!w.open : !w.shut); const set = []; const locked = new Set(); // (locked: a trigger opens it all the same; taken back, it is locked again)
+          for (const id of s.ids) { const w = M().walls.find((x) => x.id === id); if (!w || isOpen(w) === !!s.open) continue; if (w.locked) locked.add(id); onMap('wall.door', { id, open: s.open }); set.push(id); }
           const still = () => set.filter((id) => { const w = M() && M().walls.find((x) => x.id === id); return w && isOpen(w) === !!s.open; });
-          back(() => still().length > 0, (on2) => { for (const id of still()) on2('wall.door', { id, open: !s.open }); }); // (each door it moved, if it still stands as the trigger left it)
+          back(() => still().length > 0, (on2) => { for (const id of still()) { on2('wall.door', { id, open: !s.open }); if (locked.has(id)) on2('wall.update', { id, locked: true }); } }); // (each door it moved, if it still stands as the trigger left it)
           break;
         }
         case 'reveal': if (s.rings.length) { onMap('fog.op', { mode: 'reveal', shape: 'poly', rings: s.rings, name: s.name || null, keepOff: true }); stays('the revealed area'); } break;
@@ -3197,6 +3227,16 @@ function tokFogged(t, mapId) {
   const r = (Number(t.size) || 1) * m.grid.size * 0.4;
   return ![[0, 0], [r, 0], [-r, 0], [0, r], [0, -r]].some(([x, y]) => S.seen(t.x + x, t.y + y));
 }
+// (1 Jan 2027) nor one on explored ground that nobody sees, until the players have seen it in this fight (I.met): from
+// then on it keeps its name, or the order would change with every step round a pillar
+function tokUnmet(I, t) {
+  const met = I.met || (I.met = []);
+  if (met.includes(t.id)) return false;
+  const m = [I.mapId, ...(floorsOf(I.mapId) || [])].map((x) => store.map(x)).find((x) => x && x.layers.some((l) => l.id === t.id));
+  if (m && require('./renderer/vision').outOfSight(m, (l) => !!playerOf(m.id, l), null, [t]).size) return true;
+  met.push(t.id);
+  return false;
+}
 // the turn order; for the table only during a fight the players may see: names only, hidden ones left out
 function initInfo(forGm) {
   const I = state.init;
@@ -3208,7 +3248,7 @@ function initInfo(forGm) {
     const name = !e.custom && !e.pc && toks.length === 1 ? tokName(toks[0]) : e.name;
     const tokHidden = !e.pc && toks.length > 0 && toks.every((t) => t.hidden);
     const gone = e.tokens.length > 0 && !toks.length;
-    return [e.id, { name, toks, tokHidden, hidden: !e.pc && (e.hidden || tokHidden), unseen: !e.pc && !!I.running && toks.length > 0 && toks.every((t) => t.hidden || tokFogged(t, I.mapId)), down: isDown(e) || (gone && !e.pc), gone, vals: withConds(e, m) }]; // (YU3: an enemy whose token is gone counts as defeated: greyed, skipped, off the TV)
+    return [e.id, { name, toks, tokHidden, hidden: !e.pc && (e.hidden || tokHidden), unseen: !e.pc && !!I.running && toks.length > 0 && toks.every((t) => t.hidden || tokFogged(t, I.mapId) || tokUnmet(I, t)), down: isDown(e) || (gone && !e.pc), gone, vals: withConds(e, m) }]; // (YU3: an enemy whose token is gone counts as defeated: greyed, skipped, off the TV)
   }));
   const L = (e) => ({ ...e, ...look.get(e.id) });
   const units = initUnits(I).map((u) => ({ ...u, list: u.list.map(L) }));
@@ -3633,7 +3673,7 @@ function devtoolsShortcut(win) {
 // =====================================================================
 // (25 Nov: the three exceptions are the trigger's only. Written as "no .look at all" on 24 Nov, it also kept bg.look
 // from the map: the Map panel's looks and colour sliders did nothing, and the self-test's "Grim" check failed.)
-const MAP_CMD = /^(?!trigger\.(?:run|undo|look)$)(bg|ground|view|layer|grid|fog|fx|light|weather|wind|live|spell|draw|mark|round|wall|vision|area|scene|atlasmap|os|trigger|travel)\./; // (I7: trigger.run, .undo and .look are main's; 16 Dec 2026: travel maps)
+const MAP_CMD = /^(?!trigger\.(?:run|undo|look)$)(bg|ground|view|layer|grid|fog|fx|hear|light|weather|wind|live|spell|draw|mark|round|wall|vision|area|scene|atlasmap|os|trigger|travel)\./; // (I7: trigger.run, .undo and .look are main's; 16 Dec 2026: travel maps)
 
 // ---------- walls from files, and what the party has seen ----------
 const sightLast = new Map(); // mapId -> Map(eyeId -> what was last recorded into the fog)
@@ -3907,7 +3947,8 @@ const fileUrl = (f) => (f ? pathToFileURL(f).href : null);
 function mapPic(bg) {
   const f = bg ? library.resolveKept(bg) : null;
   if (!f || !library.there(f)) return null;
-  return { path: f, kind: bg.kind || library.kindOf(f) || 'image', thumb: library.thumbUrl(f) };
+  const img = WallsImport.isVtt(f) ? library.vttImagePath(f) : null; // (a Universal VTT file: the picture inside it)
+  return { path: f, kind: bg.kind || library.kindOf(f) || 'image', thumb: library.thumbUrl(f), ...(img ? { url: pathToFileURL(img).href } : {}) };
 }
 // what the home shows of a campaign: the party, Continue, the latest maps, the cover. live: the open campaign (names,
 // faces and maps as they are now, not as last saved)
@@ -3941,7 +3982,7 @@ function campPreview(meta, dir, live) {
   // (7 Dec 2026, Glinn: "change the theme right away in the menu") rules: the game it plays by, for the home screen's colours
   // (YU20.3) the open campaign has no map with a picture (or a drawing) yet: the home marks Prepare the maps
   const bare = !!live && !store.allMapIds().some((id) => { const m = store.map(id); return m && (m.bg && m.bg.path || m.os); });
-  return { party, cont, recent: maps.filter((m) => m !== cont).slice(0, 4), cover, bare, coverPick: meta.coverPick ? { path: pick ? pick.path : null, name: meta.coverPick.name || null } : null,
+  return { party, cont, recent: maps.filter((m) => m !== cont).slice(0, 4), cover, bare, coverPick: meta.coverPick ? { path: pick ? pick.path : null, kind: meta.coverPick.kind || 'image', name: meta.coverPick.name || null } : null,
     rules: FXDATA.rulesOf(live ? settings.rules : meta.table && meta.table.rules).id };
 }
 
@@ -3954,7 +3995,7 @@ function liveView(map, p) {
   if (!p.pan && store.history(map.id).before(map, p.coalesce, 'view.update', p.stepLabel, !!p.hold)) store.history(map.id).markMoved(); // (4.5.1: resting mid-drag took a new undo step, a copy of the whole map, when it moved on; YT5: a drag of the map takes none)
   const before = map.view ? { ...map.view } : null;
   mapstate.apply(map, 'view.update', p, library.media);
-  floorView(map, before, p);
+  floorView(map, before, p); soundFollow(map);
   if (player && !player.isDestroyed() && (state.liveMapId === map.id || (state.atlas && state.atlas.id === map.id))) player.webContents.send('view', { mapId: map.id, view: { ...map.view }, stack: !!p.stack }); // (Beta 3.12: a world map on the TV follows too)
   clearTimeout(liveViewEnd.get(map.id));
   liveViewEnd.set(map.id, setTimeout(() => { liveViewEnd.delete(map.id); handle('view.update', { mapId: map.id, x: map.view.x, y: map.view.y, zoom: map.view.zoom, coalesce: p.coalesce, pan: p.pan, stack: p.stack }); }, p.hold ? 30000 : 600)); // a held drag settles when it is let go
@@ -3973,7 +4014,7 @@ function liveView(map, p) {
 const SOFT = {
   'layer.update': { kind: 'layers', keys: ['x', 'y', 'scale', 'w', 'size', 'rotation', 'opacity', 'flip', 'stretch', 'hue', 'pic', 'shadow', 'dark', 'motionK'] },
   'layer.many': { kind: 'layers', keys: ['x', 'y', 'scale', 'w', 'size', 'rotation', 'opacity', 'flip', 'stretch', 'hue', 'pic', 'shadow', 'dark', 'motionK'] },
-  'fx.update': { kind: 'fx', keys: ['x', 'y', 'r', 'angle', 'rotation', 'intensity', 'density', 'speed', 'color', 'sat', 'bright', 'dim', 'hs', 'stretch', 'dust', 'critter', 'height', 'cone', 'fps', 'shade', 'hop', 'fade'] },
+  'fx.update': { kind: 'fx', keys: ['x', 'y', 'r', 'angle', 'rotation', 'intensity', 'density', 'speed', 'color', 'sat', 'bright', 'dim', 'hs', 'stretch', 'dust', 'critter', 'height', 'cone', 'fps', 'shade', 'hop', 'fade', 'reach', 'vol', 'snd'] },
   'spell.update': { kind: 'spells', keys: ['x', 'y', 'angle', 'size', 'width'] },
   // (stage 3) the map's own sliders: the part of the map they belong to goes as it is now (it is small)
   'light.update': { part: 'light', keys: ['darkness', 'tint', 'fade'] }, // (YE4: fade, the Darkness slider eases)
@@ -4018,6 +4059,7 @@ function softLive(map, type, p, res) {
     if (!st || !Array.isArray(st.pts) || !n) return null;
     msg = st.pts.length <= n ? { mapId: map.id, kind: S.kind, items, add: true } : { mapId: map.id, kind: S.kind, grow: { id: it.id, sid: type === 'fx.stroke' ? st.sid : null, pts: st.pts.slice(-n) } };
   }
+  soundFollow(map); // (Map sounds)
   if (S.sound) sendSound(); // (rain grows louder with its Amount, the wind with its strength: the sound window hears of it now)
   if (gm && !gm.isDestroyed() && map.id === state.editMapId) gm.webContents.send('patch', msg);
   if (player && !player.isDestroyed() && map.id === state.liveMapId) { player.webContents.send('patch', msg); previewChanged('state'); }
@@ -4044,6 +4086,7 @@ function softLive(map, type, p, res) {
 const dragEnd = new Map(); // mapId -> timer
 let dragMsg = null;
 function dragLive(map, p, res) {
+  soundFollow(map); // (Map sounds: what the heroes hear follows the token in the hand)
   bumpRev(map.id);
   store.touch(map.id);
   if (player && !player.isDestroyed() && (state.liveMapId === map.id || state.editMapId === map.id)) {
@@ -4280,6 +4323,7 @@ function handleCmd(type, p = {}) {
     if (res.fog || res.changed === 'fog') bumpFog(mapId);
     store.touch(mapId);
     if (type === 'layer.update' && Array.isArray(p.cond) && p.cond.length && state.init && state.init.entries.some((e) => e.tokens.includes(p.id))) needCol('cond'); // (D3: the turn order shows them)
+    if (type === 'layer.many' && state.init && (p.patches || []).some((q) => q && Array.isArray(q.cond) && q.cond.length && state.init.entries.some((e) => e.tokens.includes(q.id)))) needCol('cond'); // (several picked)
     if (res.changed === 'fog') { sendFogDelta(mapId, res.fogDelta); if (pushed) broadcastHistoryOnly(); }
     else broadcast();
     // what the party sees now goes into the fog (party lights moved, doors opened ...)
@@ -5850,6 +5894,14 @@ function handleCmd(type, p = {}) {
       if (!store.cur) return { ok: false };
       if (!state.init) handle('init.prepare', {});
       const I = state.init;
+      if (Array.isArray(p.ids)) { // (1 Jan 2027: several picked on the map; taken back together)
+        if (!I) return { ok: false };
+        const had = new Set(I.entries.map((e) => e.id)); let error = null;
+        for (const id of p.ids) { const r = handle('init.addToken', { id, mapId: p.mapId }); if (r && r.error) error = r.error; }
+        const added = I.entries.filter((e) => !had.has(e.id)).map((e) => e.id);
+        if (error && !added.length) return { ok: false, error };
+        return { ok: true, label: added.length ? `${added.length} put into the turn order` : 'All in the turn order', undo: added.length ? { type: 'init.remove', payload: { ids: added } } : null };
+      }
       const m = store.map(p.mapId || state.editMapId);
       const t = m && m.layers.find((l) => l.id === p.id && l.role === 'token');
       if (!I || !t) return { ok: false };
@@ -6163,7 +6215,7 @@ function handleCmd(type, p = {}) {
       const m = store.map(p.mapId) || (p.list ? combatMap() : store.map(I.mapId) || prepMap());
       if (!m || !I.entries.length) return { ok: false, error: 'Nobody in the turn order yet' };
       I.mapId = m.id;
-      I.running = true;
+      I.running = true; I.met = []; // (whom the players have seen in this fight: tokUnmet)
       prepForget(m.id);
       clearLooks(m.id); // (11 Dec 2026: every player token in its fight picture, whatever was set by hand)
       if ('show' in p) I.show = p.show !== false;
@@ -8195,11 +8247,12 @@ function startApp() {
   setInterval(() => { if (Spotify.linked() && state.screen === 'play') Spotify.poll(); }, 5000);
 
   // Beta 3: room lights (Toolbox → Room lights); silent until the GM opens the panel once
-  settings.roomLights = { used: false, on: true, strength: 0.8, scene: 'auto', goveeKey: '', tradfri: null, roles: {}, manual: null, ...(settings.roomLights || {}) };
+  settings.roomLights = { used: false, on: true, strength: 0.8, scene: 'auto', goveeKey: '', tradfri: null, hue: null, roles: {}, manual: null, ...(settings.roomLights || {}) };
   RoomLights = createRoomLights({
     cfg: () => settings.roomLights, save: saveSettings, onChange: () => broadcastGm(), log: (m) => applog.log.warn(m),
     ports: process.env.TS_LIGHTS_TEST || (TEST_DIR && !process.env.TS_LIGHTS_NET) ? { scanHost: '127.0.0.1' } : undefined, // (YL37: the self-test looks only at its own pretend lamps, unless a run asks for the network)
     cloudUrl: process.env.TS_LIGHTS_CLOUD || undefined,
+    hue: process.env.TS_LIGHTS_TEST || (TEST_DIR && !process.env.TS_LIGHTS_NET) ? { local: false, finder: '', pressMs: 8000 } : undefined, // (the self-test never looks for a real bridge)
     game: () => {
       const m = store.cur ? store.map(state.liveMapId) || store.map(state.editMapId) : null;
       const now = Date.now();

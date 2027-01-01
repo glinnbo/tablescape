@@ -44,6 +44,30 @@ module.exports = (area) => {
     await shut(t);
   });
 
+  // (1 Jan 2027) a locked door: shut, no switch opens it, only the GM on purpose
+  area.quick('a door can be locked: it shuts, a switch does not open it, its mark asks first; Unlock and a plain open free it', async (t) => {
+    const D = () => M(t).walls.find((w) => w.id === door.id); const ask = () => t.g(`(document.querySelector('.door-ask') || {}).textContent || null`);
+    await t.cmd('wall.door', { mapId: own, id: door.id, open: true });
+    await t.cmd('wall.update', { mapId: own, id: door.id, locked: true });
+    t.eq([D().open, D().locked], [false, true], 'locked: an open door shuts');
+    const r = await t.cmd('wall.door', { mapId: own, id: door.id });
+    t.eq([r.ok, D().open], [false, false], 'the hotbar and other switches do not open it');
+    t.eq(require('../../mapstate').normalize(JSON.parse(JSON.stringify(M(t)))).walls.find((w) => w.id === door.id).locked, true, 'it is saved with the map');
+    t.gm().webContents.focus(); await t.key('V');
+    await t.until(() => t.rect(`.sv-door.locked[data-id="${door.id}"]`), 4000, 'its mark shows it');
+    await t.clickSel(`.sv-door[data-id="${door.id}"]`); await t.sleep(200);
+    t.ok(/Locked/.test(await ask() || ''), 'a click says so', await ask());
+    await t.clickText('.door-ask button', 'Unlock'); await t.until(() => !D().locked, 2000, 'unlocked');
+    t.eq(D().open, false, 'unlocked, still shut');
+    await t.clickSel(`.sv-door[data-id="${door.id}"]`); await t.sleep(200);
+    await t.clickText('.door-ask button', 'Lock'); await t.until(() => D().locked, 2000, 'locked from the question');
+    await t.clickSel(`.sv-door[data-id="${door.id}"]`); await t.sleep(200); await t.key('Y');
+    await t.until(() => D().open, 2000, 'Y opens it'); t.ok(!D().locked, 'and it is no longer locked');
+    await t.cmd('wall.update', { mapId: own, id: door.id, locked: true }); await t.cmd('wall.update', { mapId: own, id: door.id, door: 0 });
+    t.ok(!('locked' in D()), 'made a wall: no lock left');
+    await t.cmd('wall.update', { mapId: own, id: door.id, door: 1 }); await shut(t);
+  });
+
   // YC9 (UX audit, 12 Dec 2026): walls from a file added to the walls drawn by hand, or in their place
   area.quick('YC9: walls from a file are added to the walls there are (the grid stays), or replace them; Undo takes either back', async (t) => {
     const fsx = require('fs'); const pathx = require('path'); const os = require('os');
@@ -278,6 +302,22 @@ module.exports = (area) => {
     await t.sleep(600);
   });
 
+  area.quick('a see-through door: shut, the party sees through it and nobody walks through; its menu makes it solid again; the door kind in the panel; a secret one is never see-through', async (t) => {
+    await shut(t); const d = M(t).walls.find((w) => w.door); const { id } = d; const now = () => M(t).walls.find((w) => w.id === id);
+    await t.until(async () => !(await sees(t, 16.5, 8.5)), 6000, 'the shut door to block the view');
+    await t.cmd('wall.update', { mapId: own, id, thru: true }); await t.until(() => sees(t, 16.5, 8.5), 6000, 'the party to see through the grid');
+    t.eq([now().open, now().thru], [false, true], 'it is shut all the same');
+    const V = require('../../renderer/vision.js'); const has = (s) => { for (let i = 0; i < s.length; i += 4) if (Math.hypot(s[i] - d.x1, s[i + 1] - d.y1, s[i + 2] - d.x2, s[i + 3] - d.y2) < 1e-6) return true; return false; };
+    t.eq([has(V.blockers(M(t))), has(V.movers(M(t)))], [false, true], 'it stops feet, not sight');
+    await t.cmd('wall.update', { mapId: own, id, door: 2 }); t.eq(now().thru, undefined, 'made secret: a wall to the eye'); await t.cmd('wall.update', { mapId: own, id, door: 1 });
+    await t.until(async () => !(await sees(t, 16.5, 8.5)), 6000, 'solid again');
+    const n = M(t).walls.length; await t.cmd('wall.add', { mapId: own, segs: [[1, 1, 2, 1]], door: 1, thru: true }); const a = M(t).walls[n]; t.eq([a.door, a.thru], [1, true], 'a new one'); await t.cmd('wall.remove', { mapId: own, id: a.id });
+    { const W = require('../../walls-import.js'); const fsx = require('fs'); const f = require('path').join(require('os').tmpdir(), `ts-thru-${process.pid}.json`); const w = (y, more) => ({ c: [100, y, 200, y], ...more });
+      fsx.writeFileSync(f, JSON.stringify({ name: 'Inn', width: 1200, height: 800, grid: 100, padding: 0, walls: [w(100, { door: 1, sight: 0, move: 20 }), w(200, { door: 1, sight: 20, move: 20 }), w(300, { door: 0, sight: 0, move: 20 }), w(400, { door: 1, sight: 0, move: 0 })] }));
+      try { t.eq(W.read(f).walls.map((q) => [q[4], q[6] || 0]), [[1, 1], [1, 0]], 'a Foundry door that stops feet and no sight comes in see-through'); } finally { fsx.unlinkSync(f); } }
+    await t.cmd('fog.base', { mapId: own, base: 'cover' }); await t.sleep(600);
+  });
+
   area.deep('the party sees its own side of the wall and not what lies behind it', async (t) => {
     await shut(t);
     await t.until(() => sees(t, 9.5, 8.5), 6000, 'the party to see beside itself');
@@ -422,4 +462,45 @@ module.exports = (area) => {
     ap('wall.door', { id: d.id, open: true });
     t.eq(sees(), true, 'the open one shows the next room');
   });
+
+  // (26 Dec 2026) on hexes the tool snaps to their corners and to the middles of their sides
+  for (const [type, angle] of [['hex-pointy', 0], ['hex-flat', 0], ['hex-pointy', 12]]) {
+    area.quick(`Walls on ${type === 'hex-flat' ? 'hex columns' : angle ? 'a tilted grid of hexes' : 'hex rows'}: a line, a box, a door, a corner, a whole wall and the arrows keep to the hexes' corners and sides; Alt is free`, async (t) => {
+      const Geom = require('../../renderer/geom'); const id = await t.newMap('Walls on hexes');
+      try {
+        t.handle('grid.update', { mapId: id, type, angle, ox: 0.21, oy: 0.34, show: true }); await t.settle();
+        await t.until(() => t.g(`Play.state().map.id === ${JSON.stringify(id)} && Play.state().map.grid.angle === ${angle}`), 5000, 'the map with its grid');
+        t.gm().webContents.focus(); await t.g(`Play.setTool('walls'); Play.ui.walls.snap = true; Play.ui.walls.mode = 'wall'; Play.openPop('walls')`); await t.sleep(250);
+        t.eq(await t.g(`[...document.querySelectorAll('.walls-pop label')].find((l) => /Snap to the grid/.test(l.textContent)).querySelector('input').disabled`), false, 'Snap to the grid can be used');
+        await t.g('Play.closePop()'); await t.sleep(200);
+        const m = t.store.map(id); const g = m.grid; const W = () => t.store.map(id).walls; const c = await t.g('Play.view().toMap(innerWidth * 0.45, innerHeight * 0.45)');
+        const off = (x, y) => Geom.hexMarks(g, x, y)[0].d; const on = (w) => Math.max(off(w.x1, w.y1), off(w.x2, w.y2)) < 0.003;
+        const h = Geom.hexAt(g, c.x, c.y); const corner = (q, r, i) => { const p = Geom.hexCorners(g, h.q + q, h.r + r); return { x: p[2 * i], y: p[2 * i + 1] }; };
+        const side = (q, r, i) => { const a = corner(q, r, i); const b = corner(q, r, (i + 1) % 6); return { x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 }; };
+        const by = (p, d = 0.1) => t.scr(p.x + d * g.size, p.y - d * 0.6 * g.size); const at = (x, y, p) => Math.hypot(x - p.x, y - p.y) < 0.003;
+        // a line: from a corner to the middle of a side
+        const A = corner(0, 0, 1); const B = side(3, -1, 0); let p = await by(A); await t.click(p.x, p.y); p = await by(B); await t.click(p.x, p.y); await t.key('Enter');
+        t.ok(W().length === 1 && at(W()[0].x1, W()[0].y1, A) && at(W()[0].x2, W()[0].y2, B), 'the line: from the corner to the side', { w: W()[0], A, B });
+        // its corner dragged to another one, and with Alt to any place
+        const C = corner(4, -3, 2); await t.drag(await t.scr(B.x, B.y), await by(C)); t.ok(at(W()[0].x2, W()[0].y2, C), 'the corner dragged: on the next corner', { w: W()[0], C });
+        const F = Geom.hexCenter(g, h.q + 4, h.r - 2); await t.drag(await t.scr(C.x, C.y), await t.scr(F.x, F.y), 10, ['alt']); t.ok(off(W()[0].x2, W()[0].y2) > 0.3 * g.size, 'with Alt it stays where it is let go', W()[0]);
+        t.handle('history.undo', { mapId: id }); await t.settle(); t.ok(at(W()[0].x2, W()[0].y2, C), 'one Undo: the corner back', W()[0]);
+        // the whole wall: both ends stay on the hexes, by hand and by the arrow keys
+        await t.g(`Play.ui.walls.mode = 'edit'`); let w = { ...W()[0] }; const mid = { x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 };
+        await t.drag(await t.scr(mid.x, mid.y), await t.scr(mid.x + 1.3 * g.size, mid.y + 0.8 * g.size));
+        t.ok(!at(W()[0].x1, W()[0].y1, { x: w.x1, y: w.y1 }) && on(W()[0]), 'the wall moved: both ends on the hexes', [w, W()[0]]);
+        for (const key of ['Right', 'Down', 'Down', 'Up', 'Left']) { const was = { ...W()[0] }; await t.key(key); await t.until(() => W()[0].x1 !== was.x1 || W()[0].y1 !== was.y1, 2500, key); t.ok(on(W()[0]) && Math.abs(Math.hypot(W()[0].x1 - was.x1, W()[0].y1 - was.y1) - g.size) < 0.003, `${key}: one hex on`, [was, W()[0]]); }
+        await t.key('Escape'); t.handle('wall.clear', { mapId: id }); await t.settle();
+        // a room box: two corners on the hexes, four straight walls
+        await t.g(`Play.ui.walls.mode = 'room'`); const R1 = corner(-2, 0, 3); const R2 = side(1, 2, 1); await t.drag(await by(R1), await by(R2, -0.1));
+        t.ok(W().length === 4 && at(W()[0].x1, W()[0].y1, R1) && at(W()[1].x2, W()[1].y2, R2) && W().every((q) => Math.min(Math.abs(q.x1 - q.x2), Math.abs(q.y1 - q.y2)) < 0.003), 'the room: a straight box between two points of the hexes', { w: W(), R1, R2 });
+        t.handle('wall.clear', { mapId: id }); await t.settle();
+        // a door in a wall along the hexes: from one side of a hex to the other
+        const D = [0, 1, 2, 3, 4, 5].map((i) => side(-2, 0, i)).sort((a, b) => a.x - b.x)[0]; const a = Geom.hexCenter(g, h.q - 2, h.r); const n = { x: (a.x - D.x) * 2, y: (a.y - D.y) * 2 };
+        t.handle('wall.add', { mapId: id, segs: [[D.x, D.y, D.x + 5 * n.x, D.y + 5 * n.y]] }); await t.settle(); await t.g(`Play.ui.walls.mode = 'door'`);
+        p = await t.scr(D.x + 2.3 * n.x, D.y + 2.3 * n.y); await t.click(p.x, p.y); const d = W().find((q) => q.door);
+        t.ok(d && at(d.x1, d.y1, { x: D.x + 2 * n.x, y: D.y + 2 * n.y }) && at(d.x2, d.y2, { x: D.x + 3 * n.x, y: D.y + 3 * n.y }), 'the door fills the hex that was clicked', { d, D, n });
+      } finally { await t.g(`Play.ui.walls.mode = 'wall'; Play.setTool('select')`); t.handle('map.remove', { id }); await t.settle(); t.handle('edit.open', { id: own }); await t.settle(); }
+    });
+  }
 };

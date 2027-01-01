@@ -925,5 +925,11 @@ const UI = (() => {
     }
   }
 
-  return { slider, rangeKit, pick, colour, confirm, settingsSoon, colourName, $, $$, h, iconEl, wrapName, esc, clamp, round, toast, leave, openMenu, closeMenu, menuOpen, menuLeftMap, menuAt, keyOpener, giveBack, holdRepeat, askText, dialog, Thumbs, DragPic, pathToUrl, relTime, mount, hideTip, loader, withLoader, helpTip, segRove, segKeys };
+  // (1 Jan 2027, Glinn: ambience is mostly very low) a volume slider counts 0 to 180: the first third is 0 to 10 %, the
+  // second 10 to 40 %, the last 40 to 100 %; below 10 % in halves of a percent. volPos: where a volume sits, volAt: the
+  // volume at a place, volText: as it is shown
+  const volPos = (v) => 180 * (v <= 0.1 ? v / 0.3 : v <= 0.4 ? (1 + (v - 0.1) / 0.3) / 3 : (2 + (v - 0.4) / 0.6) / 3);
+  const volAt = (n) => { const p = (clamp(Number(n), 0, 180) / 180) * 3; const v = p <= 1 ? p * 0.1 : p <= 2 ? 0.1 + (p - 1) * 0.3 : 0.4 + (p - 2) * 0.6; const st = v < 0.0999 ? 200 : 100; return Math.round(v * st) / st; };
+  const volText = (v) => `${v < 0.0999 ? Math.round(v * 200) / 2 : Math.round(v * 100)}%`;
+  return { volPos, volAt, volText, slider, rangeKit, pick, colour, confirm, settingsSoon, colourName, $, $$, h, iconEl, wrapName, esc, clamp, round, toast, leave, openMenu, closeMenu, menuOpen, menuLeftMap, menuAt, keyOpener, giveBack, holdRepeat, askText, dialog, Thumbs, DragPic, pathToUrl, relTime, mount, hideTip, loader, withLoader, helpTip, segRove, segKeys };
 })();

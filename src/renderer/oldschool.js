@@ -19,6 +19,26 @@ const Oldschool = (() => {
   const MATERIALS = DATA.tiles.filter((t) => t.kind === 'material');
   const EDGES = ['walls', 'rock', 'ledge', 'cliff', 'fade']; // (Beta 3.28: Fade, the floor fading into the dark. 10 Dec 2026, Glinn: Drop and Rise were edges for a day or two: Rise "not needed and unnecessarily complicated", Drop "We can remove that one too. Given we only draw with the effect": the Drop and Rise tiles (Effects → Nature) do it on a drawn map as on a picture; mapstate.js makes such a floor a ledge)
   const EDGE_CODE = { ledge: 1, walls: 2, rock: 3, cliff: 4, fade: 5 };
+  // 1 Jan 2027 (Glinn: "the edge thickness for Rocks ... for walls when i draw terrain with wall edges"): how far a room's
+  // walls or rock reach beyond its floor, in squares (ew, kept on the area; none: as ever). The shaders read it beside the
+  // edge's code in the same red (40 a code, 3 a step of the list either way), so a thickness is one of these
+  const EDGE_W = { walls: [0.25, 0.45, 1], rock: [0.5, 0.75, 1, 1.25, 1.5, 1.9, 2.3, 2.75, 3.25, 4, 5, 6] };
+  const EDGE_W0 = { walls: 0.45, rock: 2.3 };
+  const edgeStep = (edge, w) => { const L = EDGE_W[edge]; if (!L) return 0; const v = Number(w) > 0 ? Number(w) : EDGE_W0[edge]; return L.reduce((b, x, i) => (Math.abs(x - v) < Math.abs(L[b] - v) ? i : b), 0) - L.indexOf(EDGE_W0[edge]); };
+  const stepW = (edge, n) => { const L = EDGE_W[edge]; return L[Math.max(0, Math.min(L.length - 1, L.indexOf(EDGE_W0[edge]) + n))]; };
+  const edgeW = (it) => (EDGE_W[it.edge] ? stepW(it.edge, edgeStep(it.edge, it.ew)) : 0);
+  const edgeRed = (it) => EDGE_CODE[it.edge] * 40 + 3 * edgeStep(it.edge, it.ew);
+  const glslList = (edge) => { const L = EDGE_W[edge]; return `float[${L.length}](${L.map((v) => v.toFixed(3)).join(', ')})[clamp(n + ${L.indexOf(EDGE_W0[edge])}, 0, ${L.length - 1})]`; };
+  const EDGE_T = `float edgeT(float r, int e){ int n = int(floor((r * 255.0 - 40.0 * float(e)) / 3.0 + 0.5)); return e == 2 ? ${glslList('walls')} : e == 3 ? ${glslList('rock')} : 0.0; }
+// the thickness at a floor's edge dot s, seen from p: read a dot and a half further in, where the floor is solid (on the
+// soft dots of a round edge the red is a little off, and a wall had notches)
+float edgeAt(sampler2D t, vec2 s, vec2 p, int e){ vec2 d = s - p; vec4 a = texelFetch(t, ivec2(s), 0); if (dot(d, d) < 0.01) return edgeT(a.r, e);
+  vec4 b = texelFetch(t, clamp(ivec2(floor(s + 0.5 + normalize(d) * 1.5)), ivec2(0), textureSize(t, 0) - 1), 0);
+  return edgeT(b.a > a.a && int(floor(b.r * 255.0 / 40.0 + 0.5)) == e ? b.r : a.r, e); }`;
+  const ROCK_R = `// how far the rock reaches here: uneven, less so where it is thin; (15 Dec 2026, hole: on a floor with a floor below, rock is its edge, not a fill: what is not drawn is the hole)
+float rockR(vec2 q, float T, float P){ float u = min(1.0, T / 2.3);
+  if (hole > 0.5 && abs(T - 2.3) < 0.01) return 0.6 * P + (noise(q / 0.7) - 0.5) * 0.3 * P + (noise(q / 0.2) - 0.5) * 0.1 * P;
+  return T * P + (noise(q / 0.7) - 0.5) * 0.9 * P * u + (noise(q / 0.2) - 0.5) * 0.25 * P * u; }`;
   const DEFAULT_MAT = { walls: 'stone_wall', rock: 'rock', cliff: 'cliff', ledge: 'stone_wall', fade: 'stone_wall' };
   const relOf = (t) => `Tiles/Tablescape/${t.name || t.label}.webp`; // (name: what a renamed tile was called; maps keep it)
   const builtinByRel = new Map(DATA.tiles.filter((t) => t.kind === 'floor' || t.kind === 'material').map((t) => [relOf(t), t])); // (not the wall kits: one may be named as a floor is)
@@ -223,19 +243,61 @@ const Oldschool = (() => {
   // A soft edge (Blending) has no line to cut a hex: it stays as it is.
   const wholes = new WeakMap(); // a drawing → { key, os }
   const hexGrid = (grid) => ({ type: Geom.hexFlat(grid) ? 'hex-flat' : 'hex-pointy', size: grid.size || 1, ox: grid.ox || 0, oy: grid.oy || 0, angle: 0 });
-  const canWhole = (it) => !!it.whole && !(it.mixW > 0) && (it.kind === 'area' || it.kind === 'cut' || it.kind === 'paint') && (it.shape === 'rect' || it.shape === 'round' || it.shape === 'poly');
+  const canWhole = (it) => !!it.whole && !it.rings && !(it.mixW > 0) && (it.kind === 'area' || it.kind === 'cut' || it.kind === 'paint') && (it.shape === 'rect' || it.shape === 'round' || it.shape === 'poly' || it.shape === 'brush');
   const WALLED = new Set(['walls', 'rock', 'fade']);
   function wholeHexes(map) {
     const os = map && map.os; if (!os || !map.grid || !Geom.isHex(map.grid) || !os.items.some(canWhole)) return map;
     const G = hexGrid(map.grid); const key = `${G.type}|${G.size}|${G.ox}|${G.oy}`;
     let e = wholes.get(os);
     if (!e || e.key !== key) {
-      const items = [];
-      for (const it of os.items) { if (canWhole(it)) items.push(...wholeItem(it, { items: items.slice(), doors: [] }, G)); else items.push(it); }
-      e = { key, os: { ...os, items } }; wholes.set(os, e);
+      // (what each thing was painted as is kept, while it and all before it are what they were: only the new stroke is worked out)
+      const items = []; const was = key === chainKey ? chain : []; const now = []; let same = true;
+      for (const it of os.items) {
+        const text = textOf(it); const w = was[now.length]; same = same && !!w && w.text === text;
+        const as = same ? w.as : canWhole(it) ? wholeItem(it, { items: items.slice(), doors: [] }, G) : [it];
+        now.push({ text, as }); items.push(...as);
+      }
+      chain = now; chainKey = key;
+      e = { key, os: { ...os, items: strips(os, items, now, was, G) } }; wholes.set(os, e);
     }
     return { ...map, os: e.os };
   }
+  let chain = []; let chainKey = ''; const texts = new WeakMap(); // (the drawing worked out last: { text, as } of each thing)
+  const textOf = (it) => { let s = texts.get(it); if (!s) { s = JSON.stringify(it); texts.set(it, s); } return s; };
+  // (26 Dec 2026: the Brush too) how far a point is from a stroke's line
+  function fromStroke(P, x, y) {
+    let d = Infinity;
+    for (let i = P.length > 1 ? 1 : 0; i < P.length; i++) {
+      const [ax, ay] = P[Math.max(0, i - 1)]; const dx = P[i][0] - ax; const dy = P[i][1] - ay; const L2 = dx * dx + dy * dy;
+      const q = L2 ? Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / L2)) : 0; const ex = x - ax - q * dx; const ey = y - ay - q * dy;
+      d = Math.min(d, ex * ex + ey * ey);
+    }
+    return Math.sqrt(d);
+  }
+  // the hexes of a stroke: those whose middle lies under it, and those its line runs through (a brush smaller than a hex);
+  // most: also those it only touches
+  function strokeHexes(it, G) {
+    const P = it.pts; const s = G.size; const h = (s * Math.sqrt(3)) / 2; const R = s / Math.sqrt(3); const flat = G.type === 'hex-flat'; const reach = it.r + R; const at = new Map();
+    for (let i = P.length > 1 ? 1 : 0; i < P.length; i++) {
+      const A = P[Math.max(0, i - 1)]; const [ax, ay] = flat ? [A[1] - G.oy, A[0] - G.ox] : [A[0] - G.ox, A[1] - G.oy]; const [bx, by] = flat ? [P[i][1] - G.oy, P[i][0] - G.ox] : [P[i][0] - G.ox, P[i][1] - G.oy]; // (along the rows, across them)
+      const dx = bx - ax; const dy = by - ay; const L2 = dx * dx + dy * dy;
+      for (let n = Math.ceil((Math.min(ay, by) - reach) / h); n * h <= Math.max(ay, by) + reach; n++) {
+        // (only the part of the stroke that comes near this row)
+        const u0 = dy ? Math.max(0, Math.min(1, (n * h - reach - ay) / dy)) : 0; const u1 = dy ? Math.max(0, Math.min(1, (n * h + reach - ay) / dy)) : 1; const x0 = Math.min(ax + u0 * dx, ax + u1 * dx) - reach; const x1 = Math.max(ax + u0 * dx, ax + u1 * dx) + reach;
+        for (let k = Math.ceil(x0 / s - n / 2); (k + n / 2) * s <= x1; k++) {
+          const x = (k + n / 2) * s - ax; const y = n * h - ay; const q = L2 ? Math.max(0, Math.min(1, (x * dx + y * dy) / L2)) : 0; const ex = x - q * dx; const ey = y - q * dy; const d = ex * ex + ey * ey; if (d > reach * reach) continue;
+          const key = k * 65536 + n; const c = at.get(key); if (!c) at.set(key, { q: flat ? n : k, r: flat ? k : n, d, on: false }); else if (d < c.d) c.d = d;
+        }
+      }
+      if (it.r < R) { const n = Math.max(1, Math.ceil(Math.sqrt(L2) / (0.1 * s))); for (let j = 0; j <= n; j++) { const o = Geom.hexAt(G, A[0] + ((P[i][0] - A[0]) * j) / n, A[1] + ((P[i][1] - A[1]) * j) / n); const c = at.get(flat ? o.r * 65536 + o.q : o.q * 65536 + o.r); if (c) c.on = true; } }
+    }
+    for (const c of at.values()) c.d = Math.sqrt(c.d);
+    const full = (c) => { if (!c.poly) { const m = Geom.hexCenter(G, c.q, c.r); c.x = m.x; c.y = m.y; c.poly = Geom.hexCorners(G, c.q, c.r); } return c; };
+    const all = [...at.values()]; const inn = all.filter((c) => c.on || c.d <= it.r + 0.02 * s); const has = (x, y) => fromStroke(P, x, y) <= it.r;
+    return { inn, has, sides: () => [inn.filter((c) => c.d + R > it.r && !pairs(full(c).poly).every(([x, y]) => has(x, y))),
+      all.filter((c) => !c.on && c.d > it.r + 0.02 * s && (() => { const Q = pairs(full(c).poly); return Q.some(([x, y], i) => has(x, y) || has((x + Q[(i + 1) % 6][0]) / 2, (y + Q[(i + 1) % 6][1]) / 2)); })())] }; // (sides: the hexes at its edge, and those beside it that it touches)
+  }
+  const hexSets = new WeakMap(); // (the outline a stroke's hexes gave → which hexes they are: is a point in it?)
   // its corners as one line round it (a round one: 72 of them)
   function cornersOf(it) {
     if (it.shape === 'poly') return it.pts;
@@ -292,46 +354,140 @@ const Oldschool = (() => {
   const joined = (list) => ({ pts: list.flat(), rings: list.map((l) => l.length) });
   // one thing, on what was drawn before it (os) → the things it is painted as. only: just the thing itself (Draw's preview)
   function wholeItem(it, os, G, only) {
-    const L = cornersOf(it); const s = G.size; const b = itemBox({ ...it, r: 0 });
-    const inn = []; const rim = []; const cross = [];
-    Geom.eachCell(G, b[0] - s, b[1] - s, b[2] + s, b[3] + s, (c) => {
+    const B = it.shape === 'brush' ? strokeHexes(it, G) : null;
+    const L = B ? null : cornersOf(it); const s = G.size; const b = itemBox({ ...it, r: 0 });
+    const inn = B ? B.inn : []; let rim = []; let cross = []; const under0 = typeof only === 'function' ? only : (x, y) => areaAt(os, x, y); const has = B ? B.has : (x, y) => inLine(L, x, y, 0);
+    if (B && !(only && it.kind !== 'cut') && it.kind !== 'paint') [rim, cross] = B.sides();
+    if (!B) Geom.eachCell(G, b[0] - s, b[1] - s, b[2] + s, b[3] + s, (c) => {
       const [q, r] = c.key.split(',').map(Number); const h = { q, r, x: c.cx, y: c.cy, poly: c.poly };
       if (inLine(L, c.cx, c.cy, 0.02 * s)) { inn.push(h); if (!pairs(c.poly).every(([x, y]) => inLine(L, x, y, 0))) rim.push(h); }
       else if (c.cx > b[0] - s && c.cx < b[2] + s && c.cy > b[1] - s && c.cy < b[3] + s && sizeOf(cutTo(L, pairs(c.poly))) > 0.002 * s * s) cross.push(h);
     });
     if (!inn.length) return [it]; // (smaller than a hex, or far too many)
-    const made = () => ({ ...it, ...roundPts(hexRings(G, inn)) });
+    const made = () => { const o = { ...it, ...roundPts(hexRings(G, inn)) }; if (B) hexSets.set(o.pts, { G, set: new Set(inn.map((c) => `${c.q},${c.r}`)) }); return o; };
     if (it.kind === 'paint') return [{ ...made(), crisp: true }];
-    if (it.kind === 'cut') return [...rim, ...cross].some((h) => { const a = areaAt(os, h.x, h.y); return a && WALLED.has(a.edge); }) ? [it] : [made()]; // (a hole in a floor with walls gets walls: straight ones)
+    if (it.kind === 'cut') return [...rim, ...cross].some((h) => { const a = under0(h.x, h.y); return a && WALLED.has(a.edge); }) ? [it] : [made()]; // (a hole in a floor with walls gets walls: straight ones)
     const solid = WALLED.has(it.edge);
     if (only) return [solid ? it : made()];
     const under = new Map(); // the floors that end at its line → their hexes there
     for (const h of cross) { const a = areaAt(os, h.x, h.y); if (a) { if (!under.has(a)) under.set(a, []); under.get(a).push(h); } }
     const out = []; let n = 0; const lvl = it.level || 0;
     // what lies at the corners and sides of a hex, a hair inside it: the floors there
-    const round = (h) => { const P = pairs(h.poly); return P.flatMap((p, i) => { const q = P[(i + 1) % 6]; return [p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]]; }).map(([x, y]) => { const X = h.x + (x - h.x) * 0.92; const Y = h.y + (y - h.y) * 0.92; return inLine(L, X, Y, 0) ? it : areaAt(os, X, Y); }); };
+    const round = (h) => { const P = pairs(h.poly); return P.flatMap((p, i) => { const q = P[(i + 1) % 6]; return [p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]]; }).map(([x, y]) => { const X = h.x + (x - h.x) * 0.92; const Y = h.y + (y - h.y) * 0.92; return has(X, Y) ? it : areaAt(os, X, Y); }); };
     const flatHere = (h) => round(h).every((a) => !a || (a.level || 0) === lvl);
+    if (B && !solid) { // (a stroke's round edge leaves nothing of another floor's line to straighten: only a hex it would leave with a gap is filled)
+      const gap = (h) => pairs(h.poly).some(([x, y]) => { const X = h.x + (x - h.x) * 0.92; const Y = h.y + (y - h.y) * 0.92; return has(X, Y) && !areaAt(os, X, Y); });
+      for (const [a, hs] of under) under.set(a, hexSets.has(a.pts) ? [] : hs.filter((h) => gap(h) && round(h).every((x) => x && (x.level || 0) === (a.level || 0))));
+      for (const [a, hs] of under) if (!hs.length) under.delete(a);
+    }
     if (!solid) {
       for (const [a, hs] of under) {
         const whole = (h) => round(h).every((x) => x && (x.level || 0) === (a.level || 0)); // (all floor: the whole hex, so no seam shows)
         const list = hs.map((h) => (whole(h) ? pairs(h.poly) : cutTo(L, pairs(h.poly))));
-        out.push({ id: `${it.id}:${n++}`, kind: 'area', ...roundPts(joined(list)), r: it.r, tile: tileOver(os, hs[0], a), edge: it.edge, mat: it.mat, level: a.level || 0, mixW: 0 });
+        out.push({ id: `${it.id}:${n++}`, kind: 'area', ...roundPts(joined(list)), r: it.r, tile: tileOver(os, hs[0], a), edge: it.edge, mat: it.mat, level: a.level || 0, mixW: 0 }); pieceOf.set(out[out.length - 1], pieceOf.get(a) || a.id);
       }
       out.push(made()); return out;
     }
-    out.push(it);
-    const paint = (hs, tile) => { if (hs.length) out.push({ id: `${it.id}:${n++}`, kind: 'paint', ...roundPts(hexRings(G, hs)), r: it.r, tile, mixW: 0, crisp: true }); };
-    paint(rim.filter((h) => { const R = round(h); return R.some((a) => a && a !== it) && R.every((a) => !a || (a.level || 0) === lvl); }), it.tile);
+    const main = { ...it }; out.push(main);
+    const paint = (hs, tile, a = it) => { if (hs.length) { out.push({ id: `${it.id}:${n++}`, kind: 'paint', ...roundPts(hexRings(G, hs)), r: it.r, tile, mixW: 0, crisp: true }); hexSets.set(out[out.length - 1].pts, { G, set: new Set(hs.map((c) => `${c.q},${c.r}`)) }); pieceOf.set(out[out.length - 1], pieceOf.get(a) || a.id); } };
+    const alone = []; // (its own hexes at its edge where no other floor was found: a sliver of one may still show, see ends)
+    paint(rim.filter((h) => { const R = round(h); const more = R.some((a) => a && a !== it); if (!more) alone.push(h); return more && R.every((a) => !a || (a.level || 0) === lvl); }), it.tile);
     for (const [a, hs] of under) {
       if ((a.level || 0) !== lvl) continue;
       const by = new Map(); for (const h of hs) if (flatHere(h)) { const t = tileOver(os, h, a); const k = JSON.stringify(t); if (!by.has(k)) by.set(k, [t, []]); by.get(k)[1].push(h); }
-      for (const [t, l] of by.values()) paint(l, t);
+      for (const [t, l] of by.values()) paint(l, t, a);
     }
+    ends(main, { it, os, G, inn, alone, cross, round, lvl, paint });
     return out;
   }
-  // the tile that shows at a hex's middle: the floor's, or one painted on it
-  function tileOver(os, h, a) {
-    for (let i = os.items.length - 1; i >= 0; i--) { const o = os.items[i]; if (o === a) break; if (o.kind === 'paint' && o.tile && holds(o, h.x, h.y)) return o.tile; }
+  // 27 Dec 2026 (Glinn: where two floors meet at the rim, the line between them cut straight through the hexes). Two things
+  // were missing where a floor ends: a hex whose middle lies on no floor stayed cut in two (ends), and the strip in which a
+  // Fade floor goes on beyond its edge (paintHalo) showed every stroke round (strips). Now each such hex belongs to one
+  // floor: the one that has most of it, or the nearest
+  const NEAR = (() => { const l = []; for (let q = -3; q <= 3; q++) for (let r = -3; r <= 3; r++) { const n = Math.max(Math.abs(q), Math.abs(r), Math.abs(q + r)); if (n && n <= 3) l.push([q, r, q * q + q * r + r * r]); } return l.sort((a, b) => a[2] - b[2]); })(); // (the hexes up to three away, the nearest first; [2]: how far, squared)
+  const hexKey = (q, r) => `${q},${r}`;
+  // whose a hex is. mids: what is known already; round(h): the floors at its corners and sides (as in wholeItem)
+  function owners(os, G, mids, round, atMid) {
+    const mid = (q, r) => { const k = hexKey(q, r); let m = mids.get(k); if (!m) { const c = Geom.hexCenter(G, q, r); m = { a: atMid ? atMid(k, c) : areaAt(os, c.x, c.y), x: c.x, y: c.y }; mids.set(k, m); } return m; };
+    const next = (q, r, n = 6) => NEAR.slice(0, n).map(([dq, dr]) => mid(q + dq, r + dr));
+    const seen = new Map();
+    const look = (q, r) => { // { in: the floors that reach into it, [{ a, n, i }] (n: how much, i: where), ties: else the nearest ones }
+      const k = hexKey(q, r); let e = seen.get(k); if (e) return e; e = { in: [], ties: [] }; seen.set(k, e); const m = mid(q, r);
+      if (next(q, r).some((x) => x.a)) {
+        e.h = { q, r, x: m.x, y: m.y, poly: Geom.hexCorners(G, q, r) }; const n = new Map(); round(e.h).forEach((a, i) => { if (a) { const c = n.get(a) || { a, n: 0, i }; c.n++; n.set(a, c); } }); e.in = [...n.values()]; if (e.in.length) return e;
+      }
+      let at = Infinity; for (const [dq, dr, d] of NEAR) { if (d > at + 1e-9) break; const x = mid(q + dq, r + dr); if (x.a) { at = d; e.ties.push(x); } }
+      return e;
+    };
+    // for the floor it, when the hex's middle lies on no floor: { a, x, y } (x, y: a place of that floor), or null.
+    // fair: where two floors have the same right to it, the same one gets it whichever asks
+    const whose = (q, r, it, fair) => {
+      const e = look(q, r); const same = (a) => (a.level || 0) === (it.level || 0);
+      if (!e.in.length) return (!fair && e.ties.find((m) => m.a === it)) || e.ties.find((m) => same(m.a)) || null;
+      if (!e.in.every((c) => same(c.a))) return null;
+      const w = [...e.in].sort((p, o) => o.n - p.n || (fair ? 0 : (o.a === it) - (p.a === it)))[0]; const P = pairs(e.h.poly); const p = P[w.i >> 1]; const o = P[((w.i >> 1) + 1) % 6]; const [x, y] = w.i % 2 ? [(p[0] + o[0]) / 2, (p[1] + o[1]) / 2] : p;
+      return { a: w.a, x: e.h.x + (x - e.h.x) * 0.92, y: e.h.y + (y - e.h.y) * 0.92, mixed: e.in.length > 1 };
+    };
+    return { mid, next, whose };
+  }
+  // in the floor: the hexes at its rim that two floors share
+  function ends(main, { it, os, G, inn, alone, cross, round, lvl, paint }) {
+    const { mid, next, whose } = owners(os, G, new Map(inn.map((h) => [hexKey(h.q, h.r), { a: it, x: h.x, y: h.y }])), round);
+    const beside = (h) => { const l = next(h.q, h.r, 18).filter((m) => m.a && m.a !== it); return !!l.length && l.every((m) => (m.a.level || 0) === lvl); }; // (another floor within two hexes, and only of its own height)
+    paint(alone.filter(beside), it.tile);
+    const by = new Map();
+    for (const c of cross) {
+      if (mid(c.q, c.r).a) continue; const w = whose(c.q, c.r, it); if (!w || !(w.mixed || beside(c))) continue;
+      const t = w.a === it ? it.tile : tileOver(os, w, w.a); const k = `${w.a.id}|${JSON.stringify(t)}`; if (!by.has(k)) by.set(k, [t, w.a, []]); by.get(k)[2].push(c);
+    }
+    for (const [t, a, hs] of by.values()) paint(hs, t, a);
+    if (it.edge === 'fade') inOf.set(main, inn);
+  }
+  const inOf = new WeakMap(); // (a Fade floor with whole hexes → its hexes)
+  const haloHexes = new WeakMap(); // (a piece of a strip → the middles of its hexes: which sharp tiles it shows in, see tileKey)
+  // beyond the floors: halo, the hexes of a Fade floor's strip that belong to the Fade floors beside it, three hexes round it
+  // (a square and three quarters). Looked at in the finished drawing, so what is erased later leaves nothing behind.
+  // now: { text, as } of each thing; what lies near a floor unchanged (near) keeps its strip
+  function strips(os, items, now, was, G) {
+    if (!now.some((e) => inOf.has(e.as[0]))) return items;
+    const s = G.size; const all = { items, doors: [] }; let own = null; const tiles = new Map(); const boxes = os.items.map(itemBox); const put = new Map();
+    // (a drawing of many long strokes: each stroke is asked once for a hex, not once for each of its twelve places)
+    let solid = null; const R = s / Math.sqrt(3); const sets = new Map();
+    const list = () => { if (!solid) { solid = []; for (let i = items.length - 1; i >= 0; i--) { const o = items[i]; if (o.kind === 'area' || o.kind === 'cut') { const h = inOf.get(o); solid.push({ o, b: itemBox(o), set: h ? hexesOf(o, h) : (hexSets.get(o.pts) || {}).set }); } } } return solid; };
+    const hexesOf = (o, h) => { let x = sets.get(o); if (!x) sets.set(o, x = new Set(h.map((c) => hexKey(c.q, c.r)))); return x; };
+    const out0 = (b, x, y, m) => x < b[0] - m || x > b[2] + m || y < b[1] - m || y > b[3] + m;
+    const atMid = (k, c) => { for (const e of list()) if (e.set ? e.set.has(k) : !out0(e.b, c.x, c.y, 1e-6) && holds(e.o, c.x, c.y)) return e.o.kind === 'area' ? e.o : null; return null; };
+    const round = (h) => {
+      const L = list().filter((e) => !out0(e.b, h.x, h.y, R + 1e-6) && !(e.o.whole && e.o.shape === 'brush' && fromStroke(e.o.pts, h.x, h.y) > e.o.r + R)); const P = pairs(h.poly);
+      return P.flatMap((p, i) => { const q = P[(i + 1) % 6]; return [p, [(p[0] + q[0]) / 2, (p[1] + q[1]) / 2]]; }).map(([x0, y0]) => { const x = h.x + (x0 - h.x) * 0.92; const y = h.y + (y0 - h.y) * 0.92; const e = L.find((c) => holds(c.o, x, y)); return e && e.o.kind === 'area' ? e.o : null; });
+    };
+    now.forEach((e, n) => {
+      const it = e.as[0]; const inn = inOf.get(it); if (!inn) return;
+      const b = boxes[n]; const m = 9 * s; const near = []; boxes.forEach((o, i) => { if (o[0] < b[2] + m && o[2] > b[0] - m && o[1] < b[3] + m && o[3] > b[1] - m) near.push(now[i].text); });
+      const w = was[n]; if (w && w.as === e.as && w.near && w.near.length === near.length && w.near.every((t, i) => t === near[i])) { e.near = w.near; e.out = w.out; } else {
+        e.near = near; e.out = null; if (!own) { own = owners(all, G, new Map(), round, atMid); areaAt(all, Infinity, Infinity); /* (its boxes are made, for tileOver) */ } const { mid, whose } = own;
+        const seen = new Set(inn.map((h) => hexKey(h.q, h.r))); let ring = inn; const strip = new Map();
+        const give = (q, r) => {
+          const c = mid(q, r); if (c.a === it) return; const o = c.a ? ((c.a.level || 0) === (it.level || 0) ? c : null) : whose(q, r, it, true); if (!o || o.a === it || o.a.edge !== 'fade') return; // (a room with walls beside it does not go on beyond them)
+          let l = tiles.get(o.a); if (!l) tiles.set(o.a, l = new Map()); const id = hexKey(q, r); let t = l.get(id); if (!t) { t = tileOver(all, o, o.a, true); l.set(id, t = [JSON.stringify(t), t]); } // (strips lie over one another)
+          if (!strip.has(t[0])) strip.set(t[0], [t[1], []]); strip.get(t[0])[1].push({ q, r });
+        };
+        for (const h of inn) give(h.q, h.r); // (what was erased of it, or drawn over)
+        for (let k = 0; k < 3; k++) {
+          const out = []; for (const c of ring) for (let i = 0; i < 6; i++) { const q = c.q + NEAR[i][0]; const r = c.r + NEAR[i][1]; const id = hexKey(q, r); if (!seen.has(id)) { seen.add(id); out.push({ q, r }); give(q, r); } }
+          ring = out;
+        }
+        if (strip.size) e.out = { ...it, halo: [...strip.values()].map(([tile, hs]) => { const h = { ...roundPts(hexRings(G, hs)), tile }; haloHexes.set(h, hs.map((c) => { const p = Geom.hexCenter(G, c.q, c.r); return [Math.round(p.x * 1e4) / 1e4, Math.round(p.y * 1e4) / 1e4]; })); return h; }) };
+      }
+      if (e.out) put.set(it, e.out);
+    });
+    return put.size ? items.map((it) => put.get(it) || it) : items;
+  }
+  const pieceOf = new WeakMap(); // (a piece made for a floor → that floor's id)
+  // the tile that shows at a hex's middle: the floor's, or one painted on it (own: only what whole hexes put there, no texture)
+  function tileOver(os, h, a, own) {
+    const boxes = hitBoxes.get(os) || []; // (areaAt made them)
+    for (let i = os.items.length - 1; i >= 0; i--) { const o = os.items[i]; if (o === a) break; const b = boxes[i]; if (b && (h.x < b[0] || h.x > b[2] || h.y < b[1] || h.y > b[3])) continue; if (o.kind === 'paint' && o.tile && (!own || pieceOf.has(o)) && holds(o, h.x, h.y)) return o.tile; }
     return a.tile;
   }
   // a painting turned by q quarters clockwise, dot for dot
@@ -345,10 +501,28 @@ const Oldschool = (() => {
   const TILE_TO = [(c, r) => [c, r], (c, r) => [-r - 1, c], (c, r) => [-c - 1, -r - 1], (c, r) => [r, -c - 1]]; // where a sharp tile lies then
 
   // ---------- what was drawn: its box, and how to paint each thing ----------
+  // 26 Dec 2026: wall lines with several corners, drawn in one go. A closed one ends where it began: it is joined there as
+  // at every corner. A bend sharper than MITER (57 degrees) is cut off flat: its point would run far past the wall
+  const MITER = 2.1;
+  const isRing = (it) => { const P = it.pts; const n = P.length; return n > 3 && P[0][0] === P[n - 1][0] && P[0][1] === P[n - 1][1]; };
+  // how the outer edges meet at p, between a and b: the point (null: cut off flat, or straight on) and how far past p
+  // along the wall it lies
+  function bendAt(a, p, b, w) {
+    const l1 = Math.hypot(p[0] - a[0], p[1] - a[1]); const l2 = Math.hypot(b[0] - p[0], b[1] - p[1]); if (!l1 || !l2) return null;
+    const dx = (p[0] - a[0]) / l1 - (b[0] - p[0]) / l2; const dy = (p[1] - a[1]) / l1 - (b[1] - p[1]) / l2; const D = Math.hypot(dx, dy); const c = Math.sqrt(Math.max(0, 1 - (D * D) / 4)); // (c: the cosine of half the turn)
+    if (D < 1e-6 || c * MITER < 1) return null;
+    const r = w / 2 / c; return { at: [p[0] + (dx / D) * r, p[1] + (dy / D) * r], past: (r * D) / 2 };
+  }
+  const bendsOf = (it) => { const P = it.pts; const n = P.length; const out = P.map((p, i) => (i && i < n - 1 ? bendAt(P[i - 1], p, P[i + 1], it.w) : null)); if (isRing(it)) out[0] = out[n - 1] = bendAt(P[n - 2], P[0], P[1], it.w); return out; };
   function itemBox(it) {
     let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
     for (const [x, y] of it.pts) { x0 = Math.min(x0, x); y0 = Math.min(y0, y); x1 = Math.max(x1, x); y1 = Math.max(y1, y); }
     const pad = it.kind === 'line' ? it.w / 2 : it.kind === 'pillar' ? it.r : it.shape === 'path' || it.shape === 'brush' ? it.r + roughReach(it) : 0; // (XA4: a jagged stroke reaches further than its radius)
+    if (it.kind === 'line' && it.pts.length > 2) { // (a slanted corner reaches further than half the wall)
+      const q = [x0 - pad, y0 - pad, x1 + pad, y1 + pad]; const E = 1e-6;
+      for (const m of bendsOf(it)) if (m) { const [x, y] = m.at; if (x < q[0] - E) q[0] = x; if (y < q[1] - E) q[1] = y; if (x > q[2] + E) q[2] = x; if (y > q[3] + E) q[3] = y; }
+      return q;
+    }
     return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
   }
   function bounds(os) {
@@ -476,8 +650,9 @@ const Oldschool = (() => {
     g.fillStyle = g.strokeStyle = erase ? '#000' : style;
     if (it.kind === 'line') {
       const P = it.pts.map(([x, y]) => T(x, y));
-      g.lineWidth = Math.max(1, it.w * k); g.lineCap = 'square'; g.lineJoin = 'miter';
-      g.beginPath(); P.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); g.stroke();
+      g.lineWidth = Math.max(1, it.w * k); g.lineCap = 'square'; g.lineJoin = 'miter'; g.miterLimit = MITER;
+      if (isRing(it)) P.pop();
+      g.beginPath(); P.forEach(([x, y], i) => (i ? g.lineTo(x, y) : g.moveTo(x, y))); if (P.length < it.pts.length) g.closePath(); g.stroke();
     } else if (it.kind === 'pillar') {
       const [x, y] = T(it.pts[0][0], it.pts[0][1]); const r = it.r * k;
       g.beginPath();
@@ -496,14 +671,14 @@ const Oldschool = (() => {
   let decorMemo = new WeakMap(); // (one list for the base and all the sharp tiles of a picture: new for each bake)
   function wallDecor(os, g) {
     const was = decorMemo.get(os); if (was && was.g === g) return was.out;
-    const out = []; decorMemo.set(os, { g, out }); const W = 0.225 * g; const seen = new Set();
+    const out = []; decorMemo.set(os, { g, out }); const seen = new Set();
     const floorAt = (x, y) => !!areaAt(os, x, y);
     const add = (b) => { const key = `${Math.round(b.c[0] / g * 20)},${Math.round(b.c[1] / g * 20)},${b.a},${b.b}`; if (!seen.has(key)) { seen.add(key); out.push(b); } };
     const pillar = (x, y, half, mat, h) => add({ kind: 'block', c: [x, y], u: [1, 0], a: half, b: half, mat, h, piece: 'cap' });
     for (const it of os.items) {
       if (it.kind === 'area' && it.edge === 'walls' && (it.shape === 'rect' || it.shape === 'poly')) {
         const v = it.shape === 'rect' ? (() => { const [[x1, y1], [x2, y2]] = it.pts; return [[x1, y1], [x2, y1], [x2, y2], [x1, y2]]; })() : it.pts;
-        const e = 0.1 * g;
+        const e = 0.1 * g; const W = (edgeW(it) / 2) * g;
         for (const [x, y] of v) {
           const q = [[-1, -1], [1, -1], [-1, 1], [1, 1]].map(([sx, sy]) => [sx, sy, floorAt(x + sx * e, y + sy * e)]);
           const fl = q.filter((z) => z[2]); const em = q.filter((z) => !z[2]);
@@ -513,7 +688,7 @@ const Oldschool = (() => {
       }
       if (it.kind === 'line' && (it.h || 1) >= 1) {
         const w2 = it.w / 2;
-        it.pts.forEach(([x, y], i) => { if (i > 0 && i < it.pts.length - 1) pillar(x, y, w2 + 0.09 * g, it.mat || 'stone_wall', 1.1); });
+        it.pts.forEach(([x, y], i) => { if (i > 0 && (i < it.pts.length - 1 || isRing(it))) pillar(x, y, w2 + 0.09 * g, it.mat || 'stone_wall', 1.1); });
       }
     }
     for (const d of os.doors) {
@@ -691,33 +866,37 @@ const Oldschool = (() => {
       if (round) { kg.beginPath(); kg.arc(0, 0, a * k, 0, Math.PI * 2); kg.clip(); }
       kg.drawImage(im, -a * k, -b * k, 2 * a * k, 2 * b * k); kg.restore();
     };
+    const halo = (it, style) => { // (a passage with a thickness of its own: its ends square, or the kit did not reach the corners)
+      const R = (edgeW(it) + 0.05) * g;
+      if (it.ew && it.shape === 'path') stroke(kg, { ...it, r: it.r + R }, T, k, style); else paintHalo(kg, it, T, k, style, R * k);
+    };
     const off = (it) => paintSolid(kg, it, T, k, '#000', true); // (another material: no kit under it)
     for (const it of os.items) {
       if (clip && !clip.only.has(it)) continue;
       if (it.kind === 'area' && it.edge === 'walls' && KIT_ONLY.has(it.mat)) { // (the bond under the pieces, half a square around the floor)
-        if (FENCE.has(it.mat)) paintHalo(kg, it, T, k, FENCE_MARK, 0.5 * g * k);
-        const bond = kitBond(loaded, pats, it.mat, Math.max(2, Math.round(0.45 * g * k)));
-        if (bond) { const [gx, gy] = T(0, 0); const pat = kg.createPattern(bond, 'repeat'); pat.setTransform(new DOMMatrix().translate(gx, gy)); paintHalo(kg, it, T, k, pat, 0.5 * g * k); }
+        if (FENCE.has(it.mat)) halo(it, FENCE_MARK);
+        const bond = kitBond(loaded, pats, it.mat, Math.max(2, Math.round(edgeW(it) * g * k)));
+        if (bond) { const [gx, gy] = T(0, 0); const pat = kg.createPattern(bond, 'repeat'); pat.setTransform(new DOMMatrix().translate(gx, gy)); halo(it, pat); }
       }
       if (it.kind === 'area' && it.edge === 'walls' && KITS.has(it.mat || 'stone_wall')) {
         const poly = outlineOf(it, g); if (!poly || poly.length < 3) continue;
         let A2 = 0; poly.forEach((p, i) => { const q = poly[(i + 1) % poly.length]; A2 += p[0] * q[1] - q[0] * p[1]; });
-        const sgn = A2 > 0 ? 1 : -1; const n = poly.length;
-        const extra = it.shape === 'round' ? 0.45 * g * Math.tan(Math.PI / n) : 0; // (a round room: no gaps between the runs)
+        const sgn = A2 > 0 ? 1 : -1; const n = poly.length; const wide = edgeW(it) * g;
+        const extra = it.shape === 'round' ? wide * Math.tan(Math.PI / n) : 0; // (a round room: no gaps between the runs)
         poly.forEach((p, i) => {
           const q = poly[(i + 1) % n]; const L = Math.hypot(q[0] - p[0], q[1] - p[1]); if (!L) return;
-          strip(it.mat || 'stone_wall', p, q, ((q[1] - p[1]) / L) * sgn, (-(q[0] - p[0]) / L) * sgn, 0.45 * g, false, hash(p[0] / g, p[1] / g), extra);
+          strip(it.mat || 'stone_wall', p, q, ((q[1] - p[1]) / L) * sgn, (-(q[0] - p[0]) / L) * sgn, wide, false, hash(p[0] / g, p[1] / g), extra);
         });
       } else if (it.kind === 'line') {
         if (!KITS.has(it.mat || 'stone_wall')) { off(it); continue; }
         if (FENCE.has(it.mat)) paintSolid(kg, it, T, k, FENCE_MARK, false);
-        let run = 0; const pts = it.pts;
+        let run = 0; const pts = it.pts; const bends = bendsOf(it); const past = (i) => (bends[i] ? bends[i].past : 0);
         for (let i = 0; i + 1 < pts.length; i++) {
           const [a, b] = [pts[i], pts[i + 1]]; const L = Math.hypot(b[0] - a[0], b[1] - a[1]); if (!L) continue;
-          strip(it.mat || 'stone_wall', a, b, -(b[1] - a[1]) / L, (b[0] - a[0]) / L, it.w, true, run / (8 * it.w), it.w / 2);
+          strip(it.mat || 'stone_wall', a, b, -(b[1] - a[1]) / L, (b[0] - a[0]) / L, it.w, true, run / (8 * it.w), Math.max(it.w / 2, past(i), past(i + 1)));
           run += L;
         }
-        const ends = [[pts[0], pts[1]], [pts[pts.length - 1], pts[pts.length - 2]]];
+        const ends = isRing(it) ? [] : [[pts[0], pts[1]], [pts[pts.length - 1], pts[pts.length - 2]]];
         for (const [e, nb] of ends) { if (!nb) continue; const L = Math.hypot(e[0] - nb[0], e[1] - nb[1]); if (!L) continue; block(it.mat || 'stone_wall', 'end', e, [(e[0] - nb[0]) / L, (e[1] - nb[1]) / L], it.w / 2, it.w / 2); }
       } else if (it.kind === 'pillar') {
         if (!KITS.has(it.mat || 'stone_wall')) { off(it); continue; }
@@ -746,8 +925,9 @@ const Oldschool = (() => {
     const g = grid.size || 1; const ox = grid.ox || 0; const oy = grid.oy || 0;
     const b = bounds(os);
     if (!b) return null;
-    const sx0 = Math.floor((b[0] - ox) / g) - MARGIN; const sy0 = Math.floor((b[1] - oy) / g) - MARGIN;
-    const sx1 = Math.ceil((b[2] - ox) / g) + MARGIN; const sy1 = Math.ceil((b[3] - oy) / g) + MARGIN;
+    const room = Math.max(MARGIN, ...os.items.map((it) => (it.kind === 'area' && it.ew && it.edge === 'rock' ? Math.ceil(edgeW(it) + 0.6) : 0))); // (1 Jan 2027: thick rock reaches further out)
+    const sx0 = Math.floor((b[0] - ox) / g) - room; const sy0 = Math.floor((b[1] - oy) / g) - room;
+    const sx1 = Math.ceil((b[2] - ox) / g) + room; const sy1 = Math.ceil((b[3] - oy) / g) + room;
     const nsx = sx1 - sx0; const nsy = sy1 - sy0;
     // Speed 1 (WA2): the dots a square of a big drawing follow its outline, and they are part of every tile's key. They
     // were worked out to the last dot, so on a drawing over about 44 x 31 squares every room at the edge changed them
@@ -810,12 +990,13 @@ const Oldschool = (() => {
   // the shadows; through mixing: its own soft line, and that of any mixing floor drawn after it that it touches (three of
   // its blurs, and the square; floors drawn before it do not look at it).
   const EDGE_REACH = { walls: 0.65, rock: 3.0, cliff: 3.2, ledge: 0.3, fade: 1.8 };
+  const edgeReach = (it) => (it.ew && EDGE_W[it.edge] ? edgeW(it) + (it.edge === 'rock' ? 0.7 : 0.2) : EDGE_REACH[it.edge] ?? 3.2);
   const mixes = (it) => (it.kind === 'area' && it.mixW > 0) || it.kind === 'paint'; // (Beta 3.40: at any height, with the floors at the same one)
   function reaches(os, g) {
     const S = shadowOf(os); const light = Math.max(0.7, S.tan ? 2.2 / S.tan : 0, S.all > 0 ? 2.7 : 0);
     // Speed 1 (WA7): the widest edge among the floors near a thing counts (within twice that edge and the shadows), not
     // the widest on the whole map: one rock or cliff floor in a corner made every edit anywhere reach 4 to 6 squares
-    const areas = os.items.filter((it) => it.kind === 'area').map((it) => ({ it, box: itemBox(it), e: EDGE_REACH[it.edge] ?? 3.2 }));
+    const areas = os.items.filter((it) => it.kind === 'area').map((it) => ({ it, box: itemBox(it), e: edgeReach(it) }));
     const edgeNear = (it, b) => {
       let e = 0;
       for (const a of areas) {
@@ -836,8 +1017,9 @@ const Oldschool = (() => {
     });
     return out;
   }
+  const noHalo = (k, v) => (k === 'was' || k === 'halo' ? undefined : v); // (halo: only where it shows, see tileKey)
   const itemKeys = new WeakMap(); // (a thing's own fingerprint, worked out once: tiles ask for it again and again)
-  const itemKey = (it) => { let h = itemKeys.get(it); if (!h) { h = fingerprint(JSON.stringify(it, noWas)); itemKeys.set(it, h); } return h; };
+  const itemKey = (it) => { let h = itemKeys.get(it); if (!h) { h = fingerprint(JSON.stringify(it, noHalo)); itemKeys.set(it, h); } return h; };
   // one sharp tile's key: what lies near it (in drawing order), the light, the grid, the dots a square
   const shadowKey = (os) => { const S = shadowOf(os); return [S.len, S.all]; };
   const noLeaf = (d) => { const { leaf, ...rest } = d; return rest; }; // (Beta 3.33: the leaf is drawn live)
@@ -849,7 +1031,7 @@ const Oldschool = (() => {
     const x0 = ox + c * sharp.ts * g; const y0 = oy + r * sharp.ts * g; const x1 = x0 + sharp.ts * g; const y1 = y0 + sharp.ts * g;
     const near = (q, m) => q[0] < x1 + m && q[2] > x0 - m && q[1] < y1 + m && q[3] > y0 - m;
     const items = os.items.filter((it) => it.kind !== 'live' && near(bx.boxes.get(it), bx.reach.get(it) * g)); // (Beta 3.43: an effect drawn changes no tile's picture)
-    const shows = items.some((it) => it.kind !== 'cut' && near(bx.boxes.get(it), REACH * g));
+    const shows = items.some((it) => it.kind !== 'cut' && near(bx.boxes.get(it), (it.kind === 'area' && it.ew ? Math.max(REACH, edgeReach(it) + 0.4) : REACH) * g));
     const doors = os.doors.filter((d) => near([Math.min(d.x1, d.x2), Math.min(d.y1, d.y2), Math.max(d.x1, d.x2), Math.max(d.y1, d.y2)], HALO_SOLID * g)); // (a door opens a wall line)
     return { items, doors, shows, box: [x0, y0, x1, y1] };
   }
@@ -858,7 +1040,11 @@ const Oldschool = (() => {
     const nr = tileNear(map, bx, c, r);
     if (!nr.shows) return null; // (nothing shows here)
     const items = nr.items; const doors = nr.doors.map(noLeaf);
-    return fingerprint(JSON.stringify([items.map(itemKey), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(items, lib, flatOf(map)), bx.P, sharp.P, sharp.ts, c, r, VERSION, ...(map.hole ? ['hole'] : []), ...(map.q ? [`q${map.q}`] : [])])); // (q: a turned drawing, see upright)
+    // (27 Dec 2026: the hexes of a Fade floor's strip that lie in this tile. The whole strip in the floor's own key made every
+    // sharp tile of a large floor anew with each stroke on it)
+    const strip = []; const m = 1.2 * g;
+    items.forEach((it, i) => { for (const h of it.halo || []) { const hs = (haloHexes.get(h) || []).filter(([x, y]) => x > nr.box[0] - m && x < nr.box[2] + m && y > nr.box[1] - m && y < nr.box[3] + m); if (hs.length) strip.push({ i, tile: h.tile, hs }); } });
+    return fingerprint(JSON.stringify([items.map(itemKey), ...(strip.length ? [strip.map((h) => [h.i, h.tile, h.hs])] : []), doors, os.sun, shadowKey(os), g, ox, oy, tileKeys(strip.length ? [...items, ...strip] : items, lib, flatOf(map)), bx.P, sharp.P, sharp.ts, c, r, VERSION, ...(map.hole ? ['hole'] : []), ...(map.q ? [`q${map.q}`] : [])])); // (q: a turned drawing, see upright)
   }
 
   // ---------- WebGL 2 ----------
@@ -1038,7 +1224,13 @@ void main(){
   }
   o = best.x > 65000.0 ? vec4(1.0) : enc(best);
 }`;
-  async function flood(C, w, h, mask, ch, inv, pace) {
+  // 1 Jan 2027: where floors of different thickness lie near each other, a dot belongs to the floor whose wall or rock
+  // reaches furthest over it, not to the nearest one (a thick room's wall was cut off halfway to a thinner neighbour)
+  const FS_JFAW = FS_JFA.replace('uniform float step;', `uniform float step, P; uniform sampler2D attrT;\n${EDGE_T}
+float more(vec2 s, vec2 px){ int e = int(floor(texelFetch(attrT, ivec2(s), 0).r * 255.0 / 40.0 + 0.5)); return e == 2 ? edgeAt(attrT, s, px, 2) - ${EDGE_W0.walls.toFixed(3)} : e == 3 ? edgeAt(attrT, s, px, 3) - ${EDGE_W0.rock.toFixed(3)} : 0.0; }`)
+    .replace('float d = dot(s - px, s - px);', 'float d = s == px ? -1e20 : length(s - px) - more(s, px) * P;');
+  async function flood(C, w, h, mask, ch, inv, pace, wide = null) { // (wide: { attrT, P })
+    const jfa = (dst, src, step) => (wide ? run(C, prog(C, 'jfaw', FS_JFAW), w, h, dst.fb, { size: [w, h], step, P: wide.P }, { j: src.t, attrT: wide.attrT }) : run(C, prog(C, 'jfa', FS_JFA), w, h, dst.fb, { size: [w, h], step }, { j: src.t }));
     const { gl } = C;
     const A = target(gl, w, h); const B = target(gl, w, h);
     const pass = (w * h) / 6; // (a pass reads nine dots: lighter than the light and shade)
@@ -1046,12 +1238,12 @@ void main(){
     await pace.add(pass);
     let src = A; let dst = B;
     for (let s = 2 ** Math.ceil(Math.log2(Math.max(w, h))) / 2; s >= 1; s /= 2) {
-      run(C, prog(C, 'jfa', FS_JFA), w, h, dst.fb, { size: [w, h], step: s }, { j: src.t });
+      jfa(dst, src, s);
       [src, dst] = [dst, src];
       await pace.add(pass);
     }
     // (one more pass at step 1 smooths the last errors)
-    run(C, prog(C, 'jfa', FS_JFA), w, h, dst.fb, { size: [w, h], step: 1 }, { j: src.t });
+    jfa(dst, src, 1);
     await pace.add(pass);
     gl.deleteFramebuffer(src.fb); gl.deleteTexture(src.t); gl.deleteFramebuffer(dst.fb);
     return dst.t;
@@ -1076,6 +1268,8 @@ vec4 encH(float h, float kind, float m){ float v = clamp(h + 32768.0, 0.0, 65535
 float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+${EDGE_T}
+${ROCK_R}
 void main(){
   vec2 px = floor(v_uv * size); ivec2 ip = ivec2(px);
   vec2 q = (px + 0.5 - org) / P; // (in squares from the grid's origin: the rock's roughness lies the same on every tile)
@@ -1105,14 +1299,13 @@ void main(){
       h = base + (si / steps + (si < 0.5 ? smoothstep(0.0, 0.8, fract(st.r * steps)) : 1.0) / steps) * LV * rise; kind = 6.0;
     }
   } else if (edge == 2) { // built walls: a band outside the floor
-    float T = 0.45 * P;
+    float T = edgeAt(attrT, so2, px, 2) * P;
     if (dOut < T && !gap) { float bev = min(smoothstep(0.0, 0.07 * P, dOut + 0.5), smoothstep(0.0, 0.07 * P, T - dOut)); h = base + 1.6 * P * (0.82 + 0.18 * bev); kind = 2.0; }
     else { h = base - 2.0 * P; kind = 0.0; }
   } else if (edge == 3) { // solid rock around the floor, rough where it meets it and where it ends in darkness
     vec3 c = matCol(mi, px);
     float rough = noise(q / 0.35) * 0.18 * P + noise(q / 0.12) * 0.07 * P;
-    float R = 2.3 * P + (noise(q / 0.7) - 0.5) * 0.9 * P + (noise(q / 0.2) - 0.5) * 0.25 * P;
-    if (hole > 0.5) R = 0.6 * P + (noise(q / 0.7) - 0.5) * 0.3 * P + (noise(q / 0.2) - 0.5) * 0.1 * P; // (15 Dec 2026: on a floor with a floor below, rock is its edge, not a fill: what is not drawn is the hole)
+    float R = rockR(q, edgeAt(attrT, so2, px, 3), P);
     if (dOut > R) { h = base - 2.0 * P; kind = 0.0; }
     else {
       float rise = smoothstep(0.0, 0.3 * P + rough, dOut) * (1.0 - smoothstep(R - 0.35 * P, R, dOut) * 0.6);
@@ -1145,6 +1338,8 @@ void main(){
 float hash(vec2 p){ return fract(sin(dot(p, vec2(12.9898, 78.233))) * 43758.5453); }
 float noise(vec2 p){ vec2 i = floor(p), f = fract(p); f = f*f*(3.0-2.0*f);
   return mix(mix(hash(i), hash(i+vec2(1,0)), f.x), mix(hash(i+vec2(0,1)), hash(i+vec2(1,1)), f.x), f.y); }
+${EDGE_T}
+${ROCK_R}
 // floors not stamped: gentle light and dark patches; along walls and rock some grime, and a shadow where they meet
 vec3 floorLook(vec3 c, vec2 q, float dIn, int edge, float P){
   float pa = noise(q / 3.7) * 0.6 + noise(q / 1.3 + 17.0) * 0.4;
@@ -1158,9 +1353,9 @@ vec3 floorLook(vec3 c, vec2 q, float dIn, int edge, float P){
   return c;
 }
 // built walls: their top's edge toward the floor a little lit, a dark line along their outer edge
-vec3 wallLook(vec3 c, float dOut, float P){
+vec3 wallLook(vec3 c, float dOut, float P, float T){
   c *= 1.0 + 0.3 * (1.0 - smoothstep(0.02 * P, 0.07 * P, dOut));
-  c *= 0.42 + 0.58 * smoothstep(0.0, 0.05 * P, 0.45 * P - dOut);
+  c *= 0.42 + 0.58 * smoothstep(0.0, 0.05 * P, T * P - dOut);
   return c;
 }
 // Beta 3.28: a cliff that shows: a rough rock face falling away from the floor (bright at its top, in layers along the
@@ -1215,7 +1410,7 @@ void main(){
   if (kind == 7.0) alb = alb * 1.12 + 0.025; // the ledge's rim: the floor, a little lighter
   int fe = int(floor(texelFetch(attrT, ip, 0).r * 255.0 / 40.0 + 0.5)); // (a floor's own edge)
   if (kind == 1.0 || kind == 6.0 || kind == 7.0) alb = floorLook(alb, q, dIn, fe, P);
-  if (kind == 2.0) alb = wallLook(alb, dOut, P);
+  if (kind == 2.0) alb = wallLook(alb, dOut, P, edgeAt(attrT, so2, px, 2));
   if (kind == 5.0 && (K(px + vec2(1.5, 0.0)) != 5.0 || K(px - vec2(1.5, 0.0)) != 5.0 || K(px + vec2(0.0, 1.5)) != 5.0 || K(px - vec2(0.0, 1.5)) != 5.0)) alb *= 0.5; // (wall lines and pillars: a dark edge)
   // its slope: from the heights, plus the picture's own bumps on rock and walls
   float e = 1.5;
@@ -1335,10 +1530,9 @@ void main(){
   vec3 cOut = voidC; float aOut = 0.0; float rel = 1.0;
   vec4 kt = hasKit > 0.5 ? texelFetch(kitH, ip, 0) : vec4(0.0);
   bool gap = kt.a > 0.1 && kt.a < 0.5; // (a fence's piece shows nothing here: no wall)
-  if (edge == 2) { if (dOut < 0.45 * P && !gap) { cOut = wallLook(kt.a > 0.5 ? kt.rgb : matCol(mi, q), dOut, P); aOut = 1.0; if (kt.a > 0.5) rel = kitRel(px, P, L); } }
+  if (edge == 2) { float T = edgeAt(attrT, max(sOut, 0.0), lo - 0.5, 2); if (dOut < T * P && !gap) { cOut = wallLook(kt.a > 0.5 ? kt.rgb : matCol(mi, q), dOut, P, T); aOut = 1.0; if (kt.a > 0.5) rel = kitRel(px, P, L); } }
   else if (edge == 3) {
-    float R = 2.3 * P + (noise(q / 0.7) - 0.5) * 0.9 * P + (noise(q / 0.2) - 0.5) * 0.25 * P;
-    if (hole > 0.5) R = 0.6 * P + (noise(q / 0.7) - 0.5) * 0.3 * P + (noise(q / 0.2) - 0.5) * 0.1 * P; // (15 Dec 2026: on a floor with a floor below, rock is its edge, not a fill: what is not drawn is the hole)
+    float R = rockR(q, edgeAt(attrT, max(sOut, 0.0), lo - 0.5, 3), P);
     if (dOut <= R) {
       cOut = matCol(mi, q); aOut = 1.0;
       // (Beta 3.31) the rock's fine relief, from its picture's own light and dark as in the heights: the base, at half
@@ -1861,7 +2055,7 @@ void main(){
     const lvAll = lv ? [lv.a, lv.b, lv.c, lv.d, ...(lv.w ? [lv.w] : [])] : [];
     const blurOf = (g2, R) => `blur(${Math.max(1, R * g2.getTransform().a).toFixed(1)}px)`;
     const liveOff = (it, soft) => { // something real lies here now: nothing lives under it
-      const reach = it.kind === 'area' ? (it.edge === 'walls' ? 0.5 : it.edge === 'rock' ? 1.0 : it.edge === 'cliff' ? 0.6 : 0) : 0; // (what it builds beyond its edge lies on the floors around it)
+      const reach = it.kind === 'area' ? (it.edge === 'walls' ? edgeW(it) + 0.05 : it.edge === 'rock' ? Math.min(1, edgeW(it)) : it.edge === 'cliff' ? 0.6 : 0) : 0; // (what it builds beyond its edge lies on the floors around it)
       for (const g2 of lvAll) {
         g2.save();
         if (reach && !(it.shape === 'path' || it.shape === 'brush')) { g2.strokeStyle = '#000000'; g2.lineWidth = 2 * reach * P; g2.lineJoin = 'round'; g2.stroke(shapePath(it, T)); }
@@ -1964,8 +2158,8 @@ void main(){
         const t = tileInfo(it.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) });
         if (it.mixW > 0) mixArea(fg, it, T, k, P, org, patOf(t), it.mixW * P, false, before); // (Beta 3.27; 3.40: at any height)
         else paintArea(fg, it, T, k, patOf(t), false);
-        if (hg && it.edge === 'fade') paintHalo(hg, it, T, k, patOf(t), FADE_R * P);
-        if (ag) paintArea(ag, it, T, k, `rgb(${EDGE_CODE[it.edge] * 40},${128 + it.level * 30},${matCode(it.mat || DEFAULT_MAT[it.edge])})`, false);
+        if (hg && it.edge === 'fade') { paintHalo(hg, it, T, k, patOf(t), FADE_R * P); for (const h of it.halo || []) paintArea(hg, h, T, k, patOf(tileInfo(h.tile, lib) || tileInfo({ rel: relOf(FLOORS[0]) })), false); } // (halo: whole hexes, see ends)
+        if (ag) paintArea(ag, it, T, k, `rgb(${edgeRed(it)},${128 + it.level * 30},${matCode(it.mat || DEFAULT_MAT[it.edge])})`, false);
         if (tg) paintArea(tg, it, T, k, '#000', true); // (a floor drawn over stairs takes them away)
         liveOff(it, it.mixW > 0);
       } else if (it.kind === 'cut') {
@@ -2252,7 +2446,7 @@ void main(){
     run(C, prog(C, 'inside', FS_INSIDE), W, Hh, merged.fb, { size: [W, Hh] }, { a: tFloor, s: tStairs });
     const pace = pacer(gl);
     const say = cv.say || (() => {});
-    const outJ = await flood(C, W, Hh, merged.t, 0, 0, pace); // seeds: inside → for outside dots, the nearest floor
+    const outJ = await flood(C, W, Hh, merged.t, 0, 0, pace, os.items.some((it) => it.kind === 'area' && it.ew) ? { attrT: tAttr, P } : null); // seeds: inside → for outside dots, the nearest floor
     say(0.15);
     const inJ = await flood(C, W, Hh, merged.t, 0, 1, pace); // seeds: outside → for floor dots, the nearest edge
     say(0.3);
@@ -2482,9 +2676,10 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     const sgn = pos > neg ? -1 : neg > pos ? 1 : 0; // (the wall lies on the side with less floor)
     const inside = sgn ? at(mx - nx * sgn * 0.2 * g, my - ny * sgn * 0.2 * g) || room : room;
     const mat = inside.edge === 'walls' || inside.edge === 'rock' ? inside.mat || DEFAULT_MAT[inside.edge] : 'stone_wall';
-    const empty = sgn !== 0 && !at(mx + nx * sgn * 0.8 * g, my + ny * sgn * 0.8 * g);
-    const bandFloor = sgn !== 0 && !!at(mx + nx * sgn * 0.225 * g, my + ny * sgn * 0.225 * g); // (another floor lies over the wall there)
-    return { off: sgn * 0.225 * g, thick: 0.45 * g, mat, side: sgn, empty, floor: inside, bandFloor };
+    const wide = inside.edge === 'walls' ? edgeW(inside) : 0.45; const half = wide / 2; const past = Math.max(0.8, wide + 0.35); // (in rock a door stands at its face)
+    const empty = sgn !== 0 && !at(mx + nx * sgn * past * g, my + ny * sgn * past * g);
+    const bandFloor = sgn !== 0 && !!at(mx + nx * sgn * half * g, my + ny * sgn * half * g); // (another floor lies over the wall there)
+    return { off: sgn * half * g, thick: wide * g, mat, side: sgn, empty, floor: inside, bandFloor };
   }
   // Beta 3.34: no frame (Glinn: "the frame is too much"), just the door. Where a door lies on a wall the wall opens:
   // the room's floor runs through it, and the cut ends of the wall shade the doorway (more on the side away from the
@@ -2611,7 +2806,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     for (const it of os.items) {
       if (it.kind === 'live') list.push(it);
       else if (it.kind === 'ground') continue; // (it paints nothing into the living map)
-      else if (all || near(it)) list.push([it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.level, it.mixW > 0, it.rough || 0, ...(wet ? [tl(it)] : [])]);
+      else if (all || near(it)) list.push([it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.level, it.mixW > 0, it.rough || 0, ...(it.ew ? [`w${it.ew}`] : []), ...(wet ? [tl(it)] : [])]);
     }
     return fingerprint(JSON.stringify([VERSION, box, list]));
   }
@@ -2621,7 +2816,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // stairs), the doors and the picture's box: the last few results are kept by those.
   const SIGHT = new Map(); const SIGHT_KINDS = new Set(['area', 'cut', 'line', 'pillar', 'stairs']);
   async function sightKept(os, map, lib, box) {
-    const shapes = os.items.filter((it) => SIGHT_KINDS.has(it.kind)).map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.mat, it.rough || 0]);
+    const shapes = os.items.filter((it) => SIGHT_KINDS.has(it.kind)).map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.round, it.edge, it.mat, it.rough || 0, it.ew || 0]);
     const key = fingerprint(JSON.stringify([VERSION, box, shapes, os.doors]));
     const was = SIGHT.get(key);
     if (was) { SIGHT.delete(key); SIGHT.set(key, was); return { walls: structuredClone(was), kept: true }; }
@@ -2644,7 +2839,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     const so = document.createElement('canvas'); so.width = W; so.height = H; const sg = so.getContext('2d', { willReadFrequently: true });
     for (const raw of os.items) {
       const it = raw.rough ? { ...raw, coarse: true } : raw; // (XA4: a jagged stroke's walls follow its lobes and large teeth, not every small tooth)
-      if (it.kind === 'area') { paintArea(fg, it, T, k, '#fff', false); paintArea(ag, it, T, k, `rgb(${EDGE_CODE[it.edge] * 40},0,0)`, false); }
+      if (it.kind === 'area') { paintArea(fg, it, T, k, '#fff', false); paintArea(ag, it, T, k, `rgb(${edgeRed(it)},0,0)`, false); }
       else if (it.kind === 'cut') { paintArea(fg, it, T, k, null, true); paintArea(ag, it, T, k, null, true); sg.save(); sg.globalCompositeOperation = 'destination-out'; if (it.shape === 'path' || it.shape === 'brush') stroke(sg, it, T, k, '#000'); else sg.fill(shapePath(it, T)); sg.restore(); }
       else if (it.kind === 'line' || it.kind === 'pillar') paintSolid(sg, it, T, k, '#fff', false);
       else if (it.kind === 'stairs') { const [x, y, w, h] = stairsBox(it, T); fg.fillStyle = '#fff'; fg.fillRect(x, y, w, h); }
@@ -2658,7 +2853,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     // of its first half square), between two floors the middle of the band that parts them, wall lines along their middle.
     const N = W * H;
     const floor = new Uint8Array(N); const code = new Uint8Array(N);
-    for (let i = 0; i < N; i++) { floor[i] = F[i * 4 + 3] >= 128 ? 1 : 0; code[i] = A[i * 4 + 3] >= 128 ? Math.round(A[i * 4] / 40) : 0; }
+    for (let i = 0; i < N; i++) { floor[i] = F[i * 4 + 3] >= 128 ? 1 : 0; code[i] = A[i * 4 + 3] >= 128 ? A[i * 4] : 0; }
     // small holes in a floor (where brush strokes almost meet, or a little bit erased) are a lump of wall in the
     // picture: for sight they are like a pillar, a small block in their middle (not walls all round)
     const holes = [];
@@ -2679,8 +2874,11 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
         if (!border && comp.length <= small) { holes.push(comp); for (const i of comp) { floor[i] = 1; code[i] = near; } }
       }
     }
-    const BAND = { [EDGE_CODE.walls]: 0.225 * Q + 0.5, [EDGE_CODE.rock]: 0.275 * Q + 0.5 }; // (half the band the picture draws)
-    const TMAX = 0.55 * Q + 2;
+    // (half the band the picture draws: its middle; of rock the first half square. By the red painted: the edge and its thickness)
+    const halfOf = (edge, w) => (edge === 'walls' ? w / 2 : Math.min(0.275, w / 2));
+    const BAND = Array.from({ length: 256 }, (_, r) => { const e = Math.round(r / 40); const edge = e === EDGE_CODE.walls ? 'walls' : e === EDGE_CODE.rock ? 'rock' : ''; return edge ? halfOf(edge, stepW(edge, Math.round((r - 40 * e) / 3))) * Q + 0.5 : 0; });
+    const thickest = Math.max(0.45, ...os.items.map((it) => (it.kind === 'area' && it.edge === 'walls' ? edgeW(it) : 0)));
+    const TMAX = Math.max(0.55, thickest / 2 + 0.1) * Q + 2;
     await rest();
     // for the dots near a floor: the nearest floor dot (seed) and how far it is (spread outward, nearest first)
     const seed = new Int32Array(N).fill(-1); const dist = new Float32Array(N).fill(1e9);
@@ -2807,7 +3005,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     for (const it of os.items) {
       if (it.kind === 'area' && (it.edge === 'walls' || it.edge === 'rock') && (it.shape === 'rect' || it.shape === 'poly')) {
         const poly = outlineOf(it, g); if (!poly || poly.length < 3) continue;
-        const o = (it.edge === 'walls' ? 0.225 : 0.275) * g; const n = poly.length;
+        const o = halfOf(it.edge, edgeW(it)) * g; const n = poly.length;
         let A2 = 0; poly.forEach((p, i) => { const q = poly[(i + 1) % n]; A2 += p[0] * q[1] - q[0] * p[1]; });
         const sgn = A2 > 0 ? 1 : -1;
         poly.forEach((p, i) => {
@@ -2872,7 +3070,7 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     };
     const solid = walls.slice();
     for (const d of doors) {
-      const dw = { c: [d.x1, d.y1, d.x2, d.y2], door: d.kind === 'window' ? 0 : d.door, kind: d.kind === 'window' ? 'window' : undefined, key: `d${d.id}` };
+      const dw = { c: [d.x1, d.y1, d.x2, d.y2], door: d.kind === 'window' ? 0 : d.door, kind: d.kind === 'window' ? 'window' : undefined, ...(d.door !== 2 && (d.leaf === 'portcullis' || d.leaf === 'wire') ? { thru: true } : {}), key: `d${d.id}` };
       walls.push(dw);
       const L = Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1; const ux = (d.x2 - d.x1) / L; const uy = (d.y2 - d.y1) / L;
       for (const [ex, ey, sg2] of [[d.x1, d.y1, -1], [d.x2, d.y2, 1]]) {
@@ -2890,7 +3088,11 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
       const ux = (x2 - x1) / L; const uy = (y2 - y1) / L;
       for (const [x, y, sg2] of [[x1, y1, -1], [x2, y2, 1]]) {
         if (ends.get(ek(x, y)) > 1) continue; // (it meets another there)
-        const t = hitAlong(x, y, ux * sg2, uy * sg2, 0.35 * g, walls, w);
+        let t = hitAlong(x, y, ux * sg2, uy * sg2, 0.35 * g, walls, w);
+        if (t === null && thickest > 0.45) { // (1 Jan 2027: a thick wall's middle lies further out; only through what is built, never over floor)
+          t = hitAlong(x, y, ux * sg2, uy * sg2, (thickest / 2 + 0.13) * g, walls, w);
+          if (t !== null) for (let a = 0.06 * g; a < t; a += g / Q) { const X = Math.floor((x + ux * sg2 * a - X0) * k); const Y = Math.floor((y + uy * sg2 * a - Y0) * k); if (X >= 0 && Y >= 0 && X < W && Y < H && floor[Y * W + X]) { t = null; break; } }
+        }
         if (t !== null && t > 0.005 * g) walls.push({ c: [x, y, x + ux * sg2 * t, y + uy * sg2 * t], key: `e${Math.round(x * 100)},${Math.round(y * 100)}` });
       }
     }
@@ -2997,11 +3199,20 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
   // path is built for it (the test built a path for every floor until one hit: on every move with Fill in hand, nine
   // times for every door, four times for every corner). A passage's box is wide: its mitred bends reach far.
   const hitBoxes = new WeakMap();
+  // half the wall a sight line at (x, y) stands for, in squares: of the room whose wall's middle lies there (the lights on
+  // it stand off it by that much)
+  function wallHalfAt(os, x, y, g) {
+    for (const w of new Set(os.items.filter((it) => it.kind === 'area' && it.edge === 'walls' && it.ew).map(edgeW))) for (let n = 0; n < 16; n++) {
+      const c = Math.cos((n * Math.PI) / 8) * g; const s = Math.sin((n * Math.PI) / 8) * g; const a = areaAt(os, x + c * (w / 2 + 0.06), y + s * (w / 2 + 0.06));
+      if (a && a.edge === 'walls' && edgeW(a) === w && !areaAt(os, x + c * (w / 2 - 0.06), y + s * (w / 2 - 0.06))) return w / 2;
+    }
+    return 0.225;
+  }
   function areaAt(os, x, y) {
     if (os.turn) { const u = uprightOs(os); const p = turnBack(os.turn, x, y); const a = areaAt(u, p[0], p[1]); return a ? os.items[u.items.indexOf(a)] : null; } // (a turned drawing: its jagged edges are where they were drawn)
     let boxes = hitBoxes.get(os);
     if (!boxes || boxes.length !== os.items.length) {
-      boxes = os.items.map((it) => { if (it.kind !== 'area' && it.kind !== 'cut') return null; const b = itemBox(it); const pad = (it.shape === 'path' ? 10 * (it.r || 0) : 0) + 1e-6; return [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]; });
+      boxes = os.items.map((it) => { if (it.kind !== 'area' && it.kind !== 'cut' && it.kind !== 'paint') return null; const b = itemBox(it); const pad = (it.shape === 'path' ? 10 * (it.r || 0) : 0) + 1e-6; return [b[0] - pad, b[1] - pad, b[2] + pad, b[3] + pad]; });
       hitBoxes.set(os, boxes);
     }
     for (let i = os.items.length - 1; i >= 0; i--) {
@@ -3012,8 +3223,34 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
     }
     return null;
   }
+  // 26 Dec 2026: what shows under the pointer, as the picture is painted (whole hexes as hexes): the floor, or with paint
+  // the painted texture on top there (null: none, or a floor drawn later lies over it)
+  function shownAt(map, x, y, paint) {
+    const os = map.os; const t = os.turn; const u = upright(map).os; const [px, py] = t ? turnBack(t, x, y) : [x, y]; areaAt(u, Infinity, Infinity); const boxes = hitBoxes.get(u); // (areaAt: its boxes are made)
+    for (let i = u.items.length - 1; i >= 0; i--) {
+      const it = u.items[i]; const b = boxes[i]; if (!b || px < b[0] || px > b[2] || py < b[1] || py > b[3]) continue;
+      const piece = pieceOf.get(it); if (paint ? piece : it.kind === 'paint' && !piece) continue;
+      if (!holds(it, px, py)) continue;
+      if (piece && it.kind === 'paint' && !areaAt(u, px, py)) continue; // (a hex at the rim: the part of it that is no floor)
+      if (it.kind === 'cut' || (paint && it.kind !== 'paint')) return null;
+      if (paint && !shownAt(map, x, y)) return null; // (painted where no floor is: nothing shows)
+      return os.items.find((q) => q.id === (piece || it.id)) || null;
+    }
+    return null;
+  }
+  // a thing as Draw's preview shows it, kept with the thing (one just drawn stays as it was shown until its picture comes)
+  const shownAs = new WeakMap(); const walledAt = new WeakMap(); // (walledAt: a drawing → the floors at its hexes' middles, asked again on every move while erasing)
+  function wholeShape(it, map) {
+    if (!canWhole(it) || !Geom.isHex(map.grid)) return it;
+    const G = hexGrid(map.grid); const key = `${G.type}|${G.size}|${G.ox}|${G.oy}`; let e = shownAs.get(it); if (e && e.key === key) return e.as;
+    let m = walledAt.get(map.os); if (!m) walledAt.set(map.os, m = new Map());
+    const at = (x, y) => { const k = `${x},${y}`; if (!m.has(k)) m.set(k, shownAt(map, x, y)); return m.get(k); };
+    e = { key, as: wholeItem(it, map.os, G, at)[0] }; shownAs.set(it, e); return e.as;
+  }
   const asIs = (px, py) => [px, py];
   function holds(it, x, y) { // does the point lie in it?
+    const hx = hexSets.get(it.pts); if (hx) { const c = Geom.hexAt(hx.G, x, y); return hx.set.has(`${c.q},${c.r}`); }
+    if (it.whole && it.shape === 'brush') return fromStroke(it.pts, x, y) <= it.r;
     hitC = hitC || document.createElement('canvas').getContext('2d');
     if (it.shape === 'brush' && it.rough > 0) return hitC.isPointInPath(roughPath(it), x, y, 'nonzero'); // (XA4)
     if (it.shape === 'path' || it.shape === 'brush') {
@@ -3027,9 +3264,9 @@ void main(){ ivec2 p = ivec2(floor(v_uv * size)); float f = max(texelFetch(a, p,
 
   // (noSharp: the self-test's software graphics are slow; it switches the sharp tiles off where they are not the point.
   // noPill: and the progress pill, whose running maid would keep its window drawing all the while)
-  const api = { MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, twinOf, flatOf, svgPattern, findJoints, jointsOf, matInfo, bounds, hash, bake, areaAt, doorPlace, canWhole, wholeShape: (it, map) => (canWhole(it) && Geom.isHex(map.grid) ? wholeItem(it, map.os, hexGrid(map.grid), true)[0] : it), WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
+  const api = { wholeOf: (map) => wholeHexes(map).os, /* (for the checks: the things a drawing is painted as) */ MITER, isRing, MAX_SQUARES: 300, /* (XA3: how many squares a drawing may be across; the same number as OS_MAX in mapstate.js, which decides) */ DATA, FLOORS, MATERIALS, EDGES, LIVE_FX, RIPPLE_MAX, relOf, tileInfo, twinOf, flatOf, svgPattern, findJoints, jointsOf, matInfo, bounds, hash, bake, areaAt, holds, shownFloor: (map, x, y) => shownAt(map, x, y), shownPaint: (map, x, y) => shownAt(map, x, y, true), doorPlace, canWhole, wholeShape, WALLKITS, slotsOf, kitsAsRendered: false, keySig: () => `${sharpWant}|${densHas ? `${densHas.P},${densHas.sharpP}` : ''}|${api.noSharp}|${VERSION}`, hashCount: 0, slowBy: 0, noHitBox: false, failNext: false, noBreathe: false, forgetKept: () => { SIGHT.clear(); liveMemo = null; MASKS.clear(); maskPx = 0; }, // (what is kept between pictures and belongs to a drawing: let go when another campaign opens, and by the self-test)
     // (Speed 2, WB9) what a door's place depends on: the floors, the cuts and the wall lines, not the picture
-    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0]))), shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(upright(map)); return b && b.sharp; }, upright, aside, sharpNow, supported: () => !!gl2(), DEFAULT_MAT, DROP_FACES, RISE_FT, LIQUID, wallTex,
+    shapeSig: (os) => fingerprint(JSON.stringify(os.items.filter((it) => it.kind === 'area' || it.kind === 'cut' || it.kind === 'line').map((it) => [it.kind, it.shape, it.pts, it.r, it.w, it.edge, it.mat, it.rough || 0, ...(it.ew ? [it.ew] : [])]))), edgeW, edgeStep, EDGE_W, EDGE_W0, wallHalfAt, shadowOf, setSharp, setHas, warm, rest, rested: 0, glSync: false, restAfter: 60000, progsState, noCull: false, stats, noSharp: false, noPill: false, sharpOf: (map) => { const b = boxOf(upright(map)); return b && b.sharp; }, upright, aside, sharpNow, supported: () => !!gl2(), DEFAULT_MAT, DROP_FACES, RISE_FT, LIQUID, wallTex,
     // (for the self-test: the key of every sharp tile of a drawing, without making a picture)
     tileKeysOf: (map, lib) => {
       map = upright(map);

@@ -15,6 +15,7 @@ const Geom = require('./renderer/geom'); // (Enlarged: a token one size bigger s
 const NeonText = require('./renderer/neon-text'); // (7 Dec 2026: a neon sign of letters)
 const Plain = require('./renderer/plain-tokens'); // (25 Dec 2026: tokens without a picture)
 const FLOORS = require('./renderer/tile-data').tiles.filter((t) => t.kind === 'floor'); // (4.1: which floor of hexes stands for which of squares)
+const Hearing = require('./renderer/hearing'); // (Map sounds, 1 Jan 2027)
 const Travel = require('./renderer/travel'); // (16 Dec 2026: travel maps, the same sums as the windows)
 
 let seq = 1;
@@ -180,7 +181,8 @@ const OLD_TINT = { green: '#5c8a34', dry: '#9a8f4e', wheat: '#c8a548', autumn: '
 // same kind (fx, key os) makes it move
 const GROUND_KINDS = ['water', 'lava', 'acid', 'darkness', 'swamp'];
 // Beta 3.33: what fills a door or a window (the pieces of tablescape_doors_windows_dynamic)
-const DOOR_LEAVES = ['wood', 'metal', 'stone', 'portcullis'];
+const DOOR_LEAVES = ['wood', 'metal', 'stone', 'portcullis', 'wire'];
+const THRU_LEAVES = ['portcullis', 'wire']; // (1 Jan 2027: a grid: shut, it stops feet and lets sight and light through)
 const WINDOW_LEAVES = ['clear', 'leaded', 'stained', 'shutter', 'bars'];
 // Beta 3.27: how a floor mixes into the floor already there, by opacity alone: mixW squares wide (0: not at all), the
 // line made uneven by mixU (0–1), squares pushed in or out along the grid by mixT (0–1). (3.26's 'stones' / 'soft'
@@ -199,10 +201,11 @@ const noWas = (k, v) => (k === 'was' ? undefined : v); // (what a floor was on t
 const refOf = (t) => (t && (t.rel || t.path) ? { ...(t.rel ? { rel: String(t.rel) } : {}), ...(t.path ? { path: String(t.path) } : {}), ...(t.rel && t.was ? { was: String(t.was) } : {}) } : null); // (was: the floor it is on the other kind of grid, swapFloors)
 // a thing's furthest reach as a box: its points, wider by its own width (a passage's mitred bends reach far: ten
 // times its half width, to be on the safe side)
-function osBox(it) {
+// (g: with whole hexes also as far as those can reach)
+function osBox(it, g = 0) {
   let x0 = Infinity; let y0 = Infinity; let x1 = -Infinity; let y1 = -Infinity;
   for (const [x, y] of it.pts) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x > x1) x1 = x; if (y > y1) y1 = y; }
-  const pad = it.kind === 'line' ? (it.w || 0) : it.kind === 'pillar' ? (it.r || 0) * 1.5 : it.shape === 'path' ? 10 * (it.r || 0) : it.shape === 'brush' ? (it.r || 0) : 0;
+  const pad = (it.kind === 'line' ? (it.w || 0) : it.kind === 'pillar' ? (it.r || 0) * 1.5 : it.shape === 'path' ? 10 * (it.r || 0) : it.shape === 'brush' ? (it.r || 0) : 0) + (it.whole ? g * 1.16 : 0);
   return [x0 - pad, y0 - pad, x1 + pad, y1 + pad];
 }
 // 26 Nov 2026 (Glinn: "let's make a maximum size"): a drawn map is OS_MAX squares across and down at most. Its picture
@@ -233,7 +236,7 @@ function osTooBig(map, next) {
   const was = osSpan(map.os.items);
   return !was || now[0] < was[0] - E || now[1] < was[1] - E || now[2] > was[2] + E || now[3] > was[3] + E;
 }
-const osTouch = (it, cut) => { const a = osBox(it); const b = osBox(cut); return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]; };
+const osTouch = (it, cut, g) => { const a = osBox(it, g); const b = osBox(cut, g); return a[0] < b[2] && a[2] > b[0] && a[1] < b[3] && a[3] > b[1]; };
 // the things an erasing box or circle covers wholly are left out (a poured effect is not: it runs where its floor does)
 function dropCovered(items, cut, g = 1) {
   if (cut.kind !== 'cut' || !(cut.shape === 'rect' || cut.shape === 'round') || cut.pts.length < 2) return items;
@@ -249,14 +252,14 @@ function dropCovered(items, cut, g = 1) {
   const padOf = (it, q) => (items.some((o) => o !== it && floorish(o) && (mixes(o) || (floorish(it) && mixes(it))) && (() => { const b = osBox(o); return b[0] - PAD < q[2] && b[2] + PAD > q[0] && b[1] - PAD < q[3] && b[3] + PAD > q[1]; })()) ? PAD : 0);
   const covered = (it) => {
     if (it.kind === 'live' && it.shape === 'fill') return false;
-    const q = osBox(it); const all = (p) => inside(q[0] - p, q[1] - p) && inside(q[2] + p, q[1] - p) && inside(q[0] - p, q[3] + p) && inside(q[2] + p, q[3] + p);
+    const q = osBox(it, cut.whole ? 0 : g); const all = (p) => inside(q[0] - p, q[1] - p) && inside(q[2] + p, q[1] - p) && inside(q[0] - p, q[3] + p) && inside(q[2] + p, q[3] + p);
     if (!all(0)) return false;
     const p = padOf(it, q); return p ? all(p) : true;
   };
   const out = items.filter((it) => !covered(it));
   return out.length === items.length ? items : out;
 }
-const wholeOf = (it, shape) => (it.whole === true && ['rect', 'round', 'poly'].includes(shape) ? { whole: true } : {}); // (26 Dec 2026: on hexes its sharp edge goes round whole ones, oldschool.js wholeHexes)
+const wholeOf = (it, shape) => (it.whole === true && ['rect', 'round', 'poly', 'brush'].includes(shape) ? { whole: true } : {}); // (26 Dec 2026: on hexes its sharp edge goes round whole ones, oldschool.js wholeHexes)
 function cleanOsItem(it) {
   if (!it || typeof it !== 'object') return null;
   const id = typeof it.id === 'string' && it.id ? it.id : newId('o');
@@ -285,9 +288,10 @@ function cleanOsItem(it) {
     const need = shape === 'poly' ? 3 : shape === 'path' || shape === 'brush' ? 1 : 2;
     if (pts.length < need) return null;
     const out = { id, kind, shape, pts, r: r3(osNum(it.r, 0.5, 0.05, 50)), ...wholeOf(it, shape) };
-    if (shape === 'brush' && Number(it.rough) > 0) out.rough = r3(osNum(it.rough, 0, 0, 1)); // (XA4: a jagged edge; none is kept as nothing, so old drawings stay as they are)
+    if (shape === 'brush' && Number(it.rough) > 0 && !out.whole) out.rough = r3(osNum(it.rough, 0, 0, 1)); // (XA4: a jagged edge; none is kept as nothing, so old drawings stay as they are)
     if (kind === 'area') {
       Object.assign(out, { tile: refOf(it.tile), edge: it.edge === 'rise' || it.edge === 'drop' ? 'ledge' : OS_EDGES.includes(it.edge) ? it.edge : 'walls', mat: typeof it.mat === 'string' ? it.mat : 'stone_wall', level: Math.round(osNum(it.level, 0, -3, 3)) });
+      if ((out.edge === 'walls' || out.edge === 'rock') && Number(it.ew) > 0) out.ew = r3(osNum(it.ew, 0.45, 0.1, 10)); // (1 Jan 2027: how thick its walls or its rock are, in squares; none: as ever)
       Object.assign(out, mixOf(it)); // (Beta 3.27)
     }
     return out;
@@ -312,6 +316,7 @@ function cleanOs(o) {
   out.shadowAll = r3(osNum(o.shadowAll, 0, 0, 1));
   out.sight = o.sight !== false;
   const turn = cleanOsTurn(o.turn); if (turn) out.turn = turn;
+  if (Array.isArray(o.plan) && o.plan.length) out.plan = o.plan.filter((q) => Array.isArray(q) && q.length === 4 && q.every(Number.isFinite)).slice(-20000).map((q) => q.map(r3)); // (1 Jan 2027: the map's own walls that the bucket drew, where they stood: it finds the same rooms again)
   if (Array.isArray(o.cut) && o.cut.length) out.cut = [...new Set(o.cut.map(String))].slice(-5000); // (YH5: the drawn sight walls the GM removed or changed by hand: not made again)
   return out;
 }
@@ -321,7 +326,7 @@ function osCut(map, walls) {
   const mine = walls.filter((w) => w && w.os);
   if (!map.os || !mine.length) return;
   map.os.cut = [...new Set([...(map.os.cut || []), ...mine.map((w) => w.os)])].slice(-5000);
-  for (const w of mine) delete w.os;
+  for (const w of mine) { delete w.os; delete w.hand; }
 }
 // (Glinn 25 Dec 2026: turning a drawn map turns the drawing) os.turn { q, x, y }: how the drawing lies now against how it
 // was drawn: q quarter turns clockwise round the map's zero, then moved by x, y. Its picture and its walls for sight are
@@ -339,6 +344,7 @@ function turnOs(os, n, S) {
   const P = (x, y) => { const [a, b] = rot(x, y); return [r3(a + S[0]) || 0, r3(b + S[1]) || 0]; };
   os.items = os.items.map((it) => ({ ...it, pts: it.pts.map(([x, y]) => P(x, y)), ...(it.kind === 'stairs' ? { dir: (it.dir + n) % 4 } : {}) }));
   os.doors = os.doors.map((d) => { const [x1, y1] = P(d.x1, d.y1); const [x2, y2] = P(d.x2, d.y2); return { ...d, x1, y1, x2, y2 }; });
+  if (os.plan) os.plan = os.plan.map(([a, b, c, d]) => [...P(a, b), ...P(c, d)]);
   os.sun = ((((os.sun ?? 135) - 90 * n) % 360) + 360) % 360; // (its degrees run the other way round: 135 the top left, 45 the top right)
   const t = os.turn || { q: 0, x: 0, y: 0 }; const [x, y] = P(t.x, t.y);
   const next = cleanOsTurn({ q: t.q + n, x, y });
@@ -357,7 +363,21 @@ function swapFloors(os, hex) {
     return { ...it, tile: { rel: t.was && kin(t.was, t.rel) ? t.was : to.get(t.rel) || t.rel, was: t.rel } };
   });
 }
-const wallEdit = (p) => ['x1', 'y1', 'x2', 'y2', 'door', 'kind'].some((k) => k in p);
+// (26 Dec 2026) a drawn door moves: it stays the same door, so its wall for sight keeps its id and whether it is open; one
+// the GM had changed by hand in Walls (made secret, say) goes along as it is. d: the door at its new place; false: it is there already
+function osDoorTo(map, i, d) {
+  const o = map.os.doors[i]; if (['x1', 'y1', 'x2', 'y2'].every((k) => d[k] === o[k])) return false;
+  map.os.doors[i] = d;
+  if (map.os.cut) {
+    // (it lies in the middle of the wall, a little beside the drawn door; hand: os.result puts it at the new place and leaves it the GM's own)
+    const s = (map.grid && map.grid.size) || 1; const len = Math.hypot(o.x2 - o.x1, o.y2 - o.y1);
+    const own = map.os.sight && map.os.cut.includes(`d${d.id}`) && map.walls.find((w) => !w.os && (w.door || w.kind === 'window') && Math.hypot((w.x1 + w.x2 - o.x1 - o.x2) / 2, (w.y1 + w.y2 - o.y1 - o.y2) / 2) < 0.5 * s && Math.abs(Math.hypot(w.x2 - w.x1, w.y2 - w.y1) - len) < 0.1 * s);
+    if (own) { own.os = `d${d.id}`; own.hand = true; }
+    map.os.cut = map.os.cut.filter((k) => ![`d${d.id}`, `j${d.id}a`, `j${d.id}b`].includes(k)); if (!map.os.cut.length) delete map.os.cut;
+  }
+  return true;
+}
+const wallEdit = (p) => ['x1', 'y1', 'x2', 'y2', 'door', 'kind', 'thru'].some((k) => k in p);
 
 // Beta 3.25: each ground drawn has its effect (fx id 'og' + the item's id, os: the item); what the GM set on it in the
 // Effects panel (strength, colour, hidden) stays when the ground changes
@@ -524,7 +544,7 @@ function emptyMap(name = 'New map') {
     draw: [], // pen strokes and text labels
     marks: [], // pins, crosses, numbered dots, counters, GM notes
     round: { n: null, show: true }, // round counter (null = not counting)
-    walls: [], // { id, x1, y1, x2, y2, door: 0 wall | 1 door | 2 secret door, open, kind: (Prototype 14, plain walls only) 'window' | 'invisible', shut: (Beta 3.1) a closed window }
+    walls: [], // { id, x1, y1, x2, y2, door: 0 wall | 1 door | 2 secret door, open, kind: (Prototype 14, plain walls only) 'window' | 'invisible', shut: (Beta 3.1) a closed window, thru: (1 Jan 2027, doors only) see-through, a grid gate }
     areas: [], // { id, name, rings } areas the GM marked out to reveal in one click
     vision: { on: true, dim: 0.5 }, // line of sight; dim: explored ground nobody sees right now
     // how far the map was turned since it was made (see turnMap): frame for everything, pframe for what came in the
@@ -532,6 +552,36 @@ function emptyMap(name = 'New map') {
     frame: { ...FRAME0 }, pframe: { ...FRAME0 },
     snaps: [], // snapshots (2.1): the map's scenery saved to come back to, a timeline from left to right
   };
+}
+
+// ---------- Map sounds (1 Jan 2027): placed sounds (fx of the kind 'sound') and effects with a sound of their own ----------
+// a sound: preset (which, renderer/hearing.js KINDS), file (the GM's own file instead), reach (squares), vol, walls
+// ('silence' or 'ignore'; not set: muffle); hidden is its mute
+function soundFields(fx, p, media) {
+  if ('preset' in p && Hearing.kind(p.preset)) { fx.preset = p.preset; if (p.preset !== 'file') delete fx.file; }
+  if (p.path && media) { fx.file = { ...media(p.path) }; fx.file.name = String(p.name || fx.file.name || String(p.path).split(/[\\/]/).pop().replace(/\.[^.]+$/, '')).slice(0, 80); if (!('preset' in p)) fx.preset = 'file'; }
+  if ('reach' in p || fx.reach == null) fx.reach = Math.round(Hearing.reachOf(p.reach, (Hearing.kind(fx.preset) || { reach: 10 }).reach) * 100) / 100;
+  if ('vol' in p || fx.vol == null) fx.vol = Math.round(Hearing.volOf(p.vol) * 100) / 100;
+  if ('walls' in p) { if (p.walls === 'silence' || p.walls === 'ignore') fx.walls = p.walls; else delete fx.walls; }
+}
+const soundName = (fx) => (fx.file && fx.file.name) || (Hearing.kind(fx.preset) || { label: 'Sound' }).label;
+function ownSound(fx, v) {
+  const d = Hearing.ownOf(fx);
+  if (!d || !v || typeof v !== 'object') { delete fx.snd; return; }
+  const o = { ...fx.snd, ...v };
+  fx.snd = { vol: Math.round(Hearing.volOf(o.vol) * 100) / 100, reach: Math.round(Hearing.reachOf(o.reach, d.reach) * 100) / 100, ...(o.muted ? { muted: true } : {}) };
+}
+function cleanHear(h) {
+  if (!h || typeof h !== 'object') return undefined;
+  const o = {};
+  if (h.from === 'one' || h.from === 'table') o.from = h.from;
+  if (o.from === 'one' && typeof h.who === 'string') o.who = h.who;
+  const v = Hearing.volOf(h.vol, 1); if (v < 1) o.vol = Math.round(v * 100) / 100;
+  if (h.muted) o.muted = true;
+  return Object.keys(o).length ? o : undefined;
+}
+function soundsClean(list) {
+  return list.filter((f) => f.kind !== 'sound' || (Number.isFinite(f.x) && Number.isFinite(f.y)) || f.attachTo).map((f) => { if (f.kind === 'sound') soundFields(f, { reach: f.reach, vol: f.vol, walls: f.walls }); else if (f.snd) ownSound(f, f.snd); return f; });
 }
 
 // Fill in anything missing and upgrade older files.
@@ -606,8 +656,9 @@ function normalize(m) {
       out.floor = { stack: f.stack, n: Number.isFinite(Number(f.n)) ? Number(f.n) : 0, look };
     }
   }
+  out.fx = soundsClean(out.fx); { const h = cleanHear(out.hear); if (h) out.hear = h; else delete out.hear; } // (Map sounds)
   for (const f of out.fx) crowdUpgrade(f); // (6 Dec 2026: a crowd painted before keeps its look; in its snapshots too)
-  for (const s of out.snaps) if (Array.isArray(s.data.fx)) { s.data.fx = things(s.data.fx); for (const f of s.data.fx) crowdUpgrade(f); }
+  for (const s of out.snaps) if (Array.isArray(s.data.fx)) { s.data.fx = soundsClean(things(s.data.fx)); for (const f of s.data.fx) crowdUpgrade(f); }
   return out;
 }
 
@@ -1523,7 +1574,7 @@ function applyRaw(map, type, p, media) {
       if (!map.ground) return { changed: null };
       if (map.ground.kind === 'scene') { map.ground = groundSceneOf({ ...p, scene: map.ground.scene }, map.ground); return { changed: 'all' }; }
       for (const k of ['w', 'x', 'y']) if (Number.isFinite(Number(p[k]))) map.ground[k] = k === 'w' ? Math.max(0.05, Number(p[k])) : Number(p[k]);
-      return { changed: 'all' };
+      return { changed: 'all', label: p.label ? short(p.label, 60) : null };
     }
     case 'bg.turn': return turnMap(map, p);
     // 4.5: the map's look (Build → Map): brightness, contrast, saturation, warmth; it stays with the map, whatever picture it shows
@@ -1874,6 +1925,13 @@ function applyRaw(map, type, p, media) {
 
     // ---------- atmosphere effects and lights ----------
     case 'fx.add': {
+      if (p.kind === 'sound') { // (Map sounds, 1 Jan 2027) a sound placed on the map, or on a token that carries it
+        const fx = { id: newId('x'), kind: 'sound', preset: Hearing.kind(p.preset) ? p.preset : 'file', x: p.x ?? 0, y: p.y ?? 0, hidden: false, attachTo: p.attachTo || null };
+        soundFields(fx, p, media);
+        if (fx.preset === 'file' && !fx.file) return { changed: null };
+        map.fx.push(fx); travelFxNew(map, fx);
+        return { changed: 'all', selected: fx.id, label: `${soundName(fx)} placed` };
+      }
       const fx = {
         id: newId('x'), kind: p.kind === 'light' ? 'light' : p.kind === 'region' ? 'region' : 'emitter',
         preset: String(p.preset || 'glow'), x: p.x ?? 0, y: p.y ?? 0, r: p.r ?? 1,
@@ -1904,6 +1962,7 @@ function applyRaw(map, type, p, media) {
       // the party: what it carries, darkvision, how far it sees, locked to the grid
       if (fx.kind === 'light' && fx.preset === 'party') Object.assign(fx, partyFields(fx, p));
       if (p.byPhone) fx.eye = true; // (Prototype 14: a player's eye: it sits on the token and can't be grabbed off it)
+      if (p.snd) ownSound(fx, p.snd); // (Map sounds)
       map.fx.push(fx); travelFxNew(map, fx);
       return { changed: 'all', selected: fx.id, label: FXDATA.isLight(fx) ? `${lightName(fx)} placed` : 'Effect added' };
     }
@@ -1939,6 +1998,12 @@ function applyRaw(map, type, p, media) {
     case 'fx.update': {
       const fx = map.fx.find((x) => x.id === p.id);
       if (!fx) return { changed: null };
+      if (fx.kind === 'sound') { // (Map sounds)
+        Object.assign(fx, pick(p, ['x', 'y', 'hidden', 'attachTo']));
+        soundFields(fx, p, media);
+        return { changed: 'all', label: 'hidden' in p ? `${soundName(fx)} ${p.hidden ? 'muted' : 'unmuted'}` : undefined };
+      }
+      if ('snd' in p) ownSound(fx, p.snd); // (its own sound: off, or on with its volume and reach)
       if ('speed' in p && Number(p.speed) !== Number(fx.speed ?? 1)) fx.panc = FXDATA.phaseAnchor(fx, Date.now()); // M2: its clock goes on from here at the new Speed
       if (fx.preset === 'party' && Number.isFinite(fx.x) && Number.isFinite(fx.y) && Number.isFinite(Number(p.x)) && Number.isFinite(Number(p.y)) && (Math.abs(p.x - fx.x) > 1e-6 || Math.abs(p.y - fx.y) > 1e-6)) { fx.px = r3(fx.x); fx.py = r3(fx.y); } // (MP2: where the party's marker stood before this move)
       const crowdWas = fx.preset === 'crowd' ? FXDATA.crowdBase(fx) : null; // (Crowd: its look's 1× before this change)
@@ -1985,6 +2050,7 @@ function applyRaw(map, type, p, media) {
         if (fx.preset === 'neon') neonFields(fx, p); // (Neon sign)
         if (fx.preset === 'rise') riseFields(fx, p); // (Rise)
         sunFields(fx, p, true); // (review 14 Dec 2026: Sun through leaves, God rays)
+        if (p.snd) ownSound(fx, p.snd); // (Map sounds)
         map.fx.push(fx);
       }
       if (p.tile && Travel.inBox(fx)) {
@@ -2045,6 +2111,7 @@ function applyRaw(map, type, p, media) {
         if (fx.preset === 'neon') neonFields(fx, p); // (Neon sign)
         if (fx.preset === 'rise') riseFields(fx, p); // (Rise)
         sunFields(fx, p, true); // (review 14 Dec 2026)
+        if (p.snd) ownSound(fx, p.snd); // (Map sounds)
         map.fx.push(fx);
       }
       if (fx.kind !== 'region') return { changed: null };
@@ -2100,6 +2167,7 @@ function applyRaw(map, type, p, media) {
       if (p.wave) fx.wave = ['pulse', 'sputter'].includes(p.wave) ? p.wave : null;
       if (p.sat != null && fx.color) fx.sat = Math.min(1, Math.max(0, Number(p.sat) || 0));
       if (p.r > 0) fx.r = r3(p.r);
+      if (p.snd) ownSound(fx, p.snd); // (Map sounds)
       map.fx.push(fx); travelFxNew(map, fx);
       return { changed: 'all', selected: fx.id, label: `${d.label} placed`, id: fx.id };
     }
@@ -2136,6 +2204,7 @@ function applyRaw(map, type, p, media) {
       const fx = map.fx.find((x) => x.id === p.id);
       if (!fx) return { changed: null };
       map.fx = map.fx.filter((x) => x.id !== p.id);
+      if (fx.kind === 'sound') return { changed: 'all', label: `${soundName(fx)} removed` };
       return { changed: 'all', label: FXDATA.isLight(fx) ? `${lightName(fx)} removed` : 'Effect removed' };
     }
     case 'fx.anchor': { // Second Builder (second-sun-sand-gears): a windmill's angle and rate, from the GM (no undo step)
@@ -2468,7 +2537,7 @@ function applyRaw(map, type, p, media) {
       const n0 = map.os.items.length;
       for (const cut of list) if (cut.kind === 'cut') map.os.items = dropCovered(map.os.items, cut, (map.grid && map.grid.size) || 1);
       const gone = n0 - map.os.items.length;
-      if (gone) list = list.filter((cut) => cut.kind !== 'cut' || !(cut.shape === 'rect' || cut.shape === 'round') || map.os.items.some((it) => osTouch(it, cut)));
+      if (gone) list = list.filter((cut) => cut.kind !== 'cut' || !(cut.shape === 'rect' || cut.shape === 'round') || map.os.items.some((it) => osTouch(it, cut, (map.grid && map.grid.size) || 1)));
       if (!list.length) { syncGround(map); return { changed: 'all', label: 'Erased' }; }
       map.os.items.push(...list);
       for (const it of list) if (it.kind === 'live' && it.fx === 'none' && it.shape !== 'fill') { // (YH11: Draw → Style's Erase takes what Effects painted there too)
@@ -2485,7 +2554,7 @@ function applyRaw(map, type, p, media) {
       const i = map.os.items.findIndex((x) => x.id === p.id);
       if (i < 0) return { changed: null };
       const mixing = 'mixW' in p || 'mixU' in p || 'mixT' in p ? { mix: undefined } : {}; // (a 3.26 floor set anew)
-      const next = cleanOsItem({ ...map.os.items[i], ...mixing, ...pick(p, ['tile', 'edge', 'mat', 'face', 'level', 'pts', 'r', 'w', 'h', 'round', 'dir', 'preset', 'mixW', 'mixU', 'mixT']), id: p.id });
+      const next = cleanOsItem({ ...map.os.items[i], ...mixing, ...('edge' in p && p.edge !== map.os.items[i].edge ? { ew: null } : {}), ...pick(p, ['tile', 'edge', 'mat', 'ew', 'face', 'level', 'pts', 'r', 'w', 'h', 'round', 'dir', 'preset', 'mixW', 'mixU', 'mixT']), id: p.id });
       if (!next || JSON.stringify(next, noWas) === JSON.stringify(cleanOsItem(map.os.items[i]), noWas)) return { changed: null }; // (26 Dec 2026: the same again is no undo step)
       if (('pts' in p || 'r' in p || 'w' in p) && osTooBig(map, map.os.items.map((x, n) => (n === i ? next : x)))) return { changed: null, tooBig: OS_MAX }; // (a drawn map's maximum size)
       map.os.items[i] = next;
@@ -2503,11 +2572,33 @@ function applyRaw(map, type, p, media) {
     }
     case 'os.door': { // a door, secret door or window on a drawn wall (the segment it covers)
       if (!map.os) return { changed: null };
-      const d = cleanOs({ doors: [{ ...p, id: newId('od') }] }).doors[0];
+      // (26 Dec 2026) p.id: one that is there moves (Draw: dragged along its wall), see osDoorTo
+      const i = p.id ? map.os.doors.findIndex((x) => x.id === p.id) : -1; if (p.id && i < 0) return { changed: null };
+      const d = cleanOs({ doors: [i < 0 ? { ...p, id: newId('od') } : { ...map.os.doors[i], ...pick(p, ['x1', 'y1', 'x2', 'y2']) }] }).doors[0];
       if (!d) return { changed: null };
+      if (i >= 0) {
+        if (!osDoorTo(map, i, d)) return { changed: null };
+        return { changed: 'all', label: d.kind === 'window' ? 'Window moved' : d.door === 2 ? 'Secret door moved' : 'Door moved' };
+      }
       if (Array.isArray(p.replace)) { const gone = new Set(p.replace); map.os.doors = map.os.doors.filter((x) => !gone.has(x.id)); } // (Beta 3.33: the doors it lies over)
       map.os.doors.push(d);
       return { changed: 'all', label: d.kind === 'window' ? 'Window added' : d.door === 2 ? 'Secret door added' : 'Door added' };
+    }
+    // (1 Jan 2027, Glinn: walls that were placed can be changed) what a drag in Draw moved, in one undo step: items [{ id, pts }],
+    // the doors in them (doors: [{ id, x1, y1, x2, y2 }], gone: no room for them any more) and the lights on them
+    // (renderer/oldschool-pick.js works out which)
+    case 'os.move': {
+      if (!map.os || !Array.isArray(p.items)) return { changed: null };
+      const to = new Map(p.items.filter((x) => x && Array.isArray(x.pts)).map((x) => [x.id, x.pts])); let n = 0; let bad = false;
+      const items = map.os.items.map((x) => { if (!to.has(x.id)) return x; const q = cleanOsItem({ ...x, pts: to.get(x.id) }); if (!q || q.pts.length !== to.get(x.id).length) { bad = true; return x; } if (JSON.stringify(q.pts) !== JSON.stringify(x.pts)) n++; return q; });
+      if (bad || !n) return { changed: null };
+      if (osTooBig(map, items)) return { changed: null, tooBig: OS_MAX }; // (a drawn map's maximum size)
+      map.os.items = items;
+      for (const q of p.doors || []) { const i = map.os.doors.findIndex((x) => x.id === q.id); const d = i < 0 ? null : cleanOs({ doors: [{ ...map.os.doors[i], ...pick(q, ['x1', 'y1', 'x2', 'y2']) }] }).doors[0]; if (d) osDoorTo(map, i, d); }
+      if (Array.isArray(p.gone) && p.gone.length) { const gone = new Set(p.gone); map.os.doors = map.os.doors.filter((x) => !gone.has(x.id)); }
+      for (const q of p.lights || []) { const f = map.fx.find((x) => x.id === q.id && x.holder); if (f && [q.x, q.y].every(Number.isFinite)) { f.x = r3(q.x); f.y = r3(q.y); if (Number.isFinite(q.rotation)) f.rotation = ((Math.round(q.rotation) % 360) + 360) % 360; } }
+      syncGround(map);
+      return { changed: 'all', label: short(p.label || 'Wall moved', 60) };
     }
     case 'os.set': { // the map's sun (where the light comes from), and whether walls for sight follow the drawing
       if (!map.os) return { changed: null };
@@ -2525,9 +2616,43 @@ function applyRaw(map, type, p, media) {
       map.os = defaultOs(); map.grid = { ...map.grid, show: false };
       return { changed: 'all', label: 'A drawn map' };
     }
+    // (1 Jan 2027, Glinn: "Load UVTT file -> Fill sections based on walls") Draw over a map that has a picture: the picture
+    // becomes the drawing's Ground, once and right where it lay; its walls, doors, lights and tokens stay
+    case 'os.over': {
+      if (map.os || !map.bg || map.bg.kind !== 'image' || map.bg.rotation || !(p.w > 0) || ![p.x, p.y].every(Number.isFinite)) return { changed: null };
+      const { path, rel, name } = map.bg;
+      map.ground = { ...(path ? media(path) : { rel, name }), kind: 'picture', once: true, w: r4g(p.w), x: r4g(p.x), y: r4g(p.y) };
+      map.bg = null; map.os = defaultOs();
+      return { changed: 'all', label: 'Draw over the map' };
+    }
+    // The bucket: floors (items), the wall lines (lines) and doors made of the map's own walls that stand round them. take:
+    // [{ id, a, b, door }]: that wall from a to b (shares of it) is drawn from now on, the rest of it stays as it was. Until
+    // the picture is made it goes on as a wall of the drawing's (os), so sight never opens in between; a door keeps its name
+    // and whether it stands open or is locked. drop: the bucket's own floors from before in the same rooms
+    case 'os.fill': {
+      if (!map.os) return { changed: null };
+      const floors = (p.items || []).map(cleanOsItem).filter(Boolean); if (!floors.length) return { changed: null };
+      const drop = new Set(p.drop || []); const next = [...map.os.items.filter((x) => !drop.has(x.id)), ...floors, ...(p.lines || []).map(cleanOsItem).filter(Boolean)];
+      if (osTooBig(map, next)) return { changed: null, tooBig: OS_MAX };
+      const take = new Map(); for (const q of p.take || []) if (q && q.b > q.a) { if (!take.has(q.id)) take.set(q.id, []); take.get(q.id).push(q); }
+      const doors = []; const plan = [];
+      map.walls = map.walls.flatMap((w) => {
+        const T = take.get(w.id); if (!T || w.os) return [w];
+        if (w.door || w.kind === 'window') { const d = cleanOs({ doors: [{ id: newId('od'), x1: w.x1, y1: w.y1, x2: w.x2, y2: w.y2, door: w.door, kind: w.kind, ...(w.thru ? { leaf: 'portcullis' } : {}) }] }).doors[0]; doors.push(d); return [{ ...w, os: `d${d.id}` }]; }
+        const out = []; let at = 0; const piece = (a, b, more) => { const q = wallOf([w.x1 + (w.x2 - w.x1) * a, w.y1 + (w.y2 - w.y1) * a, w.x1 + (w.x2 - w.x1) * b, w.y1 + (w.y2 - w.y1) * b], 0, w.kind); if (q) out.push({ ...q, ...(a <= 0 && b >= 1 ? { id: w.id } : {}), ...more }); };
+        for (const q of T.sort((x, y) => x.a - y.a)) { const a = Math.max(at, Math.min(1, q.a)); const b = Math.max(a, Math.min(1, q.b)); if (a > at) piece(at, a); if (b > a) { piece(a, b, { os: `f${newId('w')}` }); plan.push([w.x1 + (w.x2 - w.x1) * a, w.y1 + (w.y2 - w.y1) * a, w.x1 + (w.x2 - w.x1) * b, w.y1 + (w.y2 - w.y1) * b].map(r3)); } at = b; }
+        if (at < 1) piece(at, 1);
+        return out;
+      });
+      for (const q of p.back || []) { const w = wallOf(q, 0); if (w) map.walls.push(w); } // (walls that rock stood for, when its floor gets an edge that stops no sight)
+      if (plan.length) map.os.plan = [...(map.os.plan || []), ...plan].slice(-20000);
+      map.os.items = next; map.os.doors = [...map.os.doors, ...doors];
+      syncGround(map);
+      return { changed: 'all', label: floors.length === 1 ? 'Floor filled' : `${floors.length} floors filled` };
+    }
     case 'os.clear': {
       if (!map.os || (!map.os.items.length && !map.os.doors.length)) return { changed: null };
-      map.os.items = []; map.os.doors = []; delete map.os.cut; delete map.os.turn; // (YH5: a new drawing: nothing of it was changed by hand yet)
+      map.os.items = []; map.os.doors = []; delete map.os.cut; delete map.os.plan; delete map.os.turn; // (YH5: a new drawing: nothing of it was changed by hand yet)
       syncGround(map);
       return { changed: 'all', label: 'Drawing cleared' };
     }
@@ -2550,13 +2675,14 @@ function applyRaw(map, type, p, media) {
         const cut = new Set(map.os.cut || []); // (YH5)
         if (map.os.sight) {
           for (const q of p.walls) {
-            const w = wallOf(q.c || q, q.door || 0, q.kind);
+            const w = wallOf(q.c || q, q.door || 0, q.kind, q.thru);
             if (!w) continue;
             w.os = String(q.key || w.id);
             if (cut.has(w.os)) continue;
             if (Array.isArray(q.bk) && q.bk.length === 2 && !w.door) w.bk = q.bk.map((v) => r3(Math.min(1000, Math.max(0, Number(v) || 0)))); // (how deep what is built lies behind it, left and right: the fog can uncover that, vision.js)
             const old = was.get(w.os);
-            if (old) { w.id = old.id; if (w.door || w.kind === 'window') { w.open = !!old.open; if (old.shut) w.shut = true; } }
+            if (old && old.hand) { w.door = old.door; if (old.thru) w.thru = true; else delete w.thru; if (old.kind) w.kind = old.kind; else delete w.kind; delete w.os; map.os.cut = [...(map.os.cut || []), q.key].slice(-5000); } // (26 Dec 2026: a door the GM had changed by hand, dragged in Draw)
+            if (old) { w.id = old.id; if (w.door || w.kind === 'window') { w.open = !!old.open; if (old.shut) w.shut = true; if (old.locked && w.door) w.locked = true; } }
             map.walls.push(w);
           }
           wallLightsFollow(map); // (Beta 3.54: a wall light goes with its wall)
@@ -2570,7 +2696,7 @@ function applyRaw(map, type, p, media) {
       const door = p.door === 2 ? 2 : p.door ? 1 : 0;
       const added = [];
       for (const q of p.segs || []) {
-        const w = wallOf(q, door, p.kind);
+        const w = wallOf(q, door, p.kind, p.thru);
         if (w) { map.walls.push(w); added.push(w); }
       }
       if (!added.length) return { changed: null };
@@ -2614,7 +2740,9 @@ function applyRaw(map, type, p, media) {
         if (open) delete w.shut; else w.shut = true;
         return { changed: 'all', label: open ? 'Window opened' : 'Window closed' };
       }
+      if (w.locked && !('open' in p)) return { changed: null }; // (1 Jan 2027: a locked door only opens when told to, never by a switch)
       w.open = 'open' in p ? !!p.open : !w.open;
+      if (w.open) delete w.locked;
       return { changed: 'all', label: w.open ? 'Door opened' : 'Door closed' };
     }
     case 'wall.split': { // put a door into a wall: the wall keeps its two ends, the door sits in between
@@ -2629,7 +2757,7 @@ function applyRaw(map, type, p, media) {
       const i = map.walls.indexOf(w);
       const parts = [];
       if (t0 * L > 0.02) parts.push(Object.assign(wallOf([w.x1, w.y1, ax, ay], 0, w.kind), w.shut ? { shut: true } : {}));
-      const d = wallOf([ax, ay, bx, by], p.door === 2 ? 2 : 1);
+      const d = wallOf([ax, ay, bx, by], p.door === 2 ? 2 : 1, null, p.thru);
       parts.push(d);
       if ((1 - t1) * L > 0.02) parts.push(Object.assign(wallOf([bx, by, w.x2, w.y2], 0, w.kind), w.shut ? { shut: true } : {}));
       if (w.file) for (const q of parts) if (q) q.file = true; // (bug hunt SV9, 30 Nov 2026: a wall that came with the picture's walls file still turns with the picture when a door is put into it)
@@ -2640,16 +2768,17 @@ function applyRaw(map, type, p, media) {
     }
     case 'wall.import': // walls (and lights) from a file, already in map inches
       if (p.replace) { osCut(map, map.walls); map.walls = []; map.fx = map.fx.filter((f) => !f.imported); } // a new walls file replaces what an older one brought (audit 25 Dec 2026: osCut as in wall.clear, or a drawn map's own walls come back with its next picture)
-      for (const q of p.walls || []) { const w = wallOf(q, q[4] || 0); if (w) { if (q[5]) w.open = true; w.file = true; map.walls.push(w); } }
+      for (const q of p.walls || []) { const w = wallOf(q, q[4] || 0, null, q[6]); if (w) { if (q[5]) w.open = true; w.file = true; map.walls.push(w); } }
       for (const L of p.lights || []) map.fx.push({ id: newId('x'), kind: 'light', preset: 'light', x: L.x, y: L.y, r: 1, color: L.color || '#ffd9a0', intensity: L.intensity ?? 1, hidden: false, attachTo: null, density: 1, speed: 1, bright: L.bright, dim: L.dim, flicker: false, imported: true });
       if (p.grid) { const wasHex = Geom.isHex(map.grid); Object.assign(map.grid, pick(p.grid, ['type', 'size', 'angle', 'ox', 'oy']), { file: true }); if (map.os && Geom.isHex(map.grid) !== wasHex) swapFloors(map.os, !wasHex); } // (4.1: the floors as in grid.update)
       if (p.bg && map.bg) Object.assign(map.bg, pick(p.bg, ['x', 'y', 'scale', 'span']));
       map.vision.on = true;
       return { changed: 'all', label: p.label || `${(p.walls || []).length} walls loaded` };
     case 'vision.update':
-      Object.assign(map.vision, pick(p, ['on', 'dim', 'rock']));
+      Object.assign(map.vision, pick(p, ['on', 'dim', 'rock', 'toks']));
+      if (map.vision.toks) map.vision.toks = true; else delete map.vision.toks; // (tokens out of sight stay on the TV)
       map.vision.on = !!map.vision.on;
-      map.vision.dim = Math.min(0.95, Math.max(0, num(map.vision.dim, 0.5)));
+      map.vision.dim = Math.min(1, Math.max(0, num(map.vision.dim, 0.5)));
       if (map.vision.rock != null) map.vision.rock = Math.round(Math.min(4, Math.max(0, num(map.vision.rock, 2.5))) * 4) / 4; // (squares of rock uncovered behind a wall in sight; 0: none; not set: 2.5)
       return { changed: 'all' };
 
@@ -2661,6 +2790,14 @@ function applyRaw(map, type, p, media) {
       if ('muted' in p) { if (p.muted) o.muted = true; else delete o.muted; }
       map.murmur = { ...map.murmur, [p.which]: o };
       return { changed: 'all', label: 'muted' in p ? `${p.which === 'crowd' ? 'Crowd' : 'Traffic'} ${p.muted ? 'muted' : 'unmuted'}` : null };
+    }
+
+    // (Map sounds) who hears the placed sounds (the heroes, one of them, the table's view), and one volume and mute for all
+    case 'hear.set': {
+      const o = cleanHear({ ...map.hear, ...pick(p, ['from', 'who', 'vol', 'muted']) });
+      if (JSON.stringify(o) === JSON.stringify(cleanHear(map.hear))) return { changed: null };
+      if (o) map.hear = o; else delete map.hear;
+      return { changed: 'all', label: 'muted' in p ? `Placed sounds ${p.muted ? 'muted' : 'unmuted'}` : 'from' in p ? 'Heard from changed' : null };
     }
 
     // ---------- travel maps (16 Dec 2026) ----------
@@ -2852,11 +2989,12 @@ function floorRounds(map, p, by) {
 const r3 = (v) => Math.round(v * 1000) / 1000;
 // Prototype 14: a window lets sight and light through, an invisible wall everything but feet (both stop movement)
 const WALL_KINDS = ['window', 'invisible'];
-function wallOf(q, door, kind) {
+function wallOf(q, door, kind, thru) {
   const c = (Array.isArray(q) ? q.slice(0, 4) : [q.x1, q.y1, q.x2, q.y2]).map(Number);
   if (!c.every(Number.isFinite) || Math.hypot(c[2] - c[0], c[3] - c[1]) < 0.01) return null;
   const w = { id: newId('w'), x1: r3(c[0]), y1: r3(c[1]), x2: r3(c[2]), y2: r3(c[3]), door: door === 2 ? 2 : door ? 1 : 0, open: false };
   if (!w.door && WALL_KINDS.includes(kind)) w.kind = kind;
+  if (w.door === 1 && thru) w.thru = true;
   return w;
 }
 // (audit 25 Dec 2026) a wall is cut up (a door put into it, another wall joined to it): a light hanging on it hangs on the
@@ -2908,7 +3046,11 @@ function updateWall(w, p) {
   for (const k of ['x1', 'y1', 'x2', 'y2']) if (k in p && Number.isFinite(Number(p[k]))) w[k] = r3(Number(p[k]));
   if ('door' in p) { w.door = p.door === 2 ? 2 : p.door ? 1 : 0; if (!w.door) w.open = false; if (w.door) delete w.kind; }
   if ('open' in p && w.door) w.open = !!p.open;
+  if ('locked' in p && w.door) { if (p.locked) { w.locked = true; w.open = false; } else delete w.locked; } // (1 Jan 2027: a locked door is a shut one; it opens only when the GM says so)
+  if (w.open || !w.door) delete w.locked;
   if ('kind' in p && !w.door) { if (WALL_KINDS.includes(p.kind)) w.kind = p.kind; else delete w.kind; }
+  if ('thru' in p) { if (p.thru) w.thru = true; else delete w.thru; }
+  if (w.door !== 1) delete w.thru; // (a secret door looks like the wall)
   if (w.kind !== 'window') delete w.shut; // (Beta 3.1: only a window is open or closed that way)
 }
 
@@ -3065,9 +3207,9 @@ function detach(map, token) {
     if (it.attachTo !== token.id) continue;
     it.attachTo = null; it.x = token.x; it.y = token.y; if (token.hidden) it.hidden = true; // (audit 25 Dec 2026: what a hidden token carried was not seen: it stays hidden, and does not light up on the TV)
     // (audit 25 Dec 2026: on a travelling map where the token shows now, in the ground's own frame: its torch jumped as far as the party had come)
-    if (Travel.active(map.travel) && Number.isFinite(token.x) && it.kind) {
+    if (Travel.active(map.travel) && Number.isFinite(token.x)) { // (27 Dec 2026: its aura too)
       const o = Travel.tokOff(token, map.travel, map.layers); const g = (map.grid && map.grid.size) || 1;
-      it.x = r3(token.x + o[0] * g); it.y = r3(token.y + o[1] * g); if (Travel.fxGround(it)) travelFxNew(map, it);
+      it.x = r3(token.x + o[0] * g); it.y = r3(token.y + o[1] * g); if (it.kind && Travel.fxGround(it)) travelFxNew(map, it);
     }
   }
 }
@@ -3112,7 +3254,7 @@ const NO_HISTORY = new Set(['bg.pin', 'fog.bake']);
 // what an undo step was, in words (the undo and redo arrows say it)
 const STEP_WORDS = [
   [/^fog\.|^area\./, 'Fog'], [/^layer\.add/, 'Placing'], [/^layer\.(remove|purge)/, 'Removing'], [/^layer\./, 'Token or asset change'],
-  [/^fx\.add/, 'New effect or light'], [/^fx\.remove/, 'Removing an effect'], [/^fx\./, 'Effect or light change'],
+  [/^hear\./, 'Placed sounds'], [/^fx\.add/, 'New effect or light'], [/^fx\.remove/, 'Removing an effect'], [/^fx\./, 'Effect or light change'],
   [/^spell\.add|^spell\.burst/, () => `${cap1(FXDATA.current().areas.one)} area`], [/^spell\./, () => `${cap1(FXDATA.current().areas.one)} area change`], // (5 Dec 2026, the review: the ruleset's word)
   [/^wall\.import/, 'Walls from a file'], [/^wall\.(door|split)/, 'Door'], [/^wall\./, 'Walls'], // (YT16: a door opened or put in says Door)
   // (audit YJ29: they sat inside the comment above, so a wall step said "Last change")
@@ -3257,7 +3399,7 @@ class History {
 
 // (UI audit VI3: 'look', the map's colours: Ctrl Z took a step for them and then put nothing back)
 // (bug hunt SV3, 30 Nov 2026: 'triggers' and 'wind', for the same reason: Remove trigger → Undo said "Undone" and the trigger stayed gone)
-const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os', 'triggers', 'wind', 'ground', 'murmur', 'travel', 'travelStart']; // (audit 25 Dec 2026: murmur, the crowd's and the traffic's Mute and volume: their Undo said "Undone" and did nothing; 17 Dec 2026: travel, so Undo of Reset to normal puts the travel back with the things it moved; any other step keeps the travel as it is: restore; 9 Dec 2026: ground, the Ground under the map: its Undo did nothing; Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
+const SNAP_KEYS = ['look', 'bg', 'view', 'layers', 'grid', 'fog', 'fx', 'spells', 'weather', 'light', 'draw', 'marks', 'round', 'walls', 'vision', 'areas', 'frame', 'pframe', 'atlas', 'os', 'triggers', 'wind', 'ground', 'murmur', 'hear', 'travel', 'travelStart']; // (audit 25 Dec 2026: murmur, the crowd's and the traffic's Mute and volume: their Undo said "Undone" and did nothing; 17 Dec 2026: travel, so Undo of Reset to normal puts the travel back with the things it moved; any other step keeps the travel as it is: restore; 9 Dec 2026: ground, the Ground under the map: its Undo did nothing; Beta 3.12: atlas, a world map's mist and weather; Beta 3.22: os, an Oldschool map's drawing)
 // Speed 3 (WC5): an undo step was a copy of the whole map, the drawing of an Oldschool map included: a big drawing
 // left 6 to 17 steps of its 80, and every command copied all of it before it was known to change anything. The
 // things and doors of a drawing are never changed in place (a command puts a new one in the old one's place), so a
@@ -3380,4 +3522,5 @@ function restore(map, snap, keepTravel = false) {
   if (snap.dropBelow && map.live && map.live.drop) map.live.drop = { ...map.live.drop, below: snap.dropBelow }; }
 
 module.exports = {
+  soundName,
   hexOn, bigSnap, CHANGE, travelHalt, travelAnew, markStep, layerStep, dropCovered, cleanLive, defaultOs, cleanOs, emptyMap, normalize, apply, expire, recordSeen, recordSight, newId, History, defaultGrid, okMeta, sceneOf, sceneMatches, sceneStats, sightStats, sizeOf, OS_MAX, HIST_MAP_MAX, HIST_POOL_MAX };

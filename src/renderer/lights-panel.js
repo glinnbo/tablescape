@@ -9,12 +9,12 @@
 
 const LightsPanel = (() => {
   const { h, iconEl, toast, dialog, openMenu } = UI;
-  const KIND = { lan: ['wifi', 'Govee on your network'], cloud: ['cloud', 'Govee cloud (about a second late, no flashes)'], ikea: ['router', 'IKEA gateway (fades, no flashes)'] };
+  const KIND = { lan: ['wifi', 'Govee on your network'], cloud: ['cloud', 'Govee cloud (about a second late, no flashes)'], ikea: ['router', 'IKEA gateway (fades, no flashes)'], hue: ['router', 'Hue Bridge (fades, one flash)'] };
 
   function create(ctx) {
     const S = () => ctx.state();
     const c = () => ctx.ctl;
-    const L = () => S().lights || { lamps: [], lan: {}, cloud: {}, ikea: {} };
+    const L = () => S().lights || { lamps: [], lan: {}, cloud: {}, ikea: {}, hue: {} };
     const act = async (a, p) => { const r = await window.ts.lights(a, p); if (r && r.error) toast(r.error, { kind: 'error', ms: 5000 }); ctx.refresh(); return r; };
 
     const Setup = LightsSetup.create({ state: () => ctx.state(), refresh: () => ctx.refresh(), ctl: ctx.ctl, openTune: () => openTune() });
@@ -50,7 +50,7 @@ const LightsPanel = (() => {
       c().bind(() => {
         const v = L(); const lamps = v.lamps || [];
         const has = (k) => lamps.some((x) => x.kind === k);
-        const bad = ['ikea', 'lan', 'cloud'].map((k) => v[k] || {}).find((x) => x.state === 'error');
+        const bad = ['ikea', 'hue', 'lan', 'cloud'].map((k) => v[k] || {}).find((x) => x.state === 'error');
         const off = lamps.filter((x) => !x.online).length;
         const t = !v.started || !lamps.length ? '' : bad ? (bad.msg || 'The lamps cannot be reached')
           : has('lan') && (v.lan || {}).state === 'none' ? 'No Govee lamp answered'

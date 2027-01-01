@@ -101,6 +101,7 @@ const CommandSearch = (() => {
           if (!e.label || !(e.kind === 'region' || e.kind === 'emitter')) continue;
           put({ key: `fx:${e.kind}:${e.id}`, group: 'Effects', rank: 2.5, label: e.label, sub: `Effects · ${e.kind === 'region' ? 'you paint it' : 'you place it'}`, icon: e.icon || 'flame', acts: [act(e.kind === 'region' ? 'Paint' : 'Place', () => ctx.armEffect(e))] });
         }
+        for (const k of Hearing.KINDS) if (!k.effect) put({ key: `snd:${k.id}`, group: 'Effects', rank: 2.55, label: `${k.label} sound`, sub: 'Effects · Sounds', icon: k.icon, acts: [act('Place', () => ctx.armSound(k.id))] }); // (Map sounds)
         for (const w of FXDATA.WEATHER || []) if (w.id !== 'none') put({ key: `wx:${w.id}`, group: 'Effects', rank: 2.4, label: w.label, sub: 'Weather · this map', icon: w.icon || 'cloud', get acts() { return [swap({ kind: 'weather', ref: w.layers || [], label: w.label }, 'Set')]; } });
         for (const md of FXDATA.MOODS || []) put({ key: `mood:${md.id}`, group: 'Effects', rank: 2.3, label: md.label, sub: 'Time of day · this map', icon: md.icon || 'sun', acts: [act('Set', () => ctx.hot({ kind: 'light', ref: md.id, label: md.label }))] });
       }

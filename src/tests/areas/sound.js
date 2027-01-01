@@ -124,11 +124,11 @@ module.exports = (area) => {
   // slider): a row for each sound of the table that goes on; its speaker mutes it and brings it back
   area.quick('the rows under the preview: each sound on the table with its mute and its volume, the crowd too', async (t) => {
     const m = t.L();
-    const rows = () => t.g(`Object.fromEntries([...document.querySelectorAll('#table-ctl .hud-sound:not(.leave)')].map((r) => [r.dataset.hud, { name: r.querySelector('[data-from]').textContent, from: r.querySelector('[data-from]').dataset.from, tip: r.querySelector('[data-from]').dataset.tip, muted: r.classList.contains('muted'), vol: r.querySelector('.hud-vol') && Number(r.querySelector('.hud-vol').value), green: r.classList.contains('c-green') }]))`);
+    const rows = () => t.g(`Object.fromEntries([...document.querySelectorAll('#table-ctl .hud-sound:not(.leave)')].map((r) => [r.dataset.hud, { name: r.querySelector('[data-from]').textContent, from: r.querySelector('[data-from]').dataset.from, tip: r.querySelector('[data-from]').dataset.tip, muted: r.classList.contains('muted'), vol: r.querySelector('.hud-vol') && UI.volAt(r.querySelector('.hud-vol').value), green: r.classList.contains('c-green') }]))`);
     const has = (k, ok = () => true, what = k) => t.until(async () => { const r = (await rows())[k]; return r && ok(r) && r; }, 6000, what);
     const press = (k) => t.g(`document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .icon-btn').click()`);
     // the slider, moved as by hand: a few steps, then let go
-    const slide = (k, v) => t.g(`(async () => { const i = document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .hud-vol'); window.__sl = i; for (const x of [0.9, 0.5, ${v}]) { i.value = x; i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 60)); } i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+    const slide = (k, v) => t.g(`(async () => { const i = document.querySelector('#table-ctl .hud-row[data-hud="${k}"] .hud-vol'); window.__sl = i; for (const x of [0.9, 0.5, ${v}]) { i.value = UI.volPos(x); i.dispatchEvent(new Event('input', { bubbles: true })); await new Promise((r) => setTimeout(r, 60)); } i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
     const ch = t.store.chapterOf(m.id); const before = ch && ch.ambience ? ch.ambience.volume : null;
     if (ch && ch.ambience) {
       const r = await has('snd:chapter', undefined, 'the chapter\'s ambience in a row');
@@ -141,6 +141,9 @@ module.exports = (area) => {
       await has('snd:chapter', (x) => !x.muted, 'and brings it back');
       await slide('snd:chapter', 0.3);
       await t.until(() => Math.abs(t.store.chapterOf(m.id).ambience.volume - 0.3) < 0.001, 3000, 'its slider sets its volume');
+      // (1 Jan 2027, Glinn) a third of the way is 10 %, as in the Sound panel
+      await t.g(`(() => { const i = document.querySelector('#table-ctl .hud-row[data-hud="snd:chapter"] .hud-vol'); i.value = Number(i.max) / 3; i.dispatchEvent(new Event('input', { bubbles: true })); i.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await t.until(() => Math.abs(t.store.chapterOf(m.id).ambience.volume - 0.1) < 0.001, 3000, 'a third of the way: 10 %');
     }
     const file = t.library.listLibrary().find((x) => x.kind === 'audio' && /Ambience/.test(x.path) && !(m.layers || []).some((l) => l.path === x.path)) || t.library.listLibrary().find((x) => x.kind === 'audio');
     const id = (await t.cmd('layer.add', { mapId: m.id, path: file.path, role: 'audio' })).selected; const k = `snd:m:${id}`;
@@ -455,4 +458,98 @@ module.exports = (area) => {
       await S.end();
     }
   }, { ms: 60000 });
+
+  // ---------- Map sounds (1 Jan 2027): placed sounds, heard by where the heroes stand ----------
+  area.quick('Map sounds: the rules of hearing: in sight, round a corner, a shut door, a secret door, Silence, Ignore, who listens', async (t) => {
+    const H = require('../../renderer/hearing'); const W = (x1, y1, x2, y2, o = {}) => ({ x1, y1, x2, y2, ...o });
+    // two rooms, a door between them, a secret door to the south
+    const mk = (open) => ({ id: 'h', grid: { size: 1, ox: 0, oy: 0 }, fx: [{ id: 'a', kind: 'sound', preset: 'campfire', x: 7.5, y: 4.5, reach: 12, vol: 1 }],
+      layers: [['near', 8.5, 4.5], ['seen', 13.5, 4.5], ['corner', 13.5, 1.5], ['south', 4.5, 10.5], ['far', 40, 4]].map(([id, x, y]) => ({ id, role: 'token', x, y })),
+      walls: [W(0, 0, 20, 0), W(20, 0, 20, 8), W(0, 0, 0, 8), W(0, 8, 4, 8), W(4, 8, 5, 8, { door: 2 }), W(5, 8, 20, 8), W(10, 0, 10, 4), W(10, 5, 10, 8), W(10, 4, 10, 5, { door: 1, open })] });
+    const at = (m, ...who) => H.levels(m, who, { x: 7.5, y: 4.5, h: 20 })[0]; const o = mk(true); const s = mk(false);
+    const [near, seen, corner, door, secret, far] = [at(o, 'near'), at(o, 'seen'), at(o, 'corner'), at(s, 'seen'), at(s, 'south'), at(o, 'far')];
+    t.ok(near.g > seen.g && seen.g > corner.g && corner.g > door.g * 1.2 && door.g > 0.03, 'louder the closer, softer round a corner, softer still behind a door', [near.g, seen.g, corner.g, door.g]);
+    t.eq([seen.w, corner.w, door.w, secret.w, far.w], ['clear', 'corner', 'door', 'wall', 'far'], 'how it comes');
+    t.ok(seen.f === 20000 && corner.f > 1000 && corner.f < 9000 && door.f === 650 && secret.f < 400, 'and how dull', [seen.f, corner.f, door.f, secret.f]);
+    t.eq(far.g, 0, 'out of its reach: silent');
+    t.eq(at(o, 'corner', 'seen', 'far').ear, 'seen', 'the hero who hears it best counts');
+    o.hear = { from: 'one', who: 'corner' }; t.eq(at(o, 'corner', 'seen').ear, 'corner', 'One hero: only that one');
+    o.hear = null; t.eq(at(o).w, 'above', 'no hero on the map: the table\'s view');
+    const up = (h, x) => { o.hear = { from: 'table' }; return H.levels(o, ['near'], { x, y: 4.5, h })[0].g; };
+    t.ok(up(10, 7.5) > up(30, 7.5) && up(20, 7.5) > up(20, 14), 'Table view: louder zoomed in and over it', [up(10, 7.5), up(30, 7.5), up(20, 14)]);
+    o.hear = null; o.fx[0].walls = 'silence'; t.eq(at(o, 'corner').g, 0, 'Silence: only in sight'); t.ok(at(o, 'seen').g > 0.2, 'and there as loud as ever');
+    o.fx[0].walls = 'ignore'; t.ok(Math.abs(at(o, 'corner').g - H.fall(Math.hypot(6, 3), 12)) < 1e-6, 'Ignore: only the distance');
+    o.fx = [{ id: 'w', kind: 'region', preset: 'water', snd: {}, strokes: [{ pts: [2, 2, 3, 2], r: 1 }] }, { id: 't', kind: 'emitter', preset: 'torch', lit: false, snd: {}, x: 8, y: 4 }, { id: 'n', kind: 'emitter', preset: 'torch', x: 8, y: 4 }];
+    const l = H.levels(o, ['near']); t.eq([l.length, l[0].g > 0, l[1].g], [2, true, 0], 'water sounds from its area, a torch put out is silent, one without Sound is no source');
+  });
+
+  area.quick('Map sounds: a loop has no seam, and every one is as loud as the next', async (t) => {
+    const r = await t.js(t.W().sound, `(() => { const { seamless, ctx } = SoundEngine._test; const sr = ctx.sampleRate; const out = [];
+      for (const amp of [0.05, 0.6]) { const b = ctx.createBuffer(2, sr * 8, sr); for (let c = 0; c < 2; c++) { const d = b.getChannelData(c); let y = 0; for (let i = 0; i < d.length; i++) { y += (Math.random() * 2 - 1 - y) * 0.05; d[i] = amp * (y * 3 + 0.4 * i / d.length); } }
+        const q = seamless(b); const d = q.getChannelData(0); let e = 0; let st = 0; for (let i = 0; i < d.length; i++) { e += d[i] * d[i]; if (i) st = Math.max(st, Math.abs(d[i] - d[i - 1])); } out.push([q.duration, Math.sqrt(e / d.length), Math.abs(d[0] - d[d.length - 1]), st]); } return out; })()`);
+    for (const [len, rms, jump, step] of r) { t.ok(Math.abs(len - 6.5) < 0.01, 'its end is laid over its start', len); t.ok(rms > 0.08 && rms < 0.14, 'evened', rms); t.ok(jump <= step * 1.01, 'from the last sample to the first is a step like any other', [jump, step]); }
+  });
+
+  area.quick('Map sounds: every kind plays a loop that comes with the app, never a file of the Library; no seam, equally loud', async (t) => {
+    const H = require('../../renderer/hearing'); const fs = require('fs'); const path = require('path'); const sfx = path.join(__dirname, '../../renderer/sfx');
+    const loops = (await t.g('Play.state().loops')); const ids = H.KINDS.filter((k) => k.id !== 'file').map((k) => k.id);
+    t.eq(Object.keys(loops).sort(), [...ids].sort(), 'a loop for each'); t.eq(ids.filter((id) => path.dirname(loops[id].path) !== sfx || !fs.existsSync(loops[id].path)), [], 'all in the app\'s own folder');
+    const out = await t.js(t.W().sound, `(async () => { const A = SoundEngine._test.ctx; const out = []; for (const [id, u] of ${JSON.stringify(ids.filter((id) => /^loop_/.test(H.loopFile(id))).map((id) => [id, loops[id].url]))}) {
+      const b = await A.decodeAudioData(await (await fetch(u)).arrayBuffer()); const d = b.getChannelData(0); const n = d.length; let e = 0; let top = 0; const st = []; for (let i = 1; i < n; i++) { e += d[i] * d[i]; top = Math.max(top, Math.abs(d[i])); if (i % 9 === 0) st.push(Math.abs(d[i] - d[i - 1])); }
+      st.sort((x, y) => x - y); out.push([id, b.duration, Math.sqrt(e / n), top, Math.abs(d[0] - d[n - 1]) / st[Math.floor(st.length * 0.99)]]); } return out; })()`);
+    for (const [id, len, rms, top, seam] of out) t.ok(len > 20 && rms > 0.04 && rms < 0.18 && top <= 1 && seam < 2, `${id}: long enough, even, no click at the seam`, [len, rms, top, seam]);
+  }, { ms: 60000 });
+
+  area.quick('Map sounds: a sound placed on the map follows the heroes, its mute, its volume and Undo; a torch has its own', async (t) => {
+    const id = t.L().id; const m = () => t.store.map(id); const meta = t.store.cur.meta; const party = meta.party; const made = [];
+    const pl = async () => (await t.sound()).placed; const v = async () => ((await pl())[0] || {}).v || 0; const s = m().grid.size;
+    const hero = m().layers.find((l) => l.role === 'token'); const was = { x: hero.x, y: hero.y, player: hero.player ?? null };
+    try {
+      meta.party = ['Mira']; await t.cmd('layer.update', { mapId: id, id: hero.id, player: 'Mira' });
+      const r = await t.cmd('fx.add', { mapId: id, kind: 'sound', preset: 'dread', x: hero.x + 2 * s, y: hero.y, reach: 10 }); made.push(r.selected); // (the app's own)
+      const near = await t.until(async () => { const p = (await pl())[0]; return p && p.ready && p.gain > 0.2 && p.v; }, 8000, 'the sound to play');
+      t.handle('layer.update', { mapId: id, id: hero.id, x: hero.x + 9 * s, drag: true }); // (still in the hand)
+      const off = await t.until(async () => { const x = await v(); return x < near * 0.6 && x; }, 3000, 'softer while the hero is dragged away');
+      t.ok(off > 0, 'and still heard', off);
+      await t.cmd('layer.update', { mapId: id, id: hero.id, x: was.x, y: was.y });
+      await t.until(async () => Math.abs(await v() - near) < 0.01, 3000, 'back');
+      await t.cmd('hear.set', { mapId: id, vol: 0.5 }); t.ok(Math.abs(await v() - near / 2) < 0.01, 'one volume for all placed sounds', await v());
+      await t.cmd('hear.set', { mapId: id, muted: true }); t.eq(await v(), 0, 'one mute');
+      t.ok(t.env.state && (await t.g(`(Play.state().sound.mix || []).some((x) => x.k === 'placed' && x.muted)`)), 'its row under the preview');
+      await t.cmd('hear.set', { mapId: id, muted: false, vol: 1 }); t.eq(m().hear, undefined, 'nothing kept on the map when all is as it comes');
+      await t.cmd('fx.update', { mapId: id, id: r.selected, hidden: true }); t.eq(await v(), 0, 'muted by itself');
+      await t.cmd('history.undo', { mapId: id }); t.ok(await v() > 0, 'Undo');
+      const errs = (await t.sound()).errors; t.eq(errs, [], 'no errors');
+      await t.cmd('fx.remove', { mapId: id, id: r.selected }); await t.until(async () => !(await pl()).length, 3000, 'removed: it stops');
+      const torch = await t.cmd('fx.fixture', { mapId: id, kind: 'wall_torch', x: hero.x, y: hero.y }); made.push(torch.selected);
+      t.eq(m().fx.find((f) => f.id === torch.selected).snd, undefined, 'a torch is silent by itself');
+      await t.cmd('fx.update', { mapId: id, id: torch.selected, snd: {} }); t.eq(m().fx.find((f) => f.id === torch.selected).snd, { vol: 0.8, reach: 5 }, 'its Sound switched on');
+      await t.cmd('fx.update', { mapId: id, id: torch.selected, snd: null }); t.eq('snd' in m().fx.find((f) => f.id === torch.selected), false, 'and off');
+    } finally {
+      for (const x of made) t.handle('fx.remove', { mapId: id, id: x });
+      t.handle('hear.set', { mapId: id, from: null, vol: 1, muted: false });
+      t.handle('layer.update', { mapId: id, id: hero.id, x: was.x, y: was.y, player: was.player }); meta.party = party; await t.settle();
+    }
+  });
+
+  area.quick('Map sounds: Effects → Sounds places one with a click, picks it, mutes it with H', async (t) => {
+    const id = t.state.editMapId; const snds = () => t.store.map(id).fx.filter((f) => f.kind === 'sound'); const n0 = snds().length;
+    t.gm().webContents.focus();
+    try {
+      await t.g(`Play.closePop(); Play.setTool('fx'); Play.openPop('fx'); document.querySelector('#pop .fx-groups .tile[data-g="sounds"]').click()`); await t.sleep(300);
+      t.eq([await t.count('#pop .snd-t'), await t.text('#pop .snd-ban b')], [18, 'Campfire'], 'seventeen sounds and the Library');
+      await t.g(`document.querySelector('#pop .snd-t[data-v="crowd"]').click()`); await t.sleep(200);
+      const b = await t.viewport(); await t.click(b.cx + 120, b.cy + 40); await t.until(() => snds().length === n0 + 1, 3000, 'the sound placed');
+      const f = snds()[n0]; t.eq([f.preset, f.reach, f.vol, f.file], ['crowd', 12, 0.8, undefined], 'as it comes');
+      await t.until(() => t.count(`.sv-handle.kind-sound[data-id="${f.id}"]`), 3000, 'its marker');
+      await t.g(`Play.selectFx(${JSON.stringify(f.id)})`); await t.until(() => t.count('.sv-snd-area'), 3000, 'the area it fills');
+      t.ok(await t.count('.sv-ear') > 0, 'who listens'); t.ok(/Crowd/.test(await t.text('#pop .snd-item')), 'the file it plays', await t.text('#pop .snd-item'));
+      await t.key('H'); await t.until(() => snds()[n0].hidden, 3000, 'H mutes it');
+      await t.key('Delete'); await t.until(() => snds().length === n0, 3000, 'Delete');
+      await t.g(`Play.setTool('select')`); await t.sleep(200); t.eq(await t.count('.sv-ear, .sv-snd-area'), 0, 'gone with the tool');
+    } finally {
+      for (const f of snds().slice(n0)) t.handle('fx.remove', { mapId: id, id: f.id });
+      await t.g(`Play.ui.fxMode = 'weather'; Play.ui.fxSel = false; Play.closePop(); Play.setTool('select')`);
+    }
+  });
 };

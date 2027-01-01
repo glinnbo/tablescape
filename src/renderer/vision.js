@@ -3,8 +3,9 @@
 // and both windows (lights stop at walls, the view of the party is drawn live).
 // All coordinates are map inches.
 //
-// map.walls: [{ id, x1, y1, x2, y2, door: 0 wall | 1 door | 2 secret door, open }]
-// map.vision: { on, dim }  dim = how dark explored ground gets while nobody sees it
+// map.walls: [{ id, x1, y1, x2, y2, door: 0 wall | 1 door | 2 secret door, open, thru: a see-through door }]
+// map.vision: { on, dim, toks }  dim = how dark explored ground gets while nobody sees it (1: as if never seen)
+// toks: the tokens there stay on the TV (not set: they go while nobody sees them)
 // The party sees from its party lights (Play → Party): line of sight with walls, a circle without.
 'use strict';
 
@@ -106,7 +107,7 @@
     let h = w.length;
     for (const s of w) {
       h = (h * 31 + Math.round(s.x1 * 97 + s.y1 * 89 + s.x2 * 83 + s.y2 * 79)) | 0;
-      h = (h * 7 + (s.door || 0) * 3 + (s.open ? 1 : 0) + (s.kind === 'window' ? (s.shut ? 17 : 11) : s.kind === 'invisible' ? 13 : 0)) | 0;
+      h = (h * 7 + (s.door || 0) * 3 + (s.open ? 1 : 0) + (s.thru ? 19 : 0) + (s.kind === 'window' ? (s.shut ? 17 : 11) : s.kind === 'invisible' ? 13 : 0)) | 0;
       if (s.bk) h = (h * 13 + Math.round(s.bk[0] * 53 + s.bk[1] * 59)) | 0;
     }
     return `${w.length}:${h}`;
@@ -116,7 +117,8 @@
     let s = segCache.get(sig);
     if (s) return s;
     // (Prototype 14: windows and invisible walls let sight and light through; Beta 3.1: a closed window doesn't)
-    const list = (map.walls || []).filter((w) => !(w.door && w.open) && (!w.kind || (w.kind === 'window' && w.shut)));
+    // (1 Jan 2027: nor does a see-through door, a grid gate)
+    const list = (map.walls || []).filter((w) => !(w.door && (w.open || w.thru)) && (!w.kind || (w.kind === 'window' && w.shut)));
     s = new Float64Array(list.length * 4);
     list.forEach((w, i) => { s[i * 4] = w.x1; s[i * 4 + 1] = w.y1; s[i * 4 + 2] = w.x2; s[i * 4 + 3] = w.y2; });
     if (segCache.size > 24) segCache.clear();
@@ -420,6 +422,35 @@
     return list.map((e) => ({ eye: e, ...sight(map, e, sig, walled) }));
   }
   // the light of one source, stopped by the walls (null when line of sight is off); f: the light, for one on a wall
+  // (1 Jan 2027, Glinn: "see explored rooms, but not the tokens in it") the tokens the party does not see right now: on
+  // explored ground out of sight, or in the dark. The TV leaves them out, no phone gives them away and the turn order does
+  // not name one never seen in this fight. All as before with map.vision.toks (the switch), with the fog off, after Reveal
+  // all, on a travelling map, or while nobody looks. Player tokens (mine, or carrying a party light) always show.
+  const seesAt = (list, x, y) => list.some((s) => inPoly(s.pts, x, y) && (!s.lit || s.lit.some((q) => inPoly(q, x, y))));
+  const hidesToks = (map) => !!(map && map.fog && map.fog.enabled && map.fog.base !== 'clear' && !(map.vision && map.vision.toks) && !(map.travel && map.travel.on));
+  // any part of it in sight is enough: its middle and rings round it, closer together than half a square
+  function seesTok(list, l, g) {
+    if (seesAt(list, l.x, l.y)) return true;
+    const size = Number(l.size) || 1; const rings = Math.max(1, Math.ceil(size));
+    for (let k = rings; k > 0; k--) {
+      const r = (size * g * 0.4 * k) / rings; const n = 8 * k;
+      for (let i = 0; i < n; i++) { const a = (i * TAU) / n; if (seesAt(list, l.x + Math.cos(a) * r, l.y + Math.sin(a) * r)) return true; }
+    }
+    return false;
+  }
+  // → Set of token ids. mine(l): is it a player's? list: the sights, when they are worked out already
+  function outOfSight(map, mine, list, only) {
+    const out = new Set();
+    if (!hidesToks(map)) return out;
+    const toks = (only || map.layers || []).filter((l) => l.role === 'token' && Number.isFinite(l.x) && !(mine && mine(l)));
+    if (!toks.length) return out;
+    const S = list || sights(map); if (!S.length) return out;
+    const lamps = new Set((map.fx || []).filter((f) => f.kind === 'light' && f.preset === 'party' && f.attachTo).map((f) => f.attachTo));
+    const g = (map.grid && map.grid.size) || 1;
+    for (const l of toks) if (!lamps.has(l.id) && !seesTok(S, l, g)) out.add(l.id);
+    return out;
+  }
+  const dimWord = (v) => (v < 0.03 ? 'Clear' : v > 0.99 ? 'Hidden' : `${Math.round(v * 100)}% darker`); // (the slider Explored, out of sight)
   function lightPoly(map, x, y, R, f) {
     if (!on(map)) return null;
     return poly(map, x, y, R, wallSig(map), f ? backOf(map, f) : null);
@@ -631,7 +662,7 @@
 
   const api = {
     lightNow, room, inRings, dab, between, dpRing,
-    visibility, poly, sight, sights, eyes, lights, lightPoly, offTable, blockers, movers, wallSig, wallAt, boundsFor,
+    outOfSight, dimWord, visibility, poly, sight, sights, eyes, lights, lightPoly, offTable, blockers, movers, wallSig, wallAt, boundsFor,
     rockOf, ROCK, widen, on, isDark, markersIdle, idleMarker, segDist, raySeg, area, inPoly, bboxOf, simplify, DARK,
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

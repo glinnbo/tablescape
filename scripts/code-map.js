@@ -37,6 +37,8 @@ const ABOUT = {
   'src/renderer/fx-data.js': 'Effects: the list of effects and tiles',
   'src/renderer/fx-thumbs.js': 'Effects: tile pictures',
   'src/renderer/oldschool.js': 'The Draw editor',
+  'src/renderer/rooms.js': 'Draw → Bucket: the rooms that walls make, openings counted as shut (geometry only)',
+  'src/renderer/oldschool-pick.js': 'Draw: what goes along when a wall, a corner or a room\'s side is dragged (geometry only)',
   'src/renderer/guide.js': "Help and What's new (NEWS)",
   'src/renderer/boot.js': 'Loaded first in every window: the splash; wraps rotate() so big angles stay exact',
   'src/main.js': 'Main process: windows, settings, campaigns, the commands from the GM screen (switch in the cmd handler), IPC, self-test host',

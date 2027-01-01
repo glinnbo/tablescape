@@ -423,4 +423,46 @@ module.exports = (area) => {
       await t.settle();
     }
   });
+
+  // (1 Jan 2027, Glinn: "see explored rooms, but not the tokens in it", "a way to go to 100%")
+  area.quick('explored rooms keep their floor but not the tokens the party does not see: on the TV and in the turn order; the switch shows them, 100 % hides the room', async (t) => {
+    const V = require('../../renderer/vision');
+    const id = await t.newMap('Out of sight (test)', { tv: true });
+    const M = () => t.store.map(id); const k = M().grid.size; const at = (n) => (n + 0.5) * k;
+    const shows = (x) => t.t(`(() => { const e = document.querySelector('.tv-layer.shown .sv-token[data-id="${x}"]'); return !!e && e.style.display !== 'none' && !e.getAnimations().some((a) => a.playState === 'running'); })()`);
+    const all = async () => [await shows(foe), await shows(near), await shows(hero)];
+    const is = (want, what) => t.until(async () => JSON.stringify(await all()) === JSON.stringify(want), 3000, what);
+    // a wall across the map: the party left of it; one enemy beside them, one beyond the wall; everything was revealed
+    t.handle('wall.add', { mapId: id, segs: [[8 * k, -20 * k, 8 * k, 60 * k]] });
+    t.handle('vision.update', { mapId: id, on: true });
+    t.handle('fog.base', { mapId: id, base: 'cover' });
+    t.handle('fog.op', { mapId: id, mode: 'reveal', shape: 'rect', x: 0, y: 0, w: 20 * k, h: 10 * k });
+    const put = (x, y) => t.handle('layer.add', { mapId: id, path: t.pic('tokens', /Goblin/i), role: 'token', x: at(x), y: at(y), size: 1 }).selected;
+    const foe = put(11, 4); const near = put(5, 4); const hero = put(3, 4);
+    try {
+      await is([true, true, true], 'nobody looks: every token on revealed ground shows');
+      t.handle('fx.add', { mapId: id, kind: 'light', preset: 'party', attachTo: hero, x: at(3), y: at(4) });
+      await is([false, true, true], 'the one beyond the wall is gone from the TV');
+      t.ok(await t.g(`(() => { const e = document.querySelector('.sv-token[data-id="${foe}"]'); return !!e && e.style.display !== 'none'; })()`), 'the GM screen still shows it');
+      t.handle('vision.update', { mapId: id, toks: true }); await is([true, true, true], 'Tokens out of sight on: it shows');
+      t.handle('vision.update', { mapId: id, toks: false }); await is([false, true, true], 'and off: gone again');
+      t.eq('toks' in M().vision, false, 'off is how a map is without it');
+      // the turn order: not named until seen, named from then on
+      t.handle('layer.update', { mapId: id, id: foe, name: 'Vampire Lord', named: true }); t.handle('layer.update', { mapId: id, id: near, name: 'Ogre Chief', named: true });
+      const named = async () => { const n = await t.t('JSON.stringify(window.__table.debug().over.init || null)'); return [/Vampire/.test(n), /Ogre/.test(n)]; };
+      await t.g('window.ts.cmd("init.start", { roll: true })');
+      await t.until(async () => (await named())[1], 4000, 'the enemy in sight to be named in the turn order'); t.eq(await named(), [false, true], 'the one beyond the wall is not');
+      // it steps to the party's side: seen
+      t.handle('layer.update', { mapId: id, id: foe, x: at(6), final: true }); await is([true, true, true], 'on the party\'s side: it shows');
+      await t.until(async () => (await named())[0], 4000, 'seen: named in the turn order');
+      t.handle('layer.update', { mapId: id, id: foe, x: at(11), final: true }); await is([false, true, true], 'and back: gone');
+      t.eq(await named(), [true, true], 'once seen in this fight it keeps its name');
+      // in the dark of the same room, out of the light
+      t.handle('light.update', { mapId: id, darkness: 0.9 }); t.handle('fx.update', { mapId: id, id: M().fx.find((f) => f.preset === 'party').id, carry: 'custom', bright: 5, dim: 5, darkvision: 0 });
+      await is([false, false, true], 'two squares away in the dark with 5 ft of light: gone');
+      t.handle('light.update', { mapId: id, darkness: 0 }); await is([false, true, true], 'bright again: back');
+      t.handle('fog.base', { mapId: id, base: 'clear' }); await is([true, true, true], 'after Reveal all every token shows');
+      t.handle('vision.update', { mapId: id, dim: 1 }); t.eq([M().vision.dim, V.dimWord(1), V.dimWord(0.9)], [1, 'Hidden', '90% darker'], 'the slider goes to 100 %');
+    } finally { t.handle('init.clear', {}); t.handle('map.remove', { id }); await t.settle(); await t.openDemo(); await t.send(); }
+  });
 };

@@ -235,6 +235,101 @@ module.exports = (area) => {
     await t.g(`Play.Floats.hide('lights')`);
   });
 
+  // (1 Jan 2027) Philips Hue, with a pretend bridge: no real one is ever looked for
+  area.deep('Hue: button, lamps, colours, one flash, too many commands, a strange bridge, the bridge lost and back, lamps put back', async (t) => {
+    const { pretendBridge } = require('../hue-bridge');
+    const B = await pretendBridge();
+    const cfg = { member: {} }; const log = [];
+    const game = { light: { darkness: 0.8, tint: '#0a1634', mood: 'night' }, fight: false, brk: false, blackout: false, lasting: [] };
+    const RL = require('../../roomlights')({ cfg: () => cfg, save: () => {}, onChange: () => {}, log: (m) => log.push(m), ports: { scanHost: '127.0.0.1', scan: 45001, listen: 45002, device: 45003 }, hue: { local: false, finder: '', pressMs: 1500, pace: 0.2 }, game: () => game });
+    const state = () => RL.view().hue.state;
+    let C = null;
+    try {
+      let r = await RL.action('hue.connect', {});
+      t.ok(!r.ok && /No Hue Bridge found/.test(r.error), 'no bridge: said in words', r);
+      B.software = '1940000000';
+      r = await RL.action('hue.connect', { host: B.host });
+      t.ok(!r.ok && /needs an update/.test(r.error), 'an old bridge: said in words', r);
+      B.software = '1967054020';
+      r = await RL.action('hue.connect', { host: B.host });
+      t.ok(!r.ok && /not pressed in time/.test(r.error) && !cfg.hue, 'the button not pressed', r);
+      const p = RL.action('hue.connect', { host: B.host });
+      await t.until(() => state() === 'press', 3000, 'asked for the button');
+      B.pressed = true;
+      r = await p;
+      t.ok(r.ok && state() === 'ok' && cfg.hue.key === B.key && cfg.hue.certKey, 'the button pressed: connected', r);
+      const ls = RL.view().lamps;
+      t.eq(ls.map((x) => [x.name, x.room]), [['Ceiling', 'Bedroom'], ['Hue color lamp 1', 'Living room']], 'its lamps with their rooms, the smart plug not among them');
+      t.eq(ls.map((x) => [x.fx, x.amb]), [[false, true], [true, true]], 'the colour lamp starts in both groups, the white one in Ambience');
+      const [white, col] = ls.map((x) => x.id.slice(3));
+      await t.until(() => B.lamp(col).changes && B.lamp(white).changes, 4000, 'both lamps follow the game');
+      t.ok(B.lamp(col).color.xy.x < 0.3 && B.lamp(col).dimming.brightness < 50, 'night: blue and dark', B.lamp(col));
+      t.ok(B.lamp(white).color_temperature.mirek < 454 && !B.lamp(white).color, 'the white lamp gets a white', B.lamp(white));
+      // one flash, then back
+      await t.sleep(900);
+      B.puts.length = 0;
+      RL.event('lightning');
+      await t.sleep(1600);
+      const f = B.puts.filter((x) => x.id === col);
+      t.ok(f[0] && f[0].body.dimming.brightness >= 99 && f[0].body.dynamics.duration === 0, 'lightning: at once, bright', f);
+      t.eq([f.filter((x) => x.body.dimming.brightness >= 99).length, f.length <= 3, B.lamp(col).dimming.brightness < 50], [1, true, true], 'one flash and back to the night', f);
+      // too many commands: the last wish still arrives, and never more than about ten a second
+      B.busy = 3; B.puts.length = 0;
+      for (const c of ['#ff0000', '#00ff00', '#0000ff']) { await RL.action('hold', { id: `hu:${col}`, rgb: c, bri: 70 }); await t.sleep(420); }
+      await t.until(() => B.lamp(col).color.xy.x < 0.2 && B.lamp(col).dimming.brightness === 70, 6000, 'the last colour after "too many"');
+      const at = B.puts.map((x) => x.at); t.ok(at.every((a, i) => i < 10 || a - at[i - 10] > 850), 'about ten changes a second at most', at.map((a) => a - at[0]));
+      await RL.action('release', {});
+      // the bridge gone, and a strange one in its place: it never gets the key
+      const port = B.port; await B.stop();
+      C = await pretendBridge({ port });
+      game.light = { darkness: 0, tint: '#000000', mood: 'day' };
+      await t.until(() => state() === 'error', 8000, 'the loss is noticed');
+      await t.sleep(2500);
+      t.ok(C.asked && !C.keys.length && state() === 'error' && /another bridge/.test(RL.view().hue.msg), 'a strange bridge at that address gets no key, and it is said', [C.asked, C.keys.length, RL.view().hue]);
+      await C.stop(); C = null;
+      await B.start(port);
+      await t.until(() => state() === 'ok', 25000, 'the bridge is back');
+      await t.until(() => B.lamp(col).dimming.brightness > 60, 5000, 'the lamps show the day now');
+      // as before
+      await RL.action('mode', { mode: 'release' });
+      await t.sleep(1200);
+      t.eq([B.lamp(white).on.on, B.lamp(col).on.on, B.lamp(col).dimming.brightness, B.lamp(col).color_temperature.mirek], [false, true, 62, 366], 'the lamps are as they were');
+      t.ok(!B.puts.some((x) => x.id === B.plug), 'the smart plug was left alone');
+      const all = log.join('\n');
+      t.ok(!all.includes(B.key) && !all.includes('127.0.0.1') && !all.includes('Ceiling') && !all.includes(B.number), 'no key, address, number or name in the log', log);
+    } finally { RL.stop(); await B.stop(); if (C) await C.stop(); }
+  }, { ms: 90000 });
+
+  area.deep('Hue in Setup: Connect, the button on the bridge, Connected, Forget', async (t) => {
+    const { pretendBridge } = require('../hue-bridge');
+    const B = await pretendBridge(); const rl = t.settings.roomLights; const was = { setupDone: rl.setupDone, mode: rl.mode };
+    const card = `[...document.querySelectorAll('.ls-setup .ls-brand')].find((x) => /Philips Hue/.test(x.textContent))`;
+    const press = (w) => t.g(`[...(${card}).querySelectorAll('button')].find((b) => b.textContent.trim() === ${JSON.stringify(w)}).click()`);
+    try {
+      await t.g(`Play.TB.openPanel('lights')`);
+      await t.until(() => t.g(`!!document.querySelector('.fp[data-id="lights"] .rl-first button')`), 5000, 'the Room lights panel');
+      await t.g(`document.querySelector('.fp[data-id="lights"] .rl-first button').click()`);
+      await t.until(() => t.g(`document.querySelectorAll('.ls-step').length === 5`), 3000, 'Setup');
+      await t.g(`document.querySelectorAll('.ls-step')[1].click()`);
+      await t.until(() => t.g(`!!(${card})`), 3000, 'the Philips Hue card');
+      await t.g(`(() => { const d = (${card}).querySelector('details'); d.open = true; d.querySelector('input').value = ${JSON.stringify(B.host)}; d.querySelector('button').click(); })()`);
+      await t.until(() => t.g(`/press the round button/.test((${card}).textContent)`), 5000, 'it says to press the button');
+      B.pressed = true;
+      await t.until(() => t.g(`/Connected/.test((${card}).textContent) && /2 lamps/.test((${card}).textContent)`), 5000, 'Connected, 2 lamps');
+      await t.g(`document.querySelectorAll('.ls-step')[3].click()`);
+      await t.until(() => t.g(`[...document.querySelectorAll('.ls-setup .rl-pool .rl-chip-room')].map((x) => x.textContent).sort().join() === 'Bedroom,Living room'`), 3000, 'each lamp with its room');
+      await t.g(`document.querySelectorAll('.ls-step')[1].click()`);
+      await press('Forget the bridge');
+      await t.until(() => t.g(`[...document.querySelectorAll('button')].some((b) => b.textContent.trim() === 'Forget it')`), 3000, 'it asks first');
+      await t.g(`[...document.querySelectorAll('button')].find((b) => b.textContent.trim() === 'Forget it').click()`);
+      await t.until(() => !rl.hue && t.g(`!!(${card}) && !/Connected/.test((${card}).textContent)`), 4000, 'forgotten');
+    } finally {
+      await t.g(`ts.lights('hue.forget')`);
+      await B.stop(); rl.setupDone = was.setupDone; if (was.mode) rl.mode = was.mode; else delete rl.mode;
+      await t.g(`[...document.querySelectorAll('.ls-dlg')].forEach((d) => { const x = d.querySelector('[aria-label="Close"]'); if (x) x.click(); }); Play.Floats.hide('lights'); 1`);
+    }
+  });
+
   area.quick('YB16: a starred Toolbox tile fills its star and stays in place until the Toolbox opens again', async (t) => {
     const keep = await t.g(`localStorage.getItem('toolboxFavs')`);
     await t.g(`localStorage.setItem('toolboxFavs', '[]'); Play.closePop(); Play.openPop('toolbox'); 1`); await t.sleep(300);

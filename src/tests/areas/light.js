@@ -730,7 +730,7 @@ module.exports = (area) => {
     await t.key('E');
     const groups = () => t.g(`[...document.querySelectorAll('#pop .fx-groups .tile')].map((b) => b.textContent + (b.classList.contains('open') ? '*' : ''))`);
     const group = async (g) => { await t.g(`document.querySelector('#pop .fx-groups .tile[data-g="${g}"]').click()`); await t.sleep(300); };
-    t.eq(await groups(), ['Scene*', 'Lights', 'Elements', 'Wind'], 'four groups at the side, Scene open');
+    t.eq(await groups(), ['Scene*', 'Lights', 'Elements', 'Wind', 'Sounds'], 'five groups at the side, Scene open');
     // Scene: the whole map's weather (review 14 Dec 2026, point 13: its light is on top of Lights)
     t.eq([await t.count('#pop .fx-moods'), await t.count('#pop .ml-block'), !!(await t.findText('#pop .fx-sec', 'Light'))], [0, 0, false], 'Scene: no time of day, no Darkness, no Light heading');
     t.eq([await t.count('#pop .wx-fade'), !!(await t.findText('#pop .hint, #pop .ctl-label', 'Changes come in'))], [0, false], 'review 14 Dec, second walkthrough: no Changes come in in Scene\'s foot');
@@ -821,7 +821,7 @@ module.exports = (area) => {
     t.eq([await t.g('Play.ui.fxMode'), await t.count('#pop .os-tabs2 .tile')], ['weather', 0], 'Indoors off again');
     // Lights: the Light panel
     await group('lights');
-    t.eq([await groups(), await t.count('#pop .lt-groups'), await t.count('#pop .lt-kinds .tile') > 0], [['Scene', 'Lights*', 'Elements', 'Wind'], 1, true], 'Lights: the Light panel');
+    t.eq([await groups(), await t.count('#pop .lt-groups'), await t.count('#pop .lt-kinds .tile') > 0], [['Scene', 'Lights*', 'Elements', 'Wind', 'Sounds'], 1, true], 'Lights: the Light panel');
     // Elements: every effect a tile with a picture, sorted by family; a chip narrows them
     await group('elements');
     t.eq([await t.count('#pop .fx-gal .fx-t'), await t.count('#pop .fx-gal .fx-t.off[aria-disabled="true"][data-tip="Needs the graphics card"]')], [56, 12], 'every element on one screen; no card: the twelve of the engine greyed with the reason (YF20: were left out; 15 Dec 2026: Live wires are placed now)'); // (15 Dec 2026: and the six new glows) (8 Dec 2026: and Traffic) (6 Dec 2026: and Crowd, Neon sign) (Beta 3.66: and Bats, painted) // (Beta 3.64: 41 less Light shaft and Window light, now Lights → Daylight) // (Beta 3.63: 42 less Sun through leaves, held back for the one engine) // (second-water-works: 29 and Rapids, Whirlpool, Bubbling pool, Geyser; second-birds: Circling birds; second-bats-insects: Bats, Insects; second-ground-life: Fish, Critters; second-sun-sand-gears: Turning parts, Sun through leaves, Drifting sand, Dust devil)

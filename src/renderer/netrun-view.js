@@ -452,7 +452,7 @@ class NetView {
     const ringA = f >= 12 ? 0.3 : f >= 11 ? 0.6 : 1;
     for (const l of m.layers || []) {
       if (l.role !== 'token' || l.id === j.runner || (!sv.gm && l.hidden)) continue;
-      const tk0 = sv.token(l.id); if (!tk0) continue; const sh = sv.shares && sv.shares.get(l.id); const f1 = sv.spanOf(tk0); const tk = sh ? { x: tk0.x + sh[0] * f1, y: tk0.y + sh[1] * f1, wide: f1 / 2 } : { ...tk0, wide: f1 }; // (a shared square: round the token as it is drawn)
+      const tk0 = sv.token(l.id); if (!tk0) continue; const sh = sv.shares && sv.shares.get(l.id); const f1 = sv.spanOf(tk0); const tk = sh ? { x: tk0.x + sh[0] * f1, y: tk0.y + sh[1] * f1, wide: f1 * (sh[2] || 0.5) } : { ...tk0, wide: f1 }; // (a shared square: round the token as it is drawn)
       const inz = this.zoneAt(tk.x, tk.y); if (inz < 0.05) continue; // (outside the bubble a token stays as it is)
       const ally = allies.has(l.id); const col = ally ? NETRUN.ALLY : acc; const r = tk.wide * 0.5 * 1.18;
       ctx.globalAlpha = alpha * ringA * inz; ctx.strokeStyle = netRgb(col, 0.95); ctx.lineWidth = g * 0.04;
@@ -484,7 +484,7 @@ class NetView {
   }
   // the runner: a cyan ring; in a glitch it flickers red and a red reticle closes on the token
   drawRunner(ctx, j, g, t, alpha, gl) {
-    const tok0 = this.sv.token(j.runner); if (!tok0) return; const sh = this.sv.shares && this.sv.shares.get(j.runner); const f1 = this.sv.spanOf(tok0); const tok = sh ? { id: tok0.id, x: tok0.x + sh[0] * f1, y: tok0.y + sh[1] * f1, wide: f1 / 2 } : { ...tok0, wide: f1 };
+    const tok0 = this.sv.token(j.runner); if (!tok0) return; const sh = this.sv.shares && this.sv.shares.get(j.runner); const f1 = this.sv.spanOf(tok0); const tok = sh ? { id: tok0.id, x: tok0.x + sh[0] * f1, y: tok0.y + sh[1] * f1, wide: f1 * (sh[2] || 0.5) } : { ...tok0, wide: f1 };
     this.stats.runner = tok.id;
     const C = gl > 0.3 && netHash(Math.floor(t * 20)) > 0.4 ? NETRUN.RED : NETRUN.CYAN; const r = tok.wide * 0.5 * 1.14;
     ctx.save(); ctx.globalCompositeOperation = 'lighter'; ctx.globalAlpha = alpha;

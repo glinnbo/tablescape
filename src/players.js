@@ -253,7 +253,10 @@ function create(o) {
     const hb = (tok.size || 1) * s / 2 - 0.1 * s;
     // (a GM's token wholly under the fog is not there either: a red arrow or "Someone is in the way" gave it away)
     const seen = seenOf(map);
-    const covered = (l, r) => !!seen && !(o.ownerOf ? o.ownerOf(l) : o.charTokOwner(l, true)) && ![[0, 0], [-r, -r], [r, -r], [r, r], [-r, r]].some(([x, y]) => seen(l.x + x, l.y + y));
+    // (1 Jan 2027: nor one on explored ground that nobody sees right now, which the TV leaves out)
+    const mine = (l) => !!(o.ownerOf ? o.ownerOf(l) : o.charTokOwner(l, true)); let out = null;
+    const unseen = (l) => (out || (out = Vision.outOfSight(map, mine))).has(l.id);
+    const covered = (l, r) => !!seen && !mine(l) && (unseen(l) || ![[0, 0], [-r, -r], [r, -r], [r, r], [-r, r]].some(([x, y]) => seen(l.x + x, l.y + y)));
     if (Geom.isHex(g)) { // (no hex of the one is a hex of the other)
       const at = Geom.fromLocal(g, b.u, b.v); const w = Geom.tokenSpan(g, tok.size || 1); let own = null;
       for (const l of map.layers) {

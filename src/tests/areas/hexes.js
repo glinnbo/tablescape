@@ -169,4 +169,48 @@ module.exports = (area) => {
       }
     } finally { await gone(t); }
   });
+
+  // (26 Dec 2026) an aura counts hexes from the token's own; three or four on one hex stay in it
+  area.quick('an aura of 15 ft: 37 hexes round a Medium token, 48 round a Large one; what is drawn, marked and clicked is the same; it goes along hex by hex', async (t) => {
+    for (const type of ['hex-pointy', 'hex-flat']) {
+      const g = await fresh(t, type); await middle(t);
+      try {
+        for (const [size, n] of [[1, 37], [2, 48], [3, 61], [4, 75]]) {
+          const k = add(t, size); await shown(t, k); const l = { ...tok(t, k) };
+          t.handle('spell.add', { mapId: id, name: 'Aura', shape: 'aura', size: 3 * Geom.unit().cell, skin: 'radiant', mode: 'stay', squares: 'only', x: l.x, y: l.y, attachTo: k }); await t.settle();
+          const sp = M(t).spells[M(t).spells.length - 1]; const look = () => t.g(`(() => { const v = Play.view(); const s = v.map.spells.find((x) => x.id === ${JSON.stringify(sp.id)}); const e = v.spellGeom(s); return { keys: e.cells.map((c) => c.key).sort(), side: e.tpl.loop.length / 2, all: e.cells.every((c) => v.spellAt(c.cx, c.cy) === s.id) }; })()`);
+          await t.until(() => t.g(`Play.view().map.spells.some((s) => s.id === ${JSON.stringify(sp.id)})`), 3000, 'the aura on the GM screen');
+          const own = Geom.hexesOf(g, l.x, l.y, size); const c0 = own[0]; const want = [];
+          for (let q = -9; q <= 9; q++) for (let r = -9; r <= 9; r++) if (own.some((o) => { const a = c0.q + q - o.q; const b = c0.r + r - o.r; return Math.max(Math.abs(a), Math.abs(b), Math.abs(a + b)) <= 3; })) want.push(`${c0.q + q},${c0.r + r}`);
+          const a = await look(); t.eq(want.length, n, `${type}, size ${size}: that many hexes are three steps away or nearer`); t.eq(a.keys, want.sort(), `size ${size}: the marked ones are those`);
+          t.ok(a.all && a.side === Geom.hexOutline(g, a.keys.map((s) => ({ q: Number(s.split(',')[0]), r: Number(s.split(',')[1]) }))).length / 4, `size ${size}: a click in any of them takes it, and its line goes round them all`, a.side);
+          if (size === 1) { // off the middle of its hex: the same hexes; on the next hex: one on
+            t.handle('layer.update', { mapId: id, id: k, x: l.x + 0.3 * g.size, y: l.y }); await t.settle(); await t.sleep(350); t.eq((await look()).keys, a.keys, 'between places: counted from the hex it stands on');
+            const z = Geom.hexStep(g, l, 1, 0, 1); t.handle('layer.update', { mapId: id, id: k, x: z.x, y: z.y }); await t.settle(); await t.sleep(350); const b = await look(); t.ok(b.keys.length === n && b.keys.filter((x) => !a.keys.includes(x)).length === 7, 'one hex on: seven new ones', b.keys);
+          }
+          t.handle('spell.remove', { mapId: id, id: sp.id }); t.handle('layer.remove', { mapId: id, id: k }); await t.settle();
+        }
+      } finally { await gone(t); }
+    }
+  });
+
+  area.quick('two, three and four tokens on one hex lie in it, each to be seen and picked, on rows, columns and a tilted grid', async (t) => {
+    for (const [type, angle] of [['hex-pointy', 0], ['hex-flat', 0], ['hex-pointy', 20]]) {
+      await fresh(t, type); t.handle('grid.update', { mapId: id, angle }); await t.until(() => t.g(`Play.state().map.grid.angle === ${angle}`), 3000, 'the tilt'); const g = M(t).grid; await middle(t);
+      try {
+        const ks = [add(t, 1)]; await shown(t, ks[0]);
+        for (const n of [2, 3, 4]) {
+          ks.push(add(t, 1)); await shown(t, ks[n - 1]); await t.settle(); await t.sleep(500);
+          const l = tok(t, ks[0]); const o = await t.scr(l.x, l.y); const s = (await t.scr(l.x + g.size, l.y)).x - o.x; const c = Geom.hexCorners(g, ...Object.values(Geom.hexAt(g, l.x, l.y)));
+          const rs = []; for (const k of ks) { const r = await t.rect(`.sv-token[data-id="${k}"]`); rs.push({ x: (r.cx - o.x) / s, y: (r.cy - o.y) / s, r: (r.w / s / 2) * Geom.PIC_DEFAULT.medium }); }
+          // how far a picture reaches past any side of the hex, in hexes
+          let past = -1; for (let i = 0; i < 12; i += 2) { const nx = ((c[i] + c[(i + 2) % 12]) / 2 - l.x) / (g.size / 2); const ny = ((c[i + 1] + c[(i + 3) % 12]) / 2 - l.y) / (g.size / 2); for (const p of rs) past = Math.max(past, p.x * nx + p.y * ny + p.r - 0.5); }
+          let apart = 9; for (const a of rs) for (const b of rs) if (a !== b) apart = Math.min(apart, Math.hypot(a.x - b.x, a.y - b.y) / (2 * a.r));
+          t.ok(past < 0.025 && apart > 0.65, `${type} ${angle}°, ${n} tokens: in their hex, two thirds of each free of the next`, { past, apart, rs });
+          const hit = await t.g(`(${JSON.stringify(ks)}).map((k) => { const r = document.querySelector('.sv-token[data-id="' + k + '"]').getBoundingClientRect(); const X = ${o.x}; const Y = ${o.y}; const cx = r.x + r.width / 2; const cy = r.y + r.height / 2; const e = document.elementsFromPoint(cx + (cx - X) * 0.6, cy + (cy - Y) * 0.6).find((x) => x.classList && x.classList.contains('sv-token')); return !!e && e.dataset.id === k; })`);
+          t.ok(hit.every(Boolean), `${n} tokens: each can be picked`, hit);
+        }
+      } finally { await gone(t); }
+    }
+  });
 };

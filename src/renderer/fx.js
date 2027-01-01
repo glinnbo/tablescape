@@ -3139,9 +3139,11 @@ const FX = (() => {
     // Second Builder (second-spell-looks): with a graphics card the area is drawn by spell-gl.js; the old drawing
     // below stays for PCs without one
     // (6 Dec 2026: the grenades and the EMP of Cyberpunk RED have a drawing of their own, grenades.js)
+    if (tpl.loop) { ctx.save(); Geom.tracePath(ctx, tpl); ctx.clip(); } // (26 Dec 2026: an aura on hexes: the round glow ends at the hexes it counts)
     const ground = !!(FXDATA.SKINS[sp.skin] && FXDATA.SKINS[sp.skin].ground) && spellGround(ctx, sp, tpl, now, A, opts); // (YF11: Web and Grease as webs and oil)
     const own = !ground && typeof Grenades === 'object' && Grenades.has(sp.skin) && Grenades.draw(ctx, sp, tpl, env, now, { ...opts, alpha: A, quality: Q }); // (7 Dec 2026: and the other eleven of that game, their fields by SpellGL at the effects' quality)
     const gpu = ground || own || (!opts.flat && typeof SpellGL === 'object' && SpellGL.draw(ctx, sp, tpl, sk, env, now, { alpha: A, cell: opts.cell, seed: s, quality: Q }));
+    if (tpl.loop) ctx.restore();
     if (!gpu) {
     ctx.save();
     Geom.tracePath(ctx, tpl);

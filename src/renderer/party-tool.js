@@ -264,7 +264,7 @@ const PartyTool = (() => {
       });
       out.push(sep(), fogBox);
       // YE7: how dark explored ground out of sight looks, here too (the same setting as under Walls and Fog → Sight)
-      out.push(slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`) }));
+      out.push(slider({ label: 'Explored, out of sight', min: 0, max: 1, step: 0.05, get: () => map().vision.dim, set: (v, k) => send(k, 'vision.update', { dim: v }), fmt: Vision.dimWord }));
       return h('div', { class: 'stack party-pop' }, ...out);
     }
 

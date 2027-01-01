@@ -324,6 +324,7 @@ body[data-tool="draw"][data-draw-mode="erase"] #viewport { cursor: cell; }
 body[data-tool="fx"] #viewport, body[data-tool="spell"] #viewport, body[data-tool="asset"] #viewport { cursor: crosshair; }
 body.fx-pick[data-tool="fx"] #viewport { cursor: pointer; } /* (Beta 3.64: a click here picks the painted area) */
 body.aligning #viewport, body.aiming #viewport { cursor: crosshair; }
+body.os-dip #viewport { cursor: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='26' height='26' viewBox='0 0 24 24' fill='none' stroke-linecap='round' stroke-linejoin='round'%3E%3Cg id='p' stroke='%23000' stroke-width='4.5'%3E%3Cpath d='M11 7l6 6M4 16L15.7 4.3a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4L8 20H4z'/%3E%3C/g%3E%3Cpath stroke='%23fff' stroke-width='1.8' d='M11 7l6 6M4 16L15.7 4.3a1 1 0 0 1 1.4 0l2.6 2.6a1 1 0 0 1 0 1.4L8 20H4z'/%3E%3C/svg%3E") 4 22, crosshair !important; } /* (26 Dec 2026: Draw's pipette) */
 body.panning #viewport { cursor: grabbing !important; }
 
 /* ---------- map rendering (both windows) ---------- */
@@ -657,6 +658,7 @@ body.table .sv-spell-label b { padding: 0 0.45em; }
 .sv-walls-svg { position: absolute; left: 0; top: 0; overflow: visible; pointer-events: none; }
 .sv-walls-svg .w { stroke: #8fd3ff; stroke-width: 3px; vector-effect: non-scaling-stroke; stroke-linecap: round; filter: drop-shadow(0 0 1px rgba(0, 0, 0, 0.9)); }
 .sv-walls-svg .w.door { stroke: #ffb45a; stroke-width: 5px; }
+.sv-walls-svg .w.door.thru { stroke-dasharray: 3 3; } /* (1 Jan 2027: a see-through door) */
 /* Prototype 14: a window (see through, no walking through), an invisible wall (only feet stop); on the TV only the window, as glass */
 .sv-walls-svg .w.window { stroke: #9ff5e6; stroke-width: 4px; stroke-dasharray: 14 3 2 3; }
 .sv-walls-svg .w.window.shut { stroke: #5c8a93; stroke-dasharray: none; } /* (Beta 3.1: a closed window) */
@@ -674,6 +676,9 @@ body.table .sv-spell-label b { padding: 0 0.45em; }
 .sv-walls-svg .w.preview.door { stroke: #ffb45a; }
 body.wall-grab #viewport { cursor: grab !important; }
 body.wall-grab.dragging #viewport { cursor: grabbing !important; }
+/* 27 Dec 2026: Draw's doors, the same hands */
+body.os-grab #viewport { cursor: grab !important; }
+body.os-held #viewport, body.panning.os-grab #viewport { cursor: grabbing !important; }
 .sv-walls-svg .end { fill: #0d1720; stroke: #8fd3ff; stroke-width: 1.5px; vector-effect: non-scaling-stroke; transform-box: fill-box; transform-origin: center; scale: var(--inv, 1); }
 .sv-walls-svg .snap { fill: none; stroke: rgba(255, 255, 255, 0.7); stroke-width: 1.5px; vector-effect: non-scaling-stroke; transform-box: fill-box; transform-origin: center; scale: var(--inv, 1); }
 .sv-walls-svg .snap.on { stroke: var(--torch); fill: rgba(var(--torch-rgb), 0.25); }
@@ -779,6 +784,8 @@ body.ruler-armed #viewport, body.ruler-armed #viewport * { cursor: crosshair !im
 #viewport[data-over="light"] { cursor: pointer; }
 #viewport[data-over="area"] { cursor: move; }
 body.space-held #viewport { cursor: grab; }
+.rect-preview.pick { z-index: 2; }
+.sv-pick { position: absolute; width: 36px; height: 36px; border-radius: 50%; border: 3px solid var(--torch); box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.55); transform: translate(-50%, -50%) scale(var(--inv, 1)); pointer-events: none; } /* (1 Jan 2027: a picked light) */
 .rect-preview.cover { border-color: var(--prep); background: rgba(0, 0, 0, 0.35); }
 .rect-preview.select { border-color: var(--prep); background: rgba(147, 169, 230, 0.12); }
 /* Beta 3.41: a box or a round of a painted effect being dragged; what Erase takes away */
@@ -1732,6 +1739,9 @@ body.fl-moving #token-card { visibility: hidden; } /* (batch 2: the token card i
 .sv-door.lock { width: 26px; height: 26px; padding: 4px; border-radius: 50%; }
 .sv-door.lock.open { border-style: solid; border-color: #9fd6a8; color: #9fd6a8; background: rgba(18, 19, 22, 0.75); }
 .sv-door.lock.open:hover { background: #9fd6a8; color: #10200f; }
+.sv-door.locked, .sv-door.lock.locked { border-color: #ff8f7a; color: #ff8f7a; } /* (1 Jan 2027) */
+.sv-door.locked:hover { background: #ff8f7a; color: #240c08; }
+.sv-door.picked { outline: 3px solid var(--torch); outline-offset: 3px; }
 /* Beta 3.1: windows open and close like doors (window icon) */
 .sv-door.win { border-color: #8fc6e8; color: #8fc6e8; }
 .sv-door.win.open { border-style: solid; border-color: #bfe6ff; color: #bfe6ff; }
@@ -3628,6 +3638,7 @@ body.capturing #viewport { pointer-events: none !important; }
 .rl-chip.dragging { opacity: 0.4; }
 .rl-chip > .i { width: 14px; height: 14px; color: var(--muted); }
 .rl-chip-name { min-width: 0; }
+.rl-chip-room { color: var(--muted); font-size: 11px; max-width: 110px; } /* (Hue: the room the bridge has the lamp in) */
 .rl-chip .icon-btn { width: 22px; height: 22px; }
 .rl-badges { display: inline-flex; align-items: center; gap: 2px; color: var(--muted); }
 .rl-badges i { display: inline-grid; }
@@ -3690,6 +3701,7 @@ body.capturing #viewport { pointer-events: none !important; }
 .ls-brand { display: grid; gap: 6px; align-items: stretch; }
 .ls-brand-head { display: flex; align-items: center; gap: 8px; }
 .ls-brand-head > .i { width: 18px; height: 18px; color: var(--torch); }
+.ls-press { margin: 2px 0; font-size: 15px; font-weight: 600; color: var(--torch); }
 .ls-how { margin: 0; padding-left: 20px; color: var(--muted); font-size: 12.5px; line-height: 1.5; }
 .ls-brand .ctl-row input { flex: 1; min-width: 0; }
 .ls-more > summary { cursor: pointer; color: var(--muted); font-size: 12.5px; }
@@ -5424,6 +5436,9 @@ span.hm-pl-face { font-size: 22px; }
 .hm-cover.on { border: 2px solid var(--torch); box-shadow: 0 0 18px color-mix(in srgb, var(--torch) 40%, transparent); }
 .hm-cover-pic { aspect-ratio: 16 / 9; background: #0b0c0e; }
 .hm-cover > span { padding: 7px 10px 8px; font-size: 12.5px; }
+.hm-cover-dlg .pl-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); }
+.hm-cover-dlg .pl-thumb { aspect-ratio: 16 / 10; }
+.hm-cover-dlg .pl-thumb .thumb { object-position: 50% 50%; }
 
 /* Options: the same slide-in panel, on every screen */
 .options-back { display: block; background: rgba(5, 6, 8, 0.5); --dw: min(1010px, 78vw); animation: hm-back-in 0.2s ease both; } /* (YQ11: the dark fades in as it fades out) */
@@ -5499,6 +5514,10 @@ body.gm .sv-asset.is-selected > .sv-treebox { outline: 2px solid var(--torch); o
 /* ---------- Beta 3.22: Oldschool maps (the Draw tool) ---------- */
 .os-preview { position: absolute; left: 0; top: 0; width: 1px; height: 1px; overflow: visible; pointer-events: none; z-index: 2; }
 .os-preview .os-pulse { transform-box: fill-box; transform-origin: center; animation: os-pulse 0.6s ease-out both; } /* (YH26: a Style Fill took) */
+/* (26 Dec 2026: the size beside the pointer, dressed as the distance under a dragged token) */
+.os-size { position: absolute; z-index: 3; transform-origin: 0 0; transform: scale(var(--inv, 1)) translate(16px, 18px); padding: 1px 7px; border-radius: 6px; background: rgba(11, 12, 14, 0.85); color: var(--text); font: 600 13px/1.4 var(--ui); font-variant-numeric: tabular-nums; white-space: nowrap; pointer-events: none; }
+.os-size[hidden] { display: none; }
+.os-size.left { transform: scale(var(--inv, 1)) translate(calc(-100% - 12px), 18px); } .os-size.up { transform: scale(var(--inv, 1)) translate(16px, calc(-100% - 12px)); } .os-size.left.up { transform: scale(var(--inv, 1)) translate(calc(-100% - 12px), calc(-100% - 12px)); }
 @keyframes os-pulse { from { transform: scale(0.3); opacity: 0.75; } to { transform: scale(1.8); opacity: 0; } }
 /* Beta 3.37, the Draw menu made new: the tools as tabs on the panel's right edge, the sliders for where floors meet
    upright in a rail on its left, Map settings in a card beside it; in the panel a picture of what is about to be
@@ -5534,6 +5553,7 @@ body.gm .sv-asset.is-selected > .sv-treebox { outline: 2px solid var(--torch); o
    Beta 3.42: its frame begins at the panel's edge, is cut there and stands still; only the card moves in it */
 .os-flywrap { --off: 76px; position: absolute; left: 100%; padding-left: var(--off); z-index: 0; clip-path: inset(-60px -60px -60px 0); pointer-events: none; }
 .os-flywrap.past-parts { --off: 144px; }
+.os-flywrap.past-by { --off: 214px; }
 .os-flywrap.docked { --off: 0px; bottom: -1px !important; }
 .os-fly.slide { animation: os-fly-out 0.34s cubic-bezier(0.2, 0.8, 0.25, 1) backwards; }
 .os-fly.out { animation: os-fly-in 0.22s cubic-bezier(0.5, 0, 0.8, 0.4) forwards; pointer-events: none; }
@@ -5554,16 +5574,28 @@ body.gm .sv-asset.is-selected > .sv-treebox { outline: 2px solid var(--torch); o
 .os-tabs2 .tile:first-child { margin-top: 0; }
 .os-tabs2 .tile.on { width: 90px; border-color: var(--prep); color: var(--prep); background: linear-gradient(90deg, var(--panel) 24px, #1c2440); z-index: 1; }
 .os-tabs2 .tile.pick { animation-name: os-part-pick; }
+/* 27 Dec 2026: Erase's four ways as a third column, in its group's colour: out from behind Erase, the first beside it */
+.os-tabs3 { left: calc(100% + 126px); z-index: 0; gap: 0; clip-path: inset(-12px -40px -24px 0); }
+.os-tabs3 .tile { width: 70px; height: 41px; padding-left: 8px; color: var(--gc); border-left: 1px solid var(--line-2); border-radius: 0; margin-top: -1px; box-shadow: 4px 4px 12px rgba(0, 0, 0, 0.35); }
+.os-tabs3 .tile:first-child { margin-top: 0; border-radius: 0 9px 0 0; }
+.os-tabs3 .tile:last-child { border-radius: 0 0 9px 9px; }
+.os-tabs3 .tile.on { width: 78px; border-color: var(--gc); color: var(--gc); background: linear-gradient(90deg, var(--panel), var(--gb)); z-index: 1; }
+.os-tabs3 .tile.pick { animation-name: os-by-pick; }
+@keyframes os-by-pick { from { width: 70px; } }
+.os-tabs3.slide .tile { animation-delay: calc(60ms + var(--i, 0) * 14ms); }
+.os-tabs3.slide.after-parts .tile { animation-delay: calc(200ms + var(--i, 0) * 14ms); }
+.os-tabs3.out { pointer-events: none; }
+.os-tabs3.out .tile { animation: os-part-back 0.15s ease-in both; }
 /* Beta 3.49: the four groups (Terrain orange, Structure stone, Texture teal, Style blue) as the first column; their
    tools as the second, in the group's colour. Four group tabs are as tall as six tools, so each tool comes out from
    behind one of them */
 .os-groups .tile { height: 58px; gap: 3px; font-size: 10.5px; color: color-mix(in srgb, var(--gc) 62%, #555); }
 .os-groups .tile .i { width: 19px; height: 19px; }
 .os-groups .tile[data-g="ground"] { --gc: #7cc8e8; --gb: #12283a; } /* (9 Dec 2026: Draw → Ground, above Terrain) */
-.os-groups .tile[data-g="terrain"], .os-tabs2.g-terrain { --gc: var(--torch); --gb: #3a2a17; }
+.os-groups .tile[data-g="terrain"], .os-tabs2.g-terrain, .os-tabs3.g-terrain { --gc: var(--torch); --gb: #3a2a17; }
 .os-groups .tile[data-g="structure"], .os-tabs2.g-structure { --gc: #d9cfba; --gb: #34312b; }
-.os-groups .tile[data-g="texture"], .os-tabs2.g-texture { --gc: #7fcdbb; --gb: #16302b; }
-.os-groups .tile[data-g="style"], .os-tabs2.g-style { --gc: var(--prep); --gb: #1c2440; }
+.os-groups .tile[data-g="texture"], .os-tabs2.g-texture, .os-tabs3.g-texture { --gc: #7fcdbb; --gb: #16302b; }
+.os-groups .tile[data-g="style"], .os-tabs2.g-style, .os-tabs3.g-style { --gc: var(--prep); --gb: #1c2440; }
 .os-groups .tile.open { width: 66px; border-color: var(--gc); color: var(--gc); background: linear-gradient(90deg, var(--panel), var(--gb)); }
 .os-tabs2[class*="g-"] .tile { color: var(--gc); height: 41px; }
 .os-tabs2[class*="g-"] .tile.on { border-color: var(--gc); color: var(--gc); background: linear-gradient(90deg, var(--panel) 24px, var(--gb)); }
@@ -5596,7 +5628,7 @@ body.gm .sv-asset.is-selected > .sv-treebox { outline: 2px solid var(--torch); o
 .os-hd .ctl-label { flex: 1; }
 .os-fine { width: 28px; height: 28px; margin: -4px 0; border: 1px solid var(--line-2); border-radius: 7px; } .os-fine .i { width: 16px; height: 16px; } /* (YH15: a proper button; it was 26 × 20 without a border) */
 .os-fine.on { color: var(--torch); border-color: var(--torch); }
-.os-snaprow { display: flex; gap: 8px; } .os-snaprow .seg { flex: 1; min-width: 0; }
+.os-snaprow { display: flex; gap: 8px; } .os-snaprow .seg, .os-snaprow .ctl { flex: 1; min-width: 0; }
 .os-whole { flex: none; width: 36px; height: auto; border: 1px solid var(--line-2); } .os-whole .i { width: 19px; height: 19px; }
 .os-whole.on, .os-whole.on:hover { background: var(--torch); color: var(--torch-ink); border-color: var(--torch); } .os-whole[aria-disabled="true"] { opacity: 0.45; }
 .os-looks { grid-template-columns: repeat(4, 1fr); }
@@ -5610,6 +5642,9 @@ body.gm .sv-asset.is-selected > .sv-treebox { outline: 2px solid var(--torch); o
 .os-mapbtn.on { border-color: var(--torch); color: var(--torch); }
 .os-prev { position: relative; height: 86px; border-radius: 11px; border: 1px solid var(--line-2); overflow: hidden; background: #000; }
 .os-prev .os-art { position: absolute; inset: 0; border-radius: 0; --m: 9px; --b: 20px; --r: 70px; }
+.os-prevbox { position: relative; } /* (26 Dec 2026) Draw's pipette on the picture's corner */
+.os-dip-btn { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; border: 1px solid var(--line-2); border-radius: 8px; background: rgba(14, 16, 20, 0.78); color: #fff; } .os-dip-btn .i { width: 18px; height: 18px; }
+.os-dip-btn.on, .os-dip-btn.on:hover { background: var(--torch); color: var(--torch-ink); border-color: var(--torch); }
 .os-prev-old { position: absolute; inset: 0; pointer-events: none; animation: os-prev-out 0.12s ease-out both; } /* (YH31: the picture before fades over the new one) */
 @keyframes os-prev-out { to { opacity: 0; } }
 .os-prev .cap { position: absolute; left: 0; right: 0; bottom: 0; padding: 20px 10px 6px; background: linear-gradient(transparent, rgba(0, 0, 0, 0.86)); font-size: 11.5px; color: #d8d2c4; pointer-events: none; }
@@ -6298,6 +6333,11 @@ body.fx-select.fx-pick[data-tool="fx"] #viewport { cursor: pointer; }
 .ts-bar.ts-name.open { box-shadow: 4px 4px 12px rgba(0, 0, 0, 0.45), inset 0 -2px 0 var(--torch); }
 #token-sheet.left .ts-bar.ts-name.open { box-shadow: -4px 4px 12px rgba(0, 0, 0, 0.45), inset 0 -2px 0 var(--torch); }
 .ts-bar.ts-parts { width: max-content; min-width: 250px; max-width: 520px; gap: 1px; padding-top: 2px; padding-bottom: 2px; }
+.ts-namebtn.plain { pointer-events: none; }
+.ts-bar.ts-also { gap: 4px; color: var(--muted); font-size: 12px; min-height: 28px; width: max-content; min-width: 250px; }
+.ts-also button { padding: 2px 4px; background: none; border: 0; color: inherit; font: inherit; text-decoration: underline; text-underline-offset: 3px; cursor: pointer; }
+.ts-also button:hover { color: var(--torch); }
+.cond-chip.some { border-style: dashed; color: var(--text); border-color: var(--muted); } /* (several tokens: only some of them have it) */
 .ts-part { display: flex; flex-direction: column; align-items: center; gap: 2px; min-width: 44px; max-width: 74px; padding: 4px 5px 3px; background: none; border: 0; border-radius: 0; color: var(--muted); cursor: pointer; }
 .ts-part .i { width: 18px; height: 18px; }
 .ts-part span { font-size: 10.5px; line-height: 1.1; max-width: 100%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
@@ -6499,6 +6539,7 @@ body.corners-sharp :is(
   .sv-handle,
   .sv-handle .i,
   .sv-light-ring,
+  .sv-pick,
   .sv-ping,
   .sv-trail-dot,
   .sv-ghost,
@@ -7086,7 +7127,7 @@ body.gm .sv-mark.kind-jack { pointer-events: auto; cursor: pointer; }
 .os-ground .wet-preset img { aspect-ratio: 4 / 3; }
 .os-ground .wet-preset.on { color: #7cc8e8; border-color: #7cc8e8; background: rgba(124, 200, 232, 0.12); }
 .os-gtiles .tile.on { border-color: #7cc8e8; color: #7cc8e8; background: rgba(124, 200, 232, 0.12); }
-.os-gpic { gap: 8px; align-items: center; }
+.os-gpic { display: flex; gap: 8px; align-items: center; }
 .drop-below .wet-preset { font-size: 11.5px; }
 .drop-fog.wet-grp { border-top: 0; padding-top: 0; }
 .drop-fog .wet-main .ctl-label { font-size: inherit; font-weight: inherit; color: inherit; }
@@ -7169,6 +7210,36 @@ body.gm .sv-mark.kind-jack { pointer-events: auto; cursor: pointer; }
 }
 
 .fx-groups .tile[data-g="wind"] { --gc: #c6bbf9; --gb: #31294c; }
+/* Map sounds (1 Jan 2027): Effects → Sounds, its markers, the ears, the area a sound fills, the bars in Ambience */
+.fx-groups .tile[data-g="sounds"], .os-tabs2.g-sounds { --gc: #8fd0ff; --gb: #12303f; }
+.snd-ban .snd-wave { position: absolute; inset: 0 0 30px 0; display: flex; align-items: center; gap: 2px; padding: 0 2px; opacity: 0.55; }
+.snd-wave i { flex: 1; background: var(--c); border-radius: 1px; }
+.snd-t { justify-content: flex-start; padding-top: 9px; height: 62px; }
+.snd-t > .i { width: 20px; height: 20px; margin: 0 auto; color: var(--c); flex: none; }
+.snd-t > span:last-child { overflow: hidden; text-align: center; line-height: 1.15; font-size: 10.5px; letter-spacing: -0.01em; }
+.snd-t.on { font-weight: 500; }
+.snd-ban { background: var(--soot); }
+.snd-gal { max-height: none; }
+.snd-who { align-self: flex-start; max-width: 100%; }
+.snd-lvl { display: grid; grid-template-columns: 16px minmax(0, 1fr) 46%; gap: 8px; align-items: center; padding: 3px 2px; border: 0; background: none; color: var(--text); font-size: 12.5px; text-align: left; cursor: pointer; border-radius: 6px; }
+.snd-lvl:hover { background: var(--soot); }
+.snd-lvl .i { width: 15px; height: 15px; }
+.snd-lvl.off { opacity: 0.45; }
+.snd-lvl .snd-bar { height: 4px; border-radius: 2px; background: var(--line); overflow: hidden; }
+.snd-lvl .snd-bar i { display: block; height: 100%; width: 0; background: #5fcf8a; transition: width 0.22s linear; }
+.sv-handle.kind-sound { width: 30px; height: 30px; border-color: var(--c); color: var(--c); background: rgba(14, 15, 19, 0.9); }
+.sv-handle.kind-sound .i { left: 50%; top: 50%; right: auto; width: 18px; height: 18px; margin: -9px 0 0 -9px; padding: 0; border: 0; background: none; }
+.sv-handle.kind-sound.on { border-color: #fff; }
+.sv-handle.kind-sound.on .i { background: none; color: var(--c); }
+.sv-snd-area { position: absolute; pointer-events: none; }
+.sv-snd-area.off { filter: grayscale(1); opacity: 0.5; }
+.sv-snd-way { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; pointer-events: none; }
+.sv-snd-way polyline { fill: none; stroke: #bfe2ff; stroke-width: 3.5; stroke-linecap: round; stroke-linejoin: round; stroke-dasharray: 0.1 9; }
+.sv-snd-way.is-wall polyline { opacity: 0.35; }
+.sv-ear { position: absolute; width: 20px; height: 20px; border-radius: 50%; background: #4fc27a; color: #0d2115; display: grid; place-items: center; transform: translate(-50%, -50%) scale(var(--inv, 1)); pointer-events: none; box-shadow: 0 0 0 1.5px rgba(0, 0, 0, 0.6); }
+.sv-ear .i { width: 13px; height: 13px; }
+.sv-ear.table { width: 34px; height: 34px; }
+.sv-ear.table .i { width: 21px; height: 21px; }
 .fx-windpage .wind-window { height: 154px; flex: none; isolation: isolate; background: radial-gradient(ellipse at 32% 42%, #0000 14%, #090e15a8 94%), url('tiles/grass_and_dirt-small.webp') center/132px; }
 .wind-window::before { content: ''; position: absolute; inset: 0; background: #28364970; opacity: 0; transition: opacity .5s; }
 .wind-window.stormy::before { opacity: 1; }

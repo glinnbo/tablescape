@@ -527,7 +527,7 @@ module.exports = (area) => {
     await t.until(async () => (await t.count('.hm-cover')) >= 3, 3000, 'the maps to choose from');
     const maps = t.store.allMapIds().map((id) => t.store.map(id)).filter((m) => m.bg && m.bg.path);
     const second = maps[1];
-    await t.clickSel('.hm-cover:nth-child(3)');
+    await t.clickSel('.hm-cover:nth-child(4)'); // (after The first map and From the Library)
     await t.until(() => t.store.cur.meta.coverPick && t.store.cur.meta.coverPick.path === second.bg.path, 3000, 'the second map as the cover');
     await t.until(async () => decodeURIComponent((await t.g(`(document.querySelector('.hm-bg .hm-pic:not(.out)') || {}).src || ''`))).endsWith(path.basename(second.bg.path)), 4000, 'the background shows it');
     // (audit YA41) a pick goes back to the rows, the cover named there; leaving the tab closes the picker
@@ -542,6 +542,22 @@ module.exports = (area) => {
     await t.until(async () => (await t.count('.hm-cover')) >= 3, 3000, 'the picker again');
     await t.clickSel('.hm-cover:nth-child(1)');
     await t.until(() => !t.store.cur.meta.coverPick, 3000, 'back to the first map');
+    // (1 Jan 2027, Glinn) any picture of the Library; closing its window changes nothing
+    const lib = t.library.listLibrary(); const pic = lib.find((x) => x.kind === 'image' && ['handouts', 'portraits', 'assets', 'tokens'].includes(x.cat)); t.ok(pic, 'a picture in the library');
+    await t.clickSel('.hm-set-row[data-id="cover"]');
+    await t.until(async () => (await t.count('.hm-cover')) >= 3, 3000, 'the picker again');
+    await t.clickSel('.hm-cover:nth-child(2)'); await t.until(() => t.count('.hm-cover-dlg .pl-it'), 4000, 'the Library\'s pictures');
+    await t.key('Escape'); await t.until(async () => !(await t.count('.hm-cover-dlg')), 3000, 'closed again'); t.eq([!!t.store.cur.meta.coverPick, await t.count('.hm-cover') >= 3], [false, true], 'nothing chosen, still in the picker');
+    await t.clickSel('.hm-cover:nth-child(2)'); await t.until(() => t.count('.hm-cover-dlg .pl-it'), 4000, 'and open');
+    await t.g(`(() => { const q = document.querySelector('.hm-cover-dlg input[type=search]'); q.value = ${JSON.stringify(pic.name)}; q.dispatchEvent(new Event('input')); })()`); await t.sleep(200);
+    await t.g(`document.querySelector('.hm-cover-dlg .pl-it[aria-label=${JSON.stringify(pic.name)}]').click()`);
+    await t.until(() => (t.store.cur.meta.coverPick || {}).path === pic.path, 3000, 'the picture as the cover');
+    await t.until(async () => decodeURIComponent((await t.g(`(document.querySelector('.hm-bg .hm-pic:not(.out)') || {}).src || ''`))).endsWith(path.basename(pic.path)), 4000, 'behind the home');
+    await t.until(async () => ((await t.text('.hm-set-row[data-id="cover"]')) || '').includes(pic.name), 3000, 'named in its row');
+    await t.clickSel('.hm-set-row[data-id="cover"]'); await t.until(() => t.g(`!!document.querySelector('.hm-cover:nth-child(2).on .cover-img')`), 3000, 'its tile shows it, lit');
+    const vtt = lib.find((x) => /\.dd2vtt$/i.test(x.path)); t.ok(vtt, 'a Universal VTT map in the library'); t.handle('campaign.cover', { path: vtt.path });
+    await t.until(() => t.g(`(() => { const e = document.querySelector('.hm-bg .hm-pic:not(.out)'); return !!e && !/dd2vtt$/.test(e.src) && e.naturalWidth > 100; })()`), 4000, 'the picture inside a VTT file is drawn');
+    t.handle('campaign.cover', { path: null }); await t.settle();
     await t.key('Escape');
   });
 

@@ -174,7 +174,7 @@ const LibraryDrawer = (() => {
       await reload();
       // 4.11: picking a sound for something opens the folder for it (Ambience, Music, SFX) when there is one
       const p = opts.purpose || '';
-      const nat = p === 'ambience' || p === 'mapSound' ? 'Ambience' : p === 'fight' ? 'Music' : p.startsWith('sfx:') || p.startsWith('moment:') || p.startsWith('trigger:sound:') ? 'SFX' : null;
+      const nat = p === 'ambience' || p === 'mapSound' || p === 'placeSound' ? 'Ambience' : p === 'fight' ? 'Music' : p.startsWith('sfx:') || p.startsWith('moment:') || p.startsWith('trigger:sound:') ? 'SFX' : null;
       if (nat && lib.cat === 'sounds' && nodeAt('sounds', nat)) goFolder('sounds', nat);
       // YR7: the keyboard waits on the drawer, not in its search: a second L closes it; another letter goes into the search
       const a = document.activeElement;
@@ -290,7 +290,7 @@ const LibraryDrawer = (() => {
       if (p === 'brush' || p === 'atlasAsset' || p === 'spawn') return 'assets';
       if (p === 'talk') return 'portraits';
       if (p === 'tile') return 'tiles';
-      if (p === 'ambience' || p === 'mapSound' || p === 'fight' || p.startsWith('sfx:') || p.startsWith('moment:') || p.startsWith('trigger:sound:')) return 'sounds';
+      if (p === 'ambience' || p === 'mapSound' || p === 'placeSound' || p === 'fight' || p.startsWith('sfx:') || p.startsWith('moment:') || p.startsWith('trigger:sound:')) return 'sounds';
       if (p.startsWith('trigger:handout:')) return 'handouts';
       return null;
     };
@@ -342,7 +342,7 @@ const LibraryDrawer = (() => {
       // UI audit VJ3: in "All" the button asks what the files are (they all went to Maps); inside a folder they land
       // in that folder (inside "Tokens › Goblins" they landed in Tokens)
       if (!cat && !files) { cat = await askKind(); if (!cat) return null; }
-      let folder = d.purpose === 'ambience' || d.purpose === 'mapSound' ? 'Audio/Ambience' : d.purpose === 'fight' ? 'Audio/Music' : (!d.purpose && cat === lib.cat ? folderRel() : null); // (YR30: a map's sound is an ambience)
+      let folder = d.purpose === 'ambience' || d.purpose === 'mapSound' || d.purpose === 'placeSound' ? 'Audio/Ambience' : d.purpose === 'fight' ? 'Audio/Music' : (!d.purpose && cat === lib.cat ? folderRel() : null); // (YR30: a map's sound is an ambience)
       if (cat === 'sounds' && !folder && !d.purpose) { folder = await askSound(at); if (!folder) return null; } // (YR30: music landed on the Soundboard)
       const r = await UI.withLoader('Adding to the library …', () => window.ts.library('import', { files: files || undefined, cat: cat || 'maps', folder }), 1500); // (UI audit VJ7: big files take a while)
       if (!r || !r.ok) { if (r && r.error) toast(r.error, { kind: 'error' }); return null; }
@@ -1071,6 +1071,7 @@ const LibraryDrawer = (() => {
       if (purpose && purpose.startsWith('atlasLead:')) return c === 'maps' ? 'atlasLead' : null; // (YP11)
       if (purpose === 'tokenBrush') return tok ? 'tokenBrush' : null;
       if (purpose === 'mapSound') return c === 'sounds' ? 'sound' : null;
+      if (purpose === 'placeSound') return c === 'sounds' ? 'placeSound' : null; // (Map sounds)
       if (purpose === 'fight') return c === 'sounds' ? 'fight' : null;
       if (purpose === 'talk') return c === 'portraits' ? 'talk' : null;
       if (purpose === 'addToken') return tok ? 'token' : null;
@@ -1171,6 +1172,10 @@ const LibraryDrawer = (() => {
           if (!s.map || !s.map.os) { toast('Tiles are floors for drawn maps: Add map → Drawn map', { ms: 3200 }); break; }
           done(null);
           ctx.useTile(it);
+          break;
+        case 'placeSound':
+          done(null);
+          ctx.soundPicked(it);
           break;
         case 'tokenBrush':
           close();

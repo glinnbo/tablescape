@@ -14,17 +14,36 @@ const Guide = (() => {
     ['Build', [['M', 'The map\'s brightness, contrast and colours (also while Build is folded)'], ['S', 'Assets: trees, rocks, furniture'], ['E', 'Effects, lights and weather'], ['W', 'Walls and doors (W again: next mode)'], ['Y', 'Draw, on a drawn map (Y again: next tool)'], ['K', 'Layers'], ['G', 'Grid on or off'], ['Shift G', 'The Grid panel']]],
     ['Play', [['V', 'Select and move tokens'], ['N', 'Tokens: click to drop NPCs'], ['U', 'Party marker: where it is (arrow keys: one square)'], ['R / C', 'Reveal / cover fog'], ['A', A.tool], ['P', 'Point: ping, laser, ruler (P again: next)'], ['Shift P', 'Ruler'], ['D', 'Sketch: chalk, pen, eraser (D again: next)'], ['X', 'Marks: pins, numbers, labels, counters'], ['J', 'Marks: a note only you see'], ['O', 'Conversation: NPC portraits on the table'], ['Shift O', 'Handouts'], ['Shift J', 'Session log'], ['Q', 'Toolbox: map tools and panels'], ['I', 'Initiative'], ['Enter', 'Next turn / next round']]], // Third Builder (third-marks-tool): D, X, J
     [`${A.tool} and assets`, [['Click', `${Verb} or stamp`], ['Drag', `Aim a cone, line${R.shapes && !R.shapes.includes('cube') ? '' : ' or cube'} / scatter assets`], ['Ctrl + wheel', 'Turn by 15° (Shift: 5°), also placed areas and assets'], ['Shift while aiming', 'Snap to 15°'], ['+  −', `${A.one === 'spell' ? 'Spell' : 'Area'} size in ${Geom.dist(R.grid.sizes[0])} steps`], ['[  ]', 'Asset size'], ['A picked asset\'s frame', 'Sides: flat or long · corners: size · knob: turn'], ['Shift + drag', 'Select several assets'], ['Alt', 'Place or measure without snapping']]],
-    ['Draw (drawn maps)', [['Drag', 'A room, a round room, a wall, stairs (Shift: square, circle, straight)'], ['Click', 'A shape corner by corner; Enter, double-click or right-click closes it'], ['Alt while drawing', 'Erase instead'], ['Backspace / Esc', 'Take the last corner back / drop the shape']]],
+    ['Draw (drawn maps)', [['Drag', 'A room, a round room, a wall, stairs (Shift: square, circle, straight)'], ['Click', 'A shape or walls corner by corner; Enter, double-click or right-click ends it, a click on the first corner closes it'], ['Drag a door', 'Along its wall'], ['Click a wall', 'With Wall in hand: pick it, or its room; drag it, a corner or a side; the panel changes it, Delete removes it. Pillars and stairs the same with their own tool'], ['Shift Y', 'Pick up a floor\'s look with a click'], ['Alt while drawing', 'Erase instead'], ['Backspace / Esc', 'Take the last corner back / drop the shape']]],
     ['Walls', [['Click', 'Wall corner by corner (Alt: no snapping)'], ['Double-click / Enter', 'End the line of walls'], ['Click a door', 'Open or close it (also with V)'], ['Delete', 'Remove the selected wall']]],
     ['Table', [['T', 'Send this map to the table'], ['Shift T', 'Send it with a quick fade'], ['B', 'Blackout on or off'], ['PageUp / PageDown', 'A floor up or down'], ['Shift B', 'Mute the table, or bring its sound back'], ['1 – 0', 'Use the hotbar (3 pages: the mouse wheel over it)'], ['Alt 1 – 9', 'Open a map of this chapter'], ['Ctrl Shift 1 – 9', 'Play a starred Soundboard sound'], ['F1 – F8', 'Play snapshot 1 to 8 of the map on the table'], ['Shift 1 – 9', 'Play a starred screen effect'], ['Ctrl 1 – 9', 'Play a Spotify mood'], ['F', 'Fit the view to the table'], ['Shift F', 'Show everything, also off the table'], ['Esc in the table window', 'Closes it, when it is a window on this screen']]],
     ['Panels', [['Ctrl K or /', `Find or do anything: a token, a map, ${one}, a sound, a panel, a setting; d${R.turn.die}, 5 min`], ['L', 'Library'], ['Shift L', 'Library full screen'], ['Tab', 'Map thumbnails on or off'], ['Shift I', 'Character cards: the party at a glance (only for you)'], ['?', 'This guide'], ['Ctrl ,', 'Tablescape settings: the TV, picture, sound, performance'], ['Ctrl + / Ctrl − / Ctrl 0', 'Size of everything on your screen (not the TV)']]],
     ['Editing', [['Ctrl Z', 'Undo (also the arrows on top of the tools)'], ['Ctrl Y', 'Redo'], ['H', 'Hide or show what is selected'], ['Ctrl D', 'Duplicate the selected token'], ['Ctrl V', 'Paste a picture: as a map, handout, token or asset'], ['Delete / Backspace', 'Remove what is selected'], ['[  ]', 'Brush size']]],
-    ['Mouse', [['Right-click', 'Radial menu'], ['Right-drag or Space-drag', 'Pan the view'], ['Wheel', 'Zoom the view'], ['Alt + wheel', 'With the Map tool: scale the map (with everything on it)'], ['Double-click', 'Ping'], ['Alt while dragging a token', 'Place it without snapping']]],
+    ['Mouse', [['Right-click', 'Radial menu'], ['Left-drag with Select', 'Pick all in the box: tokens, doors, lights (Shift adds)'], ['Right-drag or Space-drag', 'Pan the view'], ['Wheel', 'Zoom the view'], ['Alt + wheel', 'With the Map tool: scale the map (with everything on it)'], ['Double-click', 'Ping'], ['Alt while dragging a token', 'Place it without snapping']]],
     ['Cartographer', [['V P R D W E', 'Move, Place, Route, Draw, Write, Erase'], ['T', 'Show this map on the TV or take it off'], ['M', 'How far: measure from the pointer (a click adds a bend)'], ['Enter / Esc', 'End a route or a measuring line'], ['Delete', 'Remove what is picked']]], // Second Builder (second-cartographer-polish)
   ]; };
 
   // what changed, newest first (the start screen's badge names the version)
   const NEWS = [
+    ['4.2', [
+      'Map sounds (Effects → Sounds): place a campfire, a river, a tavern on the map, 17 come with the app, or a file of yours. Louder the closer the heroes are; walls and doors muffle it. Fires, water and crowds can have their own sound',
+      'Select: drag a box round tokens, doors and lights, and one card changes them all at once: hide, conditions, size, open, lock, put out. Shift adds; the right button or Space moves the view',
+      'Doors can be locked: a click asks before it opens one, and only a locked door wears the padlock. See-through doors, new: a grid gate or a fence door stops feet, not sight. Draw has them too: Portcullis and Wire',
+      'Explored rooms no longer show the tokens in them while nobody sees them (Fog, Sight, Tokens out of sight brings them back), and Explored, out of sight goes up to fully hidden',
+      'Draw: a Bucket. Point at a room and its walls say how far the floor goes; small openings count as shut (Fill gaps), and it ends in any edge Box has: a cave in rock, rooms in walls. Fill all does every room at once',
+      'Draw: walls, rooms, pillars, stairs and doors that are there can be changed. Click one with its tool in hand, then drag it, a corner or a side, or give it another look. The size shows beside the pointer',
+      'Draw: thin or thick walls and rock, a pipette (Shift Y) for a floor\'s look, walls corner by corner, Erase with Box, Round, Shape and Brush, and a picture as the Ground is matched to the grid',
+      'Map, Draw over it: a map with walls from a file becomes a drawn one, its picture underneath, ready for the Bucket. While you draw, the map\'s own walls and doors show on your screen',
+      'Hexes: a Brush that fills whole hexes, walls that snap to them, auras that count them, and tokens sharing a hex stay inside it',
+      'The volume sliders for the table\'s sounds have more room at the quiet end: a third of the way is 10 %',
+      'Campaign settings, Cover picture: any picture of your Library can be the campaign\'s background',
+      'A token shows above its own aura, also on a travelling map, and its waves run out after it leaves the water',
+      'Room lights: Philips Hue, with the square Hue Bridge. This is experimental: it was built without a real Hue lamp at hand, so things may not work yet. Tell us on Discord how it goes',
+    ], [
+      'Sounds on the map: louder the closer the heroes are',
+      'Drag a box round tokens, doors and lights to change them at once',
+      'Draw: fill whole rooms, and move walls that are there',
+    ]],
     ['4.1', [
       'Draw on hexes: rooms, walls and doors snap to the hexes, with 91 hex floors and a button for whole hexes at sharp edges',
       'Phones and big tokens follow the hexes: six ways on the stick, and Large, Huge and Gargantuan take 3, 7 and 12',
@@ -1415,7 +1434,7 @@ const Guide = (() => {
       h('ul', { class: 'guide-list' },
         li('Tablescape collects nothing about you or your games and sends nothing to its maker.'),
         li('Phones and tablets connect over your own network, not over the internet.'),
-        li('Spotify, IKEA and Govee: your sign-ins and keys stay on this PC. Tablescape talks to those services only for the features you turn on.'),
+        li('Spotify, IKEA, Govee and Philips Hue: your sign-ins and keys stay on this PC. Tablescape talks to those services only for the features you turn on.'),
         li('Updates: Tablescape asks GitHub whether there is a newer version.'),
         li('Report a problem writes a file on this PC. Names of people, campaigns, maps and files, folders, network addresses, keys and codes are taken out; Copy log does the same. It goes nowhere until you send it yourself.')),
       h('h3', {}, 'Credits'),

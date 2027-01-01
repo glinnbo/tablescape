@@ -665,11 +665,13 @@ function hydrateMap(m) {
     if (bg && bg.live) library.hydrate(bg.live);
   }
   for (const l of m.layers) library.hydrate(l);
+  for (const f of m.fx || []) if (f.file) library.hydrate(f.file); // (Map sounds: the GM's own file)
   for (const k of m.marks || []) if (k.ho) library.hydrate(k.ho); // (Beta 3.11: a place's handout)
   if (m.spawn && Array.isArray(m.spawn.list)) for (const a of m.spawn.list) library.hydrate(a); // (18 Dec 2026: the assets that spawn in)
   for (const s of m.snaps || []) { // the files a snapshot brings back (a picture, assets, films, map sounds)
     if (s.data.bg) library.hydrate(s.data.bg);
     for (const l of s.data.layers || []) library.hydrate(l);
+    for (const f of s.data.fx || []) if (f.file) library.hydrate(f.file);
   }
   return m;
 }

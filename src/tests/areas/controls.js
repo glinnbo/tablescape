@@ -1059,12 +1059,17 @@ module.exports = (area) => {
   // ---------- UI 11: mouse comfort on the map (Open Points VK) ----------
   const cam = (t) => t.g(`(() => { const c = Play.view().cam; return { s: c.s, tx: c.tx, ty: c.ty }; })()`);
 
-  area.quick('VK1, VK2, VK10: Select: a drag on empty map moves the view; the pointer is a hand over a token and while Space is held', async (t) => {
+  area.quick('VK1, VK2, VK10: Select: a left drag on empty map leaves the view, the right button moves it; the pointer is a hand over a token and while Space is held', async (t) => {
     await start(t);
     const m = await mid(t); const c0 = await cam(t); const u0 = hist(t);
     await t.drag({ x: m.x - 220, y: m.y + 150 }, { x: m.x - 120, y: m.y + 190 }, 8);
+    t.eq(await cam(t), c0, 'the view stays (it is a box, 1 Jan 2027)');
+    t.eq(await t.g(`document.querySelectorAll('.rect-preview').length`), 0, 'and the box is gone');
+    t.gm().webContents.sendInputEvent({ type: 'mouseDown', button: 'right', x: Math.round(m.x - 220), y: Math.round(m.y + 150), clickCount: 1 });
+    for (let i = 1; i <= 8; i++) { t.gm().webContents.sendInputEvent({ type: 'mouseMove', button: 'right', modifiers: ['rightbuttondown'], x: Math.round(m.x - 220 + i * 12.5), y: Math.round(m.y + 150 + i * 5) }); await t.sleep(16); }
+    t.gm().webContents.sendInputEvent({ type: 'mouseUp', button: 'right', x: Math.round(m.x - 120), y: Math.round(m.y + 190), clickCount: 1 }); await t.sleep(200);
     const c1 = await cam(t);
-    t.ok(Math.abs(c1.tx - c0.tx) > 60 && Math.abs(c1.ty - c0.ty) > 20, 'the view moved with the drag', [c0, c1]);
+    t.ok(Math.abs(c1.tx - c0.tx) > 60 && Math.abs(c1.ty - c0.ty) > 20, 'the view moved with the right drag', [c0, c1]);
     t.eq(hist(t), u0, 'and nothing on the map changed');
     await t.g(`Play.view().fit()`); await t.sleep(300);
     const k = tokens(t).find((l) => !l.hidden); const p = await t.scr(k.x, k.y);

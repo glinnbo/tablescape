@@ -62,14 +62,14 @@ const Snapshots = (() => {
       const tok = new Set(m.layers.filter((l) => l.role === 'token').map((l) => l.id));
       const fx = {}; let lights = 0;
       for (const f of m.fx) {
-        if (f.hidden || f.preset === 'party' || (f.attachTo && tok.has(f.attachTo))) continue;
+        if (f.hidden || f.kind === 'sound' || f.preset === 'party' || (f.attachTo && tok.has(f.attachTo))) continue;
         if (f.kind === 'light') lights++; else fx[f.preset] = (fx[f.preset] || 0) + 1;
       }
       const on = (l) => !l.hidden;
       const wx = m.weather.layers.filter((l) => !l.dying);
       return { bg: m.bg ? { name: m.bg.name } : null, mood: m.light.mood, dark: m.light.darkness, weather: wx.length ? m.weather.name : null, fx, lights,
         assets: m.layers.filter((l) => l.role === 'asset' && on(l)).length, films: m.layers.filter((l) => l.role === 'overlay' && on(l)).map((l) => l.name),
-        sounds: m.layers.filter((l) => l.role === 'audio' && on(l) && !l.muted).map((l) => l.name) };
+        sounds: [...m.layers.filter((l) => l.role === 'audio' && on(l) && !l.muted).map((l) => l.name), ...m.fx.filter((f) => f.kind === 'sound' && !f.hidden).map((f) => (f.file && f.file.name) || (Hearing.kind(f.preset) || { label: 'Sound' }).label)] };
     }
     // E7 (open point): a name from what the map shows now ("Night, rain, 2 tokens"); an empty map: "Snapshot 3"
     function suggestName(m, n) {

@@ -66,7 +66,7 @@ const Fixtures = (() => {
         if (Math.hypot(q.x - x1 - lx * u, q.y - y1 - ly * u) < g * 0.06) return (it.w || g * 0.5) / 2;
       }
     }
-    return g * 0.225;
+    return g * (typeof Oldschool !== 'undefined' ? Oldschool.wallHalfAt(map.os, q.x, q.y, g) : 0.225); // (1 Jan 2027: a room's walls can be thin or thick)
   }
   // where a holder light goes for a pointer at pt: a wall light on the face of the nearest wall (three quarters of a
   // square away at most), on the pointer's side, turned so its bracket meets the wall (wall: that wall's id); anything

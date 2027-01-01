@@ -23,11 +23,12 @@ const OldschoolTool = (() => {
     { id: 'shape', label: 'Shape', icon: 'polygon', tip: 'Click the corners; click the first again (or Enter) to close it' },
     { id: 'round', label: 'Round', icon: 'circle', tip: 'Drag a round room (Shift: a circle)' },
     { id: 'brush', label: 'Brush', icon: 'brush', tip: 'Paint freely: caves, rough ground' },
+    { id: 'bucket', label: 'Bucket', icon: 'droplet', tip: 'Click a room: its walls say how far the floor goes' }, // (1 Jan 2027)
     { id: 'floor', label: 'Tile', icon: 'color-swatch', tip: 'Another tile on a floor that is there: nothing else changes' },
     { id: 'erase', label: 'Erase', icon: 'eraser', tip: 'Take floor, walls and pillars away (Alt erases with any tool)' },
-    { id: 'wall', label: 'Wall', icon: 'wall', tip: 'Drag a wall from corner to corner' },
-    { id: 'pillar', label: 'Pillar', icon: 'square-dashed', tip: 'Click where a pillar goes' },
-    { id: 'stairs', label: 'Stairs', icon: 'stairs', tip: 'Drag where they go: they climb toward where you drag' },
+    { id: 'wall', label: 'Wall', icon: 'wall', tip: 'Drag a wall, or click corner by corner (Enter ends it). Click one that is there to change it' },
+    { id: 'pillar', label: 'Pillar', icon: 'square-dashed', tip: 'Click where a pillar goes; click one that is there to change it' },
+    { id: 'stairs', label: 'Stairs', icon: 'stairs', tip: 'Drag where they go: they climb toward where you drag. Click some that are there to change them' },
     { id: 'door', label: 'Door', icon: 'door', tip: 'Click a wall or a grid line: a door there; drag along it: a longer one' },
     { id: 'window', label: 'Window', icon: 'window', tip: 'Click a wall or a grid line: a window there; drag along it: a longer one' },
     { id: 'light', label: 'Light', icon: 'flame', tip: 'Click a wall: a torch or a lantern on it, its light in the room. Lamps, candles and a cooking fire go where you click' }, // (Beta 3.49)
@@ -42,7 +43,7 @@ const OldschoolTool = (() => {
     { id: 'swamp', label: 'Swamp', icon: 'plant', color: 'rgba(70,84,40,0.9)' },
   ];
   const AREA_TOOLS = ['room', 'shape', 'round', 'brush'];
-  const OWN = new Set(['osbox', 'ospath', 'osbrush', 'osline', 'osstairs', 'osdoor', 'oslight', 'oszap']); // (Beta 3.51: oslight, a picked light dragged)
+  const OWN = new Set(['osbox', 'ospath', 'osbrush', 'osline', 'osstairs', 'osdoor', 'oslight', 'oszap', 'ospick']); // (Beta 3.51: oslight, a picked light dragged)
   const EDGE_LABEL = { walls: 'Walls', rock: 'Rock', ledge: 'Ledge', cliff: 'Cliff', fade: 'Fade' }; // (10 Dec 2026: Drop and Rise are tiles, Effects → Nature, not edges)
 
   function create(ctx) {
@@ -57,11 +58,12 @@ const OldschoolTool = (() => {
     const c = () => ctx.ctl;
     const first = Oldschool.FLOORS[0];
     const prefs = {
-      tool: 'room', snap: 'sq', level: 0, width: 1, brush: 1.5, erase: 'box', edge: 'walls', mats: { ...Oldschool.DEFAULT_MAT },
-      rough: 0, /* (XA4: how jagged the brush's edge is, 0 to 1) */ line: { w: 0.5, h: 1, mat: 'stone_wall' }, pillar: { r: 0.25, round: false }, door: 'door', doorLeaf: 'wood', windowLeaf: 'clear', floorMode: 'tile', piece: 'tavern', turn: 0, ground: 'water', groundShape: 'box', mixW: 1.5, mixU: 0.5, mixT: 0.5, floorHow: 'click', fx: null, tint: '', waterTint: '', fxSoft: true, fxShape: 'box', // (Beta 3.43: an effect picked instead of a tile, the grass's colour, its soft edge; 3.46: the water's colour, how the effect is drawn)
+      tool: 'room', snap: 'sq', level: 0, width: 1, brush: 1.5, erase: 'box', edge: 'walls', mats: { ...Oldschool.DEFAULT_MAT }, ews: { ...Oldschool.EDGE_W0 }, // (ews, 1 Jan 2027: how thick a room's walls and rock are, in squares)
+     
+      rough: 0, /* (XA4: how jagged the brush's edge is, 0 to 1) */ line: { w: 0.5, h: 1, mat: 'stone_wall' }, pillar: { r: 0.25, round: false }, gap: 2, bucketWalls: true, /* (1 Jan 2027: the bucket: openings of so many squares count as shut; the map's own walls are drawn with the floor) */ fillEdge: 'walls', /* (what the bucket's floors end in, as Edge of the Box) */ door: 'door', doorLeaf: 'wood', thruLeaf: 'portcullis', windowLeaf: 'clear', floorMode: 'tile', piece: 'tavern', turn: 0, ground: 'water', groundShape: 'box', mixW: 1.5, mixU: 0.5, mixT: 0.5, floorHow: 'click', fx: null, tint: '', waterTint: '', fxSoft: true, fxShape: 'box', // (Beta 3.43: an effect picked instead of a tile, the grass's colour, its soft edge; 3.46: the water's colour, how the effect is drawn)
       floor: first ? { rel: Oldschool.relOf(first) } : null,
     };
-    try { const saved = JSON.parse(localStorage.getItem('osPrefs') || '{}'); if ('mix' in saved && !('mixU' in saved)) { delete saved.mix; delete saved.mixW; } Object.assign(prefs, saved, { mats: { ...prefs.mats, ...(saved.mats || {}) }, line: { ...prefs.line, ...(saved.line || {}) }, pillar: { ...prefs.pillar, ...(saved.pillar || {}) } }); } catch {}
+    try { const saved = JSON.parse(localStorage.getItem('osPrefs') || '{}'); if ('mix' in saved && !('mixU' in saved)) { delete saved.mix; delete saved.mixW; } Object.assign(prefs, saved, { mats: { ...prefs.mats, ...(saved.mats || {}) }, ews: { ...prefs.ews, ...(saved.ews || {}) }, line: { ...prefs.line, ...(saved.line || {}) }, pillar: { ...prefs.pillar, ...(saved.pillar || {}) } }); } catch {}
     if (prefs.door === 'window') { prefs.door = 'door'; if (prefs.tool === 'door') prefs.tool = 'window'; } // (Beta 3.35: windows have a tool of their own)
     prefs.floorMode = 'tile'; // (Beta 3.37: the Tile tool changes the tile alone)
     if (prefs.tool === 'floor' && !prefs.tex) { prefs.tex = true; prefs.texShape = 'fill'; } // (Beta 3.49: Tile is the group Texture; whole floor is its Fill)
@@ -69,9 +71,10 @@ const OldschoolTool = (() => {
     if (!TOOLS.some((x) => x.id === prefs.tool)) prefs.tool = 'room';
     if (!Oldschool.EDGES.includes(prefs.edge)) prefs.edge = 'walls'; // (10 Dec 2026: Rise was an edge for a day)
     delete prefs.gTab; delete prefs.fillWhat; // (YH6: Fill begins with Tile) (YH2: Ground is not kept between sessions: Draw opens ready to draw)
+    delete prefs.pick; delete prefs.hall; delete prefs.fillFor; if (prefs.doorLeaf === 'portcullis' || prefs.doorLeaf === 'wire') { prefs.thruLeaf = prefs.doorLeaf; prefs.doorLeaf = 'wood'; if (prefs.door !== 'secret') prefs.door = 'thru'; } // (1 Jan 2027: see-through doors have their own leaves)
     ui.os = { ...prefs, poly: null };
     const O = ui.os;
-    const save = () => { try { const { poly, lightSel: sel0, gTab, ...keep } = O; void poly; void sel0; void gTab; localStorage.setItem('osPrefs', JSON.stringify(keep)); } catch {} };
+    const save = () => { try { const { poly, lightSel: sel0, gTab, pick: pk0, hall, fillFor, ...keep } = O; void hall; if (fillFor === 'hall') keep.floor = O.roomFloor; void poly; void sel0; void gTab; void pk0; localStorage.setItem('osPrefs', JSON.stringify(keep)); } catch {} };
     let lib = []; // the library's tiles (with their squares)
     let libRev = 0; let hashFor = null; let hashWas = null; // (Speed 3, WC8: the drawing's fingerprint, kept while nothing it depends on changed)
     let libAt = 0;
@@ -124,12 +127,13 @@ const OldschoolTool = (() => {
     const PILLAR_SIZES = [0.25, 0.5, ...Array.from({ length: 15 }, (_, i) => 1 + i * 0.5)];
     const pillarStop = (size) => PILLAR_SIZES.reduce((best, v, i) => (Math.abs(v - size) < Math.abs(PILLAR_SIZES[best] - size) ? i : best), 0);
     O.pillar.r = PILLAR_SIZES[pillarStop(O.pillar.r * 2)] / 2; // (a size kept from before goes to the nearest stop)
-    const pillarAt = (p, free) => { const n = O.pillar.r * 2; if (!free && hexes()) return O.snap === 'half' ? snapCorner(p) : snapCenter(p); /* (4.1: in a hex; Half: on its edges too) */ return !free && Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) % 2 === 0 ? snapCorner(p) : snapCenter(p, free); };
+    const pillarAt = (p, free, r = O.pillar.r) => { const n = r * 2; if (!free && hexes()) return O.snap === 'half' ? snapCorner(p) : snapCenter(p); /* (4.1: in a hex; Half: on its edges too) */ return !free && Math.abs(n - Math.round(n)) < 1e-6 && Math.round(n) % 2 === 0 ? snapCorner(p) : snapCenter(p, free); };
     // a corridor's line runs through square centres (odd widths) or along grid lines (even ones)
     const snapCorr = (p, free) => (free || O.snap === 'free' ? snapCorner(p, true) : O.width % 2 === 1 ? snapCenter(p) : snapCorner(p));
 
     // ---------- what a new floor gets ----------
-    const areaLook = () => ({ tile: O.floor, edge: O.edge, mat: O.edge === 'ledge' ? 'stone_wall' : O.mats[O.edge] || Oldschool.DEFAULT_MAT[O.edge], level: O.level, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT });
+    const ownEw = (edge, w) => (Oldschool.EDGE_W0[edge] && Oldschool.edgeStep(edge, w) ? w : null); // (null: as thick as ever; nothing is kept on the room)
+    const areaLook = () => ({ ...(ownEw(O.edge, O.ews[O.edge]) ? { ew: O.ews[O.edge] } : {}), tile: O.floor, edge: O.edge, mat: O.edge === 'ledge' ? 'stone_wall' : O.mats[O.edge] || Oldschool.DEFAULT_MAT[O.edge], level: O.level, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT });
     // Beta 3.43: an effect picked instead of a tile (grass, water, lava, shimmer, pulse, ripple). What is drawn then
     // is the effect alone, over the floors that are there. Beta 3.46: the effects are a blue block of their own under
     // Tile, each drawn with a box, round, a shape, a brush, poured over one height (Fill) or taken away (Erase; Alt
@@ -157,7 +161,7 @@ const OldschoolTool = (() => {
       { id: 'texture', label: 'Texture', icon: 'color-swatch', tip: 'Another tile on a floor that is there: nothing else changes' },
       { id: 'style', label: 'Style', icon: 'sparkles', tip: 'Living effects over any floor: grass, water, wet floor, lava, shimmer, pulse, ripple' },
     ];
-    const TERRAIN = ['room', 'round', 'shape', 'brush', 'erase']; // (Terrain's painting tools, in the order of the others' shapes)
+    const TERRAIN = ['room', 'round', 'shape', 'brush', 'bucket', 'erase']; // (Terrain's painting tools, in the order of the others' shapes)
     // Texture's painting tools: the picked tile laid into the floors under a box, a round, a shape or the brush; Fill
     // gives the whole floor clicked the tile; Erase takes painted textures away (a box dragged over them)
     const TEX_SHAPES = [
@@ -166,10 +170,19 @@ const OldschoolTool = (() => {
       { id: 'shape', label: 'Shape', icon: 'polygon', tool: 'shape', tip: 'Click the corners; click the first again (or Enter) to close it' },
       { id: 'brush', label: 'Brush', icon: 'brush', tool: 'brush', tip: 'Paint the tile onto the floors under the brush' },
       { id: 'fill', label: 'Fill', icon: 'droplet', tool: 'floor', tip: 'Click a floor: the whole of it gets the tile' },
-      { id: 'erase', label: 'Erase', icon: 'eraser', tool: 'room', tip: 'Drag over painted textures: they go, the floor stays' },
+      { id: 'erase', label: 'Erase', icon: 'eraser', tool: 'room', tip: 'Click a painted texture, or drag over several: they go, the floor stays' },
     ];
     // YH10 (audit 12 Dec 2026): every group's Erase has Box, Round and Brush, one choice for all of them (O.erase)
-    const eraseTool = () => ({ round: 'round', brush: 'brush' })[O.erase] || 'room';
+    // (26 Dec 2026, Glinn: and Shape; it was there with Alt alone, where nobody found it)
+    // (27 Dec 2026, Glinn: "another row of indicators for the erase brush shape") they are tabs beside Erase, a third column
+    const ERASE_BY = [
+      { id: 'box', label: 'Box', icon: 'square', tip: 'Drag a box' },
+      { id: 'round', label: 'Round', icon: 'circle', tip: 'Drag a round patch (Shift: a circle)' },
+      { id: 'shape', label: 'Shape', icon: 'polygon', tip: 'Click the corners; click the first again (or Enter) to close it' },
+      { id: 'brush', label: 'Brush', icon: 'brush', tip: 'Brush over it' },
+    ];
+    const eraseTool = () => ({ round: 'round', shape: 'shape', brush: 'brush' })[O.erase] || 'room';
+    const shapeCut = () => O.erase === 'shape' && (O.tool === 'erase' || (texNow() && texShape() === 'erase') || (!!fxNow() && O.fxShape === 'erase'));
     const shapeTool = (x) => (x.id === 'erase' ? eraseTool() : x.tool);
     // Beta 3.51: a light that is there can be picked with the Light tool (a click on it): then it is dragged, and the
     // panel shows and changes that light. Beta 3.54: a light is one thing (fixtures.js); O.lightSel: its id (not kept
@@ -177,6 +190,176 @@ const OldschoolTool = (() => {
     const lightSel = () => { const m = map(); const f = m && O.lightSel ? (m.fx || []).find((x) => x.id === O.lightSel && Fixtures.isLight(x)) : null; if (!f && O.lightSel) O.lightSel = null; return f || null; };
     const wallLight = (f) => !!(f && f.holder && Fixtures.BY[f.holder] && Fixtures.BY[f.holder].wall != null);
     function removeLight(f) { O.lightSel = null; cmd('fx.remove', { id: f.id }).then((r) => { if (r && r.ok) toast(r.label || 'Light removed', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); ctx.openPop('oldschool'); drawPreview(); }); }
+    // ---------- walls, rooms, pillars and stairs that are there (1 Jan 2027, Glinn: "we have limited resources when editing
+    // walls that were placed", after the mock-up draw-walls) ----------
+    // With Wall in hand every corner has a dot, as in the Walls tool: a click on it starts a new wall there, a drag moves it
+    // with every wall that meets there. A click on a wall picks it (O.pick: its id, not kept between sessions): the panel is
+    // that wall's then, and it can be dragged; a room's wall picks the room, and its sides can be dragged. A drag from a wall
+    // that is not picked draws a new one, as before. Pillars and stairs the same with their own tool. What goes along with a
+    // drag (walls, doors, wall lights) works out oldschool-pick.js; it is made when the button is let go, in one undo step
+    const OP = OldschoolPick; const GOLD = '#f0b44a';
+    const PICKS = { wall: ['line', 'area'], pillar: ['pillar'], stairs: ['stairs'] };
+    const isRoom = (it) => it.kind === 'area' && (it.edge === 'walls' || it.edge === 'rock') && ['rect', 'round', 'poly'].includes(it.shape);
+    const pickNow = () => { const m = map(); const it = m && m.os && O.pick && !O.gTab ? m.os.items.find((x) => x.id === O.pick) : null; return it && (PICKS[O.tool] || []).includes(it.kind) ? it : null; };
+    let floorWas = null; // (stairs picked: the panel's tile is theirs; the one in hand comes back after)
+    function setPick(it) {
+      if (O.pick === it.id) return; letGo();
+      O.pick = it.id; if (it.kind === 'stairs' && it.tile) { floorWas = O.floor; O.floor = { ...it.tile }; }
+      ctx.openPop('oldschool'); drawPreview(lastPt);
+    }
+    // rebuild: the panel shows what the tool in hand draws again
+    function letGo(rebuild) { const had = !!O.pick; O.pick = null; if (floorWas) { O.floor = floorWas; floorWas = null; } if (had && rebuild) { if (ctx.popOpen()) ctx.openPop('oldschool'); drawPreview(lastPt); } return had; }
+    // a change to the picked thing (key: a slider's, one undo step for the whole pull)
+    function changePick(patch, key) { const it = pickNow(); if (!it) return; if (key) ctx.send(key, 'os.update', { id: it.id, ...patch }); else cmd('os.update', { id: it.id, ...patch }); }
+    const pickWord = (it) => ({ line: 'Wall', area: 'Room', pillar: 'Pillar', stairs: 'Stairs' })[it.kind];
+    function removePick() {
+      const it = pickNow(); if (!it) return; const os = map().os; const left = { ...os, items: os.items.filter((x) => x !== it) };
+      const ids = [it.id]; if (it.kind === 'line' || it.kind === 'area') for (const x of os.doors) if (doorOnWall(x) && !doorOnWall(x, left)) ids.push(x.id); // (its doors go with it)
+      letGo(true);
+      cmd('os.remove', { ids }).then((r) => { if (r && r.ok) toast(`${pickWord(it)} removed`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
+    }
+    // one pixel of the screen in map inches; how near to a dot the pointer takes it: 10 pixels, never a third of a square
+    const pxIn = () => { const v = view(); const a = v.mapToPx(0, 0); const b = v.mapToPx(1, 0); return 1 / ((Math.hypot(b.x - a.x, b.y - a.y) || 1) * ((v.cam && v.cam.s) || 1)); };
+    const reachIn = () => Math.min(10 * pxIn(), g() * 0.3);
+    const cutAfter = (i, x, y) => { const m = map(); return m.os.items.some((it, k) => k > i && it.kind === 'cut' && Oldschool.holds(Oldschool.wholeShape(it, m), x, y)); }; // (erased there since)
+    // the corners that show: of the walls, and of the rooms where a wall still bends (not one that lies in another floor)
+    let dotMemo = null;
+    function dots() {
+      const m = map(); if (!m || !m.os) return []; const key = `${m.id}|${m.osRev}|${g()}`;
+      if (dotMemo && dotMemo.key === key && dotMemo.items === m.os.items.length) return dotMemo.list;
+      const seen = new Map(); const e = g() * 0.12;
+      m.os.items.forEach((it, i) => {
+        if (it.kind !== 'line' && !isRoom(it)) return;
+        for (const [x, y] of OP.corners(it)) {
+          const k = `${Math.round(x * 200)},${Math.round(y * 200)}`; if (seen.has(k)) continue;
+          if (it.kind === 'line') { if (!cutAfter(i, x, y)) seen.set(k, { x, y }); continue; }
+          let inn = 0; let out = 0; for (let n = 0; n < 8; n++) { const a = (n + 0.5) * (Math.PI / 4); if (Oldschool.areaAt(m.os, x + e * Math.cos(a), y + e * Math.sin(a)) === it) inn++; else out++; } if (inn && out) seen.set(k, { x, y });
+        }
+      });
+      dotMemo = { key, items: m.os.items.length, list: [...seen.values()] }; return dotMemo.list;
+    }
+    const nearest = (list, pt, not) => { let best = null; let bd = reachIn(); for (const q of list) { const d = Math.hypot(q.x - pt.x, q.y - pt.y); if (d < bd && !(not && Math.hypot(q.x - not[0], q.y - not[1]) < 2e-3)) { bd = d; best = q; } } return best; };
+    const cornerAt = (pt) => { if (O.tool === 'wall') return nearest(dots(), pt); const p = pickNow(); return p && p.kind === 'stairs' ? nearest(OP.corners(p).map(([x, y]) => ({ x, y })), pt) : null; };
+    // where a wall's corner goes: onto one that is there, else to the grid
+    const wallSnap = (pt, not) => { const q = nearest(dots(), pt, not); return q ? { x: q.x, y: q.y } : snapCorner(pt); };
+    const onLineOf = (it, pt) => OP.legs(it).some((l) => OP.onLeg(l, [pt.x, pt.y]).dist <= Math.max((it.w || 0) / 2, 5 * pxIn()));
+    // the side of a room whose wall lies under the pointer (the wall stands outside the floor). held: the room is picked, its
+    // side counts from a little inside too, and where it has no wall of its own
+    function sideAt(it, pt, held) {
+      const s = g(); const band = s * Math.min(it.edge === 'rock' ? 0.55 : 1, Oldschool.edgeW(it)); const os = map().os; const e = s * 0.12; const mine = Oldschool.areaAt(os, pt.x, pt.y) === it;
+      const ok = (off) => (held ? off <= (mine ? reachIn() : Math.max(band, reachIn())) : !mine && off > s * 0.06 && off <= band);
+      const walled = (x, y, nx, ny) => { const A = Oldschool.areaAt(os, x + nx * e, y + ny * e); const B = Oldschool.areaAt(os, x - nx * e, y - ny * e); return (A === it) !== (B === it); };
+      if (it.shape === 'round') {
+        const a = OP.offRound(it, [pt.x, pt.y]); if (!a || !ok(a.dist)) return null; const [x, y] = OP.at(OP.boxOf(it), a.a); if (!held && !walled(x, y, Math.cos(a.a), Math.sin(a.a))) return null;
+        return { i: [1, 2, 3, 0][((Math.round(a.a / (Math.PI / 2)) % 4) + 4) % 4], off: a.dist };
+      }
+      let best = null;
+      OP.legs(it).forEach((l, i) => {
+        const o = OP.onLeg(l, [pt.x, pt.y]); const off = Math.abs(o.off); if (o.t < -band || o.t > o.L + band || !ok(off) || (best && best.off <= off)) return;
+        const t = Math.max(Math.min(e, o.L / 2), Math.min(o.L - Math.min(e, o.L / 2), o.t)); if (!held && !walled(l[0][0] + o.ux * t, l[0][1] + o.uy * t, -o.uy, o.ux)) return;
+        best = { i, off };
+      });
+      return best;
+    }
+    // what a click with the tool in hand would pick (the last one drawn lies on top; a wall before a room)
+    function pickAt(pt) {
+      const m = map(); if (!m || !m.os) return null; const I = m.os.items; const last = (f) => { for (let i = I.length - 1; i >= 0; i--) if (f(I[i], i)) return I[i]; return null; };
+      if (O.tool === 'wall') return last((it, i) => it.kind === 'line' && onLineOf(it, pt) && !cutAfter(i, pt.x, pt.y)) || last((it) => isRoom(it) && !!sideAt(it, pt));
+      if (O.tool === 'pillar') return last((it, i) => it.kind === 'pillar' && Math.hypot(pt.x - it.pts[0][0], pt.y - it.pts[0][1]) <= it.r * (it.round ? 1 : 1.42) && (it.round || Math.max(Math.abs(pt.x - it.pts[0][0]), Math.abs(pt.y - it.pts[0][1])) <= it.r) && !cutAfter(i, pt.x, pt.y));
+      if (O.tool === 'stairs') return last((it, i) => it.kind === 'stairs' && inBox(it, pt) && !cutAfter(i, pt.x, pt.y));
+      return null;
+    }
+    const inBox = (it, pt) => { const [x0, y0, x1, y1] = OP.boxOf(it); return pt.x >= x0 && pt.x <= x1 && pt.y >= y0 && pt.y <= y1; };
+    // what a press takes hold of: a dot, or the picked thing itself (null: nothing)
+    function holdAt(pt) {
+      const pk = pickNow(); const c = cornerAt(pt);
+      if (c) { const mine = pk && OP.corners(pk).some((q) => OP.same(q, [c.x, c.y])); return { part: 'corner', at: [c.x, c.y], id: mine ? pk.id : null, only: !!mine && pk.kind === 'line', what: O.tool, slack: 7 }; } // (a picked wall is drawn off a room's corner; the room stays)
+      if (O.tool === 'pillar') { const it = pickAt(pt); return it ? { part: 'body', id: it.id, slack: 4, tap: it.id } : null; } // (a pillar moves without being picked first: a drag from it was nothing else)
+      if (!pk) return null;
+      if (pk.kind === 'area') { const s = sideAt(pk, pt, true); return s ? { part: 'side', id: pk.id, i: s.i, slack: 4 } : null; }
+      return (pk.kind === 'stairs' ? inBox(pk, pt) : onLineOf(pk, pt)) ? { part: 'body', id: pk.id, slack: 4 } : null;
+    }
+    // the press with Wall, Pillar or Stairs in hand (undefined: nothing there, the tool draws as ever)
+    function pickDown(e, pt) {
+      const hold = holdAt(pt); if (hold) return { kind: 'ospick', ...hold, from: pt, pt, sx: e.clientX, sy: e.clientY, moved: false };
+      const hit = pickAt(pt); if (!hit && !pickNow()) return undefined;
+      if (O.tool === 'pillar') { letGo(true); return null; } // (as with a light: a click beside a picked one lets go of it)
+      const p = O.tool === 'wall' ? wallSnap(pt) : snapCorner(pt); return { kind: O.tool === 'wall' ? 'osline' : 'osstairs', a: p, b: p, start: pt, tap: hit ? hit.id : 'off' };
+    }
+    const pickTap = (d) => { const it = d.tap === 'off' ? null : map().os.items.find((x) => x.id === d.tap); if (it) setPick(it); else letGo(true); };
+    // where the drag would put it: d for OldschoolPick.plan, and what that gives
+    function planOf(d, straight) {
+      const m = map(); const os = m.os; const s = g(); const pt = d.pt; const it = d.id && os.items.find((x) => x.id === d.id); if (d.id && !it) return null; let q;
+      if (d.part === 'corner') {
+        q = d.what === 'stairs' ? snapCorner(pt) : wallSnap(pt, d.at);
+        if (straight && d.what !== 'stairs') { const w = os.items.find((x) => x.kind === 'line' && (!d.only || x.id === d.id) && x.pts.some((z) => OP.same(z, d.at))); if (w) { const k = w.pts.findIndex((z) => OP.same(z, d.at)); const n = w.pts[k ? k - 1 : 1]; q = wallTo({ x: n[0], y: n[1] }, pt, true); } } // (Shift: straight, seen from the corner before)
+        d.to = [q.x, q.y];
+      } else if (d.part === 'side') { q = snapCorner(pt); d.to = [q.x, q.y]; }
+      else {
+        const C = it.kind === 'pillar' ? it.pts : OP.corners(it); const a = C.reduce((b, c2) => (Math.hypot(c2[0] - d.from.x, c2[1] - d.from.y) < Math.hypot(b[0] - d.from.x, b[1] - d.from.y) ? c2 : b)); // (the corner nearest to the hand goes to the grid, the rest with it)
+        const w = { x: a[0] + pt.x - d.from.x, y: a[1] + pt.y - d.from.y }; q = it.kind === 'pillar' ? pillarAt(w, false, it.r / s) : snapCorner(w); d.dx = q.x - a[0]; d.dy = q.y - a[1];
+      }
+      const key = `${m.osRev}|${d.to}|${d.dx}|${d.dy}`; if (d.key === key) return d.plan; d.key = key;
+      const c1 = cell(); const min = O.snap === 'free' ? { w: s / 2, h: s / 2 } : c1;
+      return (d.plan = OP.plan(os, d, { g: s, min, lights: (m.fx || []).filter((f) => wallLight(f) && f.wall) }));
+    }
+    function pickUp(d) {
+      if (!d.moved) {
+        if (d.tap) { pickTap(d); return; }
+        if (d.part === 'corner' && d.what === 'wall') { const was = letGo(); O.poly = { pts: [[...d.at]], line: true }; if (was && ctx.popOpen()) ctx.openPop('oldschool'); drawPreview(lastPt); } // (a click on a dot: a new wall from there)
+        return;
+      }
+      const P = planOf(d, shiftOn); if (!P) return; const it = d.id && map().os.items.find((x) => x.id === d.id); const room = P.items.find((x) => x.kind === 'area');
+      const label = d.part === 'body' ? `${pickWord(it)} moved` : d.what === 'stairs' ? 'Stairs changed' : room && (d.part === 'side' || !P.items.some((x) => x.kind === 'line')) ? 'Room changed' : 'Wall changed';
+      const at = Date.now(); const wait = [...P.items.map((x) => (x.kind === 'area' ? { ...x, at, rim: true } : { ...x, at })), ...P.doors.map((q) => ({ kind: 'door', ...q, at }))]; pending.push(...wait);
+      if (d.tap && it) setPick(it);
+      cmd('os.move', { items: P.items.map((x) => ({ id: x.id, pts: x.pts })), doors: P.doors, gone: P.gone, lights: P.lights, label }).then((r) => { if (r && r.tooBig) { tooBig(r.tooBig, wait); return; } if (r && r.ok) toast(r.label || label, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
+    }
+    // what stands beside the pointer: how large the room is, how long the wall's stretches at that corner are
+    function pickSize(d) {
+      const P = d.moved && d.plan; if (!P || d.part === 'body') return '';
+      const b = P.items.find((x) => OP.isBox(x) && (!d.id || x.id === d.id)); if (b) return boxText({ x: b.pts[0][0], y: b.pts[0][1] }, { x: b.pts[1][0], y: b.pts[1][1] });
+      if (d.part !== 'corner') return ''; const w = P.items.find((x) => x.kind === 'line' && (!d.only || x.id === d.id)); if (!w) return '';
+      const C = OP.corners(w); const k = C.findIndex((q) => Math.hypot(q[0] - d.to[0], q[1] - d.to[1]) < 3e-3); if (k < 0) return ''; const ring = OP.isRing(w); const o = (i) => (ring ? C[(i + C.length) % C.length] : C[i]);
+      return [o(k - 1), o(k + 1)].filter(Boolean).map((q) => lenText({ x: q[0], y: q[1] }, { x: d.to[0], y: d.to[1] })).filter(Boolean).join(' · ');
+    }
+    // the hand over what can be dragged
+    const pickHand = (pt) => !!pt && !altHeld && !O.poly && !!PICKS[O.tool] && !!holdAt(pt);
+    let dotEls = null; let rimNo = 0; let dotsOf = '';
+    function drawPicks(root, defs, pt, d, hair) {
+      const px = hair / 1.5; const s = g(); const m = map(); if (!PICKS[O.tool]) return;
+      const dot = (x, y, on) => el('circle', { class: `os-dot${on ? ' on' : ''}`, cx: x, cy: y, r: px * (on ? 6 : 4), fill: on ? GOLD : '#0d1720', stroke: on ? '#1b1206' : '#8fd3ff', 'stroke-width': px * 1.5 });
+      const pill = (x, y, a) => el('rect', { class: 'os-side', x: x - px * 11, y: y - px * 4, width: px * 22, height: px * 8, rx: px * 4, fill: GOLD, stroke: '#1b1206', 'stroke-width': px * 1.5, transform: `rotate(${a} ${x} ${y})` });
+      // the line round a thing: a room's along its floor, a wall's round its stones (cut out with a mask, so the wall shows)
+      const rim = (it, k = 2) => {
+        if (it.kind !== 'line') return shapeEl(it, it.kind === 'area' ? 'none' : 'rgba(240,180,74,0.14)', { class: 'os-rim', stroke: GOLD, 'stroke-width': px * k });
+        const xs = it.pts.map((q) => q[0]); const ys = it.pts.map((q) => q[1]); const pad = it.w * 3 + px * 20; const B = { x: Math.min(...xs) - pad, y: Math.min(...ys) - pad, width: Math.max(...xs) - Math.min(...xs) + 2 * pad, height: Math.max(...ys) - Math.min(...ys) + 2 * pad };
+        const id = `os-rim-${++rimNo}`; const mk = el('mask', { id, maskUnits: 'userSpaceOnUse', ...B }); mk.append(el('rect', { ...B, fill: '#fff' }), shapeEl(it, '#000')); defs.append(mk);
+        const r = shapeEl({ ...it, w: it.w + px * 2 * k }, GOLD); const G1 = el('g', { class: 'os-rim', mask: `url(#${id})` }); G1.append(r); return G1;
+      };
+      const handles = (it) => {
+        if (it.kind === 'area') { if (it.shape === 'round') { const b = OP.boxOf(it); for (let i = 0; i < 4; i++) { const [x, y] = OP.at(b, (i * Math.PI) / 2); root.append(pill(x, y, i % 2 ? 0 : 90)); } } else for (const [a, b] of OP.legs(it)) root.append(pill((a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (Math.atan2(b[1] - a[1], b[0] - a[0]) * 180) / Math.PI)); }
+        for (const [x, y] of OP.corners(it)) root.append(dot(x, y, true));
+      };
+      const pk = pickNow(); const plan = d && d.kind === 'ospick' && d.moved ? d.plan : null; const going = new Set(plan ? plan.items.map((x) => x.id) : []);
+      if (plan) {
+        for (const it of m.os.items) if (going.has(it.id)) root.append(it.kind === 'area' ? shapeEl(it, 'none', { stroke: GOLD, 'stroke-width': px * 1.5, 'stroke-dasharray': `${px * 6} ${px * 5}`, opacity: '0.6' }) : shapeEl(it, 'rgba(10,10,12,0.5)')); // (where it was)
+        for (const q of m.os.doors) if (plan.gone.includes(q.id)) root.append(el('line', { class: 'os-doorgone', x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: 'rgba(10,10,12,0.7)', 'stroke-width': s * 0.3 }));
+        for (const it of plan.items) { if (it.kind !== 'area') root.append(shapeEl(it, 'rgba(140,135,128,0.92)')); const r = rim(it); if (r) root.append(r); }
+        for (const q of plan.doors) root.append(shapeEl({ kind: 'door', ...q }));
+      }
+      if (O.tool === 'wall' && s / px >= 10) { // (every corner; kept while nothing changed: a big drawing has hundreds)
+        const key = `${m.id}|${m.osRev}|${m.os.items.length}|${hair}`; if (!dotEls || dotEls.key !== key) { const G1 = el('g', { class: 'os-dots' }); for (const q of dots()) G1.append(dot(q.x, q.y, false)); dotEls = { key, G1 }; }
+        root.append(dotEls.G1);
+      }
+      if (pk && !going.has(pk.id)) { const r = rim(pk); if (r) root.append(r); handles(pk); } else if (pk) for (const it of plan.items) if (it.id === pk.id) handles(it);
+      if (plan && d.part === 'corner' && !pk) { const q = plan.items.flatMap((it) => OP.corners(it)).find((z) => OP.same(z, d.to, 3e-3)); if (q) root.append(dot(q[0], q[1], true)); }
+      if (pt && !d && !altHeld) { // what a click would take
+        const c1 = cornerAt(pt);
+        if (c1) root.append(el('circle', { class: 'os-dot-ring', cx: c1.x, cy: c1.y, r: px * 11, fill: 'rgba(240,180,74,0.18)', stroke: GOLD, 'stroke-width': px * 1.5 }), dot(c1.x, c1.y, true));
+        else if (!O.poly) { const hit = pickAt(pt); if (hit && hit !== pk) { const r = rim(hit, 1.5); if (r) { r.setAttribute('opacity', '0.6'); root.append(r); } } }
+      }
+    }
     const texShape = () => (TEX_SHAPES.some((x) => x.id === O.texShape) ? O.texShape : 'fill');
     const texNow = () => !!O.tex && !O.fx && (AREA_TOOLS.includes(O.tool) || O.tool === 'floor');
     const groupNow = () => (O.gTab ? 'ground' : fxNow() ? 'style' : texNow() ? 'texture' : PARTS.includes(O.tool) ? 'structure' : 'terrain');
@@ -197,9 +380,9 @@ const OldschoolTool = (() => {
     // YH32: the hint line in Texture and Style says what their picked tab does (null: the tool's own hint)
     const SHAPE_HINTS = {
       fx: { box: 'Drag a box · Shift: square · Alt: erase', round: 'Drag a round patch · Shift: circle · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', brush: 'Paint it on · Alt: erase', fill: 'Click a floor: the effect over all of that height', erase: 'Go over effects: they go, the floor stays' },
-      tex: { box: 'Drag a box: the tile on the floors under it · Alt: erase', round: 'Drag a round patch · Shift: circle · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', brush: 'Paint the tile on · Alt: erase', fill: 'Click a floor: the whole of it gets the tile · Alt: erase', erase: 'Go over painted textures: they go, the floor stays' },
+      tex: { box: 'Drag a box: the tile on the floors under it · Alt: erase', round: 'Drag a round patch · Shift: circle · Alt: erase', shape: 'Click the corners · Enter or a click on the first closes it', brush: 'Paint the tile on · Alt: erase', fill: 'Click a floor: the whole of it gets the tile · Alt: erase', erase: 'Click a painted texture, or go over several: they go, the floor stays' },
     };
-    const shapeHint = () => (O.gTab ? null : fxNow() ? SHAPE_HINTS.fx[O.fxShape] || null : texNow() ? SHAPE_HINTS.tex[texShape()] || null : null);
+    const shapeHint = () => (O.gTab ? null : pickNow() ? `${({ line: 'Drag it, an end or a corner', area: 'Drag a side or a corner', pillar: 'Drag it', stairs: 'Drag it or a corner' })[pickNow().kind]} · Delete: remove it · Esc: let go` : dipNow() ? 'Click a floor to pick up its look · Esc: let go' : shapeCut() ? SHAPE_HINTS.tex.shape : fxNow() ? SHAPE_HINTS.fx[O.fxShape] || null : texNow() ? SHAPE_HINTS.tex[texShape()] || null : null);
     const fxInfo = (id) => Oldschool.LIVE_FX.find((x) => x.id === id) || null;
     const fxColor = (id) => (id === 'none' ? 'rgba(10,10,12,0.5)' : (fxInfo(id) || { color: 'rgba(255,255,255,0.4)' }).color);
     const fxTint = (fx) => (fx === 'grass' ? O.tint : fx === 'water' ? O.waterTint : '') || '';
@@ -211,18 +394,19 @@ const OldschoolTool = (() => {
       return { kind: cut ? 'cut' : 'area', ...geo, ...whole, ...(cut ? {} : areaLook()) };
     };
     // (26 Dec 2026, Glinn) Whole hexes: a sharp edge goes round the hexes instead of through them (a soft one has no line)
-    const wholeNow = (shape, cut) => !!(O.whole && hexes() && ['rect', 'round', 'poly'].includes(shape) && (cut || !O.mixW));
+    // (the Brush has its own on and off, O.wholeBrush: whole hexes chosen for boxes do not change how it paints)
+    const wholeNow = (shape, cut) => !!((shape === 'brush' ? O.wholeBrush : O.whole) && hexes() && ['rect', 'round', 'poly', 'brush'].includes(shape) && (cut || !O.mixW));
     // 26 Nov 2026: a drawn map has a maximum size (mapstate OS_MAX). What would pass it is not added: its outline
     // leaves the preview and a short message says why.
     // YH32: whether a texture or an effect drawn touches a floor at all (its points, and its box walked at half a square)
     function onFloor(item) {
-      const os = map().os; const pts = item.pts || []; if (!pts.length) return true;
-      if (pts.some(([x, y]) => Oldschool.areaAt(os, x, y))) return true;
+      const pts = item.pts || []; if (!pts.length) return true;
+      if (pts.some(([x, y]) => Oldschool.shownFloor(map(), x, y))) return true;
       if (item.shape === 'fill') return false;
       const r = item.r || 0; const xs = pts.map((q) => q[0]); const ys = pts.map((q) => q[1]);
       const x0 = Math.min(...xs) - r, x1 = Math.max(...xs) + r, y0 = Math.min(...ys) - r, y1 = Math.max(...ys) + r;
       const st = Math.max(g() / 2, (x1 - x0) / 40, (y1 - y0) / 40);
-      for (let y = y0; y <= y1 + 1e-6; y += st) for (let x = x0; x <= x1 + 1e-6; x += st) if (Oldschool.areaAt(os, x, y)) return true;
+      for (let y = y0; y <= y1 + 1e-6; y += st) for (let x = x0; x <= x1 + 1e-6; x += st) if (Oldschool.shownFloor(map(), x, y)) return true;
       return false;
     }
     function tooBig(n, waiting) {
@@ -234,7 +418,7 @@ const OldschoolTool = (() => {
     function add(item, label, step = null) {
       if (!map() || !map().os) return;
       if ((item.kind === 'paint' || (item.kind === 'live' && item.fx !== 'none')) && !onFloor(item)) { toast('No floor here', { ms: 1400 }); drawPreview(); return Promise.resolve(null); } // (YH32: a tile or an effect over nothing: it would not show)
-      if (item.kind === 'texcut') { dropTex(item); drawPreview(); return Promise.resolve(null); } // (Texture → Erase: nothing is added)
+      if (item.kind === 'texcut') { dropTex(texHits(item)); drawPreview(); return Promise.resolve(null); } // (Texture → Erase: nothing is added)
       const wait = item.shape !== 'fill' ? { ...item, at: Date.now() } : null; // (a poured effect has no outline to show until the picture knows where it ran)
       if (wait) pending.push(wait);
       else if (item.kind === 'live' && item.pts && item.pts[0]) { // YH26 (audit 12 Dec 2026): a Fill has no outline: a short pulse of its colour where it was clicked
@@ -245,18 +429,113 @@ const OldschoolTool = (() => {
       return cmd('os.add', step ? { item, coalesce: step } : { item }).then((r) => { if (r && r.tooBig) { tooBig(r.tooBig, [wait]); return r; } if (r && r.ok && label !== false) toast(label || r.label || 'Drawn', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); return r; });
     }
 
+    // ---------- the bucket (1 Jan 2027, Glinn: "a terrain bucket tool that works based on walls") ----------
+    // What closes a room are the map's walls for sight: its own (from a file, or drawn by hand in Walls) and the drawing's.
+    // rooms.js finds the rooms; the floor is a shape along the walls, and the map's own walls round it are drawn with it
+    // (the Wall tool's material, thickness and height), since in a drawing two floors side by side have no wall between them
+    let roomsOf = null; let roomsFrom = []; let roomsSig = ''; let roomsIs = null; let showAll = false;
+    const isWall = (w) => w.kind !== 'invisible';
+    const ownWalls = () => map().walls.filter((w) => !w.os && isWall(w));
+    function roomsNow() {
+      const m = map(); if (!m || !m.os) return null;
+      if (roomsOf && roomsOf.w === m.walls && roomsOf.i === m.os.items && roomsOf.gap === O.gap) return roomsIs;
+      roomsOf = { w: m.walls, i: m.os.items, gap: O.gap };
+      const plan = planNow(); const s = g(); const rock = m.os.items.some((it) => it.kind === 'area' && it.edge === 'rock');
+      // (the walls for sight that the drawing made of those walls lie a little beside them, rock's half a square: the walls themselves count)
+      const made = (w) => w.os && !w.door && plan.length && [0.2, 0.5, 0.8].filter((t) => nearSeg(plan, w.x1 + (w.x2 - w.x1) * t, w.y1 + (w.y2 - w.y1) * t, (rock ? 0.75 : 0.3) * s)).length > 1;
+      roomsFrom = m.walls.filter((w) => isWall(w) && !made(w)); const walls = roomsFrom.map((w) => ({ c: [w.x1, w.y1, w.x2, w.y2], door: w.door || w.kind === 'window' ? 1 : 0 }));
+      for (const c of plan) walls.push({ c: c.slice(0, 4), door: 0 });
+      if (m.os.sight === false) for (const it of m.os.items) if (it.kind === 'line') for (const [a, b] of OP.legs(it)) walls.push({ c: [...a, ...b], door: 0 }); // (the drawing makes no walls for sight: its wall lines themselves)
+      const sig = JSON.stringify([m.id, g(), O.gap, walls.map((w) => [w.c, w.door])]);
+      if (sig !== roomsSig) { roomsSig = sig; roomsIs = Rooms.find({ walls, size: g(), gap: O.gap }); }
+      return roomsIs;
+    }
+    const segDist = ([x1, y1, x2, y2], x, y) => { const ex = x2 - x1; const ey = y2 - y1; const t = Math.max(0, Math.min(1, ((x - x1) * ex + (y - y1) * ey) / (ex * ex + ey * ey || 1))); return Math.hypot(x - x1 - ex * t, y - y1 - ey * t); };
+    const inPoly = (P, x, y) => { let on = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) if (P[i][1] > y !== P[j][1] > y && x < ((P[j][0] - P[i][0]) * (y - P[i][1])) / (P[j][1] - P[i][1]) + P[i][0]) on = !on; return on; };
+    const nearSeg = (list, x, y, d) => list.some((c) => Math.min(c[0], c[2]) - d < x && Math.max(c[0], c[2]) + d > x && Math.min(c[1], c[3]) - d < y && Math.max(c[1], c[3]) + d > y && segDist(c, x, y) < d);
+    // the map's own walls that are drawn now (os.plan), as far as what was drawn for them still stands: a wall line, a
+    // pillar, a door, the rim of rock. So the same rooms are found again after they are filled, whatever edge they got
+    const pillarSides = (it) => { const [[x, y]] = it.pts; const d = it.r; return [[x - d, y - d, x + d, y - d], [x + d, y - d, x + d, y + d], [x + d, y + d, x - d, y + d], [x - d, y + d, x - d, y - d]]; };
+    function planNow() {
+      const m = map(); const P = m.os.plan || []; if (!P.length) return []; const s = g(); const up = [];
+      for (const it of m.os.items) {
+        if (it.kind === 'line') for (const [a, b] of OP.legs(it)) up.push([...a, ...b]);
+        else if (it.kind === 'pillar') up.push(...pillarSides(it)); else if (it.kind === 'area' && it.edge === 'rock' && it.shape === 'poly') it.pts.forEach((p, i) => up.push([...p, ...it.pts[(i + 1) % it.pts.length]]));
+      }
+      for (const d of m.os.doors) up.push([d.x1, d.y1, d.x2, d.y2]);
+      return P.flatMap(([x1, y1, x2, y2]) => { const L = Math.hypot(x2 - x1, y2 - y1); const n = Math.max(1, Math.ceil((L / s) * 4)); const out = []; let from = -1;
+        for (let i = 0; i <= n; i++) { const t = (i + 0.5) / n; const on = i < n && nearSeg(up, x1 + (x2 - x1) * t, y1 + (y2 - y1) * t, 0.5 * s); if (on && from < 0) from = i; if (!on && from >= 0) { out.push([x1 + ((x2 - x1) * from) / n, y1 + ((y2 - y1) * from) / n, x1 + ((x2 - x1) * i) / n, y1 + ((y2 - y1) * i) / n]); from = -1; } }
+        return out; });
+    }
+    const roomHas = (r) => { // is there a floor in it already (half of it or more)
+      const R = roomsNow(); const xs = r.pts.map((q) => q[0]); const ys = r.pts.map((q) => q[1]); const x0 = Math.min(...xs); const y0 = Math.min(...ys); const w = Math.max(...xs) - x0; const h1 = Math.max(...ys) - y0; let n = 0; let on = 0;
+      for (let j = 0; j < 8; j++) for (let i = 0; i < 8; i++) { const x = x0 + (w * (i + 0.5)) / 8; const y = y0 + (h1 * (j + 0.5)) / 8; if (R.at(x, y) !== r) continue; n++; if (Oldschool.shownFloor(map(), x, y)) on++; }
+      return n > 0 && on * 2 >= n;
+    };
+    // what Fill all fills: no scraps, no block that nothing leads into (unless nothing leads into any), no floor laid already
+    const realRooms = () => { const R = roomsNow(); if (!R) return []; const big = R.rooms.filter((r) => r.area >= (r.door ? 0.5 : 3)); const led = big.filter((r) => r.open); return led.length ? led : big; };
+    const allRooms = () => realRooms().filter((r) => !roomHas(r));
+    const fillEdge = () => (Oldschool.EDGES.includes(O.fillEdge) ? O.fillEdge : 'walls'); const between = () => fillEdge() === 'walls' || O.bucketWalls !== false;
+    const floorFor = (r) => (r.hall ? (O.fillFor === 'hall' ? O.floor : O.hall || O.floor) : O.fillFor === 'hall' ? O.roomFloor : O.floor);
+    // Each floor ends in the Edge picked. Walls: the map's own walls round it are drawn. Any other: between two rooms a wall is
+    // drawn all the same (rock has no room there); outside, rock takes the walls' place, and a ledge, a cliff or a fade
+    // stop no sight, so there the map's own walls stay for it
+    function bucketFill(list, one) {
+      const R = roomsNow(); const m = map(); const s = g(); const E = fillEdge(); const own = ownWalls(); const ids = new Set(list.map((r) => r.id)); const real = new Set([...ids, ...realRooms().map((r) => r.id)]);
+      const look = { edge: E === 'walls' ? 'ledge' : E, mat: E === 'rock' || E === 'cliff' ? O.mats[E] || Oldschool.DEFAULT_MAT[E] : 'stone_wall', ...(E === 'rock' && ownEw(E, O.ews[E]) ? { ew: O.ews[E] } : {}) };
+      const items = list.map((r) => ({ kind: 'area', shape: 'poly', pts: r.pts, tile: one ? O.floor : floorFor(r), ...look, level: O.level, mixW: 0 }));
+      // (its own floor from before in the same room: as large, and lying in it)
+      const size = (P) => Math.abs(P.reduce((a, p, i) => { const q = P[(i + 1) % P.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0)) / 2;
+      const fills = (P, r) => { const k = size(P) / (size(r.pts) || 1); if (k < 0.85 || k > 1.18) return false; const xs = P.map((q) => q[0]); const ys = P.map((q) => q[1]); const x0 = Math.min(...xs); const y0 = Math.min(...ys); const w = Math.max(...xs) - x0; const h1 = Math.max(...ys) - y0; let n = 0; let on = 0;
+        for (let j = 0; j < 12; j++) for (let i = 0; i < 12; i++) { const x = x0 + (w * (i + 0.5)) / 12; const y = y0 + (h1 * (j + 0.5)) / 12; if (!inPoly(P, x, y)) continue; n++; if (R.at(x, y) === r) on++; } return n > 0 && on >= n * 0.85; };
+      const old = m.os.items.filter((it) => it.kind === 'area' && it.shape === 'poly' && list.some((r) => fills(it.pts, r))); const drop = old.map((it) => it.id);
+      // (is there a room on both sides here)
+      const both = (c, t) => { const [x1, y1, x2, y2] = c; const L = Math.hypot(x2 - x1, y2 - y1) || 1; const nx = (-(y2 - y1) / L) * s; const ny = ((x2 - x1) / L) * s; const x = x1 + (x2 - x1) * t; const y = y1 + (y2 - y1) * t; return [1, -1].every((d) => [0.22, 0.34].some((o) => real.has(R.side(x + nx * o * d, y + ny * o * d)))); };
+      const split = (c, a, b) => { // [{ a, b, in: between two rooms }]
+        if (E === 'walls') return [{ a, b, in: true }]; const L = Math.hypot(c[2] - c[0], c[3] - c[1]) / s; const n = Math.max(1, Math.ceil((b - a) * L * 6)); const out = [];
+        for (let i = 0; i < n; i++) { const on = both(c, a + ((b - a) * (i + 0.5)) / n); const z = out[out.length - 1]; if (z && z.in === on) z.n++; else out.push({ in: on, n: 1 }); }
+        for (let i = 0; i < out.length; i++) if (out.length > 1 && out[i].n < 3) { const z = out[i ? i - 1 : 1]; z.n += out[i].n; out.splice(i, 1); i = -1; } // (a wall that ends on it hides a bit of the other side)
+        let at = 0; return out.map((q) => { const r = { a: a + ((b - a) * at) / n, b: a + ((b - a) * (at + q.n)) / n, in: q.in }; at += q.n; return r; });
+      };
+      // (1 Jan 2027: a pillar of the map's, free or half in a wall, is drawn as a pillar)
+      const mine = new Set(own); const posts = !between() ? [] : R.pillars.map((p) => ({ ...p, walls: p.walls.map((i) => roomsFrom[i]) })).filter((p) => p.r > 0 && p.walls.every((w) => mine.has(w)) && [...Array(16).keys()].some((k) => { const t = (k * Math.PI) / 8; const q = (p.round ? p.r : p.r * 1.42) + 0.15 * s; return ids.has(R.side(p.x + Math.cos(t) * q, p.y + Math.sin(t) * q)); }));
+      const ofPost = new Set(posts.flatMap((p) => p.walls.map((w) => w.id))); const ws = own.map((w) => ({ c: [w.x1, w.y1, w.x2, w.y2], door: w.door || w.kind === 'window' ? 1 : 0 }));
+      const at2 = ([x1, y1, x2, y2], a, b) => [x1 + (x2 - x1) * a, y1 + (y2 - y1) * a, x1 + (x2 - x1) * b, y1 + (y2 - y1) * b]; const take = []; const segs = []; const back = [];
+      for (const q of Rooms.border(R, [...ids], ws)) {
+        const id = own[q.i].id; const { c, door } = ws[q.i]; if (ofPost.has(id)) continue;
+        for (const p of door ? [{ a: 0, b: 1, in: E === 'walls' || both(c, 0.5) }] : split(c, q.a, q.b)) { if (!(p.in ? between() : E === 'rock')) continue; take.push({ id, a: p.a, b: p.b }); if (p.in) segs.push(at2(c, p.a, p.b)); }
+      }
+      if (E !== 'rock' && old.some((it) => it.edge === 'rock')) { // (it ended in rock: the walls the rock stood for come back, drawn or for sight)
+        const P = planNow().map((c) => ({ c, door: 0 })); const has = m.os.items.flatMap((it) => (it.kind === 'line' ? OP.legs(it).map(([a, b]) => [...a, ...b]) : it.kind === 'pillar' ? pillarSides(it) : [])); for (const d of m.os.doors) has.push([d.x1, d.y1, d.x2, d.y2]);
+        for (const q of Rooms.border(R, [...ids], P)) for (const p of split(P[q.i].c, q.a, q.b)) { const c = at2(P[q.i].c, p.a, p.b); if (!nearSeg(has, (c[0] + c[2]) / 2, (c[1] + c[3]) / 2, 0.3 * s)) (E === 'walls' ? segs : back).push(c); }
+      }
+      const lines = Rooms.chains(segs, s).map((P) => { const ring = P.length > 3 && Math.hypot(P[0][0] - P[P.length - 1][0], P[0][1] - P[P.length - 1][1]) < 0.02 * s; return { kind: 'line', pts: OP.tidy(ring ? P.slice(0, -1) : P, ring), w: O.line.w * s, h: O.line.h, mat: O.line.mat }; }).filter((it) => it.pts.length > 1);
+      for (const p of posts) lines.push({ kind: 'pillar', pts: [[round(p.x, 3), round(p.y, 3)]], r: round(p.r, 3), round: p.round, mat: O.line.mat });
+      const at = Date.now(); const wait = [...items, ...lines].map((x) => ({ ...x, at })); pending.push(...wait); drawPreview(lastPt);
+      return cmd('os.fill', { items, lines, take: [...take, ...[...ofPost].map((id) => ({ id, a: 0, b: 1 }))], drop, back }).then((r) => {
+        if (r && r.tooBig) { tooBig(r.tooBig, wait); return r; }
+        if (r && r.ok) toast(r.label || 'Floor filled', { undo: () => cmd('history.undo', { mapId: r.mapId, step: r.step }) });
+        return r;
+      });
+    }
+    function bucketAt(pt) { const R = roomsNow(); const r = R && R.at(pt.x, pt.y); if (!r) { toast(R && R.rooms.length ? 'No closed room here' : 'No rooms: the map has no walls that close one', { ms: 1800 }); return; } bucketFill([r], true); }
+    function bucketAll() { const L = allRooms(); showAll = false; if (!L.length) { const R = roomsNow(); toast(R && R.rooms.length ? 'Every room has a floor' : 'No rooms: the map has no walls that close one', { ms: 1800 }); drawPreview(); return Promise.resolve(null); } return bucketFill(L); }
+
     // ---------- the pointer ----------
     function pointerDown(e, pt) {
       const m = map(); if (!m || !m.os || O.gTab) return null; // (Ground: nothing to draw)
+      if (dipNow()) { dipPick(pt); return null; } // (26 Dec 2026: the pipette)
+      if (Date.now() - dipped < 450) return null; // (the second press of a double click with it: it drew)
       // YH12 (audit 12 Dec 2026, Glinn: Alt erases in every tab): with Wall, Pillar, Stairs, Door, Window or Light in
       // hand Alt takes those away (a click: the one there; a drag: those whose middle lies in the box); free placing
       // is Free in the snap row (Alt placed freely with some of them)
       if (e.altKey && PARTS.includes(O.tool)) return { kind: 'oszap', a: pt, b: pt };
+      if (PICKS[O.tool] && !O.poly) { const d = pickDown(e, pt); if (d !== undefined) return d; } // (1 Jan 2027: what is there is picked and dragged)
       const free = false;
       const cut = O.tool === 'erase' || (e.altKey && (AREA_TOOLS.includes(O.tool) || (O.tool === 'floor' && texNow()))) || (!!fxNow() && O.fxShape === 'erase') || (texNow() && texShape() === 'erase'); // (3.46: an effect's own Erase; 3.49: Texture's)
       const t = O.tool;
       if (t === 'fxfill') { if (fxNow()) add(made({ shape: 'fill', pts: [[round(pt.x, 3), round(pt.y, 3)]] }, e.altKey)); return null; } // (3.46: poured over one height)
-      if (t === 'shape') {
+      if (t === 'shape' || (t === 'erase' && O.erase === 'shape')) {
         const p = snapCorner(pt);
         if (!O.poly) { O.poly = { pts: [[p.x, p.y]], cut }; drawPreview(pt); return null; }
         const [fx, fy] = O.poly.pts[0];
@@ -278,14 +557,15 @@ const OldschoolTool = (() => {
         ctx.placeLight(pt).then((r) => { if (r && r.ok) toast(r.label || `${d.label} placed`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
         return null;
       }
+      if (t === 'bucket') { bucketAt(pt); return null; }
       if (t === 'pillar') { const p = pillarAt(pt, false); add({ kind: 'pillar', pts: [[p.x, p.y]], r: O.pillar.r * g(), round: O.pillar.round, mat: O.line.mat }); return null; }
-      if (t === 'door' || t === 'window') return { kind: 'osdoor', a: pt, b: pt }; // (Beta 3.33: a click, or a drag along a grid line)
+      if (t === 'door' || t === 'window') { const on = doorAt(pt); const d = { kind: 'osdoor', a: pt, b: pt, ...(on ? { door: on.id } : {}) }; if (on) { lastD = d; drawPreview(pt, d); } return d; } // (26 Dec 2026: door, the one under the press: a drag moves it) // (Beta 3.33: a click, or a drag along a grid line)
       if (t === 'piece') { stamp(pt); return null; }
       if (t === 'corridor' && !cut) { const p = snapCorr(pt); return { kind: 'ospath', pts: [[p.x, p.y]], cut }; }
       if (t === 'ground' && O.groundShape === 'brush') return { kind: 'osbrush', pts: [[round(pt.x, 3), round(pt.y, 3)]], ground: O.ground, r: (O.brush * g()) / 2 };
       if (t === 'ground') { const p = snapCorner(pt, free); return { kind: 'osbox', a: p, b: p, shape: O.groundShape === 'round' ? 'round' : 'rect', ground: O.ground, start: pt }; }
       if (t === 'brush' || (t === 'erase' && O.erase === 'brush')) return { kind: 'osbrush', pts: [[round(pt.x, 3), round(pt.y, 3)]], cut, r: (O.brush * g()) / 2 };
-      if (t === 'wall') { const p = snapCorner(pt); return { kind: 'osline', a: p, b: p }; }
+      if (t === 'wall') { if (O.poly && O.poly.line) return wallCorner(O.poly, e, pt); const p = wallSnap(pt); return { kind: 'osline', a: p, b: p, start: pt }; }
       if (t === 'stairs') { const p = snapCorner(pt); return { kind: 'osstairs', a: p, b: p }; }
       // room, round, erase box/round, and a corridor erased
       const p = snapCorner(pt, free);
@@ -293,17 +573,20 @@ const OldschoolTool = (() => {
       return { kind: 'osbox', a: p, b: p, shape, cut, start: pt };
     }
     function pointerMove(d, e, pt) {
+      lastPt = pt; // (27 Dec 2026: a change in mid-drag or after it draws the preview where the pointer is, not where it was pressed)
       if (d.kind === 'oslight') { d.pt = pt; if (Math.hypot(pt.x - d.from.x, pt.y - d.from.y) > g() * 0.12) d.moved = true; lastD = d; drawPreview(pt, d); return; } // (Beta 3.51: a picked light dragged)
-      if (d.kind === 'osdoor' || d.kind === 'oszap') { d.b = pt; lastD = d; drawPreview(pt, d); return; }
+      if (d.kind === 'ospick') { // (1 Jan 2027)
+        d.pt = pt; if (!d.moved && Math.hypot(e.clientX - d.sx, e.clientY - d.sy) > d.slack) d.moved = true; if (!d.moved) return;
+        shiftOn = !!e.shiftKey; planOf(d, shiftOn); lastD = d; drawPreview(pt, d); return;
+      }
+      if (d.kind === 'osdoor' || d.kind === 'oszap') { d.b = pt; if (d.door && Math.hypot(pt.x - d.a.x, pt.y - d.a.y) >= g() / 3) d.went = true; lastD = d; drawPreview(pt, d); return; }
       if (d.kind === 'osbox' || d.kind === 'osstairs') {
         let b = snapCorner(pt);
         if (e.shiftKey && d.kind === 'osbox') { const s = Math.max(Math.abs(b.x - d.a.x), Math.abs(b.y - d.a.y)); b = { x: d.a.x + Math.sign(b.x - d.a.x || 1) * s, y: d.a.y + Math.sign(b.y - d.a.y || 1) * s }; if (d.shape === 'rect' && hexes()) b = snapCorner(b); }
         d.b = b;
         d.pt = { x: pt.x, y: pt.y }; // (review 14 Dec, point 6: the way they climb follows the mouse)
       } else if (d.kind === 'osline') {
-        let b = snapCorner(pt);
-        if (e.shiftKey) { if (Math.abs(b.x - d.a.x) > Math.abs(b.y - d.a.y)) b = { x: b.x, y: d.a.y }; else b = { x: d.a.x, y: b.y }; }
-        d.b = b;
+        d.b = wallTo(d.a, pt, e.shiftKey); d.pt = { x: pt.x, y: pt.y };
       } else if (d.kind === 'ospath') {
         const q = snapCorr(pt); const [lx, ly] = d.pts[d.pts.length - 1];
         if (Math.abs(q.x - lx) > 1e-4 || Math.abs(q.y - ly) > 1e-4) {
@@ -317,8 +600,12 @@ const OldschoolTool = (() => {
           d.pts = straighten(d.pts);
         }
       } else if (d.kind === 'osbrush') {
-        const [lx, ly] = d.pts[d.pts.length - 1];
-        if (Math.hypot(pt.x - lx, pt.y - ly) >= g() * 0.2) d.pts.push([round(pt.x, 3), round(pt.y, 3)]);
+        // (26 Dec 2026: the browser merges quick moves into one event a frame; the merged ones keep the stroke round)
+        const evs = e.getCoalescedEvents ? e.getCoalescedEvents() : [];
+        for (const p of evs.length > 1 ? evs.map((q) => view().toMap(q.clientX, q.clientY)) : [pt]) {
+          const [lx, ly] = d.pts[d.pts.length - 1];
+          if (Math.hypot(p.x - lx, p.y - ly) >= g() * 0.2) d.pts.push([round(p.x, 3), round(p.y, 3)]);
+        }
       }
       lastD = d;
       drawPreview(pt, d);
@@ -339,6 +626,11 @@ const OldschoolTool = (() => {
         drawPreview(); return;
       }
       if (d.kind === 'oszap') { zap(d); drawPreview(); return; } // (YH12)
+      if (d.kind === 'ospick') { pickUp(d); drawPreview(lastPt); return; }
+      if (d.kind === 'osstairs' && d.tap) { const p = d.pt || d.start; if (Math.hypot(p.x - d.start.x, p.y - d.start.y) < g() * 0.15) { pickTap(d); return; } letGo(true); }
+      if (d.kind === 'osdoor' && d.went) { moveDoor(d); drawPreview(); return; } // (also dragged back to where it was: that is no click)
+      if (d.cut && texNow() && clickOf(d)) { dropTex(texUnder(clickOf(d))); drawPreview(); return; } // (26 Dec 2026: a click takes the patch under the pointer)
+      if (d.kind === 'osbrush') { d.pts = strokeOf(d); if (d.pts.length > STROKE_MAX) toast('This stroke is too long for one piece: its end is left out', { kind: 'error' }); }
       if (d.kind === 'osdoor') { // (Beta 3.33) a click: a door of one square, or the one there goes; a drag: any length
         const tap = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() / 3; const seg = doorFor(d.a, tap ? d.a : d.b);
         if (!seg) placeDoor(d.a);
@@ -367,16 +659,20 @@ const OldschoolTool = (() => {
       } else if (d.kind === 'ospath') {
         add(made({ shape: 'path', pts: d.pts, r: (O.width * g()) / 2 }, d.cut));
       } else if (d.kind === 'osbrush' && d.paint && fxNow()) { // (Beta 3.43) an effect brushed on
-        add(made({ shape: 'brush', pts: simplifyPts(d.pts, g() * 0.05, d.r), r: d.r }, false));
+        add(made({ shape: 'brush', pts: d.pts, r: d.r }, false));
       } else if (d.kind === 'osbrush' && d.paint) { // (Beta 3.26) the picked floor painted into the floors under the brush
-        add({ kind: 'paint', shape: 'brush', pts: simplifyPts(d.pts, g() * 0.05, d.r), r: d.r, tile: O.floor, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT }); // (Beta 3.38: its soft edge as wide as Blending says)
+        add({ kind: 'paint', shape: 'brush', pts: d.pts, r: d.r, tile: O.floor, mixW: O.mixW, mixU: O.mixU, mixT: O.mixT }); // (Beta 3.38: its soft edge as wide as Blending says)
       } else if (d.kind === 'osbrush' && d.ground) {
-        add({ kind: 'ground', shape: 'brush', pts: simplifyPts(d.pts, g() * 0.05, d.r), r: d.r, preset: d.ground });
+        add({ kind: 'ground', shape: 'brush', pts: d.pts, r: d.r, preset: d.ground });
       } else if (d.kind === 'osbrush') {
-        { const item = made({ shape: 'brush', pts: simplifyPts(d.pts, g() * 0.05, d.r), r: d.r, ...(O.tool === 'brush' && O.rough > 0 && groupNow() === 'terrain' ? { rough: O.rough } : {}) }, d.cut); const step = item.kind === 'cut' ? `os-erase-${Date.now()}` : null; add(item, item.kind === 'cut' ? 'Erased' : null, step); if (step) dropDoorsIn(item, step); } // (YH19: the doors it crosses go with it, one undo step) // (XA4: the Brush's jagged edge, also when Alt erases with it; YH16: only Terrain's Brush, where its slider is)
+        { const item = made({ shape: 'brush', pts: d.pts, r: d.r, ...(O.tool === 'brush' && O.rough > 0 && groupNow() === 'terrain' && !wholeNow('brush', d.cut) ? { rough: O.rough } : {}) }, d.cut); const step = item.kind === 'cut' ? `os-erase-${Date.now()}` : null; add(item, item.kind === 'cut' ? 'Erased' : null, step); if (step) dropDoorsIn(item, step); } // (YH19: the doors it crosses go with it, one undo step) // (XA4: the Brush's jagged edge, also when Alt erases with it; YH16: only Terrain's Brush, where its slider is)
       } else if (d.kind === 'osline') {
-        if (Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() * 0.25) { toast('Drag a wall from corner to corner', { ms: 1800 }); drawPreview(); return; }
-        add({ kind: 'line', pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], w: O.line.w * g(), h: O.line.h, mat: O.line.mat });
+        const p = d.pt || d.start; const tap = Math.hypot(d.b.x - d.a.x, d.b.y - d.a.y) < g() * 0.25 || Math.hypot(p.x - d.start.x, p.y - d.start.y) < g() * 0.15; // (a click whose hand shook over the middle of a cell is a click)
+        if (d.chain) { if (O.poly === d.chain && !tap) { if (atFirst(d.chain, d.b)) { closePoly(true); return; } d.chain.pts.push([d.b.x, d.b.y]); } drawPreview(p); return; } // (a drag in mid-chain: one stretch more)
+        if (tap && d.tap) { pickTap(d); return; } // (a click on a wall picks it, one beside a picked one lets go of it)
+        if (d.tap) letGo(true);
+        if (tap) { O.poly = { pts: [[d.a.x, d.a.y]], line: true }; drawPreview(p); return; }
+        addWall([[d.a.x, d.a.y], [d.b.x, d.b.y]]);
       } else if (d.kind === 'osstairs') {
         let { a, b } = O.snap === 'free' ? boxOf(d) : d;
         const dx = b.x - a.x; const dy = b.y - a.y;
@@ -402,8 +698,31 @@ const OldschoolTool = (() => {
     }
     const owns = (k) => OWN.has(k);
     let polyShut = 0;
-    function closePoly() {
+    // 26 Dec 2026 (Glinn's list): walls in one go. A click with Wall in hand starts a chain (O.poly with line: true, so
+    // Enter, Esc, Backspace, right-click and double-click are the Shape's), each further click is a corner, a click on
+    // the first one closes the ring. One thing with all its corners, one undo step; a closed one ends where it began
+    function wallTo(a, pt, straight) {
+      if (!straight) return wallSnap(pt); const b = snapCorner(pt);
+      return Math.abs(b.x - a.x) > Math.abs(b.y - a.y) ? { x: b.x, y: a.y } : { x: a.x, y: b.y };
+    }
+    const lastOf = (P) => { const [x, y] = P.pts[P.pts.length - 1]; return { x, y }; };
+    const atFirst = (P, q) => P.pts.length >= 3 && Math.hypot(q.x - P.pts[0][0], q.y - P.pts[0][1]) < g() * 0.3;
+    function wallCorner(P, e, pt) {
+      const q = wallTo(lastOf(P), pt, e.shiftKey);
+      if (atFirst(P, q)) { closePoly(true); return null; }
+      const near = (r) => Math.hypot(q.x - r[0], q.y - r[1]) < g() * 0.1;
+      if (!near(P.pts[P.pts.length - 1]) && !(P.pts.length === 2 && near(P.pts[0]))) P.pts.push([q.x, q.y]); // (not back over the only stretch)
+      drawPreview(pt);
+      const a = lastOf(P); return { kind: 'osline', a, b: a, start: pt, chain: P };
+    }
+    function addWall(pts, ring) {
+      const P = OP.tidy(pts, ring); // (a corner clicked in a straight run is none: the picture puts a pillar at every bend)
+      if (P.length >= 2) add({ kind: 'line', pts: P, w: O.line.w * g(), h: O.line.h, mat: O.line.mat });
+      drawPreview();
+    }
+    function closePoly(ring) {
       const P = O.poly; O.poly = null; polyShut = Date.now();
+      if (P && P.line) { addWall(P.pts, ring); return; }
       if (!P || P.pts.length < 3) { drawPreview(); return; }
       const item = made({ shape: 'poly', pts: P.pts }, P.cut);
       const step = item.kind === 'cut' ? `os-erase-${Date.now()}` : null; // (YH19: the doors in it go with it, one undo step)
@@ -411,15 +730,16 @@ const OldschoolTool = (() => {
       if (step) dropDoorsIn(item, step);
       drawPreview();
     }
-    function cancel() { if (O.poly) { O.poly = null; drawPreview(); return true; } return false; }
+    function cancel() { setDip(false); letGo(true); if (O.poly) { O.poly = null; drawPreview(); return true; } return false; }
     // UI audit VG1: the last corner of a half-drawn shape goes (Backspace, Delete, Ctrl Z)
     function back() { if (!O.poly) return false; O.poly.pts.pop(); if (!O.poly.pts.length) O.poly = null; drawPreview(); return true; }
     // UI audit VG3: another tool, tab or kind with a shape half drawn: from three corners it is closed (as Enter
     // does); with fewer it goes and says why (it used to go without a word)
     function settle() {
+      setDip(false); letGo();
       if (!O.poly) return false;
-      if (O.poly.pts.length >= 3) closePoly();
-      else { O.poly = null; drawPreview(); toast('A shape needs at least three corners', { ms: 1800 }); }
+      if (O.poly.pts.length >= (O.poly.line ? 2 : 3)) closePoly();
+      else { const line = O.poly.line; O.poly = null; drawPreview(); toast(line ? 'A wall needs at least two corners' : 'A shape needs at least three corners', { ms: 1800 }); }
       return true;
     }
     // UI audit VF5: [ ], Ctrl + wheel: the Brush's size, while the Brush is in hand
@@ -444,13 +764,18 @@ const OldschoolTool = (() => {
       save(); drawPreview();
       return id === 'room' ? 'Box' : t.label;
     }
-    function leaveTool() { if (O.lightSel) { O.lightSel = null; save(); } drawPreview(); }
+    function leaveTool() { setDip(false); letGo(); if (O.lightSel) { O.lightSel = null; save(); } drawPreview(); }
     // Enter closes a shape, Esc drops it, Backspace takes its last corner back
     window.addEventListener('keydown', (e) => {
+      if (e.key === 'Escape' && ui.tool === 'oldschool' && dipNow()) { const t1 = e.target; if (t1 && (t1.tagName === 'INPUT' || t1.tagName === 'TEXTAREA' || t1.isContentEditable)) return; e.preventDefault(); e.stopImmediatePropagation(); setDip(false); return; } // (before a shape half drawn: that one stays)
       if (ui.tool === 'oldschool' && O.tool === 'light' && !O.poly && (e.key === 'Delete' || e.key === 'Backspace')) { // (Beta 3.51: the picked light goes)
         const t0 = e.target; if (t0 && (t0.tagName === 'INPUT' || t0.tagName === 'TEXTAREA' || t0.isContentEditable)) return;
         const l = lightSel(); if (l) { e.preventDefault(); e.stopImmediatePropagation(); removeLight(l); }
         return;
+      }
+      if (ui.tool === 'oldschool' && !O.poly && (e.key === 'Delete' || e.key === 'Backspace') && pickNow()) { // (1 Jan 2027: the picked wall, room, pillar or stairs)
+        const t0 = e.target; if (t0 && (t0.tagName === 'INPUT' && t0.type !== 'range' || t0.tagName === 'TEXTAREA' || t0.isContentEditable)) return;
+        e.preventDefault(); e.stopImmediatePropagation(); removePick(); return;
       }
       if (ui.tool !== 'oldschool' || !O.poly) return;
       const t = e.target; if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
@@ -458,10 +783,11 @@ const OldschoolTool = (() => {
       else if (e.key === 'Escape') { e.preventDefault(); e.stopImmediatePropagation(); cancel(); }
       else if (e.key === 'Backspace' || e.key === 'Delete') { e.preventDefault(); e.stopImmediatePropagation(); back(); } // (VG1: Delete too)
     }, true);
-    function rightClick() { if (O.poly) { closePoly(); return true; } return false; }
+    function rightClick() { if (dipNow()) { setDip(false); return true; } if (O.poly) { closePoly(); return true; } return false; }
     function dblClick() {
+      if (Date.now() - dipped < 900) return true; // (with the pipette: a shape half drawn stays as it is)
       if (O.poly && O.poly.pts.length === 1 && Date.now() - polyShut < 600) return cancel(); // (audit 25 Dec 2026: a double click on the first corner: its first click closed the shape, the second began a new one there)
-      if (O.poly && O.poly.pts.length >= 3) { closePoly(); return true; } return false;
+      if (O.poly && O.poly.pts.length >= (O.poly.line ? 2 : 3)) { closePoly(); return true; } return false;
     }
 
     // a straight run of points has no corners in between
@@ -506,15 +832,80 @@ const OldschoolTool = (() => {
       if (out.length > STROKE_MAX) toast('This stroke is too long for one piece: its end is left out', { kind: 'error' });
       return out;
     }
+    // 26 Dec 2026 (Glinn): a quick stroke came out with corners: its points lie far apart. The way between two such points is
+    // a curve through them (Catmull-Rom, centripetal: no loops, no overshoot); points close together stay as they are. Then
+    // it is thinned as before, a stretch of forty points at a time, so that what was painted already does not move and
+    // the preview shows exactly what is kept.
+    const STRETCH = 40;
+    function rounded(P, a, b) { // (from point a to point b)
+      const far = g() * 0.4; const out = [P[a]];
+      for (let i = a; i < b; i++) {
+        const p1 = P[i]; const p2 = P[i + 1]; const L = Math.hypot(p2[0] - p1[0], p2[1] - p1[1]);
+        if (L > far) {
+          const p0 = P[i - 1] || [2 * p1[0] - p2[0], 2 * p1[1] - p2[1]]; const p3 = P[i + 2] || [2 * p2[0] - p1[0], 2 * p2[1] - p1[1]];
+          const t1 = Math.sqrt(Math.hypot(p1[0] - p0[0], p1[1] - p0[1])); const t2 = t1 + Math.sqrt(L); const t3 = t2 + Math.sqrt(Math.hypot(p3[0] - p2[0], p3[1] - p2[1]));
+          const mix = (A, B, ta, tb, t) => { const k = tb > ta ? (t - ta) / (tb - ta) : 0; return [A[0] + (B[0] - A[0]) * k, A[1] + (B[1] - A[1]) * k]; };
+          const n = Math.min(24, Math.ceil(L / (g() * 0.2)));
+          for (let j = 1; j < n; j++) {
+            const t = t1 + ((t2 - t1) * j) / n; const A1 = mix(p0, p1, 0, t1, t); const A2 = mix(p1, p2, t1, t2, t); const A3 = mix(p2, p3, t2, t3, t);
+            const q = mix(mix(A1, A2, 0, t2, t), mix(A2, A3, t1, t3, t), t1, t2, t); out.push([round(q[0], 3), round(q[1], 3)]);
+          }
+        }
+        out.push(p2);
+      }
+      return out;
+    }
+    function strokeOf(d) {
+      const P = d.pts; if (P.length < 3) return P;
+      const part = (a, b) => simplifyPts(rounded(P, a, b), g() * 0.05, Math.min(d.r, g())); // (a big brush no coarser than one of two squares: its corners came back)
+      const join = (A, B) => { // (a point between two stretches of one straight line goes)
+        if (A.length < 2 || B.length < 2) return [...A, ...B.slice(1)];
+        const a = A[A.length - 2]; const m = B[0]; const b = B[1]; const dx = b[0] - a[0]; const dy = b[1] - a[1]; const L = Math.hypot(dx, dy);
+        const between = (m[0] - a[0]) * (b[0] - m[0]) + (m[1] - a[1]) * (b[1] - m[1]) > 0; return [...(L && between && Math.abs(dx * (m[1] - a[1]) - dy * (m[0] - a[0])) / L < 0.002 ? A.slice(0, -1) : A), ...B.slice(1)];
+      };
+      const K = d.kept = d.kept || { n: 0, pts: [P[0]] };
+      for (; K.n + STRETCH + 1 < P.length; K.n += STRETCH) K.pts = join(K.pts, part(K.n, K.n + STRETCH)); // (its last curve needs the point after it)
+      return join(K.pts, part(K.n, P.length - 1));
+    }
     // the Floor tool: the floor clicked gets the picked tile (and/or the edge)
     function repaint(pt) {
-      const it = Oldschool.areaAt(map().os, pt.x, pt.y);
+      const it = Oldschool.shownFloor(map(), pt.x, pt.y);
       if (!it) { toast('No floor here', { ms: 1400 }); return; }
       const L = areaLook();
       const fc = L.face ? { face: L.face } : {}; // (9 Dec 2026: a drop's Edge)
       const mode = O.fillWhat === 'edge' || O.fillWhat === 'level' ? O.fillWhat : O.floorMode; // (YH6: Fill → Edge or Height)
-      const patch = mode === 'level' ? { level: L.level } : mode === 'edge' ? { edge: L.edge, mat: L.mat, ...fc } : mode === 'both' ? { tile: L.tile, edge: L.edge, mat: L.mat, ...fc } : { tile: L.tile, mixW: L.mixW, mixU: L.mixU, mixT: L.mixT }; // (Beta 3.38: its blending with it)
+      const patch = mode === 'level' ? { level: L.level } : mode === 'edge' ? { edge: L.edge, mat: L.mat, ew: L.ew || null, ...fc } : mode === 'both' ? { tile: L.tile, edge: L.edge, mat: L.mat, ew: L.ew || null, ...fc } : { tile: L.tile, mixW: L.mixW, mixU: L.mixU, mixT: L.mixT }; // (Beta 3.38: its blending with it)
       cmd('os.update', { id: it.id, ...patch }).then((r) => { if (r && r.ok) toast(mode === 'level' ? 'New height' : mode === 'edge' ? 'New edge' : 'New floor', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
+    }
+    // 26 Dec 2026 (Glinn's idea 2): the pipette. Matching an older room meant finding four settings again; now a click on a
+    // floor takes what the tool in hand lays: in Terrain its tile, edge, wall, height and blending; in Texture the tile
+    // and blending the eye sees there, a painted patch before the floor under it (Fill on Edge or Height: that one). It
+    // puts itself away; nothing on the map changes
+    let dip = false; let dipped = 0; // (dipped: when it last took a look)
+    const dipCan = () => !O.gTab && !fxNow() && (texNow() ? texShape() !== 'erase' : AREA_TOOLS.includes(O.tool) || O.tool === 'bucket');
+    const dipNow = () => { if (dip && !dipCan()) setDip(false, true); return dip; };
+    function setDip(on, quiet) {
+      if (dip === !!on) return;
+      dip = !!on; document.body.classList.toggle('os-dip', dip);
+      if (!quiet) { ctx.refreshPop(); drawPreview(lastPt); }
+    }
+    function dipKey() { if (!map() || !map().os || !dipCan()) return false; setDip(!dip); return true; } // (Shift Y; its button is on the panel's picture)
+    const dipWhat = () => (!texNow() ? 'all' : texShape() === 'fill' && ['edge', 'level'].includes(O.fillWhat) ? O.fillWhat : 'tile');
+    const dipAt = (pt) => (dipWhat() === 'tile' && Oldschool.shownPaint(map(), pt.x, pt.y)) || Oldschool.shownFloor(map(), pt.x, pt.y);
+    function dipPick(pt) {
+      const it = dipAt(pt); const what = dipWhat();
+      if (!it) { toast('No floor here', { ms: 1400 }); return; }
+      if (what === 'all' || what === 'tile') { // (a tile that has left the library: the one in hand stays)
+        const f = it.tile && allFloors().find((x) => (it.tile.rel && x.rel === it.tile.rel) || (it.tile.path && x.path === it.tile.path));
+        if (f) { O.floor = f.rel ? { rel: f.rel } : { path: f.path }; rememberTile(O.floor); }
+        else { toast('Its tile is missing', { ms: 1800 }); if (what === 'tile') return; }
+        for (const k of ['mixW', 'mixU', 'mixT']) if (Number.isFinite(it[k])) O[k] = it[k];
+      }
+      if (what === 'all' || what === 'edge') { O.edge = it.edge; if (O.mats[it.edge] && it.mat) O.mats[it.edge] = it.mat; if (O.ews[it.edge]) O.ews[it.edge] = Oldschool.edgeW(it); }
+      if (what === 'all' || what === 'level') O.level = it.level || 0;
+      dipped = Date.now(); save(); setDip(false, true);
+      if (ctx.popOpen()) ctx.openPop('oldschool'); else ctx.refreshPop(); // (another edge has other walls to choose from)
+      drawPreview(pt);
     }
     // Beta 3.23: a ready-made piece, centred on the pointer, its corner on the grid (oldschool-pieces.js)
     function pieceAt(pt) {
@@ -553,6 +944,7 @@ const OldschoolTool = (() => {
           c.forEach((q, i) => { const n = c[(i + 1) % 4]; seg(q[0], q[1], n[0], n[1], s * 0.6, true); });
           continue;
         }
+        if (it.kind === 'cut' && it.shape === 'poly') { it.pts.forEach((q, i) => { const n = it.pts[(i + 1) % it.pts.length]; seg(q[0], q[1], n[0], n[1], s * 0.6, true); }); continue; } // (and a Shape's)
         if (it.kind !== 'area') continue;
         if (it.shape === 'poly') it.pts.forEach((q, i) => { const n = it.pts[(i + 1) % it.pts.length]; seg(q[0], q[1], n[0], n[1], s * 0.6); });
         else if (it.shape === 'rect') {
@@ -717,10 +1109,87 @@ const OldschoolTool = (() => {
       if (!doorOnWall({ x1, y1, x2, y2 })) { noWall(); return; } // (YH20)
       putDoor({ x1, y1, x2, y2 });
     }
+    // 26 Dec 2026 (Glinn's idea 5): a door that is there dragged along its wall. It keeps its length, look, state and id, stops
+    // where a new one would (Squares or Hexes, Half), at the wall's ends and before other doors. The pointer over another
+    // wall takes it there; away from any wall it stays where it was
+    const doorAt = (pt) => { const w = wallAt(pt); return doorUnder(pt, w ? wallDoor(w, pt, null) : gridDoor(pt)); }; // (the one a click would take)
+    // the line a door goes on, w a wall off the grid, else the grid's line through d. at(p): how far along a point lies,
+    // off(p): how far beside; q(t): the door there (t: its start; on a round wall the angle of its middle); from + n * step:
+    // where it may stop; ends: the first and last place on the wall; unit: as long as a click makes one there
+    function doorLine(w, d, len) {
+      const s = g(); const G = grid(); const H = hexes(); const half = O.snap === 'half'; const st = half ? s / 2 : s;
+      if (w && w.round) {
+        const { cx, cy, rx, ry } = w.round; const r = (rx + ry) / 2; const P = (a) => [cx + rx * Math.cos(a), cy + ry * Math.sin(a)]; const cap = 2 * Math.sqrt(2 * r * 0.12 * s); // (cap, step: as wallDoor)
+        const at = (p) => Math.atan2((p.y - cy) / ry, (p.x - cx) / rx);
+        return { round: true, unit: Math.min(s, cap), max: cap, from: 0, step: (2 * Math.PI) / (Math.max(1, Math.round((2 * Math.PI * r) / (st / 2) / 8)) * 8), at,
+          off: (p) => { const [x, y] = P(at(p)); return Math.hypot(p.x - x, p.y - y); },
+          q: (a) => { let k = Math.asin(Math.min(1, len / 2 / r)); let e; for (let i = 0; i < 4; i++) { e = [...P(a - k), ...P(a + k)]; k = Math.min(1.5, (k * len) / (Math.hypot(e[2] - e[0], e[3] - e[1]) || len)); } return { x1: e[0], y1: e[1], x2: e[2], y2: e[3] }; } }; // (as long on an oval's flat side as on its tip)
+      }
+      const L = w ? w.L : Math.hypot(d.x2 - d.x1, d.y2 - d.y1) || 1; let [ax, ay, ux, uy] = w ? [w.ax, w.ay, w.ux, w.uy] : [d.x1, d.y1, (d.x2 - d.x1) / L, (d.y2 - d.y1) / L];
+      const down = Math.abs(ux) < 0.01; const level = Math.abs(uy) < 0.01; if (down ? uy < 0 : ux < 0) { ax += ux * L; ay += uy * L; ux = -ux; uy = -uy; }
+      const o = (G.ox - ax) * ux + (G.oy - ay) * uy; let from = 0; let step = st / 2; let unit = s;
+      if (H && (down || level) && (!w || O.snap !== 'free')) { const inRow = down === H.flat; step = inRow ? H.step : half ? H.row / 2 : H.row; from = o + (inRow || half ? 0 : H.row / 2); unit = inRow ? s : H.row; } // (as hexSpan)
+      else if (w) from = L / 2; // (counted from the wall's middle, as wallDoor)
+      else if (!H && (down || level)) { from = o; step = st; }
+      return { from, step, unit, max: w ? L : Infinity, ends: w ? [0, L - len] : null, at: (p) => (p.x - ax) * ux + (p.y - ay) * uy, off: (p) => Math.abs((p.x - ax) * uy - (p.y - ay) * ux),
+        q: (t, l = len) => ({ x1: ax + ux * t, y1: ay + uy * t, x2: ax + ux * (t + l), y2: ay + uy * (t + l) }) };
+    }
+    // how much of a door has a wall under it, 0 to 1, looked at every quarter of a square and close to its ends (loose: a
+    // floor beside it will do, as wallThere)
+    function wallShare(q, loose) {
+      const s = g(); const os = map().os; const L = Math.hypot(q.x2 - q.x1, q.y2 - q.y1) || 1; const ux = (q.x2 - q.x1) / L; const uy = (q.y2 - q.y1) / L;
+      const e = Math.min(0.06 * s, L / 4); const n = Math.max(2, Math.ceil(L / (s * 0.25))); const lines = os.items.filter((it) => it.kind === 'line'); let k = 0;
+      const wall = (x, y) => {
+        for (const o of [0.25 * s, 0.03 * s]) { const A = Oldschool.areaAt(os, x - uy * o, y + ux * o); const B = Oldschool.areaAt(os, x + uy * o, y - ux * o); if (loose ? A || B : A !== B) return true; }
+        return lines.some((it) => it.pts.some(([bx, by], j) => { if (!j) return false; const [ax, ay] = it.pts[j - 1]; const l = Math.hypot(bx - ax, by - ay); if (!l) return false; const u = ((x - ax) * (bx - ax) + (y - ay) * (by - ay)) / l; return u > -0.02 * s && u < l + 0.02 * s && Math.abs((x - ax) * (by - ay) - (y - ay) * (bx - ax)) / l <= (it.w || s * 0.5) / 2 + s * 0.1; }));
+      };
+      for (let i = 0; i <= n; i++) { const t = e + ((L - 2 * e) * i) / n; if (wall(q.x1 + ux * t, q.y1 + uy * t)) k++; }
+      return k / (n + 1);
+    }
+    // where the dragged door would land with the pointer at pt: its ends, ok (false: nowhere), same (where it was); null: it is gone
+    function slideDoor(d, pt) {
+      const s = g(); const old = map().os.doors.find((x) => x.id === d.door); if (!old) return null;
+      if (!d.run || d.run.rev !== map().osRev) { // (rev: the drawing changed under the held door, by Undo for one)
+        const len = Math.hypot(old.x2 - old.x1, old.y2 - old.y1) || 1; const mid = { x: (old.x1 + old.x2) / 2, y: (old.y1 + old.y2) / 2 };
+        const w = wallAt(mid); const mine = w && (w.round || Math.abs(w.ux * (old.y2 - old.y1) - w.uy * (old.x2 - old.x1)) < 0.05 * len) ? w : null;
+        const R = doorLine(mine, old, len); const loose = !wallShare(old, false);
+        d.run = { rev: map().osRev, R, len, loose, share: wallShare(old, loose), t0: R.round ? R.at(mid) : Math.min(R.at({ x: old.x1, y: old.y1 }), R.at({ x: old.x2, y: old.y2 })), others: map().os.doors.filter((x) => x.id !== old.id && !overDoor(old, x)), seen: new Map() };
+      }
+      const { R, len, loose, share, t0, others, seen } = d.run;
+      const turned = (q) => ((q.x2 - q.x1) * (old.x2 - old.x1) + (q.y2 - q.y1) * (old.y2 - old.y1) < 0 ? { x1: q.x2, y1: q.y2, x2: q.x1, y2: q.y1 } : q); // (it opens to the side it did)
+      const off = R.off(pt);
+      if (off > s * 0.75) { const q = otherWall(d.run, old, pt); if (q.ok || off > s * 1.5) return { ...q, ...turned(q) }; }
+      let by = R.at(pt) - R.at(d.a); if (R.round) by = Math.atan2(Math.sin(by), Math.cos(by));
+      const goal = Math.round((t0 + by - R.from) / R.step); const to = R.from + goal * R.step; const E = 1e-3 * (R.round ? 1 : s); const dir = Math.abs(to - t0) < E ? 0 : Math.sign(to - t0);
+      // step by step, so that it stops at the first thing in its way (seen: every stop is looked at once in a drag)
+      const free = (a, b) => { const k = `${dir}|${b.toFixed(4)}`; if (!seen.has(k)) { const q = R.q(b); const all = R.round ? q : R.q(Math.min(a, b), len + Math.abs(b - a)); seen.set(k, !others.some((x) => overDoor(all, x)) && wallShare(share > 0.99 ? all : q, loose) >= share - 1e-6); } return seen.get(k); };
+      let at = t0; let shut = false;
+      if (dir) for (let n = dir > 0 ? Math.ceil((t0 + E - R.from) / R.step) : Math.floor((t0 - E - R.from) / R.step); dir * (goal - n) >= 0; n += dir) { const t = R.from + n * R.step; if (!free(at, t)) { shut = true; break; } at = t; }
+      if (shut && R.ends && R.max >= len) { const t = R.ends[dir > 0 ? 1 : 0]; if (dir * (t - at) > E && free(at, t)) at = t; } // (a wall of an odd length: right to its end)
+      return at === t0 ? { x1: old.x1, y1: old.y1, x2: old.x2, y2: old.y2, ok: true, same: true } : { ...turned(R.q(at)), ok: true };
+    }
+    // the light round a door that can be dragged; stronger while it is held (away from any wall it lights where it would stay)
+    const doorGlow = (q, on) => el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, class: 'os-doorglow', stroke: '#f0b44a', 'stroke-width': g() * (on ? 0.5 : 0.36), 'stroke-linecap': 'round', opacity: on ? '0.45' : '0.3' });
+    // the dragged door on the wall under the pointer, another than its own (one as long as a click makes it there stays so)
+    function otherWall(run, old, pt) {
+      const s = g(); const w = wallAt(pt); const g0 = w ? null : gridDoor(pt);
+      let N = doorLine(w, g0, run.len); const len = Math.abs(run.len - run.R.unit) < 0.02 * s ? N.unit : run.len; N = doorLine(w, g0, len);
+      let t = N.from + Math.round((N.at(pt) - (N.round ? 0 : len / 2) - N.from) / N.step) * N.step; if (N.ends) t = Math.max(0, Math.min(N.ends[1], t));
+      const q = N.q(t); const wall = len <= N.max + 1e-3 && (wallShare(q, false) > 0.99 || (!!w && !w.strict && wallShare(q, true) > 0.99)); const full = wall && map().os.doors.some((x) => x.id !== old.id && overDoor(q, x));
+      return { ...q, ok: wall && !full, full };
+    }
+    function moveDoor(d) {
+      const q = slideDoor(d, d.b); if (!q || q.same) return;
+      if (!q.ok) { if (q.full) toast('No room for a door here', { ms: 1400 }); else noWall(); return; }
+      const p = { x1: round(q.x1, 4), y1: round(q.y1, 4), x2: round(q.x2, 4), y2: round(q.y2, 4) };
+      pending.push({ kind: 'door', ...p, at: Date.now() }); drawPreview();
+      cmd('os.door', { id: d.door, ...p }).then((r) => { if (r && r.ok) toast(r.label || 'Door moved', { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
+    }
     // YH15 (audit 12 Dec 2026): a click on a door, window or secret door that is there: the same kind and look goes; another
     // takes its place (a window clicked with Door in hand became nothing, with the word "Door removed")
     const doorWord = (d) => (d.kind === 'window' ? 'window' : d.door === 2 ? 'secret door' : 'door');
-    const leafNow = () => { const win = O.tool === 'window'; const leaf = !win && O.door === 'secret' ? null : win ? O.windowLeaf : O.doorLeaf; return leaf && leaf !== 'wood' && leaf !== 'clear' ? leaf : null; };
+    const leafPick = (t = O.tool) => (t === 'window' ? O.windowLeaf : O.door === 'thru' ? O.thruLeaf : O.doorLeaf); // (1 Jan 2027: see-through doors are a kind of their own, with their own leaves)
+    const leafNow = () => { const win = O.tool === 'window'; const leaf = !win && O.door === 'secret' ? null : leafPick(); return leaf && leaf !== 'wood' && leaf !== 'clear' ? leaf : null; };
     function swapDoor(old) {
       const mine = O.tool === 'window' ? 'window' : O.door === 'secret' ? 'secret door' : 'door';
       const was = doorWord(old); const cap = (w) => w[0].toUpperCase() + w.slice(1);
@@ -746,7 +1215,7 @@ const OldschoolTool = (() => {
     }
     function putDoor({ x1, y1, x2, y2 }, label = null) {
       const win = O.tool === 'window'; const secret = !win && O.door === 'secret';
-      const leaf = secret ? null : win ? O.windowLeaf : O.doorLeaf;
+      const leaf = secret ? null : leafPick();
       const p = { x1: round(x1, 4), y1: round(y1, 4), x2: round(x2, 4), y2: round(y2, 4), door: secret ? 2 : 1, ...(win ? { kind: 'window' } : {}), ...(leaf && leaf !== 'wood' && leaf !== 'clear' ? { leaf } : {}) };
       // (doors it lies over go: a new door replaces them)
       const over = map().os.doors.filter((d) => overDoor({ x1, y1, x2, y2 }, d));
@@ -769,8 +1238,12 @@ const OldschoolTool = (() => {
       for (const it of map().os.items) if (it.kind === 'paint') { const xs = it.pts.map((q) => q[0]); const ys = it.pts.map((q) => q[1]); if (inside((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)) out.push(it); }
       return out;
     }
-    function dropTex(item) {
-      const ids = texHits(item).map((it) => it.id);
+    // 26 Dec 2026 (Glinn): a click takes the one patch under the pointer, whatever its shape and the shape of the Erase
+    // (it went only when its middle lay in the clicked square). clickOf: where, or null after a drag
+    const clickOf = (d) => { if (d.kind === 'osbrush') return d.pts.length === 1 ? { x: d.pts[0][0], y: d.pts[0][1] } : null; if (d.kind !== 'osbox' || !d.start) return null; const { a, b } = boxOf(d); return Math.abs(b.x - a.x) < 1e-4 && Math.abs(b.y - a.y) < 1e-4 ? d.start : null; };
+    const texUnder = (p) => { const it = Oldschool.shownPaint(map(), p.x, p.y); return it ? [it] : []; };
+    function dropTex(hits) {
+      const ids = hits.map((it) => it.id);
       if (!ids.length) { toast('No painted texture here', { ms: 1400 }); return; }
       cmd('os.remove', { ids }).then((r) => { if (r && r.ok) toast(ids.length === 1 ? 'Painted texture removed' : `${ids.length} painted textures removed`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
     }
@@ -819,11 +1292,13 @@ const OldschoolTool = (() => {
     }
     // erasing a box or a round takes the doors in it away too (YH19: a brush or a shape erased takes its doors too)
     function dropDoorsIn(item, step = null) {
+      const as = Oldschool.wholeShape(item, map()); // (26 Dec 2026: with whole hexes the doors in those, not in what was drawn; E: one on their line goes too)
+      const inHexes = as.rings ? (mx, my) => { const E = g() * 0.002; return [[0, 0], [E, E], [-E, E], [E, -E], [-E, -E]].some(([x, y]) => Oldschool.holds(as, mx + x, my + y)); } : null;
       if (item.shape === 'brush' || item.shape === 'poly') {
         const P = item.pts; const r = item.r || 0;
         const nearLine = (mx, my) => P.some((q, i) => { const [ax, ay] = q; const [bx, by] = P[Math.min(i + 1, P.length - 1)]; const lx = bx - ax; const ly = by - ay; const L2 = lx * lx + ly * ly; const u = L2 ? Math.max(0, Math.min(1, ((mx - ax) * lx + (my - ay) * ly) / L2)) : 0; return Math.hypot(mx - ax - lx * u, my - ay - ly * u) <= r; });
         const inPoly = (mx, my) => { let o = false; for (let i = 0, j = P.length - 1; i < P.length; j = i++) { const [xi, yi] = P[i]; const [xj, yj] = P[j]; if ((yi > my) !== (yj > my) && mx < ((xj - xi) * (my - yi)) / (yj - yi) + xi) o = !o; } return o; };
-        const hit = item.shape === 'brush' ? nearLine : inPoly;
+        const hit = inHexes || (item.shape === 'brush' ? nearLine : inPoly);
         const ids = map().os.doors.filter((d) => hit((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2)).map((d) => d.id);
         if (ids.length) cmd('os.remove', step ? { ids, coalesce: step } : { ids });
         return;
@@ -836,7 +1311,7 @@ const OldschoolTool = (() => {
       // is its hole. A texture that is covered completely still goes, in the main process.)
       const cx = (x0 + x1) / 2; const cy = (y0 + y1) / 2; const rx = (x1 - x0) / 2; const ry = (y1 - y0) / 2;
       const inCut = item.shape === 'round' && rx > 0 && ry > 0 ? (mx, my) => ((mx - cx) / rx) ** 2 + ((my - cy) / ry) ** 2 <= 1 : inBox;
-      const ids = map().os.doors.filter((d) => inCut((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2)).map((d) => d.id);
+      const ids = map().os.doors.filter((d) => (inHexes || inCut)((d.x1 + d.x2) / 2, (d.y1 + d.y2) / 2)).map((d) => d.id);
       // (Beta 3.25) and the ground whose middle is in it
       for (const it of map().os.items) if (it.kind === 'ground') { const xs = it.pts.map((q) => q[0]); const ys = it.pts.map((q) => q[1]); if (inCut((Math.min(...xs) + Math.max(...xs)) / 2, (Math.min(...ys) + Math.max(...ys)) / 2)) ids.push(it.id); }
       if (ids.length) cmd('os.remove', step ? { ids, coalesce: step } : { ids });
@@ -873,7 +1348,7 @@ const OldschoolTool = (() => {
       const sh = len * 2 * s; const SHADE = 'rgba(8,6,14,0.45)'; const GOLD = '#f0b44a';
       const g2 = el('g', { class: 'os-sunhint', 'pointer-events': 'none' });
       if (sh > 0) for (const it of os.items) {
-        if (it.kind === 'line') { const [[x1, y1], [x2, y2]] = it.pts; const k = sh * (it.h || 1); g2.append(el('polygon', { points: [[x1, y1], [x2, y2], [x2 + dx * k, y2 + dy * k], [x1 + dx * k, y1 + dy * k]].map((q) => q.join(',')).join(' '), fill: SHADE })); }
+        if (it.kind === 'line') for (let i = 1; i < it.pts.length; i++) { const [x1, y1] = it.pts[i - 1]; const [x2, y2] = it.pts[i]; const k = sh * (it.h || 1); g2.append(el('polygon', { points: [[x1, y1], [x2, y2], [x2 + dx * k, y2 + dy * k], [x1 + dx * k, y1 + dy * k]].map((q) => q.join(',')).join(' '), fill: SHADE })); }
         else if (it.kind === 'pillar') { const [[x, y]] = it.pts; g2.append(el('line', { x1: x, y1: y, x2: x + dx * sh, y2: y + dy * sh, stroke: SHADE, 'stroke-width': it.r * 2, 'stroke-linecap': it.round ? 'round' : 'butt' })); }
       }
       const x0 = cx - dx * L; const y0 = cy - dy * L; const x1 = cx + dx * L; const y1 = cy + dy * L; const hw = s * 0.6;
@@ -892,19 +1367,28 @@ const OldschoolTool = (() => {
       if (it.shape === 'path' || it.shape === 'brush' || it.kind === 'line') {
         const pts = P.length === 1 ? [...P, [P[0][0] + 0.001, P[0][1]]] : P;
         const w = it.kind === 'line' ? it.w : it.r * 2;
-        return el('polyline', { points: pts.map((q) => q.join(',')).join(' '), fill: 'none', stroke: fill, 'stroke-width': w, 'stroke-linecap': it.shape === 'brush' ? 'round' : 'square', 'stroke-linejoin': it.shape === 'brush' ? 'round' : 'miter', ...extra });
+        if (it.kind === 'line' && Oldschool.isRing(it)) return el('polygon', { points: P.slice(1).map((q) => q.join(',')).join(' '), fill: 'none', stroke: fill, 'stroke-width': w, 'stroke-linejoin': 'miter', 'stroke-miterlimit': Oldschool.MITER, ...extra });
+        return el('polyline', { points: pts.map((q) => q.join(',')).join(' '), fill: 'none', stroke: fill, 'stroke-width': w, 'stroke-linecap': it.shape === 'brush' ? 'round' : 'square', 'stroke-linejoin': it.shape === 'brush' ? 'round' : 'miter', ...(it.kind === 'line' ? { 'stroke-miterlimit': Oldschool.MITER } : {}), ...extra });
       }
       if (it.kind === 'pillar') { const [[x, y]] = P; return it.round ? el('circle', { cx: x, cy: y, r: it.r, fill, ...extra }) : el('rect', { x: x - it.r, y: y - it.r, width: it.r * 2, height: it.r * 2, fill, ...extra }); }
       if (it.kind === 'door') return el('line', { x1: it.x1, y1: it.y1, x2: it.x2, y2: it.y2, stroke: '#8a5d34', 'stroke-width': g() * 0.2, ...extra });
       return null;
     }
     const groundColor = (id) => (GROUNDS.find((x) => x.id === id) || GROUNDS[0]).color;
+    // 27 Dec 2026 (Glinn: nothing showed that a door is held): the hands of the Walls tool: open over a door that can be
+    // dragged, closed while it is held. The door there, or null; it is lit in the preview
+    function doorHand(pt, d) {
+      const on = ui.tool === 'oldschool' && map() && map().os && !dipNow() ? d ? d.kind === 'osdoor' && d.door && map().os.doors.find((x) => x.id === d.door) : pt && (O.tool === 'door' || O.tool === 'window') && !altHeld && doorAt(pt) : null;
+      const own = ui.tool === 'oldschool' && !!map() && !!map().os && !dipNow() && (d ? d.kind === 'ospick' && d.moved : pickHand(pt)); // (1 Jan 2027: a wall, a dot, a room's side)
+      document.body.classList.toggle('os-grab', (!!on || own) && !d); document.body.classList.toggle('os-held', (!!on || own) && !!d); return on || null;
+    }
     function drawPreview(pt, d) {
       if (O.gTab) { pt = null; d = null; } // (Ground: no tool on the map)
+      const held = doorHand(pt, d);
       const v = view(); if (!v || !v.marks) return;
       if (!svg) { svg = el('svg', { class: 'os-preview' }); }
       if (svg.parentNode !== v.marks) v.marks.appendChild(svg);
-      svg.replaceChildren();
+      svg.replaceChildren(); if (sizeEl) sizeEl.hidden = true;
       const m = map();
       if (!m || !m.os || (ui.tool !== 'oldschool' && !pending.length)) return;
       const p0 = v.mapToPx(0, 0); const px = v.mapToPx(1, 0); const py = v.mapToPx(0, 1);
@@ -926,8 +1410,9 @@ const OldschoolTool = (() => {
             el('circle', { class: 'os-lightreach', cx: q.x, cy: q.y, r: (((f && f.dim) || 40) / 5) * s2, fill: 'none', stroke: (f && f.color) || GOLD, 'stroke-width': hair, 'stroke-dasharray': `${hair * 6} ${hair * 4}`, opacity: '0.7' }));
         }
       }
+      const lit = (list) => { for (const it of list) { const e2 = it.shape === 'brush' && !Oldschool.canWhole(it) ? shapeEl(it, '#f0b44a', { class: 'os-lit', opacity: '0.45' }) : shapeEl(it, 'rgba(240,180,74,0.22)', { class: 'os-lit', stroke: '#f0b44a', 'stroke-width': thin * 1.6 }); if (e2) root.append(e2); } };
       const look = (it) => (it.kind === 'live' ? fxColor(it.fx) : it.kind === 'texcut' ? 'rgba(240,180,74,0.12)' : it.kind === 'cut' ? 'rgba(10,10,12,0.85)' : it.kind === 'ground' ? groundColor(it.preset) : it.kind === 'line' || it.kind === 'pillar' || (it.kind === 'stairs' && !it.tile) ? 'rgba(140,135,128,0.95)' : patternFor(defs, it.tile));
-      for (const it of pending) { const e2 = shapeEl(it, look(it), { opacity: '0.95' }); if (e2) root.append(e2); }
+      for (const it of pending) { const e2 = it.rim ? shapeEl(it, 'none', { stroke: GOLD, 'stroke-width': hair * 1.3 }) : shapeEl(it, look(it), { opacity: '0.95' }); if (e2) root.append(e2); }
       for (const q of pulses) { const c2 = el('circle', { class: 'os-pulse', cx: q.x, cy: q.y, r: g() * 0.9, fill: q.color }); c2.style.animationDelay = `-${Math.min(PULSE_MS, Date.now() - q.at)}ms`; root.append(c2); } // (YH26: it goes on where it was when the preview is drawn again)
       if (ui.tool === 'oldschool' && sunHint) hintSun(root, m); // (YH14)
       // the one being drawn
@@ -951,6 +1436,12 @@ const OldschoolTool = (() => {
         word.textContent = `${Oldschool.MAX_SQUARES} × ${Oldschool.MAX_SQUARES} squares`;
         root.append(word);
       } }
+      if (showAll && O.tool === 'bucket' && !O.gTab) for (const r of allRooms()) root.append(el('polygon', { class: 'os-room', points: r.pts.map((q) => q.join(',')).join(' '), fill: patternFor(defs, floorFor(r)), 'fill-opacity': '0.8', stroke: GOLD, 'stroke-width': hair * 1.6 })); // (over the button: what it fills)
+      if (dipNow()) { // (26 Dec 2026) the pipette: the floor or the painted patch a click takes, nothing of the tool in hand
+        const it = pt && dipAt(pt); const line = it && (it.shape === 'path' || it.shape === 'brush');
+        const e2 = it && shapeEl(it, line ? '#f0b44a' : 'rgba(240,180,74,0.22)', line ? { class: 'os-dipat', opacity: '0.45' } : { class: 'os-dipat', stroke: '#f0b44a', 'stroke-width': thin * 1.6 }); if (e2) root.append(e2);
+        pt = null;
+      }
       // Beta 3.24: the grid line is hidden, so the squares show around the pointer (fading out), and what a click or a
       // drag would make shows before it is made: its corner, the corridor's width, the brush, the floor that changes
       if (pt) {
@@ -974,8 +1465,11 @@ const OldschoolTool = (() => {
             root.append(el('rect', { x: q.x - w / 2, y: q.y - w / 2, width: w, height: w, fill: patternFor(defs, O.floor), opacity: '0.6' }), el('rect', { x: q.x - w / 2, y: q.y - w / 2, width: w, height: w, fill: 'none', stroke: ORANGE, 'stroke-width': thin, 'stroke-dasharray': `${thin * 3} ${thin * 2}` }));
           } else if (t === 'brush' || (t === 'erase' && O.erase === 'brush') || (t === 'ground' && O.groundShape === 'brush') || (t === 'floor' && O.floorHow === 'paint')) {
             const r = (O.brush * s) / 2;
-            const ers = (texNow() && texShape() === 'erase') || (!!fxNow() && O.fxShape === 'erase'); // (YH10)
-            root.append(el('circle', { cx: pt.x, cy: pt.y, r, fill: ers && texNow() ? 'rgba(240,180,74,0.12)' : t === 'erase' || ers ? 'rgba(10,10,12,0.55)' : t === 'ground' ? groundColor(O.ground) : fillNow(), opacity: t === 'brush' ? '0.55' : '0.8' }), el('circle', { cx: pt.x, cy: pt.y, r, fill: 'none', stroke: ORANGE, 'stroke-width': thin }));
+            const ers = (texNow() && (texShape() === 'erase' || altHeld)) || (!!fxNow() && O.fxShape === 'erase'); // (YH10)
+            // (26 Dec 2026: with whole hexes those a click would fill)
+            const cut = t === 'erase'; const dot = (cut || t === 'brush') && !fxNow() && !(ers && texNow()) && wholeNow('brush', cut) ? Oldschool.wholeShape({ kind: cut ? 'cut' : texNow() ? 'paint' : 'area', shape: 'brush', pts: [[pt.x, pt.y]], r, whole: true, edge: O.edge }, m) : null;
+            if (dot && dot.rings) root.append(shapeEl(dot, cut ? 'rgba(10,10,12,0.55)' : fillNow(), { class: 'os-hexdot', opacity: cut ? '0.8' : '0.55' }));
+            root.append(el('circle', { cx: pt.x, cy: pt.y, r, fill: dot && dot.rings ? 'none' : ers && texNow() ? 'rgba(240,180,74,0.12)' : t === 'erase' || ers ? 'rgba(10,10,12,0.55)' : t === 'ground' ? groundColor(O.ground) : fillNow(), opacity: t === 'brush' ? '0.55' : '0.8' }), el('circle', { cx: pt.x, cy: pt.y, r, fill: 'none', stroke: ORANGE, 'stroke-width': thin }));
           } else if (t === 'light') { // (Beta 3.49: where it would sit: its box on the wall's face, a ring where it shines)
             const dd = ctx.lightDef(); const q = lightSel() || Fixtures.under(m, pt) ? null : dd.group === 'holder' ? ctx.lightTurned(Fixtures.at(m, pt, dd.id)) : { x: pt.x, y: pt.y, rotation: 0 }; // (3.51: none while one is picked or under the pointer; 11 Dec 2026: turned as Ctrl + wheel turned it)
             if (q) {
@@ -984,25 +1478,30 @@ const OldschoolTool = (() => {
               root.append(el('circle', { cx: q.x, cy: q.y, r: s * 0.45, fill: 'none', stroke: col, 'stroke-width': hair, 'stroke-dasharray': `${hair * 6} ${hair * 4}`, opacity: q.free && dd.wall != null ? '0.4' : '1' }));
             }
           } else if (t === 'wall') {
-            const q = snapCorner(pt); root.append(el('circle', { cx: q.x, cy: q.y, r: (O.line.w * s) / 2, fill: 'rgba(140,135,128,0.8)' })); cross(q);
+            const q = O.poly && O.poly.line ? wallTo(lastOf(O.poly), pt, shiftOn) : !altHeld && (pickNow() || cornerAt(pt) || pickAt(pt)) ? null : snapCorner(pt); if (q) root.append(el('circle', { cx: q.x, cy: q.y, r: (O.line.w * s) / 2, fill: 'rgba(140,135,128,0.8)' })); if (q) cross(q);
           } else if (t === 'floor') {
-            const a = Oldschool.areaAt(m.os, pt.x, pt.y);
+            const a = Oldschool.shownFloor(m, pt.x, pt.y);
             if (a && O.floorMode !== 'edge' && O.fillWhat !== 'edge' && O.fillWhat !== 'level') { const e2 = shapeEl(a, fillNow(), { opacity: '0.6' }); if (e2) root.append(e2); }
             if (a && a.shape !== 'path' && a.shape !== 'brush') { const e3 = shapeEl(a, 'none', { stroke: ORANGE, 'stroke-width': thin * 1.4, 'stroke-dasharray': `${thin * 3} ${thin * 2}` }); if (e3) root.append(e3); }
-          } else if (['room', 'round', 'shape', 'stairs', 'ground'].includes(t) || (t === 'erase' && O.erase !== 'brush')) cross(snapCorner(pt));
+          } else if (t === 'bucket') {
+            const R = roomsNow(); const r = R && R.at(pt.x, pt.y); if (r) root.append(el('polygon', { class: 'os-room', points: r.pts.map((q) => q.join(',')).join(' '), fill: fillNow(), 'fill-opacity': '0.8', stroke: GOLD, 'stroke-width': hair * 1.6, 'stroke-linejoin': 'round' }));
+          } else if ((['room', 'round', 'shape', 'stairs', 'ground'].includes(t) && !(t === 'stairs' && !altHeld && (pickNow() || pickAt(pt)))) || (t === 'erase' && O.erase !== 'brush')) cross(snapCorner(pt));
         }
       }
+      drawPicks(root, defs, pt, d, hair); // (1 Jan 2027: the dots, the picked thing and its handles)
+      // (26 Dec 2026) Texture → Erase, or Alt with its other shapes: the patch a click would take
+      if (pt && !d && texNow() && (texShape() === 'erase' || altHeld) && O.tool !== 'shape') lit(texUnder(pt));
       let cur = null;
       if (d && d.kind === 'osbox') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: d.shape, pts: ((q) => [[q.a.x, q.a.y], [q.b.x, q.b.y]])(boxOf(d)), tile: O.floor, preset: d.ground };
       else if (d && d.kind === 'ospath') cur = { kind: d.cut ? 'cut' : 'area', shape: 'path', pts: d.pts, r: (O.width * g()) / 2, tile: O.floor };
-      else if (d && d.kind === 'osbrush') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: 'brush', pts: d.pts, r: d.r, tile: O.floor, preset: d.ground };
-      if (cur && d.kind === 'osbox' && !fxNow() && !d.ground && !(d.cut && texNow()) && wholeNow(cur.shape, d.cut)) cur = { ...cur, whole: true, ...(texNow() ? { kind: 'paint' } : { edge: O.edge }) };
+      else if (d && d.kind === 'osbrush') cur = { kind: d.ground ? 'ground' : d.cut ? 'cut' : 'area', shape: 'brush', pts: strokeOf(d), r: d.r, tile: O.floor, preset: d.ground };
+      if (cur && (d.kind === 'osbox' || (d.kind === 'osbrush' && !d.paint)) && !fxNow() && !d.ground && !(d.cut && texNow()) && wholeNow(cur.shape, d.cut)) cur = { ...cur, whole: true, ...(texNow() ? { kind: 'paint' } : { edge: O.edge }) };
       if (cur && fxNow() && (cur.kind === 'area' || cur.kind === 'cut')) cur = { ...cur, kind: 'live', fx: cur.kind === 'cut' ? 'none' : fxNow() };
       if (cur && cur.kind === 'cut' && texNow()) { // (YH10: Texture → Erase: nothing dark; the patches that would go in orange)
-        for (const it of texHits(cur)) { const e2 = it.shape === 'brush' ? shapeEl(it, '#f0b44a', { opacity: '0.45' }) : shapeEl(it, 'rgba(240,180,74,0.22)', { stroke: '#f0b44a', 'stroke-width': thin * 1.6 }); if (e2) root.append(e2); }
+        lit(clickOf(d) ? texUnder(clickOf(d)) : texHits(cur));
         cur = { ...cur, kind: 'texcut' };
       }
-      if (d && d.kind === 'osline') cur = { kind: 'line', pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], w: O.line.w * g() };
+      if (d && d.kind === 'osline' && !d.chain) cur = { kind: 'line', pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], w: O.line.w * g() };
       else if (d && d.kind === 'osstairs') cur = { kind: 'stairs', pts: [[d.a.x, d.a.y], [d.b.x, d.b.y]], tile: O.floor };
       else if (d && d.kind === 'oszap') { // (YH12) Alt with a Structure tool: the box, and in orange what would go
         const x0 = Math.min(d.a.x, d.b.x); const y0 = Math.min(d.a.y, d.b.y); const w = Math.abs(d.b.x - d.a.x); const hh = Math.abs(d.b.y - d.a.y);
@@ -1012,7 +1511,8 @@ const OldschoolTool = (() => {
           else if (x.fx) root.append(el('circle', { cx: x.fx.x, cy: x.fx.y, r: g() * 0.4, fill: 'rgba(240,180,74,0.3)', stroke: '#f0b44a', 'stroke-width': thin }));
           else { const e2 = x.item.kind === 'line' ? shapeEl(x.item, '#f0b44a', { opacity: '0.8' }) : shapeEl(x.item, 'rgba(240,180,74,0.35)', { stroke: '#f0b44a', 'stroke-width': thin }); if (e2) root.append(e2); }
         }
-      } else if (d && d.kind === 'osdoor') { const q = doorFor(d.a, d.b); if (q) root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: q.wall || doorOnWall(q) ? '#f0b44a' : 'rgba(160,160,160,0.6)', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' })); }
+      } else if (d && d.kind === 'osdoor') { const q = d.went ? slideDoor(d, d.b) : held || doorFor(d.a, d.b); if (held) root.append(doorGlow(d.went && q && q.ok ? q : held, true)); if (q) root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: (d.went ? q.ok : held || q.wall || doorOnWall(q)) ? '#f0b44a' : 'rgba(160,160,160,0.6)', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round', ...(d.went ? { class: 'os-doormove' } : {}) })); }
+      if (cur && cur.whole && cur.shape === 'brush') cur = Oldschool.wholeShape(cur, m); // (its hexes, or with walls round it the stroke)
       if (cur && (cur.kind === 'line' || cur.shape === 'path' || cur.shape === 'brush')) {
         // (Beta 3.28) a stroke shows at its real width while dragging, with an orange rim (it used to vanish)
         const w = cur.kind === 'line' ? cur.w : cur.r * 2;
@@ -1032,18 +1532,27 @@ const OldschoolTool = (() => {
         const arrow = el('path', { class: 'os-stairs-arrow', 'data-dir': dir, d: `M${cx - ux * half} ${cy - uy * half}L${tx} ${ty}M${tx - ux * hd - uy * hd} ${ty - uy * hd + ux * hd}L${tx} ${ty}L${tx - ux * hd + uy * hd} ${ty - uy * hd - ux * hd}`, fill: 'none', stroke: '#f0b44a', 'stroke-width': thin * 2.2, 'stroke-linecap': 'round', 'stroke-linejoin': 'round' });
         root.append(steps, arrow);
       }
-      if (O.poly) {
+      const side = O.poly && (d && d.chain ? d.b : pt ? (O.poly.line ? wallTo(lastOf(O.poly), pt, shiftOn) : snapCorner(pt)) : null); // (where the running side ends)
+      if (O.poly && O.poly.line) { // (26 Dec 2026) the walls clicked so far and the running stretch, as wide as they will be
+        const closes = !!side && atFirst(O.poly, side); const [fx, fy] = O.poly.pts[0];
+        const it = { kind: 'line', pts: side ? [...O.poly.pts, closes ? [fx, fy] : [side.x, side.y]] : O.poly.pts, w: O.line.w * g() };
+        root.append(shapeEl(it, '#f0b44a', { opacity: '0.95', 'stroke-width': it.w + thin * 2.4 }), shapeEl(it, look(it), { opacity: '0.95' }));
+        root.append(el('circle', { cx: fx, cy: fy, r: g() * (closes ? 0.24 : 0.15), fill: '#f0b44a' }));
+        if (closes) root.append(el('circle', { class: 'os-close-ring', cx: fx, cy: fy, r: g() * 0.4, fill: 'none', stroke: '#f0b44a', 'stroke-width': thin }));
+      } else if (O.poly) {
         // (YH15: within reach of the first corner, as the click tests it, the line snaps to it and the corner grows: the
         // next click closes the shape)
         const [f0x, f0y] = O.poly.pts[0]; const q0 = pt ? snapCorner(pt) : null;
         const closes = !!q0 && O.poly.pts.length >= 3 && Math.hypot(q0.x - f0x, q0.y - f0y) < g() * 0.3;
         const pts = [...O.poly.pts]; if (q0) pts.push(closes ? [f0x, f0y] : [q0.x, q0.y]);
+        if (O.poly.cut && texNow() && pts.length >= 3) lit(texHits({ shape: 'poly', pts })); // (26 Dec 2026: what would go, as with Box)
         if (pts.length >= 3) root.append(el('polygon', { points: pts.map((q) => q.join(',')).join(' '), fill: fxNow() ? fxColor(O.poly.cut ? 'none' : fxNow()) : O.poly.cut && texNow() ? 'rgba(240,180,74,0.12)' : O.poly.cut ? 'rgba(10,10,12,0.7)' : patternFor(defs, O.floor), opacity: '0.85' }));
         root.append(el('polyline', { points: pts.map((q) => q.join(',')).join(' '), fill: 'none', stroke: '#f0b44a', 'stroke-width': thin }));
         const [fx, fy] = O.poly.pts[0];
         root.append(el('circle', { cx: fx, cy: fy, r: g() * (closes ? 0.24 : 0.15), fill: '#f0b44a' }));
         if (closes) root.append(el('circle', { class: 'os-close-ring', cx: fx, cy: fy, r: g() * 0.4, fill: 'none', stroke: '#f0b44a', 'stroke-width': thin }));
       }
+      sizeChip(v, sizeOf(d, side), (d && d.pt) || pt);
       // the piece a click would stamp
       if (pt && !d && O.tool === 'piece' && typeof OldschoolPieces === 'object') {
         const P = pieceAt(pt);
@@ -1052,9 +1561,10 @@ const OldschoolTool = (() => {
         root.append(el('rect', { x: P.x0, y: P.y0, width: P.w * g(), height: P.h * g(), fill: 'none', stroke: '#f0b44a', 'stroke-width': thin, 'stroke-dasharray': `${thin * 3} ${thin * 2}` }));
       }
       // where a click would go (pillars and doors)
-      if (pt && (!d || (d.kind === 'osdoor' && !doorFor(d.a, d.b))) && (O.tool === 'pillar' || O.tool === 'door' || O.tool === 'window')) {
+      if (held && !d) root.append(doorGlow(held, false));
+      if (pt && (!d || (d.kind === 'osdoor' && !held && !d.went && !doorFor(d.a, d.b))) && (O.tool === 'pillar' || O.tool === 'door' || O.tool === 'window')) {
         let d0 = null;
-        if (O.tool === 'pillar') { const q = pillarAt(pt); root.append(shapeEl({ kind: 'pillar', pts: [[q.x, q.y]], r: O.pillar.r * g(), round: O.pillar.round }, 'rgba(240,180,74,0.5)')); }
+        if (O.tool === 'pillar') { if (!altHeld && (pickNow() || pickAt(pt))) { /* (one there, or one picked: a click places none) */ } else { const q = pillarAt(pt); root.append(shapeEl({ kind: 'pillar', pts: [[q.x, q.y]], r: O.pillar.r * g(), round: O.pillar.round }, 'rgba(240,180,74,0.5)')); } }
         else if ((d0 = wallAt(pt))) { // (Beta 3.40: on a wall off the grid)
           const q = besideDoor(d0, pt);
           root.append(el('line', { x1: q.x1, y1: q.y1, x2: q.x2, y2: q.y2, stroke: q.full ? 'rgba(160,160,160,0.6)' : '#f0b44a', 'stroke-width': g() * 0.18, 'stroke-linecap': 'round' }));
@@ -1064,14 +1574,47 @@ const OldschoolTool = (() => {
         }
       }
     }
+    // 26 Dec 2026 (Glinn's list): the size beside the pointer while something is dragged, in cells: across × down as it lies
+    // on the screen; a wall and the running side of a Shape: how long. On your screen only (the preview is)
+    let sizeEl = null; let shiftOn = false;
+    const cellNo = (n) => (O.snap === 'free' ? n.toFixed(1) : String(round(n, 1)));
+    function sizeOf(d, side) {
+      if (d && (d.kind === 'osbox' || d.kind === 'osstairs')) {
+        const { a, b } = d.kind === 'osbox' || O.snap === 'free' ? boxOf(d) : d;
+        return boxText(a, b, d.kind === 'osstairs');
+      }
+      if (d && d.kind === 'ospick') return pickSize(d); // (1 Jan 2027)
+      const from = d && d.kind === 'osline' ? d.a : side ? lastOf(O.poly) : null; const to = d && d.kind === 'osline' ? d.b : side; if (!from || !to) return '';
+      return lenText(from, to);
+    }
+    const cellSize = () => { const s = g(); const H = hexes(); return [H && H.flat ? H.row : s, H && !H.flat ? H.row : s]; }; // (a cell: a hex wide, a row high)
+    function boxText(a, b, whole) { // (whole: at least one cell each way, as stairs are made: pointerUp)
+      const [ux, uy] = cellSize(); let w = Math.abs(b.x - a.x) / ux; let hh = Math.abs(b.y - a.y) / uy; if (w < 1e-3 && hh < 1e-3) return ''; // (a click)
+      if (whole) { w = w < 1e-3 ? 1 : w; hh = hh < 1e-3 ? 1 : hh; }
+      const v = view(); const o = v.mapToPx(0, 0); const x = v.mapToPx(1, 0); if (Math.abs(x.y - o.y) > Math.abs(x.x - o.x)) [w, hh] = [hh, w]; // (the map lies a quarter turned)
+      return `${cellNo(w)} × ${cellNo(hh)}`;
+    }
+    function lenText(from, to) {
+      const s = g(); const [ux, uy] = cellSize(); const dx = Math.abs(to.x - from.x); const dy = Math.abs(to.y - from.y); const L = Math.hypot(dx, dy); if (L < s * 0.05) return '';
+      return cellNo(dx < 1e-3 ? dy / uy : dy < 1e-3 ? dx / ux : L / s); // (across the hexes' rows it counts rows, as a box does)
+    }
+    function sizeChip(v, text, at) {
+      if (!text || !at) return;
+      if (!sizeEl) sizeEl = h('div', { class: 'os-size' }); if (sizeEl.parentNode !== v.marks) v.marks.append(sizeEl);
+      const p = v.mapToPx(at.x, at.y); sizeEl.textContent = text; sizeEl.hidden = false; sizeEl.style.left = `${p.x}px`; sizeEl.style.top = `${p.y}px`;
+      // (right of the pointer and under it; near the window's edge on its other side)
+      sizeEl.classList.remove('left', 'up'); const r = sizeEl.getBoundingClientRect(); const R = v.root.getBoundingClientRect(); sizeEl.classList.toggle('left', r.right > R.right - 4); sizeEl.classList.toggle('up', r.bottom > R.bottom - 4);
+    }
     let lastPt = null; let lastD = null;
+    let altHeld = false; const alt = (e) => { const now = !!e.altKey; if (now === altHeld) return; altHeld = now; if (lastPt && !lastD && ui.tool === 'oldschool' && (texNow() || O.tool === 'door' || O.tool === 'window' || PICKS[O.tool])) drawPreview(lastPt); }; // (26 Dec 2026: Alt pressed over a texture lights up what a click would take)
+    for (const ev of ['keydown', 'keyup']) window.addEventListener(ev, alt, true);
     // Speed 1 (WA4): is the hand still at it? A mouse button held anywhere (a shape, the sun dial, a slider), a
     // half-drawn shape, or the pointer moved over the map with Draw in hand a moment ago
     let btnHeld = false; let movedAt = 0; let warmed = false; let lastCamp; let restT = 0;
     window.addEventListener('pointerdown', () => { btnHeld = true; }, true);
     for (const ev of ['pointerup', 'pointercancel', 'blur']) window.addEventListener(ev, () => { btnHeld = false; }, true);
     let stirAt = 0; for (const ev of ['pointermove', 'wheel', 'keydown']) window.addEventListener(ev, () => { stirAt = Date.now(); }, { capture: true, passive: true }); // (Glinn 25 Dec 2026: anything done anywhere, for laterRun)
-    function hover(e, pt) { lastPt = pt; if (ui.tool === 'oldschool') { movedAt = Date.now(); drawPreview(pt); } } // (Beta 3.24: every tool shows where it would draw)
+    function hover(e, pt) { lastPt = pt; shiftOn = !!(e && e.shiftKey); altHeld = !!(e && e.altKey); if (ui.tool === 'oldschool') { movedAt = Date.now(); drawPreview(pt); } } // (Beta 3.24: every tool shows where it would draw)
     function leave() { lastPt = null; if (ui.tool === 'oldschool') drawPreview(); }
     // the view moved or zoomed: the preview follows
     function redraw() { if (svg && (ui.tool === 'oldschool' || pending.length)) drawPreview(lastPt, lastD); }
@@ -1211,22 +1754,24 @@ const OldschoolTool = (() => {
     function update() {
       const m = map();
       leaving(m);
+      if (O.pick && !(m && m.os && m.os.items.some((x) => x.id === O.pick))) letGo(true); // (1 Jan 2027: the picked wall is gone: erased, undone, or another map)
+      { const k = m && m.os ? `${m.id}|${m.osRev}|${m.os.items.length}` : ''; if (k !== dotsOf) { dotsOf = k; if (ui.tool === 'oldschool' && PICKS[O.tool]) redraw(); } } // (and the dots stand on the corners as they are now)
       const bgKey = m && m.bg ? `${m.bg.path}|${m.bg.os}` : '';
       // (audit 25 Dec 2026: the outlines that wait for their picture belong to the map they were drawn on: they showed on the next one opened)
       // (Glinn 25 Dec 2026: and to the way it lay: they stayed where they were when the map was turned)
       const on = m ? `${m.id}${m.os && m.os.turn ? `|${m.os.turn.q},${m.os.turn.x},${m.os.turn.y}` : ''}` : null;
-      if (on !== pendOn) { pendOn = on; if (pending.length || pulses.length) { pending = []; pulses = []; drawPreview(); } }
+      if (on !== pendOn) { pendOn = on; lastPt = null; /* (a place on the other map) */ if (pending.length || pulses.length) { pending = []; pulses = []; drawPreview(); } }
       // (a new picture is there: what it was made from is in it; what was drawn after its making began stays as an outline)
       if (bgKey !== lastBg) { lastBg = bgKey; if (pending.length) { pending = pending.filter((x) => x.at > shownFrom); drawPreview(); } }
       // (Speed 3, WC1: no drawn map open for a while: what Draw keeps for speed is let go, and the window's unused pictures)
       if (!m || !m.os) {
-        if (svg) svg.replaceChildren();
+        if (svg) svg.replaceChildren(); doorHand(null);
         if (failed && pill.shown && !baking) { failed = null; lastErr = null; pill.rest(); } // (YH3: another map is open: the failure note of the drawn one goes)
         if (!restT && warmed) restT = setTimeout(() => { restT = 0; const n = map(); if (baking || (n && n.os)) return; Oldschool.rest(); warmed = false; if (window.ts && window.ts.freeMemory) window.ts.freeMemory(); }, Oldschool.restAfter);
         return;
       }
       if (restT) { clearTimeout(restT); restT = 0; }
-      if (ui.tool === 'oldschool' || pending.length) drawPreview();
+      if (ui.tool === 'oldschool' || pending.length) drawPreview(lastPt, lastD); // (27 Dec 2026: with the pointer: what lay under it went out with every change until the mouse moved)
       // a tile of the library not known yet (or its squares): the library is read again first
       // (audit 25 Dec 2026: and once before the first picture is asked for. The grid the GM gave one of the app's own floors stands in that
       // list too: without it the picture was made again at every start, with the floor's first grid, until Draw was opened)
@@ -1315,7 +1860,7 @@ const OldschoolTool = (() => {
       // (Speed 9, WI6: an outline goes when the picture that holds its shape was sent. It went by age: a shape drawn
       // while a picture was being made vanished until the next one.)
       if (sent && open()) pending = pending.filter((x) => x.at > began);
-      drawPreview();
+      drawPreview(lastPt, lastD);
       ctx.refreshPop();
       if (again) { again = false; update(); if (!timer && !baking) pill.end(ok || !open()); else if (!baking) pill.rest(); } // (nothing left to make after all; or the next one waits for the hand to rest)
       else if (!sent && ok && open()) update(); // (26 Dec 2026: a picture given up after Undo: the undone shape's outline stayed on the map)
@@ -1328,6 +1873,7 @@ const OldschoolTool = (() => {
       if (!it.builtin && !it.squares) { const r = await adjustGrid(it, { first: true }); if (!r) return; Object.assign(it, r); }
       const hadFx = !!O.fx; // (Beta 3.43: a tile picked puts the effect down; the panel shows heights and edges again)
       O.floor = { rel: it.rel, ...(it.rel ? {} : { path: it.path }) }; O.fx = null; rememberTile(O.floor); save();
+      { const p = pickNow(); if (p && p.kind === 'stairs') changePick({ tile: O.floor }); } // (1 Jan 2027: the picked stairs get it)
       if (hadFx) ctx.openPop('oldschool'); else ctx.refreshPop();
       drawPreview();
     }
@@ -1424,7 +1970,8 @@ const OldschoolTool = (() => {
     // the floor tiles: those of the app, then those of the library
     // (4.1, Glinn: "Hex floors first, then those without blocks; the square ones under More") on a map of hexes: the floors
     // of hexes, those without blocks and the GM's own; what has square blocks comes last (more). On squares the hexes do
-    const fits = (f, hex) => (hex ? !!(f.hex || f.plain) : !f.hex);
+    // (27 Dec 2026: a floor that has a version of hexes shows squares, also where it counts as one without blocks: Meadow)
+    const fits = (f, hex) => (hex ? !!(f.hex || (f.plain && !Oldschool.twinOf(f, true))) : !f.hex);
     function floorList() {
       const hex = !!hexes(); const all = allFloors(); const app = all.filter((x) => x.builtin);
       const rank = (x) => (!fits(x, hex) ? 2 : hex && !x.hex ? 1 : 0);
@@ -1442,19 +1989,23 @@ const OldschoolTool = (() => {
     const moreTile = (cls, label, tip, open) => h('button', { class: `tile os-plus ${cls}`, 'aria-label': label, 'data-tip': tip, onclick: open }, iconEl('plus'));
     const secLabel = (text) => h('div', { class: 'ctl-label os-sec' }, text); // (the panel's headings: larger, to be read at a glance)
     // (4.1) the map is one of hexes now, or of squares again: the tile in hand changes to its own version there, and the
-    // row of tiles used last is the one of that kind of grid
+    // row of tiles used last is the one of that kind of grid. 27 Dec 2026 (Glinn: square floors in the row on hexes): looked at
+    // on every map opened, and the row kept from before is looked through as well. A floor of the other kind picked from
+    // "+" → More on this map stays in hand
+    let kindOf = '';
     function gridKind() {
-      const m = map(); if (!m || !m.os) return; const hex = !!hexes(); if (!!O.onHex === hex) return;
+      const m = map(); if (!m || !m.os) return; const hex = !!hexes(); if (kindOf === `${m.id}|${hex}`) return; kindOf = `${m.id}|${hex}`;
       const by = new Map(allFloors().map((x) => [tileKey(x), x]));
       const other = (ref) => { const f = by.get(tileKey(ref)); return Oldschool.twinOf(ref, hex) || (f && (!f.builtin || fits(f, hex)) ? ref : null); };
-      const row = O.recentTiles || []; const first = Oldschool.FLOORS.find((f) => !!f.hex === hex);
-      O.recentTiles = O.otherTiles || row.map(other).filter(Boolean); O.otherTiles = row; O.onHex = hex;
+      const was = JSON.stringify([O.recentTiles, O.floor, !!O.onHex]); const row = O.recentTiles || []; const first = Oldschool.FLOORS.find((f) => !!f.hex === hex);
+      const swap = !!O.onHex !== hex; const seen = new Set();
+      O.recentTiles = ((swap && O.otherTiles) || row).map(other).filter((x) => x && !seen.has(tileKey(x)) && seen.add(tileKey(x))); if (swap) O.otherTiles = row; O.onHex = hex;
       O.floor = (O.floor && other(O.floor)) || { rel: Oldschool.relOf(first) };
-      save(); ctx.refreshPop();
+      if (JSON.stringify([O.recentTiles, O.floor, !!O.onHex]) !== was) { save(); ctx.refreshPop(); }
     }
     function recentTiles() {
       const all = floorList(); const by = new Map(all.map((x) => [tileKey(x), x]));
-      let keys = (O.recentTiles || []).map(tileKey).filter((k) => by.has(k));
+      let keys = (O.recentTiles || []).map(tileKey).filter((k) => by.has(k) && (!by.get(k).more || k === tileKey(O.floor))); // (more: of the other kind of grid; only while it is in hand)
       if (O.floor && by.has(tileKey(O.floor)) && !keys.includes(tileKey(O.floor))) keys.unshift(tileKey(O.floor));
       for (const it of all) { if (keys.length >= TILE_ROW) break; if (!keys.includes(tileKey(it))) keys.push(tileKey(it)); }
       if (O.floor && keys.indexOf(tileKey(O.floor)) >= TILE_ROW) keys = [tileKey(O.floor), ...keys.filter((k) => k !== tileKey(O.floor))]; // (a row kept from when it was longer: the tile in hand stays in it)
@@ -1544,6 +2095,7 @@ const OldschoolTool = (() => {
     let sides = null; let flyOpen = null; // (the card beside the tabs: 'map' the map's settings, 'blend' the sliders)
     let lastTool = null; let lastSecond = null; // (the tool the panel was built for last, and which blue block stood open: what is new slides out from behind the panel)
     let partsEl = null; // (YH8: the second column of the last build, which slides back when another group is picked)
+    let byEl = null; let lastBy = null; // (Erase's own column of the last build, and which of it was on)
     let shownFly = null; let flyEl = null; // (Beta 3.41: the card shown at the last build, so a new one slides out and a closed one slides back)
     const osNow = () => (map() && map().os) || null; // (the panel may be asked to refresh while another map comes up)
     const PARTS = ['wall', 'pillar', 'stairs', 'door', 'window', 'light'];
@@ -1586,7 +2138,7 @@ const OldschoolTool = (() => {
       fl.style.background = bgOf(tile, ts * 2.6);
       return h('span', { class: `os-art e-${edge} l-${level < 0 ? 'lo' : level > 0 ? 'hi' : 'mid'} s-${shape}` }, band, fl);
     }
-    const LEAF_ART = { wood: ['leaf_wood_middle', 'Wooden door'], metal: ['leaf_metal_middle', 'Iron door'], stone: ['leaf_stone_middle', 'Stone door'], portcullis: ['portcullis_middle', 'Portcullis'],
+    const LEAF_ART = { wood: ['leaf_wood_middle', 'Wooden door'], metal: ['leaf_metal_middle', 'Iron door'], stone: ['leaf_stone_middle', 'Stone door'], portcullis: ['portcullis_middle', 'Portcullis'], wire: ['leaf_wire_middle', 'Wire gate'],
       clear: ['glass_clear_middle', 'Glass window'], leaded: ['glass_leaded_middle', 'Leaded window'], stained: ['glass_stained_middle', 'Stained glass'], shutter: ['shutter_wood_middle', 'Shutters'], bars: ['window_bars_middle', 'Window bars'] };
     // the picture at the top: what the picked tool is about to draw
     let lastPrevCard = null; // (YH31)
@@ -1596,7 +2148,7 @@ const OldschoolTool = (() => {
       bind(() => {
         const t = O.tool; const tl = tileNow(); const tu = tileUrl(tl);
         const fx = fxNow();
-        const sig = JSON.stringify([t, tileKey(O.floor), tu, O.edge, O.mats, O.level, O.line, O.pillar, O.door, O.doorLeaf, O.windowLeaf, O.floorHow, fx, O.tint, O.waterTint, O.fxSoft, O.fxShape, O.tex, O.texShape, ctx.lightNext(), O.lightSel, (() => { const f = lightSel(); return f ? f.lit !== false : null; })()]);
+        const sig = JSON.stringify([t, tileKey(O.floor), tu, O.edge, O.mats, O.ews, O.level, O.line, O.pillar, O.door, O.doorLeaf, O.thruLeaf, O.windowLeaf, O.fillEdge, O.bucketWalls, O.floorHow, fx, O.tint, O.waterTint, O.fxSoft, O.fxShape, O.tex, O.texShape, ctx.lightNext(), pickNow(), O.lightSel, (() => { const f = lightSel(); return f ? f.lit !== false : null; })()]);
         if (card.dataset.sig === sig) return; card.dataset.sig = sig;
         let art; let name; let sub;
         const ground = (cls, ...kids) => { const a = h('span', { class: `os-art a-${cls}` }, ...kids.filter(Boolean)); a.style.background = bgOf(tu, 78); return a; };
@@ -1613,18 +2165,25 @@ const OldschoolTool = (() => {
           art = floorArt({ edge: O.edge, mat: O.mats[O.edge], tile: tu, level: O.level, shape: t === 'round' ? 'round' : t === 'brush' ? 'brush' : 'rect', ts: 30 });
           name = tl ? tl.name : 'Floor';
           const m = matOf(O.mats[O.edge] || Oldschool.DEFAULT_MAT[O.edge]).label.toLowerCase();
-          sub = `${{ walls: `${m} walls`, rock: `in ${m}`, ledge: 'a ledge', cliff: 'a cliff', fade: 'fading out' }[O.edge]} · ${levelWord(O.level)}`;
+          const thick = O.edge === 'walls' ? ['thin ', '', 'thick '][Oldschool.edgeStep('walls', O.ews.walls) + 1] : '';
+          sub = `${{ walls: `${thick}${m} walls`, rock: `in ${m}`, ledge: 'a ledge', cliff: 'a cliff', fade: 'fading out' }[O.edge]} · ${levelWord(O.level)}`;
+        } else if (t === 'bucket') {
+          art = floorArt({ edge: fillEdge(), mat: fillEdge() === 'walls' ? O.line.mat : O.mats[fillEdge()], tile: tu, level: O.level, shape: 'rect', ts: 30 });
+          name = tl ? tl.name : 'Floor'; sub = `fills a room \u00b7 ${levelWord(O.level)}`;
         } else if (t === 'floor') {
           art = ground('tile'); name = tl ? tl.name : 'Tile'; sub = O.floorHow === 'paint' ? 'painted onto the floor' : 'on the whole floor';
         } else if (t === 'stairs') {
           const st = h('i', { class: 'st' }); st.style.background = `repeating-linear-gradient(90deg, rgba(0,0,0,0.55) 0 3px, rgba(0,0,0,0.3) 3px 9px, rgba(255,244,228,0.14) 9px 22px), ${bgOf(tu, 78)}`;
-          art = ground('stairs', st); name = tl ? tl.name : 'Stairs'; sub = 'stairs'; // (YH33: the name and what makes it differ; how to draw it is the hint's)
+          art = ground('stairs', st); name = tl ? tl.name : 'Stairs'; sub = pickNow() ? 'picked · stairs' : 'stairs'; // (YH33: the name and what makes it differ; how to draw it is the hint's)
         } else if (t === 'wall') {
-          const w = h('i', { class: 'strip' }); w.style.background = bgOf(matUrl(O.line.mat), 84); w.style.height = `${O.line.w <= 0.25 ? 10 : O.line.w >= 1 ? 34 : 19}px`; if (O.line.h < 1) w.classList.add('low');
-          art = ground('wall', w); name = `${matOf(O.line.mat).label} wall`; sub = `${O.line.w <= 0.25 ? 'thin' : O.line.w >= 1 ? 'thick' : 'normal'} · ${O.line.h < 1 ? 'low' : 'full height'}`;
+          const p = pickNow(); const room = p && p.kind === 'area'; const L = !p || room ? { ...O.line, ...(room ? { w: p.edge === 'walls' ? Oldschool.edgeW(p) : 0.5, h: 1, mat: p.mat } : {}) } : { mat: p.mat, h: p.h, w: p.w / g() };
+          const w = h('i', { class: 'strip' }); w.style.background = bgOf(matUrl(L.mat), 84); w.style.height = `${L.w < 0.37 ? 10 : L.w > 0.75 ? 34 : 19}px`; if (L.h < 1) w.classList.add('low');
+          art = ground('wall', w); name = room ? 'Room' : `${matOf(L.mat).label} wall`; sub = `${p ? 'picked · ' : ''}${L.w < 0.37 ? 'thin' : L.w > 0.75 ? 'thick' : 'normal'} · ${L.h < 1 ? 'low' : 'full height'}`;
+          if (room) { const size = OP.isBox(p) ? boxText({ x: p.pts[0][0], y: p.pts[0][1] }, { x: p.pts[1][0], y: p.pts[1][1] }) : ''; const word = matOf(p.mat).label.toLowerCase(); sub = `picked · ${p.edge === 'rock' ? `in ${word}` : `${word} walls`}${size ? ` · ${size}` : ''}`; }
         } else if (t === 'pillar') {
-          const d = Math.round(Math.min(50, 14 + O.pillar.r * 2 * 12)); const b = h('i', { class: `blk${O.pillar.round ? ' round' : ''}` }); b.style.background = bgOf(matUrl(O.line.mat), 84); b.style.width = b.style.height = `${d}px`;
-          art = ground('pillar', b); name = `${matOf(O.line.mat).label} pillar`; sub = `${O.pillar.round ? 'round' : 'square'} · ${cellsOf(round(O.pillar.r * 2, 2))}`;
+          const p = pickNow(); const Q = p ? { r: p.r / g(), round: p.round, mat: p.mat } : { ...O.pillar, mat: O.line.mat };
+          const d = Math.round(Math.min(50, 14 + Q.r * 2 * 12)); const b = h('i', { class: `blk${Q.round ? ' round' : ''}` }); b.style.background = bgOf(matUrl(Q.mat), 84); b.style.width = b.style.height = `${d}px`;
+          art = ground('pillar', b); name = `${matOf(Q.mat).label} pillar`; sub = `${p ? 'picked · ' : ''}${Q.round ? 'round' : 'square'} · ${cellsOf(round(Q.r * 2, 2))}`;
         } else if (t === 'light') { // (Beta 3.49)
           const sl = lightSel(); const nx = ctx.lightNext();
           const dd = sl ? Fixtures.defOfLight(sl) : ctx.lightDef(); // (Beta 3.54: a holder's picture, or a flame's or a light's icon)
@@ -1633,10 +2192,10 @@ const OldschoolTool = (() => {
           art = ground('light', pic); name = dd.label;
           sub = sl ? `picked · ${sl.lit !== false ? 'lit' : 'unlit'}` : `${nx.lit === false ? 'unlit' : 'lit'} · ${dd.wall != null ? 'on a wall' : 'where you click'}`; // (Beta 3.51: the one picked)
         } else if (t === 'door' || t === 'window') {
-          const secret = t === 'door' && O.door === 'secret'; const leaf = t === 'window' ? O.windowLeaf : O.doorLeaf; const [img, label] = LEAF_ART[leaf] || LEAF_ART.wood;
+          const secret = t === 'door' && O.door === 'secret'; const leaf = leafPick(t); const [img, label] = LEAF_ART[leaf] || LEAF_ART.wood;
           const wl = h('i', { class: `wl${secret ? ' whole' : ''}` }); wl.style.background = bgOf(matUrl('stone_wall'), 84);
           const lf = h('i', { class: `leaf${t === 'window' ? ' win' : ''}` }); lf.style.backgroundImage = cssUrl(doorUrl(img));
-          art = ground('door', wl, secret ? null : lf); name = secret ? 'Secret door' : label; sub = secret ? 'the wall shows whole' : t === 'window' ? 'blocks walking, not sight' : 'opens and shuts';
+          art = ground('door', wl, secret ? null : lf); name = secret ? 'Secret door' : label; sub = secret ? 'the wall shows whole' : t === 'window' ? 'blocks walking, not sight' : O.door === 'thru' ? 'see-through, opens and shuts' : 'opens and shuts';
         } else { card.hidden = true; return; }
         card.hidden = false;
         let olds = [...card.children].filter((x) => !x.classList.contains('os-prev-old')); // (YH31: a short soft fade from the picture before, also from the card of the panel built before)
@@ -1646,6 +2205,13 @@ const OldschoolTool = (() => {
         if (olds.length) { const ghost = h('div', { class: 'os-prev-old' }, ...olds); card.append(ghost); setTimeout(() => ghost.remove(), 140); }
       });
       return card;
+    }
+    // (26 Dec 2026) the pipette stands on the picture's corner: no row of its own
+    function dipCard(card) {
+      if (!dipCan()) return card;
+      const b = h('button', { class: 'icon-btn os-dip-btn', 'aria-label': 'Pick up a floor\'s look', 'data-tip': 'Pick up a floor\'s look (Shift Y)', onclick: () => setDip(!dip) }, iconEl('color-picker'));
+      c().bind(() => { b.classList.toggle('on', dipNow()); b.setAttribute('aria-pressed', String(dip)); });
+      return h('div', { class: 'os-prevbox' }, card, b);
     }
     // YH30 (audit 12 Dec 2026): door and window kinds as pictures of their leaves (the ones the preview card shows)
     function leafPicks(cls, list, get, set) {
@@ -1736,7 +2302,7 @@ const OldschoolTool = (() => {
       bind(paintTiles);
       // the picture: its name, another one
       const picName = h('span', { class: 'ellipsis hint grow' });
-      const picRow = h('div', { class: 'row os-gpic' }, picName, c().btn('Another …', 'photo', pickPic, { kind: 'small', tip: 'Another picture from the Library' }));
+      const picRow = h('div', { class: 'row os-gpic' }, picName, c().btn('Match grid', 'ruler-2', () => ctx.matchGround(), { kind: 'small os-gmatch', tip: 'Drag across the grid printed on the picture: it is moved and scaled onto the map\'s grid' }), c().btn('Another …', 'photo', pickPic, { kind: 'small', tip: 'Another picture from the Library' }));
       // a tile's or a picture's size: squares one repeat is across (a picture grows about the middle of the table)
       const gsz = () => { const G = map() && map().grid; return G && G.size > 0 ? G.size : 1; };
       const size = slider({ label: 'Size', min: -1, max: 7, step: 0.01, typed: false, get: () => (gd() && gd().kind !== 'scene' ? Math.log2(gd().w / gsz()) : null),
@@ -1806,21 +2372,37 @@ const OldschoolTool = (() => {
         for (const b of tools.children) { const open = b.dataset.g === group; b.classList.toggle('open', open); const G = GROUPS.find((x) => `g-${x.id}` === b.dataset.v); if (open) b.removeAttribute('data-tip'); else if (G) b.setAttribute('data-tip', G.tip); } // (YH31: no tip over the open group: it covered what was just changed)
         for (const b of parts.children) b.classList.toggle('on', b.dataset.v === toolKey);
       });
+      // Erase picked: its four ways in a third column, out from behind the second, the first of them beside Erase
+      const erasing = group === 'texture' ? texShape() === 'erase' : group === 'style' ? O.fxShape === 'erase' : group === 'terrain' && O.tool === 'erase';
+      const by = erasing ? h('div', { class: `os-tools os-tabs os-tabs3 g-${group}`, role: 'group', 'aria-label': 'Erase with' }, ...ERASE_BY.map((x) => tile(`er-${x.id}`, x.label, x.icon, x.tip, () => { if (O.erase === x.id) return; settle(); O.erase = x.id; if (fx || tex) O.tool = eraseTool(); go(); }))) : null;
+      const hadBy = again && hadParts && !!byEl; let byGone = null;
+      if (by) {
+        const on = ERASE_BY.some((x) => x.id === O.erase) ? O.erase : 'box';
+        [...by.children].forEach((b, i) => { b.style.setProperty('--i', String(i)); b.classList.toggle('on', b.dataset.v === `er-${on}`); b.setAttribute('aria-pressed', String(b.dataset.v === `er-${on}`)); if (hadBy && lastBy !== on && b.dataset.v === `er-${on}`) b.classList.add('pick'); });
+        if (!hadBy) by.classList.add('slide'); if (!hadParts) by.classList.add('after-parts'); // (after its Erase tab is out)
+        lastBy = on;
+        by._place = () => { // (lower than there is room for: as high as it takes)
+          const er = parts.lastElementChild; const pop = by.parentNode; if (!er || !pop) return;
+          by.style.top = `${Math.max(8, Math.min(parts.offsetTop + er.offsetTop, ctx.roomUnder ? ctx.roomUnder() - by.offsetHeight : Infinity))}px`;
+        };
+      }
+      if (again && byEl && !(by && hadParts)) { byGone = byEl; byGone._place = null; byGone.classList.remove('slide', 'after-parts'); byGone.classList.add('out'); for (const b of byGone.children) b.classList.remove('pick'); byGone.inert = true; const gone = byGone; setTimeout(() => gone.remove(), 180); } // (Erase left: the old column slides back)
+      byEl = by;
       const t = O.tool;
       const area = !fx && !tex && AREA_TOOLS.includes(t); // (an effect picked: its own few choices, see fxPanel)
       const fillWhat = tex && texShape() === 'fill' && ['edge', 'level'].includes(O.fillWhat) ? O.fillWhat : 'tile'; const refit = fillWhat !== 'tile'; // (YH6: Texture → Fill changes a floor's tile, its edge or its height)
       const choices = []; const after = [];
-      const eraseSeg = () => seg({ options: [{ value: 'box', label: 'Box', icon: 'square' }, { value: 'round', label: 'Round', icon: 'circle' }, { value: 'brush', label: 'Brush', icon: 'brush' }], get: () => O.erase, set: (v) => { O.erase = v; if (fx || tex) O.tool = eraseTool(); save(); ctx.openPop('oldschool'); } }); // (YH10: the same in every group)
       const snap3 = () => seg({ options: [{ value: 'sq', label: hexes() ? 'Hexes' : 'Squares' }, { value: 'half', label: 'Half' }, { value: 'free', label: 'Free' }], get: () => O.snap, set: (v) => { O.snap = v; save(); } });
-      const snapRow = (cut) => { // (26 Dec 2026) on hexes with the button beside it: sharp edges go round whole hexes
-        const row = snap3(); if (!hexes()) return row;
-        const b = h('button', { class: 'icon-btn os-whole', 'aria-label': 'Whole hexes', onclick: () => { if (b.getAttribute('aria-disabled') === 'true') return; O.whole = !O.whole; save(); ctx.refreshPop(); drawPreview(); } }, iconEl('hexagon'));
-        bind(() => { const soft = !cut && O.mixW > 0; b.classList.toggle('on', !!O.whole && !soft); b.setAttribute('aria-pressed', String(!!O.whole && !soft)); b.setAttribute('aria-disabled', String(soft)); b.dataset.tip = soft ? 'Whole hexes: with Blending on Sharp' : 'Whole hexes at sharp edges'; });
+      const snapRow = (cut, row = snap3(), key = 'whole') => { // (26 Dec 2026) on hexes with the button beside it: sharp edges go round whole hexes
+        if (!hexes()) return row;
+        const b = h('button', { class: 'icon-btn os-whole', 'aria-label': 'Whole hexes', onclick: () => { if (b.getAttribute('aria-disabled') === 'true') return; O[key] = !O[key]; save(); ctx.refreshPop(); drawPreview(); } }, iconEl('hexagon'));
+        bind(() => { const soft = !cut && O.mixW > 0; b.classList.toggle('on', !!O[key] && !soft); b.setAttribute('aria-pressed', String(!!O[key] && !soft)); b.setAttribute('aria-disabled', String(soft)); b.dataset.tip = soft ? 'Whole hexes: with Blending on Sharp' : 'Whole hexes at sharp edges'; });
         return h('div', { class: 'row os-snaprow' }, row, b);
       };
       const fillWhatSeg = () => seg({ options: [{ value: 'tile', label: 'Tile' }, { value: 'edge', label: 'Edge' }, { value: 'level', label: 'Height' }], get: () => fillWhat, set: (v) => { O.fillWhat = v; ctx.openPop('oldschool'); } }); // (YH6)
       const snap2 = () => seg({ options: [{ value: 'sq', label: hexes() ? 'Hexes' : 'Squares' }, { value: 'half', label: 'Half' }], get: () => (O.snap === 'half' ? 'half' : 'sq'), set: (v) => { O.snap = v; save(); } });
       const brush = () => wordSlider({ name: 'Brush', lo: 'small', hi: 'big', min: 0.5, max: 6, step: 0.5, get: () => O.brush, set: (v) => { O.brush = v; save(); }, fmt: (v) => cellsOf(v) });
+      const brushRow = (cut) => snapRow(cut, brush(), 'wholeBrush'); // (its size, and the button beside it)
       const pct = (v) => (v ? `${Math.round(v * 100)} %` : 'none');
       const blendSliders = () => [
         wordSlider({ name: 'Mix width', lo: 'sharp', hi: 'soft', min: 0, max: 3, step: 0.5, get: () => O.mixW, set: (v) => { O.mixW = v; upd(); }, fmt: (v) => (v ? cellsOf(v) : 'off') }),
@@ -1839,7 +2421,38 @@ const OldschoolTool = (() => {
         const box = h('div', { class: 'stack os-blend' }, h('div', { class: 'os-hd' }, h('span', { class: 'ctl-label os-sec' }, 'Blending'), fine), row);
         return box;
       };
-      const madeOf = () => [secLabel('Made of'), matPicker(() => O.line.mat, (v) => { O.line.mat = v; upd(); }, anyIds(['stone_wall', 'dark_stone_wall', 'hedge', 'rock', 'cliff', ...KIT_IDS]), 'oslinemats', dropFolder)];
+      // (1 Jan 2027) with a wall, a room, a pillar or stairs picked the same rows show and change that one; lineNow: its look, or what is drawn next
+      const pk = pickNow(); const WIDTHS = [0.25, 0.5, 1];
+      const lineNow = () => { const p = pickNow(); return !p ? O.line : { mat: p.mat, h: p.kind === 'line' && p.h < 1 ? 0.4 : 1, w: p.kind === 'line' ? WIDTHS.reduce((a, b) => (Math.abs(b * g() - p.w) < Math.abs(a * g() - p.w) ? b : a)) : O.line.w }; };
+      const setLine = (k, v) => { if (!pickNow()) { O.line[k] = v; upd(); } else changePick({ [k]: k === 'w' ? v * g() : v }); };
+      // (1 Jan 2027) a room's walls: the Wall tool's three; its rock: a slider over the thicknesses there are
+      const edgeThick = (E, get, set) => {
+        const L = Oldschool.EDGE_W[E]; const at = () => L.indexOf(Oldschool.edgeW({ edge: E, ew: get() }));
+        const el1 = E === 'walls' ? seg({ options: ['Thin', 'Normal', 'Thick'].map((label, i) => ({ value: L[i], label })), get: () => L[at()], set: (v) => set(Number(v)) })
+          : wordSlider({ name: 'Thickness', lo: 'thin', hi: 'thick', min: 0, max: L.length - 1, step: 1, get: at, set: (i) => set(L[i]), fmt: (i) => cellsOf(L[i]) });
+        el1.classList.add('os-thick'); return el1;
+      };
+      const edgeRow = (key) => picks({ cls: 'os-edges', sig: () => `${tileKey(O.floor)}|${tileUrl(tileNow())}|${JSON.stringify(O.mats)}`,
+        options: () => Oldschool.EDGES.map((e) => ({ value: e, label: EDGE_LABEL[e], art: floorArt({ edge: e, mat: O.mats[e], tile: tileUrl(tileNow()) }) })),
+        get: () => O[key], set: (v) => { O[key] = v; save(); ctx.openPop('oldschool'); } });
+      const edgeMatOf = (edge) => { const E = edge(); const el1 = h('div', { class: 'stack os-edgemat os-under-edge' }, secLabel('Made of'), matPicker(() => O.mats[E], (v) => { O.mats[E] = v; upd(); }, E === 'walls' ? anyIds(['stone_wall', 'dark_stone_wall', 'hedge', ...KIT_IDS]) : anyIds(['rock', 'cliff', 'stone_wall', 'dark_stone_wall', ...KIT_IDS]), E === 'walls' ? 'osmats' : 'osrockmats', dropFolder)); bind(() => { el1.hidden = edge() === 'ledge' || edge() === 'fade'; }); return el1; };
+      const levelRow = () => { // (Beta 3.38) heights stack: Lower and Higher step one level, the middle shows the level and puts it back
+          const step = (d) => { const n = Math.max(-LEVEL_MAX, Math.min(LEVEL_MAX, (O.level || 0) + d)); if (n === (O.level || 0)) return; O.level = n; upd(); };
+          const lo = h('button', { class: 'os-pick', dataset: { v: 'lower' }, 'aria-label': 'Lower', 'data-tip': 'One level lower', onclick: () => step(-1) }, levelArt('M3 7H13V17H27V7H37'), h('span', {}, 'Lower'));
+          const hi = h('button', { class: 'os-pick', dataset: { v: 'higher' }, 'aria-label': 'Higher', 'data-tip': 'One level higher', onclick: () => step(1) }, levelArt('M3 17H13V7H27V17H37'), h('span', {}, 'Higher'));
+          const word = h('span'); const mid = h('button', { class: 'os-pick on os-level-now', dataset: { v: 'now' }, onclick: () => { if (O.level) { O.level = 0; upd(); } } });
+          bind(() => {
+            const n = O.level || 0; const y = round(12 - n * 2.8, 1);
+            mid.replaceChildren(levelArt(n ? `M3 12H12V${y}H28V12H37` : 'M3 12H37'), word);
+            word.textContent = n ? `${n > 0 ? '+' : '\u2212'}${Math.abs(n)}` : 'Floor';
+            mid.dataset.level = String(n); mid.setAttribute('aria-label', n ? `${levelWord(n)}: back to floor level` : 'Floor level');
+            if (n) mid.dataset.tip = 'Back to floor level'; else delete mid.dataset.tip;
+            // (YH15: greyed with a reason: a disabled button showed no tip)
+            for (const [b, end, tip] of [[lo, n <= -LEVEL_MAX, 'One level lower'], [hi, n >= LEVEL_MAX, 'One level higher']]) { b.setAttribute('aria-disabled', String(end)); b.dataset.tip = end ? 'Three levels is the most' : tip; }
+          });
+          return h('div', { class: 'os-picks os-level' }, lo, mid, hi);
+      };
+      const madeOf = () => [secLabel('Made of'), matPicker(() => lineNow().mat, (v) => setLine('mat', v), anyIds(['stone_wall', 'dark_stone_wall', 'hedge', 'rock', 'cliff', ...KIT_IDS]), 'oslinemats', dropFolder)];
       if (group === 'ground') choices.push(...groundPanel());
       else if (fx) { // (Beta 3.46) an effect: how it is drawn, its colour, its edge; its sliders on a card of its own
         const shapeNow = () => (FX_SHAPES.some((x) => x.id === O.fxShape) ? O.fxShape : 'box');
@@ -1854,7 +2467,6 @@ const OldschoolTool = (() => {
         bind(() => { liveOff.hidden = ((map() && map().live) || {}).on !== false; });
         choices.push(liveOff, kinds);
         const sh = shapeNow();
-        if (sh === 'erase') choices.push(eraseSeg()); // (YH10)
         if (sh === 'box' || sh === 'round' || sh === 'shape' || (sh === 'erase' && O.erase !== 'brush')) choices.push(snap3());
         if (sh === 'brush' || (sh === 'erase' && O.erase === 'brush')) choices.push(brush());
         if (fx === 'grass' || fx === 'water') { // a colour of its own for what is drawn next (each patch keeps its colour)
@@ -1870,61 +2482,58 @@ const OldschoolTool = (() => {
         after.push(btn(`${fxInfo(fx).label} settings`, 'adjustments-horizontal', () => { flyOpen = flyOpen === 'fx' ? null : 'fx'; ctx.openPop('oldschool'); }, { kind: `wide os-fxset${flyOpen === 'fx' ? ' on' : ''}`, tip: `How all the ${fxInfo(fx).label.toLowerCase()} on this map looks and moves` }));
       } else if (area || refit) { // (YH6: Fill → Edge or Height: these rows, for a floor that is there)
         if (refit) choices.push(fillWhatSeg());
-        if (!refit || fillWhat === 'level') { // (Beta 3.38) heights stack: Lower and Higher step one level, the middle shows the level and puts it back
-          const step = (d) => { const n = Math.max(-LEVEL_MAX, Math.min(LEVEL_MAX, (O.level || 0) + d)); if (n === (O.level || 0)) return; O.level = n; upd(); };
-          const lo = h('button', { class: 'os-pick', dataset: { v: 'lower' }, 'aria-label': 'Lower', 'data-tip': 'One level lower', onclick: () => step(-1) }, levelArt('M3 7H13V17H27V7H37'), h('span', {}, 'Lower'));
-          const hi = h('button', { class: 'os-pick', dataset: { v: 'higher' }, 'aria-label': 'Higher', 'data-tip': 'One level higher', onclick: () => step(1) }, levelArt('M3 17H13V7H27V17H37'), h('span', {}, 'Higher'));
-          const word = h('span'); const mid = h('button', { class: 'os-pick on os-level-now', dataset: { v: 'now' }, onclick: () => { if (O.level) { O.level = 0; upd(); } } });
-          bind(() => {
-            const n = O.level || 0; const y = round(12 - n * 2.8, 1);
-            mid.replaceChildren(levelArt(n ? `M3 12H12V${y}H28V12H37` : 'M3 12H37'), word);
-            word.textContent = n ? `${n > 0 ? '+' : '\u2212'}${Math.abs(n)}` : 'Floor';
-            mid.dataset.level = String(n); mid.setAttribute('aria-label', n ? `${levelWord(n)}: back to floor level` : 'Floor level');
-            if (n) mid.dataset.tip = 'Back to floor level'; else delete mid.dataset.tip;
-            // (YH15: greyed with a reason: a disabled button showed no tip)
-            for (const [b, end, tip] of [[lo, n <= -LEVEL_MAX, 'One level lower'], [hi, n >= LEVEL_MAX, 'One level higher']]) { b.setAttribute('aria-disabled', String(end)); b.dataset.tip = end ? 'Three levels is the most' : tip; }
-          });
-          choices.push(h('div', { class: 'os-picks os-level' }, lo, mid, hi));
-        }
+        if (!refit || fillWhat === 'level') choices.push(levelRow());
         if (!refit) choices.push(t === 'brush' ? snap3() : snapRow());
         const edgeFrom = choices.length;
         choices.push(secLabel('Edge'));
-        choices.push(picks({ cls: 'os-edges', sig: () => `${tileKey(O.floor)}|${tileUrl(tileNow())}|${JSON.stringify(O.mats)}`,
-          options: () => Oldschool.EDGES.map((e) => ({ value: e, label: EDGE_LABEL[e], art: floorArt({ edge: e, mat: O.mats[e], tile: tileUrl(tileNow()) }) })),
-          get: () => O.edge, set: (v) => { O.edge = v; save(); ctx.openPop('oldschool'); } }));
-        const edgeMat = h('div', { class: 'stack os-edgemat os-under-edge' }, secLabel('Made of'), matPicker(() => O.mats[O.edge], (v) => { O.mats[O.edge] = v; upd(); }, O.edge === 'walls' ? anyIds(['stone_wall', 'dark_stone_wall', 'hedge', ...KIT_IDS]) : anyIds(['rock', 'cliff', 'stone_wall', 'dark_stone_wall', ...KIT_IDS]), O.edge === 'walls' ? 'osmats' : 'osrockmats', dropFolder));
-        bind(() => { edgeMat.hidden = O.edge === 'ledge' || O.edge === 'fade'; });
-        choices.push(edgeMat);
+        choices.push(edgeRow('edge'), edgeMatOf(() => O.edge));
+        if (O.edge === 'walls' || O.edge === 'rock') { const E = O.edge; choices.push(edgeThick(E, () => O.ews[E], (v) => { O.ews[E] = v; upd(); })); } // (1 Jan 2027, Glinn: how thick the walls or the rock are)
         if (refit && fillWhat !== 'edge') choices.length = edgeFrom; // (YH6: Fill → Height: no Edge rows)
-        if (t === 'brush') after.push(brush());
+        if (t === 'brush') after.push(brushRow());
         // XA4 (Glinn, 26 Nov 2026): the brush's edge, from smooth to jagged as a cave's wall (Glinn's rule: on its own row under Brush size, as before)
-        if (t === 'brush') after.push(wordSlider({ name: 'Rough', lo: 'smooth', hi: 'jagged', min: 0, max: 1, step: 0.05, get: () => O.rough || 0, set: (v) => { O.rough = v; save(); }, fmt: (v) => (v ? `${Math.round(v * 100)} %` : 'smooth') }));
+        if (t === 'brush') { const rough = wordSlider({ name: 'Rough', lo: 'smooth', hi: 'jagged', min: 0, max: 1, step: 0.05, get: () => O.rough || 0, set: (v) => { O.rough = v; save(); }, fmt: (v) => (v ? `${Math.round(v * 100)} %` : 'smooth') }); bind(() => { rough.hidden = wholeNow('brush'); }); after.push(rough); } // (whole hexes have no jagged edge)
         if (!refit) after.push(blending());
       } else if (tex) { // (Beta 3.37) the tile alone; Beta 3.49: with every painting tool
         const sh = texShape();
         if (sh === 'fill') choices.push(fillWhatSeg()); // (YH6)
-        if (sh === 'erase') choices.push(eraseSeg()); // (YH10)
         if (sh === 'box' || sh === 'round' || sh === 'shape') choices.push(snapRow()); else if (sh === 'erase' && O.erase !== 'brush') choices.push(snap3());
-        if (sh === 'brush' || (sh === 'erase' && O.erase === 'brush')) after.push(brush());
+        if (sh === 'brush') after.push(brushRow()); else if (sh === 'erase' && O.erase === 'brush') after.push(brush());
         if (sh !== 'erase') after.push(blending()); // (Beta 3.38: every way blends as the looks say)
+      } else if (t === 'bucket') { // (1 Jan 2027)
+        choices.push(levelRow());
+        choices.push(wordSlider({ name: 'Fill gaps', lo: 'none', hi: 'wide', min: 0, max: 4, step: 1, get: () => O.gap, set: (v) => { O.gap = v; upd(); drawPreview(); }, fmt: (v) => (v ? `up to ${cellsOf(v)}` : 'doors only') }));
+        const E = fillEdge(); const thick = [{ value: 0.25, label: 'Thin' }, { value: 0.5, label: 'Normal' }, { value: 1, label: 'Thick' }];
+        choices.push(secLabel('Edge'), edgeRow('fillEdge')); // (1 Jan 2027, Glinn: the same edges as Box)
+        if (E === 'walls') choices.push(...madeOf(), seg({ options: thick, get: () => O.line.w, set: (v) => { O.line.w = Number(v); upd(); } }));
+        else {
+          choices.push(edgeMatOf(() => E)); if (E === 'rock') choices.push(edgeThick(E, () => O.ews[E], (v) => { O.ews[E] = v; upd(); }));
+          choices.push(secLabel('Walls between rooms'), seg({ options: [{ value: 0, label: 'None' }, ...thick], get: () => (O.bucketWalls === false ? 0 : O.line.w), set: (v) => { O.bucketWalls = Number(v) > 0; if (Number(v)) O.line.w = Number(v); upd(); } }));
+        }
+        after.push(seg({ options: [{ value: 'room', label: 'Rooms' }, { value: 'hall', label: 'Halls' }], get: () => (O.fillFor === 'hall' ? 'hall' : 'room'), set: (v) => {
+          if (v === (O.fillFor || 'room')) return; if (v === 'hall') { O.roomFloor = O.floor; O.floor = O.hall || O.floor; } else { O.hall = O.floor; O.floor = O.roomFloor || O.floor; } O.fillFor = v; upd(); drawPreview(); } }));
+        const all = btn('Fill all', 'droplet', () => bucketAll(), { kind: 'wide os-fill-all', tip: 'A floor in every room that has none' });
+        all.addEventListener('mouseenter', () => { showAll = true; drawPreview(); }); all.addEventListener('mouseleave', () => { showAll = false; drawPreview(); });
+        after.push(all);
       } else if (t === 'erase') {
-        choices.push(eraseSeg());
-        if (O.erase === 'brush') after.push(brush()); else choices.push(snapRow(true));
+        if (O.erase === 'brush') after.push(brushRow(true)); else choices.push(snapRow(true));
       } else if (t === 'wall') {
-        choices.push(seg({ options: [{ value: 0.25, label: 'Thin' }, { value: 0.5, label: 'Normal' }, { value: 1, label: 'Thick' }], get: () => O.line.w, set: (v) => { O.line.w = v; upd(); } }));
-        choices.push(seg({ options: [{ value: 0.4, label: 'Low' }, { value: 1, label: 'Full height' }], get: () => O.line.h, set: (v) => { O.line.h = v; upd(); } }));
+        if (pk && pk.kind === 'area') choices.push(edgeThick(pk.edge, () => { const p = pickNow(); return p && p.ew; }, (v) => changePick({ ew: ownEw(pk.edge, v) }, pk.edge === 'rock' ? 'os-pick-ew' : null)));
+        if (!pk || pk.kind === 'line') { // (a room's walls have one height)
+          choices.push(seg({ options: [{ value: 0.25, label: 'Thin' }, { value: 0.5, label: 'Normal' }, { value: 1, label: 'Thick' }], get: () => lineNow().w, set: (v) => setLine('w', Number(v)) }));
+          choices.push(seg({ options: [{ value: 0.4, label: 'Low' }, { value: 1, label: 'Full height' }], get: () => lineNow().h, set: (v) => setLine('h', Number(v)) }));
+        }
         choices.push(snap3(), ...madeOf());
       } else if (t === 'pillar') {
-        choices.push(seg({ options: [{ value: false, label: 'Square', icon: 'square' }, { value: true, label: 'Round', icon: 'circle' }], get: () => O.pillar.round, set: (v) => { O.pillar.round = v === true || v === 'true'; upd(); } }));
+        choices.push(seg({ options: [{ value: false, label: 'Square', icon: 'square' }, { value: true, label: 'Round', icon: 'circle' }], get: () => !!(pickNow() || O.pillar).round, set: (v) => { const on = v === true || v === 'true'; if (pickNow()) changePick({ round: on }); else { O.pillar.round = on; upd(); } } }));
         choices.push(snap3(), ...madeOf());
         // (Beta 3.35: up to 8 squares; 2, 4, 6 and 8 sit on a grid corner)
         // (XA1: the slider walks the stops; what it holds is the stop's number)
-        after.push(wordSlider({ name: 'Size', lo: 'small', hi: 'big', min: 0, max: PILLAR_SIZES.length - 1, step: 1, get: () => pillarStop(O.pillar.r * 2), set: (i) => { O.pillar.r = PILLAR_SIZES[i] / 2; upd(); }, fmt: (i) => { const v = PILLAR_SIZES[i]; return cellsOf(v); } }));
+        after.push(wordSlider({ name: 'Size', lo: 'small', hi: 'big', min: 0, max: PILLAR_SIZES.length - 1, step: 1, get: () => pillarStop(pickNow() ? (pickNow().r / g()) * 2 : O.pillar.r * 2), set: (i) => { if (pickNow()) changePick({ r: (PILLAR_SIZES[i] / 2) * g() }, 'os-pick-size'); else { O.pillar.r = PILLAR_SIZES[i] / 2; upd(); } }, fmt: (i) => { const v = PILLAR_SIZES[i]; return cellsOf(v); } }));
       } else if (t === 'stairs') {
         choices.push(snap3(), ...madeOf()); // (YH21: what their sides are made of shows, as for Wall and Pillar)
       } else if (t === 'door') {
-        choices.push(seg({ options: [{ value: 'door', label: 'Door', icon: 'door' }, { value: 'secret', label: 'Secret', icon: 'eye-off' }], get: () => (O.door === 'secret' ? 'secret' : 'door'), set: (v) => { O.door = v; upd(); } }));
-        const leafSeg = leafPicks('os-leaf', [['wood', 'Wood'], ['metal', 'Iron'], ['stone', 'Stone'], ['portcullis', 'Portcullis']], () => O.doorLeaf, (v) => { O.doorLeaf = v; upd(); }); // (YH30: pictures of the leaves, as Edge's)
+        choices.push(seg({ options: [{ value: 'door', label: 'Door', icon: 'door' }, { value: 'thru', label: 'See-through', icon: 'grid-4x4' }, { value: 'secret', label: 'Secret', icon: 'eye-off' }], get: () => (O.door === 'secret' || O.door === 'thru' ? O.door : 'door'), set: (v) => { O.door = v; save(); ctx.openPop('oldschool'); } }));
+        const leafSeg = O.door === 'thru' ? leafPicks('os-leaf', [['portcullis', 'Portcullis'], ['wire', 'Wire']], () => O.thruLeaf, (v) => { O.thruLeaf = v; upd(); }) : leafPicks('os-leaf', [['wood', 'Wood'], ['metal', 'Iron'], ['stone', 'Stone']], () => O.doorLeaf, (v) => { O.doorLeaf = v; upd(); }); // (YH30: pictures of the leaves, as Edge's)
         bind(() => { leafSeg.hidden = O.door === 'secret'; });
         choices.push(leafSeg, snap2());
       } else if (t === 'light') { // (Beta 3.49) which light, lit or not, the colour of its light
@@ -1937,8 +2546,10 @@ const OldschoolTool = (() => {
         choices.push(leafPicks('os-leaf', [['clear', 'Glass'], ['leaded', 'Leaded'], ['stained', 'Stained'], ['shutter', 'Shutters'], ['bars', 'Bars']], () => O.windowLeaf, (v) => { O.windowLeaf = v; upd(); })); // (YH30)
         choices.push(snap2());
       }
+      if (pk) after.push(h('div', { class: 'row os-pickrow' }, pk.kind === 'stairs' ? btn('Turn', 'rotate-clockwise', () => { const p = pickNow(); if (p) changePick({ dir: (p.dir + 1) % 4 }); }, { kind: 'grow os-pick-turn', tip: 'They climb a quarter further round' }) : null,
+        btn('Remove', 'trash', () => removePick(), { kind: 'grow os-pick-remove', tip: pk.kind === 'area' ? 'Take this room away, its floor too (Delete)' : pk.kind === 'line' ? 'Take this wall away, its doors too (Delete)' : 'Take it away (Delete)' })));
       // its tiles: the four used last and a "+" for all of them (XA5; Beta 3.35: the last 8 and a button List …)
-      const usesTiles = !fx && !O.gTab && !refit && (area || t === 'stairs' || (tex && texShape() !== 'erase'));
+      const usesTiles = !fx && !O.gTab && !refit && (area || t === 'bucket' || t === 'stairs' || (tex && texShape() !== 'erase'));
       const floorBox = h('div', { class: 'tiles os-floors' });
       const paintFloors = () => {
         const list = recentTiles();
@@ -2010,18 +2621,19 @@ const OldschoolTool = (() => {
       const mapBtn = btn('Map settings', 'sun', () => { flyOpen = flyOpen === 'map' ? null : 'map'; ctx.openPop('oldschool'); }, { kind: `small os-mapbtn${flyOpen === 'map' ? ' on' : ''}`, tip: 'Where the light comes from, the shadows, walls for sight, Clear' });
       const note = h('span', { class: 'grow hint' });
       const retryBtn = btn('Try again', null, () => retry(), { kind: 'small' }); // (YH3)
-      bind(() => { const o = osNow(); note.textContent = !o ? '' : lastErr ? 'The map could not be painted (the log: Guide → Report a problem)' : o.items.length ? '' : 'Draw a box to start'; retryBtn.hidden = !o || !lastErr; });
+      bind(() => { const o = osNow(); note.textContent = !o ? '' : lastErr ? 'The map could not be painted (the log: Guide → Report a problem)' : o.items.length ? '' : O.tool === 'bucket' && !O.gTab ? 'Click a room to start' : 'Draw a box to start'; retryBtn.hidden = !o || !lastErr; });
       // Beta 3.41: the card slides out from behind the panel like the tabs (when it opens, or with the panel), and back
       // behind it when it is closed. (Beta 3.42) It stands in a frame that is cut at the panel's edge and does not
       // move, and only the card moves in it: before, the cut moved with the card and could land inside the panel
-      const wrap = fly ? h('div', { class: `os-flywrap${second.length ? ' past-parts' : ''}` }, fly) : null; // (past-parts: beyond the second column of tabs)
+      const wrap = fly ? h('div', { class: `os-flywrap${by ? ' past-by' : second.length ? ' past-parts' : ''}` }, fly) : null; // (past-parts: beyond the second column of tabs; past-by: beyond Erase's)
       const slideIn = !!fly && (!again || shownFly !== flyKey);
       let leaving = null;
       if (!fly && again && shownFly && flyEl && flyEl.parentNode) { leaving = flyEl.parentNode; flyEl.classList.remove('slide'); flyEl.classList.add('out'); const gone = leaving; setTimeout(() => gone.remove(), 240); }
       shownFly = flyKey; flyEl = fly;
       sides = {
-        els: [tools, partsGone, parts, wrap, leaving],
+        els: [tools, partsGone, parts, byGone, by, wrap, leaving],
         after: () => { // (the card beside its button where the panel is tall enough, else from the top)
+          if (by) by._place();
           const pop = tools.parentNode; if (!pop) return;
           if (!fly) { // (a card sliding back keeps the panel's corner as it was until it is gone)
             const was = !!(leaving && leaving.classList.contains('docked')); pop.classList.toggle('os-docked', was);
@@ -2035,13 +2647,13 @@ const OldschoolTool = (() => {
           const tall = pop.offsetHeight >= fly.offsetHeight; if (tall) { wrap.style.bottom = '0'; wrap.style.top = 'auto'; } else ctx.placeBeside(wrap);
           // Beta 3.41: where it fits under the tabs it lines up with the panel, joined to its edge like a drawer pulled
           // out of it; a panel too short for that keeps the card beside the tabs
-          const tabsEnd = Math.max(0, ...[tools, parts].filter(Boolean).map((el) => el.offsetTop + el.offsetHeight));
+          const tabsEnd = Math.max(0, ...[tools, parts, by].filter(Boolean).map((el) => el.offsetTop + el.offsetHeight));
           const docked = tall && pop.offsetHeight - fly.offsetHeight >= tabsEnd + 8;
           wrap.classList.toggle('docked', docked); fly.classList.toggle('docked', docked); pop.classList.toggle('os-docked', docked);
           if (slideIn) fly.classList.add('slide'); // (only now: how far it has to come is known)
         },
       };
-      return h('div', { class: 'stack os-stack', 'data-g': group || '' }, ...(group === 'ground' ? [] : [previewCard()]), ...choices, // (YH4: os-stack: a little closer, so every panel fits a laptop) // (Ground: nothing to draw, no picture of it)
+      return h('div', { class: 'stack os-stack', 'data-g': group || '' }, ...(group === 'ground' ? [] : [dipCard(previewCard())]), ...choices, // (YH4: os-stack: a little closer, so every panel fits a laptop) // (Ground: nothing to draw, no picture of it)
         ...(usesTiles ? [secLabel(group === 'texture' ? 'Tile' : 'Floor'), floorBox] : []), // (YH33: in Texture it is the tile)
         ...after,
         h('div', { class: 'row os-status' }, note, retryBtn, mapBtn));
@@ -2113,7 +2725,7 @@ const OldschoolTool = (() => {
       await pickTile({ ...it });
       if (!O.floor || (O.floor.rel || O.floor.path) !== (it.rel || it.path)) return; // (the squares were not given)
       if (!map() || map().id !== mapId || !map().os) return;
-      const at = Oldschool.areaAt(map().os, pt.x, pt.y);
+      const at = Oldschool.shownFloor(map(), pt.x, pt.y);
       if (at) cmd('os.update', { mapId, id: at.id, tile: O.floor }).then((r) => { if (r && r.ok) toast(`${it.name} on that floor`, { undo: () => cmd('history.undo', { mapId: r && r.mapId, step: r && r.step }) }); });
       if (ui.tool !== 'oldschool') ctx.setTool('oldschool');
       ctx.openPop('oldschool');
@@ -2135,7 +2747,7 @@ const OldschoolTool = (() => {
         secLabel('Walls'), faceRow(() => now().face || 'cliff', (v) => set({ face: v }), true), made, ...(sun ? [sunDialOf(bind, sun.get, sun.send)] : [])];
     };
     const dropLooks = (now, set) => (loadLib(), [secLabel('Walls'), faceRow(() => now().face || 'building', (v) => set({ face: v })), secLabel('Made of'), matPicker(() => now().mat || 'concrete_slabs', (v) => set({ mat: v }), dropIds(), 'osdropmats', dropFolder)]);
-    return { shutFly: () => { flyOpen = null; }, shapeHint, dropLooks, riseLooks, pill, hashOf, wheel, owns, cancelDrag, back, settle, closeLists, brushStep, cycle, pointerDown, pointerMove, pointerUp, hover, leave, redraw, update, buildPop, around, cancel, leaveTool, rightClick, dblClick, useTile, dropTile, loadLib, simplifyPts, get busy() { return baking; }, get debug() { return { pill: pill.shown, baking, due: !!timer, stale: staleNow, failed: !!failed, pending: pending.length, held: btnHeld, ...count }; }, TOOLS };
+    return { bucket: { rooms: roomsNow, all: allRooms, fill: bucketAll }, shutFly: () => { flyOpen = null; }, shapeHint, dropLooks, riseLooks, pill, hashOf, wheel, owns, cancelDrag, back, settle, closeLists, brushStep, cycle, dipKey, pointerDown, pointerMove, pointerUp, hover, leave, redraw, update, buildPop, around, cancel, leaveTool, rightClick, dblClick, useTile, dropTile, loadLib, simplifyPts, get busy() { return baking; }, get debug() { return { pill: pill.shown, baking, due: !!timer, stale: staleNow, failed: !!failed, pending: pending.length, held: btnHeld, ...count }; }, TOOLS };
   }
   // (7 Dec 2026, Glinn: "Now we need it to be customizable … from over the top (almost mirror) to transparent and barely
   // visible") The Wet floor's card, the same in Draw and in Effects → Paint: four presets, Amount, and under More what

@@ -301,7 +301,7 @@ const Toolbox = (() => {
       { id: 'atlas', label: 'Cartographer', icon: 'world', tip: 'The world map and regional maps the party carries, big on the TV' }, // Beta 3.11; 3.12: its own window; Third Builder (third-small-labels): E1, no other name (was Atlas, Map table)
       { id: 'break', label: 'Break', icon: 'coffee', tip: 'A break screen with a countdown' },
       { id: 'notes', label: 'Session log', short: 'Log', icon: 'notes', tip: 'The log of the session, saved with the campaign (Shift + J)' },
-      { id: 'lights', label: 'Room lights', short: 'Lights', icon: 'bulb', tip: 'Govee and IKEA lamps around the table follow the game' },
+      { id: 'lights', label: 'Room lights', short: 'Lights', icon: 'bulb', tip: 'Govee, IKEA and Hue lamps around the table follow the game' },
       { id: 'chars', label: 'Character cards', short: 'Cards', icon: 'id-badge-2', tip: 'The party at a glance, only for you (Shift + I)' },
       { id: 'remote', label: 'Gamemaster remote', short: 'GM remote', icon: 'device-mobile', tip: 'Your phone or tablet as a button deck' }, // (F1: the players' screen moved to Player phones)
       { id: 'players', label: 'Player phones', short: 'Players', icon: 'device-gamepad-2', tip: 'Players move their own tokens from their phones' },

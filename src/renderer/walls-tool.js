@@ -36,12 +36,13 @@ const WallsTool = (() => {
     if (prefs.mode === 'erase') prefs.mode = 'wall'; // (UI audit VG5: never start in Erase: W opened in it and the first click removed a wall)
     ui.walls = { ...prefs, chain: null, sel: null, hover: null };
     const W = ui.walls;
+    const doorKind = () => (W.door === 3 ? { door: 1, thru: true } : { door: W.door }); // (3: see-through)
     const save = () => { try { localStorage.setItem('wallPrefs', JSON.stringify({ mode: W.mode, snap: W.snap, door: W.door, kind: W.kind })); } catch {} };
     const kindArg = () => (W.kind === 'window' || W.kind === 'invisible' ? { kind: W.kind } : {});
     const wallOf = (id) => (map() && id ? map().walls.find((w) => w.id === id) || null : null);
     const pxIn = () => 1 / (view().cam.s * view().ppi * map().view.zoom); // one screen pixel in map inches
 
-    // ---------- snapping: ends of other walls first, then grid corners ----------
+    // ---------- snapping: ends of other walls first, then grid corners (26 Dec 2026: on hexes too, and the middles of their sides) ----------
     function snapPt(p, e, skip) {
       if (e && e.altKey) return { x: p.x, y: p.y, snapped: false };
       const tol = 11 * pxIn();
@@ -66,7 +67,10 @@ const WallsTool = (() => {
       }
       if (line) {
         const g0 = map().grid;
-        if (W.snap && !Geom.isHex(g0)) { // a grid corner (or half) that lies on this wall, near the pointer
+        if (W.snap && Geom.isHex(g0)) {
+          const q = Geom.hexMarks(g0, line.x, line.y).find((o) => onWall(line.w, o) && Math.hypot(o.x - p.x, o.y - p.y) < tol);
+          if (q) return { x: round(q.x, 3), y: round(q.y, 3), snapped: true, wall: true };
+        } else if (W.snap) { // a grid corner (or half) that lies on this wall, near the pointer
           const { u, v } = Geom.toLocal(g0, line.x, line.y); const st = g0.size / 2;
           for (const [du, dv] of [[0, 0], [1, 0], [-1, 0], [0, 1], [0, -1]]) {
             const q = Geom.fromLocal(g0, (Math.round(u / st) + du) * st, (Math.round(v / st) + dv) * st);
@@ -79,7 +83,8 @@ const WallsTool = (() => {
         return { x: round(line.x, 3), y: round(line.y, 3), snapped: true, wall: true };
       }
       const g = map().grid;
-      if (W.snap && !Geom.isHex(g)) {
+      if (W.snap && Geom.isHex(g)) { const q = Geom.hexMarks(g, p.x, p.y)[0]; return { x: round(q.x, 3), y: round(q.y, 3), snapped: true, grid: true }; }
+      if (W.snap) {
         const { u, v } = Geom.toLocal(g, p.x, p.y);
         const s = g.size;
         // corners, and the middle of each side (for half-square walls)
@@ -88,6 +93,12 @@ const WallsTool = (() => {
         return { x: round(q.x, 3), y: round(q.y, 3), snapped: true };
       }
       return { x: p.x, y: p.y, snapped: false };
+    }
+
+    // does a point of the grid lie on a wall, between its ends?
+    function onWall(w, q) {
+      const ex = w.x2 - w.x1; const ey = w.y2 - w.y1; const t = ((q.x - w.x1) * ex + (q.y - w.y1) * ey) / (ex * ex + ey * ey);
+      return t > 0 && t < 1 && Math.hypot(w.x1 + ex * t - q.x, w.y1 + ey * t - q.y) < 0.01;
     }
 
     // ---------- drawing a line of walls ----------
@@ -136,11 +147,17 @@ const WallsTool = (() => {
           const dir = Math.sign(b[axis] - a[axis]) || 1;
           c0 = dir > 0 ? cell - a[axis] : a[axis] - (cell + g.size);
         }
+      } else {
+        // (26 Dec 2026) on hexes: from one side of a hex to the other, where the wall runs along them; else round the click
+        const at = Geom.hexMarks(g, p.x, p.y, 3).filter((q) => onWall({ x1: w.x1 - ex, y1: w.y1 - ey, x2: w.x2 + ex, y2: w.y2 + ey }, q)).map((q) => ((q.x - w.x1) * ex + (q.y - w.y1) * ey) / L);
+        const from = at.filter((q) => q > -0.01 * g.size && q + size < L + 0.01 * g.size && at.some((o) => Math.abs(o - q - g.size) < 0.01 * g.size)).sort((q, o) => Math.abs(q - c0) - Math.abs(o - c0))[0];
+        if (from !== undefined && Math.abs(from - c0) <= size / 2 + 0.01 * g.size) c0 = from;
       }
       c0 = clamp(c0, 0, L - size);
       return { t0: c0 / L, t1: (c0 + size) / L };
     }
-    function toggleDoor(id) { return cmd('wall.door', { id }); }
+    function toggleDoor(id) { const w = wallOf(id); return cmd('wall.door', w && w.locked ? { id, open: true } : { id }); } // (a locked door is opened only on purpose)
+    const lockDoor = (w) => cmd('wall.update', { id: w.id, locked: !w.locked, stepLabel: w.locked ? 'Door unlocked' : 'Door locked' });
     const onTable = () => { const s = S(); return !!(s && s.table && s.editMapId && s.table.liveMapId === s.editMapId); };
     // Prototype 4: a click on a lock in a Play tool asks first (a slip of the mouse shows the players the next room)
     let ask = null;
@@ -158,7 +175,7 @@ const WallsTool = (() => {
       const yes = h('button', { class: 'btn small primary', onclick: go }, 'Yes');
       const no = h('button', { class: 'btn small', onclick: closeAsk }, 'No');
       const el = h('div', { class: 'door-ask', role: 'dialog', 'aria-label': 'Door' },
-        h('b', {}, !w.door ? (w.shut ? 'Open the window?' : 'Close the window?') : w.open ? 'Close the door?' : w.door === 2 ? 'Open the secret door?' : 'Open the door?'), h('div', { class: 'door-ask-btns' }, yes, no));
+        h('b', {}, !w.door ? (w.shut ? 'Open the window?' : 'Close the window?') : w.open ? 'Close the door?' : w.locked ? 'Locked. Open it anyway?' : w.door === 2 ? 'Open the secret door?' : 'Open the door?'), h('div', { class: 'door-ask-btns' }, yes, no, w.door ? h('button', { class: 'btn small', onclick: () => { closeAsk(); lockDoor(w); } }, w.locked ? 'Unlock' : 'Lock') : null));
       document.body.append(el);
       const r = mark.getBoundingClientRect(); const b = el.getBoundingClientRect();
       const x = clamp(r.left + r.width / 2 - b.width / 2, 8, window.innerWidth - b.width - 8);
@@ -251,7 +268,7 @@ const WallsTool = (() => {
           const w = view().wallAtScreen(e.clientX, e.clientY, 10, (x) => !x.door);
           if (w) {
             const sp = doorSpan(w, pt);
-            cmd('wall.split', { id: w.id, t0: sp.t0, t1: sp.t1, door: W.door });
+            cmd('wall.split', { id: w.id, t0: sp.t0, t1: sp.t1, ...doorKind() });
             return null;
           }
           const d = view().wallAtScreen(e.clientX, e.clientY, 10, (x) => x.door);
@@ -301,6 +318,8 @@ const WallsTool = (() => {
         if (!d.moved) return;
         // the first corner snaps (other walls' ends, the grid); the whole wall keeps its shape
         const q = snapPt({ x: d.a.x + pt.x - d.p0.x, y: d.a.y + pt.y - d.p0.y }, e, d.skip);
+        const g = map().grid;
+        if (q.grid && Geom.hexMarks(g, d.a.x, d.a.y)[0].d < 0.01) { const s = Geom.hexShift(g, pt.x - d.p0.x, pt.y - d.p0.y); q.x = round(d.a.x + s.x, 3); q.y = round(d.a.y + s.y, 3); } // (26 Dec 2026: a wall that lies on the hexes goes whole hexes, so its other end stays on them: from a corner to a side's middle it did not)
         const dx = q.x - d.a.x; const dy = q.y - d.a.y;
         d.patches = movePatches([{ ends: d.ea, to: q }, { ends: d.eb, to: { x: d.b.x + dx, y: d.b.y + dy } }]);
         ctx.send(d.key, 'wall.many', { patches: d.patches });
@@ -319,7 +338,7 @@ const WallsTool = (() => {
       } else if (d.kind === 'walldoor') {
         const b = snapPt(pt, e);
         view().setWallPreview(null);
-        if (Math.hypot(b.x - d.a.x, b.y - d.a.y) > 0.1) cmd('wall.add', { segs: [[d.a.x, d.a.y, b.x, b.y]], door: W.door });
+        if (Math.hypot(b.x - d.a.x, b.y - d.a.y) > 0.1) cmd('wall.add', { segs: [[d.a.x, d.a.y, b.x, b.y]], ...doorKind() });
       } else if (d.kind === 'wallend') {
         view().setWallPreview(null);
         if (d.moved && d.to) {
@@ -373,7 +392,7 @@ const WallsTool = (() => {
     function toolChanged(t) {
       if (t !== 'walls') { endChain(); select(null); document.body.classList.remove('wall-grab'); if (view().wallPreview) view().setWallPreview(null); }
       closeAsk();
-      view().setWallMode(t === 'walls' ? 'edit' : PLAY_TOOLS.includes(t) ? 'doors' : false); // (Prototype 4: the locks show in every Play tool)
+      view().setWallMode(t === 'walls' ? 'edit' : t === 'oldschool' ? 'draw' : PLAY_TOOLS.includes(t) ? 'doors' : false); // (Prototype 4: the locks show in every Play tool)
     }
     function select(id) {
       const was = W.sel;
@@ -404,7 +423,8 @@ const WallsTool = (() => {
       const g = map().grid;
       const st = fine ? pxIn() : g.size / 2;
       const o = Geom.fromLocal(g, 0, 0); const q = Geom.fromLocal(g, ax * st, ay * st);
-      const dx = q.x - o.x; const dy = q.y - o.y;
+      let dx = q.x - o.x; let dy = q.y - o.y;
+      if (!fine && Geom.isHex(g)) ({ dx, dy } = Geom.hexStep(g, { x: (w.x1 + w.x2) / 2, y: (w.y1 + w.y2) / 2 }, ax, ay, 1)); // (26 Dec 2026: on hexes a whole one, as a token goes: half a one leaves the corners)
       const a = { x: w.x1, y: w.y1 }; const b = { x: w.x2, y: w.y2 };
       cmd('wall.many', { coalesce: `wallnudge-${w.id}`, patches: movePatches([{ ends: endsAt(a), to: { x: a.x + dx, y: a.y + dy } }, { ends: endsAt(b), to: { x: b.x + dx, y: b.y + dy } }]) });
       return true;
@@ -431,7 +451,9 @@ const WallsTool = (() => {
       const items = w.door
         ? [
           { icon: w.open ? 'door' : 'door-enter', label: w.open ? 'Close' : 'Open', run: () => toggleDoor(w.id) },
+          { icon: w.locked ? 'lock-open' : 'lock', label: w.locked ? 'Unlock' : 'Lock', run: () => lockDoor(w) },
           { icon: 'eye-off', label: w.door === 2 ? 'Normal door' : 'Secret door', run: () => cmd('wall.update', { id: w.id, door: w.door === 2 ? 1 : 2 }) },
+          ...(w.door === 1 ? [{ icon: w.thru ? 'door' : 'grid-4x4', label: w.thru ? 'Solid door' : 'See-through door', run: () => cmd('wall.update', { id: w.id, thru: !w.thru }) }] : []),
           { icon: 'wall', label: 'Make it a wall', run: () => cmd('wall.update', { id: w.id, door: 0 }) },
           { icon: 'plus', label: 'Put on the hotbar', run: () => Hotbar.add({ kind: 'door', ref: { map: map().id, id: w.id }, label: w.door === 2 ? 'Secret door' : 'Door', icon: 'door' }) }, // Prototype 25
           { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('wall.remove', { ids: [w.id] }) },
@@ -446,7 +468,7 @@ const WallsTool = (() => {
           { icon: 'door', label: 'Whole wall a door', run: () => cmd('wall.update', { id: w.id, door: 1 }) },
           { icon: 'trash', label: 'Remove', danger: true, run: () => undoable('wall.remove', { ids: [w.id] }) },
         ];
-      ctx.Radial.open(x, y, items, w.door ? (w.door === 2 ? 'Secret door' : 'Door') : w.kind === 'window' ? (w.shut ? 'Window (closed)' : 'Window') : w.kind === 'invisible' ? 'Invisible wall' : 'Wall');
+      ctx.Radial.open(x, y, items, w.door ? `${w.door === 2 ? 'Secret door' : w.thru ? 'See-through door' : 'Door'}${w.locked ? ' (locked)' : ''}` : w.kind === 'window' ? (w.shut ? 'Window (closed)' : 'Window') : w.kind === 'invisible' ? 'Invisible wall' : 'Wall');
       return true;
     }
 
@@ -511,17 +533,18 @@ const WallsTool = (() => {
         bind(() => { const w = picked(); const off = !w || !!w.door; kt.querySelectorAll('.tile').forEach((b) => { b.disabled = off; }); bin.disabled = !w; });
         out.push(box);
       }
-      if (W.mode === 'door') out.push(kinds([{ id: '1', label: 'Door', icon: 'door' }, { id: '2', label: 'Secret door', icon: 'eye-off', tip: 'Marked for you in another colour (players never see walls or doors anyway)' }],
+      if (W.mode === 'door') out.push(kinds([{ id: '1', label: 'Door', icon: 'door' }, { id: '3', label: 'See-through', icon: 'grid-4x4', tip: 'A grid gate, a fence door: shut, it stops feet, sight and light pass' }, { id: '2', label: 'Secret door', icon: 'eye-off', tip: 'Marked for you in another colour (players never see walls or doors anyway)' }],
         () => String(W.door), (v) => { W.door = Number(v); save(); ctx.refreshPop(); }));
       const snapT = toggle({ label: 'Snap to the grid', get: () => W.snap, set: (v) => { W.snap = v; save(); } });
-      snapT.querySelector('input').disabled = W.mode === 'erase' || Geom.isHex(map().grid); // (YC34: greyed where it does nothing)
+      snapT.querySelector('input').disabled = W.mode === 'erase'; // (YC34: greyed where it does nothing)
       out.push(snapT);
       // line of sight
       out.push(toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }));
-      const dark = (v) => (v < 0.03 ? 'Clear' : `${Math.round(v * 100)}% darker`);
+      const dark = Vision.dimWord;
       const sight = popFold('wallsSight', 'Sight',
         toggle({ label: 'Walls stop sight and light', get: () => map().vision.on, set: (v) => cmd('vision.update', { on: v }) }),
-        slider({ label: 'Explored, out of sight', min: 0, max: 0.9, step: 0.05, get: () => map().vision.dim, set: (v, k) => ctx.send(k, 'vision.update', { dim: v }), fmt: dark }),
+        slider({ label: 'Explored, out of sight', min: 0, max: 1, step: 0.05, get: () => map().vision.dim, set: (v, k) => ctx.send(k, 'vision.update', { dim: v }), fmt: dark }),
+        toggle({ label: 'Tokens out of sight', get: () => !!map().vision.toks, set: (v) => cmd('vision.update', { toks: v }), tip: 'On: the TV also shows the tokens the party does not see right now. Player tokens always show' }),
         toggle({ label: 'Remember lit areas', get: () => map().light.memory, set: (v) => cmd('light.update', { memory: v }) }),
         row(btn('Party marker', 'users-group', () => { ctx.setTool('party'); ctx.openPop('party'); }, { kind: 'small', tip: 'The party sees and explores from its marker: put it on the map, set its light and darkvision (U)' })));
       const val = h('span', { class: 'fold-val' }); sight.insertBefore(val, sight.lastElementChild);

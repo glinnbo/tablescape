@@ -77,11 +77,13 @@ function refs(store) {
     if (m.bg && (m.bg.path || m.bg.rel) && !(m.os && m.bg.os)) out.push({ ref: m.bg, mapId: m.id, where: `${m.name}: background`, hydrate: true }); // (DR3: not the picture of a drawing: that is made again, there is nothing to find)
     if (m.ground && (m.ground.path || m.ground.rel)) out.push({ ref: m.ground, mapId: m.id, where: `${m.name}: ground`, hydrate: true }); // (9 Dec 2026)
     for (const l of m.layers) if (l.path || l.rel) out.push({ ref: l, mapId: m.id, where: `${m.name}: ${l.name || ROLE[l.role] || 'file'}${l.role && ROLE[l.role] ? ` (${ROLE[l.role]})` : ''}`, hydrate: true });
+    for (const f of m.fx || []) if (f.file && (f.file.path || f.file.rel)) out.push({ ref: f.file, mapId: m.id, where: `${m.name}: ${f.file.name || 'sound'} (placed sound)`, hydrate: true }); // (Map sounds)
     for (const a of (m.spawn && m.spawn.list) || []) if (a.path || a.rel) out.push({ ref: a, mapId: m.id, where: `${m.name}: spawns in`, hydrate: true }); // (18 Dec 2026)
     for (const s of m.snaps || []) { // what a snapshot brings back
       const D = s.data || {};
       if (D.bg && (D.bg.path || D.bg.rel)) out.push({ ref: D.bg, mapId: m.id, where: `${m.name}: snapshot ${s.name} (picture)`, hydrate: true });
       for (const l of D.layers || []) if (l.path || l.rel) out.push({ ref: l, mapId: m.id, where: `${m.name}: snapshot ${s.name}`, hydrate: true });
+      for (const f of D.fx || []) if (f.file && (f.file.path || f.file.rel)) out.push({ ref: f.file, mapId: m.id, where: `${m.name}: snapshot ${s.name} (placed sound)`, hydrate: true });
     }
     mapPlaces(m, out);
   }

@@ -36,6 +36,7 @@ const OsLeaves = (() => {
   const KIND = {
     wood: leafOf('leaf_wood', DOOR), metal: leafOf('leaf_metal', DOOR), stone: leafOf('leaf_stone', DOOR),
     portcullis: { pre: 'portcullis', ends: ['end_left', 'end_right'], h: 30, end: 14, k: 1.2, lift: true },
+    wire: leafOf('leaf_wire', DOOR),
     clear: leafOf('glass_clear', { ...WIN, glass: true }), leaded: leafOf('glass_leaded', { ...WIN, glass: true }), stained: leafOf('glass_stained', { ...WIN, glass: true }),
     shutter: leafOf('shutter_wood', WIN),
     bars: { pre: 'window_bars', ends: ['end_left', 'end_right'], h: 22, end: 12, k: 1.49, fixed: true },
@@ -126,6 +127,7 @@ const hullOf = (l, n, g) => {
   return hh > hw ? { len: hh, wid: hw, ang: r - Math.PI / 2 } : { len: hw, wid: hh, ang: r + (l.flip ? Math.PI : 0) };
 };
 const WAKE_FLOW = { current: 0.9, rapids: 1.6 }; // (17 Dec 2026, Glinn: "like the demo": the water runs past a still boat; map inches a second, as fast as their streaks)
+const WAKE_OUT = { lift: 0.35, hold: 1, end: 3.2, most: 8 }; // (the waves of a token that left the water, seconds: it is out, they begin to fade, they are gone; and how many such at once)
 const WAKE_WATER = new Set(['water', 'current', 'rapids']); // (17 Dec 2026, Glinn: a token on painted water leaves a wake)
 const wakeOf = (l) => (l.wake == null ? 0.5 : l.wake); // (D7, Glinn 17 Dec 2026: a travel asset's wake, dust or trail: none set is the default)
 // (17 Dec 2026, Glinn) a travel asset's motion (l.tmo): each a few paces of its own, fixed (no rate times the time),
@@ -251,6 +253,8 @@ class SceneView {
     this.labelsEl = div('sv-labels');
     this.fogEl = document.createElement('canvas');
     this.fogEl.className = 'sv-fog';
+    this.picks = new Set(); // (GM: doors and lights picked with the Select box, by id: setPicks)
+    this.unseen = new Set(); // (the tokens out of the party's sight: markUnseen)
     this.tableOv = div('sv-table-ov');
     this.wallsEl = div('sv-walls'); // GM only: walls and doors (Walls tool), door markers (Select tool)
     this.glassEl = div('sv-walls sv-glass'); // (Prototype 14) TV only: the windows, under the fog
@@ -506,7 +510,7 @@ class SceneView {
     if (this.routeGround) { this.routeGround = null; this.renderGround(); }
     this.trArrowsEl.replaceChildren(); this.trArrowSig = ''; this.trArrowList = [];
     this.wakeP = []; this.drawWake(0);
-    for (const n of this.nodes.values()) { if (n.box) { n.box.style.rotate = ''; n.box.style.scale = ''; n.box.style.translate = ''; } this.travelGhosts(n, []); n.el.style.translate = ''; n.el.classList.remove('sv-far'); if (n.tagBox) { n.tagBox.style.translate = ''; n.tagBox.classList.remove('sv-far'); } }
+    for (const n of this.nodes.values()) { n.rock = null; if (n.box) { n.box.style.rotate = ''; n.box.style.scale = ''; n.box.style.translate = ''; } this.travelGhosts(n, []); n.el.style.translate = ''; n.el.classList.remove('sv-far'); if (n.tagBox) { n.tagBox.style.translate = ''; n.tagBox.classList.remove('sv-far'); } }
     delete this.stats.travel;
   }
   // the map picture once more before and after itself, along the way it travels (audit, 17 Dec 2026: a video map too,
@@ -1143,25 +1147,50 @@ class SceneView {
   wakeTokens(dt) {
     const m = this.map; const out = [];
     const wet = (m.fx || []).filter((f) => f.kind === 'region' && WAKE_WATER.has(f.preset) && f.strokes && f.strokes.length && this.shown(f));
-    this.wetTok = wet.length > 0; if (!wet.length) return out;
+    this.wetTok = wet.length > 0; const on = this.wakeOn || (this.wakeOn = new Map());
+    if (!wet.length || this.wakeMap !== m.id) { on.clear(); this.wakeOff = []; this.wakeMap = m.id; } // (wakeOn: who is in the water, and where; wakeOff: what those who left it left behind)
+    if (!wet.length) return out;
+    const seen = new Set();
     const cvr = this.world.getBoundingClientRect(); if (!cvr.width) return out; // (as wide as the table; the wake's own canvas may be hidden)
     const kx = this.W / cvr.width; const v = this.v; const s = this.ppi; const t = this.trv; const g = (m.grid && m.grid.size) || 1;
     for (const l of m.layers) {
-      if (l.role !== 'token' || (l.hidden && !this.gm)) continue;
+      if (l.role !== 'token' || this.gone(l)) continue;
       const n = this.nodes.get(l.id); if (!n || !n.el || !n.el.isConnected) continue;
       const r = n.el.getBoundingClientRect(); if (!r.width) continue;
       const X = (r.left + r.width / 2 - cvr.left) * kx; const Y = (r.top + r.height / 2 - cvr.top) * kx;
       const far = (WakeGL.SW / 2) * (g / 20) * v.zoom * s; if (X < -far || Y < -far || X > this.W + far || Y > this.H + far) continue; // (far off the table, a token left behind on a travel map: none of its waves would be seen)
       const mx = (X / s - v.x) / v.zoom; const my = (Y / s - v.y) / v.zoom; // (map inches, as the table shows)
       const f = this.wakeAreaAt(mx, my);
-      if (!f || (f.wkh === 0 && f.wkf === 0) || this.wakeOnDeck(l, mx, my)) continue;
+      if (!f || this.wakeOnDeck(l, mx, my)) { if (on.has(l.id)) this.wakeLeave(l.id); continue; }
+      if (f.wkh === 0 && f.wkf === 0) continue;
       // (its texel: the token's disc 11 texels' radius, as the mock-up's token; in whole steps, so it does not change by a hair)
       const tex = g / Math.min(30, Math.max(8, Math.round((11 * g) / Math.max(1e-3, ((r.width * kx) / s / v.zoom) * 0.45)))); const rad = ((r.width * kx) / s / v.zoom) * 0.45; const fo = this.wakeFlow(`tok:${l.id}`, mx, my, dt, t && Travel.rides(l) ? 1 - this.travelAmp() : 1); const gx = mx + (t ? t.P[0] : 0) - fo[0]; const gy = my + (t ? t.P[1] : 0) - fo[1];
       const look = { height: 0.28 * 0.8 * (Number.isFinite(f.wkh) ? f.wkh : 1), foam: (Number.isFinite(f.wkf) ? f.wkf : 1) * 0.8, width: Number.isFinite(f.wkw) ? f.wkw : 1 }; // (the mock-up's token: 0.8 of the boat's)
       out.push(Object.assign(this.wakeOut(`tok:${l.id}`, `${tex.toFixed(5)}`, [gx / tex, gy / tex], [rad / tex + 40, rad / tex + 40], 0, [rad / tex, rad / tex], null, false, [1, 0], tex, g, look, dt, [mx, my], false), { fo, clip: 1 })); // (its waves stay on the painted water)
+      on.set(l.id, { at: [mx + (t ? t.P[0] : 0), my + (t ? t.P[1] : 0)], tex, rad, g, look }); seen.add(l.id);
+    }
+    for (const id of on.keys()) if (!seen.has(id)) on.delete(id); // (taken off the map, hidden, far off the table: its waves go with it)
+    // (1 Jan 2027, Glinn: "Effect disappears after token is out of water") the waves of one who left the water run out
+    // where it left: nothing pushes them any more, the river still takes them along
+    this.wakeOff = this.wakeOff.filter((e) => { e.t += dt; if (e.t < WAKE_OUT.end) return true; this.wakeForget(e.id); return false; });
+    for (const e of this.wakeOff) {
+      const mx = e.at[0] - (t ? t.P[0] : 0); const my = e.at[1] - (t ? t.P[1] : 0);
+      const fo = this.wakeFlow(e.id, mx, my, dt); const tex = e.tex; const r = e.rad / tex; const k = Math.max(0, 1 - e.t / WAKE_OUT.lift);
+      const half = Math.max(1e-3, r * k); const u = Math.min(1, Math.max(0, (e.t - WAKE_OUT.hold) / (WAKE_OUT.end - WAKE_OUT.hold)));
+      out.push(Object.assign(this.wakeOut(e.id, tex.toFixed(5), [(e.at[0] - fo[0]) / tex, (e.at[1] - fo[1]) / tex], [r + 40, r + 40], 0, [half, half], null, false, [1, 0], tex, e.g, e.look, dt, [mx, my], false), { fo, clip: 1, a: 1 - u * u * (3 - 2 * u) }));
     }
     return out;
   }
+  // a token is out of the water: its field of waves goes on under a name of its own (the token has a new one when it comes
+  // back, beside the old waves)
+  wakeLeave(id) {
+    const e = this.wakeOn.get(id); this.wakeOn.delete(id);
+    const from = `tok:${id}`; const to = `off:${this.wakeNo = (this.wakeNo || 0) + 1}`;
+    for (const M of [this.wakeV, this.wakeFl, this.wgl && this.wgl.L.F]) if (M && M.has(from)) { M.set(to, M.get(from)); M.delete(from); }
+    this.wakeOff.push({ ...e, id: to, t: 0 });
+    if (this.wakeOff.length > WAKE_OUT.most) this.wakeForget(this.wakeOff.shift().id);
+  }
+  wakeForget(id) { if (this.wakeV) this.wakeV.delete(id); if (this.wakeFl) this.wakeFl.delete(id); } // (its field goes with the next picture)
   // a box as WakeGL takes it: how fast it goes through the water (texels a second, smoothed), its water's pace and its
   // waves' speed (WakeGL.pace: any speed leaves the mock-up's V, wider as Width grows; a crawl a small one, down to
   // rings), where it is on the screen. room: [along, across] how near the box's ends the thing may sit (texels). It
@@ -2442,6 +2471,12 @@ class SceneView {
     }
     const X = tr.x - tr.w; const Y = tr.y - tr.h; const W = tr.w * 3; const H = tr.h * 3;
     const w = gd.w; const h = gp.nw ? (gd.w * gp.nh) / gp.nw : gd.w;
+    e.style.backgroundRepeat = gd.once ? 'no-repeat' : ''; // (1 Jan 2027) a map's old picture, drawn over: once, where it lay
+    if (gd.once) {
+      e.style.transform = `translate(${(gd.x + (route?.kL[0] || 0)) * ppi}px, ${(gd.y + (route?.kL[1] || 0)) * ppi}px)`; e.style.width = `${w * ppi}px`; e.style.height = `${h * ppi}px`;
+      e.style.backgroundSize = '100% 100%'; e.style.backgroundPosition = '0 0'; e.style.visibility = gp.nw ? '' : 'hidden'; this.stats.ground = { kind: gd.kind, w, h, once: true, shown: !!gp.nw };
+      return;
+    }
     const md = (a, b) => ((a % b) + b) % b;
     e.style.transform = `translate(${X * ppi}px, ${Y * ppi}px)`;
     e.style.width = `${W * ppi}px`; e.style.height = `${H * ppi}px`;
@@ -2737,6 +2772,7 @@ class SceneView {
   }
   layerOf(id) { return this.map ? this.map.layers.find((x) => x.id === id) || (this.holders || []).find((x) => x.id === id) || null : null; }
   renderLayers() {
+    this.markUnseen(); // (before the first picture: a token out of sight never flashes up)
     const seen = new Set(); const moved = this.shareChange();
     if (this.trv) { for (const n of this.nodes.values()) this.travelGhosts(n, []); this.trvSig = ''; } // (travel maps: its copies are made afresh from it as it now is)
     const hs = this.holderLayers(); this.holders = hs;
@@ -2786,7 +2822,7 @@ class SceneView {
     const over = this.map.layers.filter((l) => l.role === 'asset' && l.over);
     if (!over.length) return;
     const ppi = this.ppi; const g = this.map.grid.size || 1;
-    const toks = this.map.layers.filter((l) => l.role === 'token' && (!l.hidden || this.gm)).map((l) => ({ x: l.x * ppi, y: l.y * ppi, r: this.spanOf(l) * ppi * 0.78 }));
+    const toks = this.map.layers.filter((l) => l.role === 'token' && !this.gone(l)).map((l) => ({ x: l.x * ppi, y: l.y * ppi, r: this.spanOf(l) * ppi * 0.78 }));
     for (const a of over) {
       const n = this.nodes.get(a.id);
       if (!n || !n.el || n.tree) continue; // (a living tree: its canvas opens, see drawTrees)
@@ -2872,7 +2908,7 @@ class SceneView {
       // 4.10: (GM) how far the picture's visible part reaches, so the selection ring goes round the creature, not its margin
       if (m.tagName === 'IMG') { // (Prototype 15: on the TV too: the name follows the picture's rim)
         const nn = n;
-        m.addEventListener('load', () => { nn.art = artReach(m); const cur = this.map && this.map.layers.find((x) => x.id === l.id); if (cur && this.nodes.get(l.id) === nn) this.updateNode(cur, nn); });
+        m.addEventListener('load', () => { nn.art = artReach(m); const cur = this.map && this.map.layers.find((x) => x.id === l.id); if (cur && this.nodes.get(l.id) === nn) { this.updateNode(cur, nn); this.auraSoon(l.id); } });
       }
     }
     this.nodes.set(l.id, n);
@@ -2895,7 +2931,7 @@ class SceneView {
       n.media = nm;
     };
     const swapped = swap; const ringNow = () => { const cur = this.map && this.map.layers.find((x) => x.id === l.id); this.ringMedia(n, cur || l); };
-    n.flipPre = true; swap = () => { n.flipPre = false; swapped(); ringNow(); }; // (point 21: the other picture has its own ring, from half-way)
+    n.flipPre = true; swap = () => { n.flipPre = false; swapped(); ringNow(); this.auraSoon(l.id); }; // (point 21: the other picture has its own ring, from half-way)
     if (!box.animate) { swap(); return; }
     const a = box.animate([{ scale: '1 1' }, { scale: '0.04 1' }], { duration: 210, easing: 'ease-in' });
     n.flip = a;
@@ -2916,7 +2952,7 @@ class SceneView {
   sharesNow() {
     const out = new Map(); const g = this.map && this.map.grid.size; if (!g) return out;
     const free = (l) => { const n = this.nodes.get(l.id); return !(this.holds && this.holds.has(l.id)) && !(n && (n.walk || n.el.classList.contains('sv-drag'))); };
-    const list = this.map.layers.filter((l) => l.role === 'token' && (this.gm || !l.hidden) && free(l)); const done = new Set();
+    const list = this.map.layers.filter((l) => l.role === 'token' && !this.gone(l) && free(l)); const done = new Set();
     // (audit 25 Dec 2026: on a travelling map by where they are seen: left behind on the ground at another time they lie far apart, though their kept places are the same; while it goes only those that move alike)
     const tr = Travel.active(this.map.travel) ? this.map.travel : null; const go = !!tr && Travel.moving(tr); const now = Date.now();
     const at = new Map(list.map((l) => { const d = tr ? Travel.tokOff(l, tr, this.map.layers, now) : [0, 0]; return [l, { x: l.x + d[0] * g, y: l.y + d[1] * g, m: !go ? '' : Travel.rides(l) ? `r${typeof l.ride === 'string' ? l.ride : ''}` : 'g' }]; }));
@@ -2926,20 +2962,21 @@ class SceneView {
       const near = (a.size || 1) * g * 0.05; const A = at.get(a); const here = [];
       for (let k = i; k < list.length && at.get(list[k]).x - A.x < near; k++) { const b = list[k]; if (!done.has(b) && (b.size || 1) === (a.size || 1) && Math.abs(at.get(b).y - A.y) < near && at.get(b).m === A.m) here.push(b); }
       here.sort((p, q) => nth.get(p) - nth.get(q)); for (const b of here) done.add(b);
-      const pl = SHARE[here.length]; if (pl) here.forEach((b, i) => out.set(b.id, pl[i]));
+      const pl = Geom.isHex(this.map.grid) ? hexShare(this.map.grid, here.length, a) : SHARE[here.length]; if (pl) here.forEach((b, i) => out.set(b.id, pl[i]));
     }
     return out;
   }
   // whose place in a shared square is another one now: [element, how it lay], for shareGlide after they are drawn
   shareChange(draw) {
     const was = this.shares || new Map(); const now = this.shares = this.sharesNow(); const out = [];
-    if (!this.gm) for (const [id, at] of was) if (!now.has(id)) { const l = this.token(id); if (l && l.hidden) now.set(id, at); } // (audit 25 Dec 2026: one that is hidden fades out as it lay, it grew to its full size over the others while it went)
+    if (!this.gm) for (const [id, at] of was) if (!now.has(id)) { const l = this.token(id); if (this.gone(l)) now.set(id, at); } // (audit 25 Dec 2026: one that is hidden fades out as it lay, it grew to its full size over the others while it went)
     for (const id of new Set([...was.keys(), ...now.keys()])) {
       if (was.get(id) === now.get(id)) continue;
       const n = this.nodes.get(id); if (!n) continue;
       for (const el of [n.el, n.tagBox]) if (el && el.style.width) out.push([el, { left: el.style.left, top: el.style.top, width: el.style.width, height: el.style.height }]);
       if (draw) { const l = this.token(id); if (l) this.updateNode(l, n); }
     }
+    if (out.length) this.auraSoon();
     if (draw) { this.shareGlide(out); if (out.length && this.cv && this.cv.wet && !this.cv.wet.empty) this.redrawSoon(); } // (the wet floor's mirror is cut round them where they lie now)
     return out;
   }
@@ -2960,7 +2997,7 @@ class SceneView {
       l.x = p.x; l.y = p.y;
     }
     if (l.role === 'token' && this.wetTok) this.redrawSoon(); // (17 Dec 2026: a token on painted water may stir it)
-    if (l.role === 'token' && !this.gm) this.tokFade(n, !!l.hidden); else n.el.style.display = l.hidden && !this.gm ? 'none' : '';
+    if (l.role === 'token' && !this.gm) this.tokFade(n, this.gone(l)); else n.el.style.display = l.hidden && !this.gm ? 'none' : '';
     n.el.classList.toggle('is-hidden', !!l.hidden);
     const ppi = this.ppi;
     if (l.role === 'overlay') {
@@ -3027,8 +3064,9 @@ class SceneView {
       this.travelNode(l, n);
       return;
     }
+    if (n.rock && !(typeof l.ride === 'string' && this.map.layers.some((a) => a.id === l.ride))) { n.rock = null; n.box.style.translate = ''; n.box.style.rotate = ''; } // (27 Dec 2026: off the boat, or the boat gone: it stands straight on its square)
     const full = this.spanOf(l) * ppi; const sh = this.shares && this.shares.get(l.id); // (its place in a shared square)
-    const size = sh ? full / 2 : full; const X = l.x * ppi + (sh ? sh[0] * full : 0); const Y = l.y * ppi + (sh ? sh[1] * full : 0);
+    const size = sh ? full * (sh[2] || 0.5) : full; const X = l.x * ppi + (sh ? sh[0] * full : 0); const Y = l.y * ppi + (sh ? sh[1] * full : 0);
     const e = n.el;
     e.style.width = `${size}px`;
     e.style.height = `${size}px`;
@@ -3287,6 +3325,13 @@ class SceneView {
     this.selected = id;
     for (const [lid, n] of this.nodes) if (n.el.classList) n.el.classList.toggle('is-selected', lid === id || !!(this.selToks && this.selToks.has(lid)));
   }
+  // (1 Jan 2027) the doors and lights picked beside them: a ring round each
+  setPicks(ids, lights = []) { // (lights: where they stand, map inches)
+    this.picks = new Set(ids || []);
+    if (!this.pickBox && lights.length) { this.pickBox = div('sv-picks'); this.marks.appendChild(this.pickBox); }
+    if (this.pickBox) this.pickBox.replaceChildren(...lights.map((p) => { const q = this.mapToPx(p.x, p.y); const e = div('sv-pick'); e.style.left = `${q.x}px`; e.style.top = `${q.y}px`; return e; }));
+    for (const el of this.wallsEl.querySelectorAll('.sv-door')) el.classList.toggle('picked', this.picks.has(el.dataset.id));
+  }
   // (D5, Glinn 17 Dec 2026) several tokens picked at once (Shift-click): they move together
   setTokenGroup(ids) { this.selToks = new Set(ids || []); for (const [lid, n] of this.nodes) if (n.el.classList) n.el.classList.toggle('is-selected', lid === this.selected || this.selToks.has(lid)); }
 
@@ -3307,11 +3352,24 @@ class SceneView {
     const left = Math.min(r.left, t.left); const top = Math.min(r.top, t.top); const right = Math.max(r.right, t.right); const bottom = Math.max(r.bottom, t.bottom);
     return { left, top, right, bottom, width: right - left, height: bottom - top, x: left, y: top };
   }
+  // (1 Jan 2027) the tokens out of the party's sight (vision.js outOfSight), by where the gliding ones show right now.
+  // On the TV they are gone, as hidden ones are (gone); the GM screen shows them as ever.
+  gone(l) { return !this.gm && !!l && (!!l.hidden || this.unseen.has(l.id)); }
+  markUnseen(sights = this.liveSights()) {
+    const m = this.map; const was = this.unseen; const at = sights ? this.glidingAt() : null;
+    const now = this.unseen = sights ? Vision.outOfSight(m, (l) => !!l.pc, sights, at ? m.layers.map((l) => (at.has(l.id) ? { ...l, ...at.get(l.id) } : l)) : null) : new Set();
+    return [...new Set([...was, ...now])].filter((id) => was.has(id) !== now.has(id));
+  }
+  unseenChanged(ids) {
+    if (!ids.length || this.gm) return;
+    for (const id of ids) { const l = this.token(id); const n = l && this.nodes.get(id); if (n) this.updateNode(l, n); }
+    this.shareSoon(); this.canopiesSoon(); this.renderLabels(); this.redrawSoon(); this.updateAnimation();
+  }
   token(id) { return this.map ? this.map.layers.find((l) => l.id === id && l.role === 'token') : null; }
   // on the TV: an effect, light or spell that isn't hidden and isn't carried by a hidden token (the GM sees all)
   // (16 Dec 2026, Glinn: hidden means gone on the GM screen too, for every effect and light (x.kind); a spell (no kind) stays
   // faint there, and an effect on a hidden token still shows there. Its outline in the Effects tool stays, to pick it)
-  shown(x) { if (x.hidden && (!this.gm || x.kind)) return false; return this.gm || !(x.attachTo && (this.token(x.attachTo) || {}).hidden); }
+  shown(x) { if (x.hidden && (!this.gm || x.kind)) return false; if (this.gm || !x.attachTo) return true; const t = this.token(x.attachTo); return !t || !(t.hidden || (this.unseen.has(t.id) && !FXDATA.givesLight({ ...x, lit: true }))); } // (a light carried out of sight still lights: seen round the corner)
   // (22 Dec 2026, Glinn: "Show a simple stand-in") an effect the GM screen does not draw at its detail level shows as a
   // still tint where it lies: at 25 % what lights up the map picture itself (it needs the engine), at 0 % all of them.
   // Not what is put out, a light (it has its icon), a roof and the magical darkness (drawn as ever)
@@ -3322,7 +3380,7 @@ class SceneView {
   // (YF6) on the TV a fire, smoke or painted area fades over 0.6 s when it is shown, hidden, placed or removed: how far
   // each is in (0 – 1), from the time its state last changed (wall-clock ms, no rate times the time). cands: the
   // effects that could be drawn, hidden or not. Returns [[f, k]] with k > 0 (one removed is drawn as it last was)
-  atmoCand(f, eng) { return f.kind !== 'light' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon' || FLY_AREAS.has(f.preset))); }
+  atmoCand(f, eng) { return f.kind !== 'light' && f.kind !== 'sound' && f.preset !== 'sway' && f.preset !== 'roof' && f.lit !== false && !eng(f) && !(f.kind === 'emitter' && FLY.has(f.preset)) && !(f.kind === 'region' && (f.preset === 'critters' || f.preset === 'crowd' || f.preset === 'traffic' || f.preset === 'neon' || FLY_AREAS.has(f.preset))); }
   fxFade(cands, now) {
     const FADE = 600; const mid = this.map ? this.map.id : null;
     if (this._fadeMap !== mid) { this._fadeMap = mid; this._vis = new Map(); this._fadeSeed = true; }
@@ -3330,7 +3388,7 @@ class SceneView {
     const here = new Set(); const out = []; this._fadeBusy = 0;
     for (const f of cands) {
       here.add(f.id);
-      const want = !(f.hidden || (f.attachTo && (this.token(f.attachTo) || {}).hidden)) ? 1 : 0;
+      const want = this.shown(f) ? 1 : 0;
       let s = vis.get(f.id);
       if (!s) { s = { want, from: this._fadeSeed ? want : 0, at: now }; vis.set(f.id, s); } else if (s.want !== want || s.gone) { s.from = cur(s); s.want = want; s.at = now; s.gone = false; }
       s.f = f;
@@ -3593,8 +3651,9 @@ class SceneView {
   composeFog() {
     const out = this.fogEl;
     const f = this.map && this.map.fog;
-    if (!f || !f.enabled || !this.fogOps) { this.stats.sight = 0; return; }
+    if (!f || !f.enabled || !this.fogOps) { this.stats.sight = 0; if (this.map) this.unseenChanged(this.markUnseen(null)); return; }
     const sights = this.liveSights();
+    this.unseenChanged(this.markUnseen(sights));
     const dim = f.base === 'clear' ? 0 : (this.map.vision && this.map.vision.dim) ?? 0.5; // (YE3: after Reveal all the whole map is bright, also with a party on it)
     const sig = `${this.fogSig}|${f.base}|${dim}|${sights ? sights.map((x) => `${x.eye.x.toFixed(3)},${x.eye.y.toFixed(3)},${ptsSum(x.pts)},${x.lit ? x.lit.map(ptsSum).join('.') : '-'}`).join(';') : 'none'}|${this.map.walls.length}`; // (audit 25 Dec 2026: the shapes themselves, not only how many points they have: a light moved or made bigger kept its old lit patch in the fog)
     if (sig === this.sightSig) return;
@@ -3699,7 +3758,7 @@ class SceneView {
     let at = null; let tokenR = 0;
     if (sp.attachTo) {
       const t = this.token(sp.attachTo);
-      if (t) { at = { x: t.x, y: t.y }; tokenR = this.spanOf(t) / 2; }
+      if (t) { const c = this.travelCorr(t); at = { x: t.x + c[0], y: t.y + c[1], size: t.size || 1 }; /* (27 Dec 2026: on a travelling map with its token, as a light it carries) */ tokenR = this.spanOf(t) / 2; }
     }
     const key = JSON.stringify([g.type, g.size, g.angle, g.ox, g.oy, sp.shape, sp.x, sp.y, sp.angle, sp.size, sp.width, at && at.x, at && at.y, tokenR]);
     let e = this.geoCache.get(sp.id);
@@ -3937,12 +3996,13 @@ class SceneView {
     for (const l of m.layers) {
       if (l.role !== 'token' || l.ride !== id || !Travel.rides(l)) continue;
       const n = this.nodes.get(l.id); if (!n || !n.box) continue;
-      let val = ''; let tl = tilt;
+      let val = ''; let tl = tilt; n.rock = null; // (rock: for the cut in its aura)
       if (!(this.holds && this.holds.has(l.id))) { // (one in the hand goes with the hand)
         const ot = this.trv ? this.travelOff(l) : [0, 0];
         const rx = (l.x + ot[0]) * ppi - ax; const ry = (l.y + ot[1]) * ppi - ay;
         const dx = tx + (rx * c - ry * s) - rx; const dy = ty + (rx * s + ry * c) - ry - bounce;
         if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) val = `${dx.toFixed(2)}px ${dy.toFixed(2)}px`;
+        if (val || tl) n.rock = [dx / ppi, dy / ppi, rot * 0.33];
       } else tl = '';
       if (n.box.style.translate !== val) n.box.style.translate = val;
       if (n.box.style.rotate !== tl) n.box.style.rotate = tl;
@@ -4306,7 +4366,7 @@ class SceneView {
     const tint = (f) => this.flatCliffs && f.kind === 'region' && f.lit !== false && (this.flatPreview || CLIFFS.has(f.preset)) && (f.preset === 'water' || f.preset === 'grass' || LIVE_ONLY.has(f.preset)); // (drawn as a still tint, see drawAtmo)
     if (!this.gm && this._vis && this._fadeMap === m.id && (m.fx.some((f) => !this._vis.has(f.id) && this.shown(f) && tint(f)) || [...this._vis].some(([id, s]) => !s.gone && m.fx.every((g) => g.id !== id)))) return true; // (one just painted or just removed still has its fade to play)
     if (!this.gm && (this._fadeBusy > Date.now() || (this._vis && m.fx.some((f) => { const s = this._vis.get(f.id); return s ? s.want !== (this.shown(f) ? 1 : 0) : this.atmoCand(f, eng); })))) return true; // (YF6: an effect fading in or out on the TV, or one whose state just changed)
-    if (m.fx.some((f) => f.kind !== 'light' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !tint(f) && (sun || !Daylight.isSun(f)))) return true; // (a flat tint stands still; Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
+    if (m.fx.some((f) => f.kind !== 'light' && f.kind !== 'sound' && f.preset !== 'roof' && f.lit !== false && this.shown(f) && !eng(f) && !tint(f) && (sun || !Daylight.isSun(f)))) return true; // (a flat tint stands still; Beta 3.1: a Roof alone doesn't move; Beta 3.58: blades move in the trees' loop; K6: a fire put out draws nothing, as drawAtmo)
     if (m.light.from && Date.now() - m.light.from.t0 < m.light.from.s * 1000 + 400) return true; // the light is changing
     if (m.light.darkness > 0 && this.softL && this.softL.fire) return true; // (15 Dec 2026: Firelight's soft light flickers)
     return m.light.darkness > 0 && m.fx.some((f) => f.kind === 'light' && f.lit !== false && (f.flicker || f.wave));
@@ -4349,6 +4409,7 @@ class SceneView {
     if (!this.map || this.dead) return;
     this.restDrawn();
     this.travelTick();
+    if (this.trv || this.labTrv) { this.labTrv = !!this.trv; this.labelsMove(); }
     this.drawSky(Date.now());
     this.drawSpawn(Date.now());
     if (!this.trv && (this.wglBusy || (this.map.fx || []).some((f) => f.kind === 'region' && WAKE_WATER.has(f.preset)))) this.drawWake(Date.now()); // (17 Dec 2026: tokens on painted water, no travel)
@@ -4767,7 +4828,7 @@ class SceneView {
     const ppi = this.ppi; const g = this.map.grid.size || 1; const z = this.v.zoom;
     const holes = [];
     for (const t of this.map.layers) {
-      if (t.role !== 'token' || (t.hidden && !this.gm)) continue;
+      if (t.role !== 'token' || this.gone(t)) continue;
       const r = this.spanOf(t) * 0.78;
       if (!trees.some((a) => Math.hypot(t.x - a.x, t.y - a.y) < (a.w || 1) * 0.55 + r)) continue;
       const p = this.mapToPx(t.x, t.y);
@@ -4818,7 +4879,7 @@ class SceneView {
     const ctx = startCanvas(c);
     const k = this.ppi * c.res;
     ctx.setTransform(k, 0, 0, k, 0, 0);
-    const at = (m) => this.mapToTable(m.x, m.y);
+    const at = (m) => this.tablePass(() => this.mapToTable(m.x, m.y)); // (27 Dec 2026: on a travelling map where it was set off on the table)
     if (typeof Creatures === 'object') Creatures.scene({ dark: Vision.lightNow(this.map.light).darkness, cell: this.cellK() }); // (second-birds: Birds take flight)
     Moments.draw(ctx, this.W / this.ppi, this.H / this.ppi, list, now, at, { gm: this.gm, sq: this.cellK() * this.v.zoom, lights: () => (this.map.fx || []).filter((f) => FXDATA.isLight(f) && f.x != null).map((f) => this.mapToTable(f.x, f.y)) }); // (I8: Lights out, smoke from each flame)
     if (typeof Creatures === 'object') Creatures.scene(null);
@@ -4963,11 +5024,11 @@ class SceneView {
       const w = this.map.weather; const wnow = this.freezeAt || Date.now(); let rain = 0;
       for (const L of (w && Array.isArray(w.layers) && w.layers) || []) if (L.type === 'rain' && !L.hidden) rain = Math.max(rain, FX.layerAlpha({ ...L, opacity: 1 }, wnow, FXDATA.CHANGE_S * 1000)); // (8 Dec 2026: how far it has faded in, not how see-through it is drawn: Rain starts at 50 % opacity since 7 Dec)
       this.stats.crowdRain = rain;
-      Crowd.scene({ rain, quality: this.quality, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (this.spanOf(l) / g) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
+      Crowd.scene({ rain, quality: this.quality, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden && !this.unseen.has(l.id)).map((l) => ({ x: l.x / g, y: l.y / g, r: (this.spanOf(l) / g) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
     }
     if (this.stats.traffic && typeof Traffic === 'object') { // (Traffic: a token on the road stops the cars; in squares)
       const g = this.map.grid.size || 1;
-      Traffic.scene({ dark: Vision.lightNow(this.map.light).darkness, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden).map((l) => ({ x: l.x / g, y: l.y / g, r: (this.spanOf(l) / g) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
+      Traffic.scene({ dark: Vision.lightNow(this.map.light).darkness, mps: Geom.metresPerCell(this.map.grid), tokens: this.map.layers.filter((l) => l.role === 'token' && !l.hidden && !this.unseen.has(l.id)).map((l) => ({ x: l.x / g, y: l.y / g, r: (this.spanOf(l) / g) * 0.5 })) }); // (YD34: a hidden token stops nobody, on both screens alike)
     }
     const order = (f) => (f.preset === 'neon' ? 3 : f.preset === 'crowd' ? 2 : f.preset === 'traffic' ? 1 : 0);
     items.sort((a, b) => order(a) - order(b)); // (critters under the cars, the cars under the people, signs over them)
@@ -5312,26 +5373,62 @@ class SceneView {
   // (8 Dec 2026, Glinn: "Rain effect is on top of a placed car") the same round the pieces of Tactical (devices, traps,
   // cover, vehicles, wrecks: security.js places, where drawBodies draws them; a hidden one only on the GM screen, where
   // it is drawn) and, unless cars is false, round Traffic's cars where they are this frame (wetUnderCars)
+  // a token's picture cut from a layer above it by its own outline (ctx in map units, 'destination-out' set; d: the side of
+  // its picture's box, a: how much); false: a picture not loaded yet, a video
+  cutToken(ctx, l, x, y, d, a, tilt = 0) {
+    const nd = this.nodes.get(l.id); const im = nd && nd.media && nd.media.tagName === 'IMG' && nd.media.complete && nd.media.naturalWidth ? nd.media : null;
+    const cut = im ? tokenCut(im) : null; if (!cut) return false;
+    const R = ringOk(l.ring); const D = R ? d / (2 * R.r) : d; // (point 21: with its own ring the picture is bigger and shifted)
+    const f = im.naturalWidth / im.naturalHeight; const w = f >= 1 ? D : D * f; const hh = f >= 1 ? D / f : D; // (object-fit: contain)
+    ctx.globalAlpha = a; ctx.save(); ctx.translate(x, y); const turn = (l.rotation || 0) + tilt; if (turn) ctx.rotate((turn * Math.PI) / 180);
+    if (R) ctx.translate((0.5 - R.cx) * D, (0.5 - R.cy) * D);
+    ctx.drawImage(cut.c, -w / 2 - cut.px * w, -hh / 2 - cut.py * hh, w * (1 + 2 * cut.px), hh * (1 + 2 * cut.py));
+    ctx.restore(); return true;
+  }
+  // (27 Dec 2026, Glinn: "for auras, make it so the token is not hidden below the effect") a token shows above its own
+  // aura: its outline and its number are cut from what the aura paints. Where it shows now (on the TV it glides behind a
+  // drag), the side of its picture's box
+  auraAt(l) {
+    const n = this.nodes.get(l.id); const sh = this.shares && this.shares.get(l.id); const f1 = this.spanOf(l); const c = this.travelCorr(l);
+    let x = l.x + (sh ? sh[0] * f1 : 0); let y = l.y + (sh ? sh[1] * f1 : 0);
+    if (n && n.el.classList.contains('sv-drag')) {
+      const cs = getComputedStyle(n.el); const X = (parseFloat(cs.left) + parseFloat(cs.width) / 2) / this.ppi; const Y = (parseFloat(cs.top) + parseFloat(cs.height) / 2) / this.ppi;
+      if (Number.isFinite(X) && Number.isFinite(Y)) { x = X; y = Y; }
+    }
+    const r = (n && n.rock) || [0, 0, 0]; // (on a boat: it rocks)
+    return { x: x + c[0] + r[0], y: y + c[1] + r[1], tilt: r[2], d: f1 * (sh ? sh[2] || 0.5 : 1) * this.picOf(l), badge: n && n.badge && n.badge.offsetWidth ? n.badge : null };
+  }
+  auraShape(ctx, l, at, op) { // (ctx in map units)
+    const { x, y, d, badge: b } = at; const a = l.opacity ?? 1; const k = this.ppi;
+    ctx.save(); ctx.globalCompositeOperation = op; ctx.fillStyle = '#000';
+    if (!this.cutToken(ctx, l, x, y, d, a, at.tilt)) { ctx.globalAlpha = a; ctx.beginPath(); ctx.arc(x, y, d / 2, 0, Math.PI * 2); ctx.fill(); }
+    if (b) { const w = b.offsetWidth / k; const h = b.offsetHeight / k; ctx.globalAlpha = a; ctx.beginPath(); ctx.roundRect(x - d / 2 + b.offsetLeft / k, y - d / 2 + b.offsetTop / k, w, h, h / 2); ctx.fill(); }
+    ctx.restore();
+  }
+  // what other areas have painted over the token so far, in its outline: put back once its aura is cut there
+  auraKeep(ctx, l, at) {
+    const m = ctx.getTransform(); const R = ringOk(l.ring); const half = (R ? at.d / (2 * R.r) : at.d) * 1.2 * m.a;
+    const X = Math.floor(at.x * m.a + m.e - half); const Y = Math.floor(at.y * m.d + m.f - half); const w = Math.ceil(2 * half) + 2;
+    const c = this.auraCv || (this.auraCv = document.createElement('canvas')); if (c.width < w) c.width = c.height = w;
+    const g = c.getContext('2d'); g.setTransform(1, 0, 0, 1, 0, 0); g.globalAlpha = 1; g.globalCompositeOperation = 'source-over'; g.clearRect(0, 0, c.width, c.height);
+    g.setTransform(m.a, 0, 0, m.d, m.e - X, m.f - Y); this.auraShape(g, l, at, 'source-over');
+    g.setTransform(1, 0, 0, 1, 0, 0); g.globalCompositeOperation = 'source-in'; g.drawImage(ctx.canvas, -X, -Y);
+    return () => { ctx.save(); ctx.setTransform(1, 0, 0, 1, 0, 0); ctx.globalAlpha = 1; ctx.globalCompositeOperation = 'lighter'; ctx.drawImage(c, 0, 0, w, w, X, Y, w, w); ctx.restore(); };
+  }
+  // a token's look or place changed by itself: its aura is painted anew (a still screen paints nothing on its own)
+  auraSoon(id) { if (this.map && (this.map.spells || []).some((x) => x.shape === 'aura' && x.attachTo && (!id || x.attachTo === id))) this.redrawSoon(); }
   wetUnderTokens(ctx, cars = true) {
     const g = this.map.grid.size || 1; let n = 0; let shaped = 0;
     ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
     for (const l of this.map.layers) {
-      if (l.role !== 'token' || (l.hidden && !this.gm)) continue;
+      if (l.role !== 'token' || this.gone(l)) continue;
       const to = this.gOn && this.trv ? this.travelOff(l) : null; const sh = this.shares && this.shares.get(l.id); const f1 = this.spanOf(l); // (a shared square: half the size, beside the others)
       const lx = l.x + (to ? to[0] + this.trv.s[0] : 0) + (sh ? sh[0] * f1 : 0); const ly = l.y + (to ? to[1] + this.trv.s[1] : 0) + (sh ? sh[1] * f1 : 0); // (24 Dec 2026: on a travelling map where it shows, travelNode)
-      const d = f1 * (sh ? 0.5 : 1) * this.picOf(l); // (the side of its picture's box: a round token fills its circle, a square one all of it)
+      const d = f1 * (sh ? sh[2] || 0.5 : 1) * this.picOf(l); // (the side of its picture's box: a round token fills its circle, a square one all of it)
       // (8 Dec 2026, Glinn: a square showed round a see-through token) cut by the picture's own outline, soft and a
       // little wider; a picture not loaded yet (or a video) as before: a soft rounded square
-      const nd = this.nodes.get(l.id); const im = nd && nd.media && nd.media.tagName === 'IMG' && nd.media.complete && nd.media.naturalWidth ? nd.media : null;
-      const cut = im ? tokenCut(im) : null;
-      if (cut) {
-        const R = ringOk(l.ring); const D = R ? d / (2 * R.r) : d; // (point 21: with its own ring the picture is bigger and shifted)
-        const f = im.naturalWidth / im.naturalHeight; const w = f >= 1 ? D : D * f; const hh = f >= 1 ? D / f : D; // (object-fit: contain)
-        ctx.globalAlpha = 1; ctx.save(); ctx.translate(lx, ly); if (l.rotation) ctx.rotate((l.rotation * Math.PI) / 180);
-        if (R) ctx.translate((0.5 - R.cx) * D, (0.5 - R.cy) * D);
-        ctx.drawImage(cut.c, -w / 2 - cut.px * w, -hh / 2 - cut.py * hh, w * (1 + 2 * cut.px), hh * (1 + 2 * cut.py));
-        ctx.restore(); shaped++;
-      } else for (const [k, a] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { ctx.globalAlpha = a; ctx.beginPath(); ctx.roundRect(lx - (d * k) / 2, ly - (d * k) / 2, d * k, d * k, d * k * 0.3); ctx.fill(); }
+      if (this.cutToken(ctx, l, lx, ly, d, 1)) shaped++;
+      else for (const [k, a] of [[1.14, 0.4], [1.07, 0.6], [1, 1]]) { ctx.globalAlpha = a; ctx.beginPath(); ctx.roundRect(lx - (d * k) / 2, ly - (d * k) / 2, d * k, d * k, d * k * 0.3); ctx.fill(); }
       n++;
     }
     let ns = 0;
@@ -5668,19 +5765,28 @@ class SceneView {
     const F = this.spellFades(); const now = Date.now();
     const list = this.map.spells.filter((s) => this.shown(s));
     this.stats.spells = list.length;
-    if (!list.length && !this.ghost && !F.gone.size) { clearCanvas(c); return; }
+    if (!list.length && !this.ghost && !F.gone.size) { clearCanvas(c); this.auraCv = null; return; }
     const ctx = startCanvas(c);
     this.mapXform(ctx, c.res);
     const px = this.pxMap;
     const ease = (k) => k * k * (3 - 2 * k);
+    // an aura leaves its own token free; what other areas painted there before it stays
+    let some = false;
+    const paint = (sp, geo, o) => {
+      const tk = sp.shape === 'aura' && sp.attachTo ? this.token(sp.attachTo) : null; const at = tk && this.auraAt(tk);
+      const back = tk && some ? this.auraKeep(ctx, tk, at) : null; some = true;
+      FX.spell(ctx, sp, geo.tpl, geo.cells, ms, o);
+      if (tk) this.auraShape(ctx, tk, at, 'destination-out');
+      if (back) back();
+    };
     for (const [, e] of F.gone) {
       const k = 1 - ease(Math.min(1, (now - e.at) / SP_OUT));
-      FX.spell(ctx, e.sp, e.geo.tpl, e.geo.cells, ms, { flat: this.potato, squares: e.sp.squares, px, alpha: e.alpha * k, cell: this.cellK(), dark: this.stats.darkness || 0, gm: this.gm });
+      paint(e.sp, e.geo, { flat: this.potato, squares: e.sp.squares, px, alpha: e.alpha * k, cell: this.cellK(), dark: this.stats.darkness || 0, gm: this.gm });
     }
     for (const sp of list) {
       const geo = this.spellGeom(sp);
       const back = F.back.has(sp.id) ? ease(Math.min(1, (now - F.back.get(sp.id)) / SP_IN)) : 1;
-      FX.spell(ctx, sp, geo.tpl, geo.cells, ms, {
+      paint(sp, geo, {
         flat: this.potato, squares: sp.squares, px, selected: this.gm && sp.id === this.selectedSpell, alpha: (sp.hidden ? 0.4 : 1) * back, cell: this.cellK(), // (Second Builder: the shader's patterns are sized in squares)
         dark: this.stats.darkness || 0, gm: this.gm, // (6 Dec 2026: smoke is darker on a dark map, grenades.js; audit YJ18: a Flashbang whites out the TV only)
       });
@@ -5831,6 +5937,7 @@ class SceneView {
     this.root.classList.toggle('no-turn-glow', !this.gm && !L.turnGlow);
     this.tagSize();
     if (this.map) for (const l of this.map.layers) if (l.role === 'token') { const n = this.nodes.get(l.id); if (n) this.updateNode(l, n); }
+    this.auraSoon();
   }
   // tokens whose turn it is glow softly (initiative)
   // ribbon: the turn order is on the TV, which already shows the round
@@ -5896,18 +6003,31 @@ class SceneView {
     }
   }
 
+  // (27 Dec 2026) while the ground of a travelling map slides, the label of an aura goes with it
+  labelsMove() {
+    const v = this.live ? this.live.base : this.v; // (while the map is dragged or zoomed the whole layer is carried along from there)
+    for (const el of this.labelsEl.children) {
+      const sp = this.map.spells.find((s) => s.id === el.dataset.id); if (!sp || !sp.attachTo) continue;
+      const { tpl } = this.spellGeom(sp); const x = `${(v.x + tpl.cx * v.zoom) * this.ppi}px`; const y = `${(v.y + tpl.bbox[1] * v.zoom) * this.ppi}px`;
+      if (el.style.left !== x) el.style.left = x; if (el.style.top !== y) el.style.top = y;
+    }
+  }
+
   // ---------- GM handles for effects and lights ----------
   renderHandles() {
     if (!this.gm) return;
     this.drawEdges(); // (Beta 3.64: the outlines follow the map, the view and the pick as the markers do)
     if (!this.map || !this.showHandles) { if (this.handlesEl.firstChild) this.handlesEl.innerHTML = ''; this.handleSig = ''; return; }
     const g = this.map.grid;
-    const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.editEffects();
+    const list = this.showHandles === 'party' ? this.map.fx.filter((f) => f.kind === 'light' && f.preset === 'party') : this.editEffects().filter((f) => this.showHandles !== 'sounds' || f.kind === 'sound' || f.preset === 'party' || (f.snd && Hearing.ownOf(f))); // (Map sounds: Effects → Sounds shows those alone)
+    const ears = this.sounds ? this.soundEars() : null;
     const idle = Vision.markersIdle(this.map); // (Prototype 17)
     const sig = JSON.stringify([this.showHandles, this.trvSig, list.map((f) => [f.id, f.kind, f.preset, f.hidden, f.lit, f.bright, f.dim, f.r, this.fxPos(f), f.kind === 'region' ? f.strokes.length : 0, f.sign ? f.sign.q : 0, f.eye, f.attachTo && this.token(f.attachTo) ? [this.token(f.attachTo).size, this.picOf(this.token(f.attachTo))] : 0]), this.v, g.size, g.type, this.fxPickSig, this.ppi, idle, this.map.vision && this.map.vision.on ? Vision.wallSig(this.map) : 0]); // (YE12: the rings follow the walls)
-    if (sig === this.handleSig) return;
-    this.handleSig = sig;
+    const sig2 = ears ? `${sig}|${JSON.stringify([ears, this.map.hear, Hearing.sources(this.map).filter((x) => this.fxPicked(x.id)), Vision.wallSig(this.map), this.soundPicN])}` : sig;
+    if (sig2 === this.handleSig) return;
+    this.handleSig = sig2;
     this.handlesEl.innerHTML = '';
+    if (ears) this.drawSounds(ears);
     const scale = this.ppi * this.v.zoom;
     // a light a token carries: its marker sits on the token's rim, upper left (the number is lower right), not on
     // its face; two or more side by side along the rim
@@ -5957,6 +6077,7 @@ class SceneView {
       }
       const el = div(`sv-handle kind-${f.kind} ${f.preset === 'party' ? 'party' : ''} ${this.fxPicked(f.id) ? 'on' : ''} ${f.hidden ? 'is-hidden' : ''} ${f.lit === false ? 'is-unlit' : ''} ${f.attachTo ? 'attached' : ''} ${f.eye && f.attachTo ? 'eye' : ''} ${Vision.idleMarker(f, idle) ? 'idle' : ''}`);
       el.dataset.id = f.id;
+      if (f.kind === 'sound') el.style.setProperty('--c', (Hearing.kind(f.preset) || {}).c || '#e2b36a'); // (Map sounds)
       if (Vision.idleMarker(f, idle)) el.dataset.tip = 'The party marker rests: the player tokens on this map see for themselves';
       const onRim = f.attachTo ? rimAt(f) : null;
       if (onRim) el.classList.add('rim');
@@ -5966,7 +6087,42 @@ class SceneView {
       this.handlesEl.append(el);
     }
   }
+  // ---------- Map sounds (1 Jan 2027): who listens, and the area the picked sound fills, its way to the best ear ----------
+  setSounds(o) { const s = JSON.stringify(o || null); if (s === this.soundsSig) return; this.soundsSig = s; this.sounds = o || null; this.handleSig = ''; this.renderHandles(); }
+  soundEars() { const t = this.tableRectInMap(); return Hearing.listeners(this.map, this.sounds.heroes, { x: t.x + t.w / 2, y: t.y + t.h / 2, h: t.h }); }
+  drawSounds(L) {
+    const src = Hearing.sources(this.map).filter((x) => this.fxPicked(x.id)); const scale = this.ppi * this.v.zoom;
+    for (const s of src.slice(0, 4)) {
+      const pic = this.soundPic(s, L); const a = this.mapToPx(pic.x, pic.y);
+      Object.assign(pic.el.style, { left: `${a.x}px`, top: `${a.y}px`, width: `${pic.w * scale}px`, height: `${pic.h * scale}px` }); this.handlesEl.append(pic.el);
+      if (L.mode !== 'heroes' || s.off) continue;
+      let best = null; for (const e of L.ears) { const r = Hearing.hear(this.map, s, e.x, e.y); if (r.g > 0.004 && (!best || r.g > best.r.g)) best = { e, r }; }
+      if (!best) continue;
+      const way = (s.walls === 'muffle' && best.r.w !== 'wall' && best.r.w !== 'clear' && Hearing.route(this.map, s, best.e.x, best.e.y)) || [[best.e.x, best.e.y], s.pts.reduce((m, p) => (Math.hypot(p[0] - best.e.x, p[1] - best.e.y) < Math.hypot(m[0] - best.e.x, m[1] - best.e.y) ? p : m))];
+      const NS = 'http://www.w3.org/2000/svg'; const svg = document.createElementNS(NS, 'svg'); svg.setAttribute('class', `sv-snd-way is-${best.r.w}`);
+      const line = document.createElementNS(NS, 'polyline'); line.setAttribute('points', way.map((p) => { const q = this.mapToPx(p[0], p[1]); return `${q.x.toFixed(1)},${q.y.toFixed(1)}`; }).join(' ')); svg.append(line); this.handlesEl.append(svg);
+    }
+    for (const e of L.mode === 'heroes' ? L.ears : [{ x: L.x, y: L.y }]) {
+      const c = this.mapToPx(e.x, e.y); const t = e.id ? this.token(e.id) : null; const r = t ? (this.spanOf(t) * this.picOf(t) * scale) / 2 * 0.72 : 0;
+      const el = div(`sv-ear${t ? '' : ' table'}`); el.innerHTML = icon('ear'); el.style.left = `${c.x + r}px`; el.style.top = `${c.y - r}px`; this.handlesEl.append(el);
+    }
+  }
+  // the area's picture is kept; while a sound is dragged over a map with many walls it is made anew only as often as it is cheap
+  soundPic(s, L) {
+    if (!this.soundPics) this.soundPics = new Map();
+    const key = JSON.stringify([s.pts, s.rad, s.reach, s.walls, s.off, L.mode, Vision.wallSig(this.map), this.map.id, this.cellK()]); let p = this.soundPics.get(s.id);
+    if (p && p.key === key) return p;
+    if (p && p.ms > 12 && performance.now() - p.at < p.ms * 5) { if (!this.soundPicT) this.soundPicT = setTimeout(() => { this.soundPicT = null; this.soundPicN = (this.soundPicN || 0) + 1; this.renderHandles(); }, p.ms * 5); return p; }
+    const t0 = performance.now(); const q = Hearing.picture(this.map, s, L); const el = document.createElement('canvas'); el.className = `sv-snd-area${s.off ? ' off' : ''}`; el.width = q.nx; el.height = q.ny;
+    const g = el.getContext('2d'); const im = g.createImageData(q.nx, q.ny);
+    for (let i = 0; i < q.v.length; i++) { const v = q.v[i]; im.data[i * 4] = 104; im.data[i * 4 + 1] = 178; im.data[i * 4 + 2] = 255; im.data[i * 4 + 3] = v > 0 ? Math.round(165 * Math.pow(v, 0.55)) : 0; }
+    g.putImageData(im, 0, 0);
+    p = { key, el, x: q.x, y: q.y, w: q.w, h: q.h, at: performance.now(), ms: performance.now() - t0 };
+    if (this.soundPics.size > 12) this.soundPics.clear();
+    this.soundPics.set(s.id, p); return p;
+  }
   static fxIcon(f) {
+    if (f.kind === 'sound') return (Hearing.kind(f.preset) || { icon: 'music' }).icon; // (Map sounds)
     if (f.holder) { const e = FXDATA.EMITTERS.find((x) => x.id === f.preset); return e && e.light ? e.icon : 'bulb'; } // (Beta 3.54: a light of the app: its flame's icon, else a bulb)
     if (f.kind === 'light') return f.preset === 'party' ? 'users-group' : f.preset === 'moon' ? 'moon' : 'bulb';
     const list = f.kind === 'region' ? FXDATA.REGIONS : FXDATA.EMITTERS;
@@ -5975,7 +6131,8 @@ class SceneView {
   }
 
   // ---------- walls and doors (GM only) ----------
-  // mode: false (nothing), 'doors' (door markers to click), 'edit' (every wall, its ends and the doors)
+  // mode: false (nothing), 'doors' (door markers to click), 'edit' (every wall, its ends and the doors), 'draw' (Draw in
+  // hand: the map's own walls, doors and windows as lines, nothing to click; the drawing's are in its picture, but for secret doors)
   setWallMode(mode) { if (this.wallMode === mode) return; this.wallMode = mode; this.renderWalls(); }
   // ---------- areas (GM only, Fog tool) ----------
   setAreaMode(on) { if (this.areaMode === !!on) return; this.areaMode = !!on; this.renderAreas(); }
@@ -6021,7 +6178,7 @@ class SceneView {
     const m = this.map;
     const mode = this.wallMode;
     if (!m || !mode || (m.travel && m.travel.on) || !m.walls.length && !this.wallPreview) { if (this.wallsEl.firstChild) this.wallsEl.innerHTML = ''; this.wallSig = ''; return; } // (audit TRAVEL-25: off while travelling, the door markers too)
-    const sig = `${mode}|${Vision.wallSig(m)}|${this.wallSel}|${this.v.x},${this.v.y},${this.v.zoom}|${this.ppi}|${this.W}`;
+    const sig = `${mode}|${Vision.wallSig(m)}|${mode === 'draw' ? m.walls.filter((w) => w.os).length : ''}|${m.walls.filter((w) => w.locked).map((w) => w.id).join()}|${this.wallSel}|${this.v.x},${this.v.y},${this.v.zoom}|${this.ppi}|${this.W}`;
     // (audit 25 Dec 2026: only the preview moved: only the preview is made anew. Every move of the mouse made every wall and
     // door marker of the map again, thousands of them on a map with a walls file)
     const svg0 = this.wallsEl.firstChild; const same = sig === this.wallSig && this.wallsDrawn === m.walls && !!svg0 && !!svg0.lastChild;
@@ -6029,13 +6186,14 @@ class SceneView {
     this.wallSig = sig; this.wallsDrawn = m.walls;
     const P = (x, y) => this.mapToPx(x, y);
     const parts = same ? [] : [`<svg class="sv-walls-svg" width="${this.W}" height="${this.H}" viewBox="0 0 ${this.W} ${this.H}">`];
-    if (mode === 'edit' && !same) {
+    if ((mode === 'edit' || mode === 'draw') && !same) {
       const ends = new Map();
       for (const w of m.walls) {
+        if (mode === 'draw' && w.os && w.door !== 2) continue; // (a secret door shows nowhere in the picture)
         const a = P(w.x1, w.y1); const b = P(w.x2, w.y2);
-        const cls = `w ${w.door ? (w.door === 2 ? 'secret' : 'door') : w.kind || ''} ${w.open ? 'open' : ''} ${w.shut ? 'shut' : ''} ${w.id === this.wallSel ? 'on' : ''}`;
+        const cls = `w ${w.door ? (w.door === 2 ? 'secret' : w.thru ? 'door thru' : 'door') : w.kind || ''} ${w.open ? 'open' : ''} ${w.shut ? 'shut' : ''} ${w.id === this.wallSel ? 'on' : ''}`;
         parts.push(`<line class="${cls}" x1="${round3(a.x)}" y1="${round3(a.y)}" x2="${round3(b.x)}" y2="${round3(b.y)}"/>`);
-        for (const q of [a, b]) ends.set(`${Math.round(q.x * 10)},${Math.round(q.y * 10)}`, q);
+        if (mode === 'edit') for (const q of [a, b]) ends.set(`${Math.round(q.x * 10)},${Math.round(q.y * 10)}`, q);
       }
       for (const q of ends.values()) parts.push(`<circle class="end" cx="${round3(q.x)}" cy="${round3(q.y)}" r="4"/>`);
     }
@@ -6055,17 +6213,18 @@ class SceneView {
     if (same) { svg0.lastChild.innerHTML = parts.join(''); return; }
     parts.push('</g></svg>');
     this.wallsEl.innerHTML = parts.join('');
+    if (mode === 'draw') return;
     // door markers: click to open or close (Beta 3.1: windows too, with a window icon)
     for (const w of m.walls) {
       const win = !w.door && w.kind === 'window';
       if (!w.door && !win) continue;
       const open = win ? !w.shut : w.open;
       const c = P((w.x1 + w.x2) / 2, (w.y1 + w.y2) / 2);
-      const el = div(`sv-door ${mode === 'edit' ? '' : 'lock'} ${win ? 'win' : ''} ${open ? 'open' : ''} ${w.door === 2 ? 'secret' : ''} ${w.id === this.wallSel ? 'on' : ''}`);
+      const el = div(`sv-door ${mode === 'edit' ? '' : 'lock'} ${win ? 'win' : ''} ${open ? 'open' : ''} ${w.door === 2 ? 'secret' : ''} ${w.locked ? 'locked' : ''} ${w.id === this.wallSel ? 'on' : ''} ${this.picks.has(w.id) ? 'picked' : ''}`);
       el.dataset.id = w.id;
       el.style.left = `${c.x}px`;
       el.style.top = `${c.y}px`;
-      el.innerHTML = icon(win ? (open ? 'window' : 'window-off') : mode === 'edit' ? (w.open ? 'door-enter' : 'door') : (w.open ? 'lock-open' : 'lock')); // (Prototype 4: while playing, a lock)
+      el.innerHTML = icon(win ? (open ? 'window' : 'window-off') : w.locked ? 'lock' : w.open ? 'door-enter' : w.thru ? 'grid-4x4' : 'door'); // (1 Jan 2027: the padlock is a locked door's; every door had one while playing)
       this.wallsEl.append(el);
     }
   }
@@ -6303,7 +6462,7 @@ class SceneView {
     const first = !n.el.classList.contains('sv-drag');
     for (const el of els) el.classList.add('sv-drag');
     clearTimeout(n.dragT);
-    n.dragT = setTimeout(() => { for (const el of els) el.classList.remove('sv-drag'); this.shareSoon(); }, 400);
+    n.dragT = setTimeout(() => { for (const el of els) el.classList.remove('sv-drag'); this.shareSoon(); this.auraSoon(id); }, 400);
     if (first) this.shareSoon();
     this.updateNode(l, n);
     this.canopiesSoon();
@@ -7327,6 +7486,25 @@ function sizeCanvas(c, W, H) {
 // (24 Dec 2026) any layer, by itself: while it is empty it is out of the picture (sizeCanvas, startCanvas, clearCanvas)
 // where two, three or four tokens lie in a square they share: their middles, in parts of the square
 const SHARE = { 2: [[-0.25, 0], [0.25, 0]], 3: [[-0.25, -0.25], [0.25, -0.25], [0, 0.25]], 4: [[-0.25, -0.25], [0.25, -0.25], [-0.25, 0.25], [0.25, 0.25]] };
+// (26 Dec 2026) on hexes closer together and a touch smaller, so that the pictures stay in the hex: towards its corners, which
+// lie at other places in rows than in columns. The third number: how big, as a share of the whole token
+const HEX_SHARE = {
+  rows: { 2: [[-0.22, 0], [0.22, 0]], 3: [[-0.217, -0.125], [0.217, -0.125], [0, 0.25]], 4: [[0, -0.29], [-0.25, 0], [0.25, 0], [0, 0.29]] },
+  cols: { 2: [[-0.25, 0], [0.25, 0]], 3: [[-0.25, 0], [0.125, -0.217], [0.125, 0.217]], 4: [[0, -0.25], [-0.29, 0], [0.29, 0], [0, 0.25]] },
+};
+const hexShares = new Map(); // (the same places are the same lists: shareChange tells by that whether one has changed)
+function hexShare(g, n, l) {
+  if (n < 2 || n > 4) return null;
+  const up = Geom.hexUpright(g); const k = n === 4 ? 0.4 : 0.45; let P = HEX_SHARE[up.type === 'hex-flat' ? 'cols' : 'rows'][n]; let turn = up.angle || 0;
+  // three or four Large ones: each in one of the three hexes, a fourth in the middle
+  if (n > 2 && (l.size || 1) === 2) {
+    const w = Geom.tokenSpan(g, 2) * g.size; const c = Geom.snap(g, l.x, l.y, 2); turn = 0;
+    P = Geom.hexesOf(g, l.x, l.y, 2).map((h) => { const m = Geom.hexCenter(g, h.q, h.r); return [(m.x - c.x) / w, (m.y - c.y) / w]; });
+    if (n === 4) P.push([0, 0]);
+  }
+  const a = turn * Geom.D2R; const out = P.map(([x, y]) => [round3(x * Math.cos(a) - y * Math.sin(a)), round3(x * Math.sin(a) + y * Math.cos(a)), k]);
+  const key = JSON.stringify(out); if (!hexShares.has(key)) hexShares.set(key, out); return hexShares.get(key);
+}
 function showLayer(c, on) { c.shown = on; layerSeen(c); }
 function layerSeen(c) { const on = c.shown !== false && !c.empty; if (c.seen === on) return; c.seen = on; c.el.style.display = on ? '' : 'none'; }
 // (audit 25 Dec 2026) every video in el lets go of its file at once, not when the browser tidies up

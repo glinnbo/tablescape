@@ -5,6 +5,8 @@
 //                              late and limited to 2 commands a second per lamp: moods only, no flashes.
 //   IKEA TRÅDFRI gateway       CoAP over DTLS with the security code from the gateway's label. Zigbee: fades,
 //                              no flashes. (DTLS needs AES-CCM, which Electron lacks: aead-ccm.js supplies it.)
+//   Philips Hue Bridge         HTTPS on the home network, paired with the button on the bridge (hue.js). Zigbee: fades;
+//                              about 10 changes a second for the whole bridge, so a fast effect is one flash.
 // Beta 3.2: two groups, a lamp in either, both or neither (left alone):
 //   Ambience  the colours on the TV (sampled from the table window) or, if chosen, the colours of the moods;
 //             a break, Lights out and a fight change it either way
@@ -18,6 +20,7 @@ const dgram = require('dgram');
 const os = require('os');
 const FXDATA = require('./renderer/fx-data');
 const Module = require('module');
+const Hue = require('./hue');
 
 const GROUP = '239.255.255.250';
 // the room plan (Setup → Room): positions 0..1 of a 16:10 room with the table (and the TV in it) in the middle
@@ -76,7 +79,7 @@ module.exports = function createRoomLights(o) {
   const ports = { scanHost: GROUP, scan: 4001, listen: 4002, device: 4003, ...(o.ports || {}) };
   const CLOUD = o.cloudUrl || 'https://openapi.api.govee.com/router/api/v1';
   const lamps = new Map(); // id -> lamp
-  const st = { started: false, halted: false, cloudAuthBad: false, lan: { state: 'off', msg: '' }, cloud: { state: 'off', msg: '' }, ikea: { state: 'off', msg: '' } };
+  const st = { started: false, halted: false, cloudAuthBad: false, lan: { state: 'off', msg: '' }, cloud: { state: 'off', msg: '' }, ikea: { state: 'off', msg: '' }, hue: { state: 'off', msg: '' } };
   let sock = null; let timer = null; let scanTimer = null; let tradfri = null; let changeT = null; let saveT = null;
   // (4.2.2) how a lamp was before Tablescape, kept while it is gone from the list (a new key, the gateway again)
   const origMem = new Map();
@@ -124,13 +127,13 @@ module.exports = function createRoomLights(o) {
     }
     // (bug hunt PH7, 30 Nov 2026: news only when something shown is another one. The gateway reports back every change
     // Tablescape makes itself: bulbs following the TV caused several full GM states a second)
-    const sigOf = (x) => `${x.kind}|${x.name}|${x.sku}|${x.online}|${x.guess}|${x.spectrum || ''}`;
+    const sigOf = (x) => `${x.kind}|${x.name}|${x.sku}|${x.online}|${x.guess}|${x.spectrum || ''}|${x.room || ''}`;
     const was = isNew ? null : sigOf(L);
     // (audit 25 Dec 2026) a lamp that was gone (switched off at the wall; on the network two scans without an answer) comes back in
     // its own colour: what the room shows is sent again. In Room, Scene and on a calm map nothing changed, so it stayed as it came
     if (!isNew && fields.online && modeOf() !== 'off' && (!L.online || (L.kind === 'lan' && Date.now() - L.seen > 130000))) { L.shown = null; L.wantSig = ''; }
     Object.assign(L, fields);
-    L.guess = guessRole(L.sku, L.name);
+    L.guess = L.kind === 'hue' && L.spectrum === 'rgb' ? 'effects' : guessRole(L.sku, L.name); // (a colour lamp of Hue starts in both groups, or its one flash would never show)
     if (was !== sigOf(L)) changed();
     return L;
   }
@@ -329,6 +332,55 @@ module.exports = function createRoomLights(o) {
     }
   }
 
+  // ------------------------------------------------------------------ Philips Hue
+  const hue = Hue.createHue({
+    log, ...(o.hue || {}),
+    onState: (state, msg) => { st.hue = { state, msg: msg || '' }; changed(); },
+    onHost: () => o.save(), // (the router gave the bridge another address)
+    onLamps: (list, first) => {
+      const here = new Set(list.map((x) => `hu:${x.id}`));
+      for (const [id, L] of [...lamps]) if (L.kind === 'hue' && !here.has(id)) { forget(id); changed(); }
+      for (const x of list) {
+        const L = upsert(`hu:${x.id}`, { kind: 'hue', hid: x.id, name: x.name, room: x.room, sku: x.spectrum === 'rgb' ? 'colour' : x.spectrum === 'white' ? 'white spectrum' : 'white', spectrum: x.spectrum, ct: x.ct, mirek: x.mirek, online: x.online });
+        if (!L.touched) setOrig(L, x.now);
+        if (first) { L.shown = null; L.wantSig = ''; } // (the bridge is back: what the room shows is sent again)
+      }
+    },
+  });
+  let hueTry = 0;
+  async function huePair(host) {
+    const me = ++hueTry;
+    hue.end();
+    try {
+      cfg().hue = await hue.pair(host);
+      o.save();
+    } catch (err) {
+      if (me !== hueTry || !st.started) return { ok: false }; // (Connect pressed again, or the app is closing)
+      const gone = err.code === 'HUE_CANCEL';
+      if (!gone) log(`roomlights hue pair: ${err.code || err.message}`);
+      st.hue = gone ? { state: 'off', msg: '' } : { state: 'error', msg: Hue.words(err) };
+      changed();
+      if (cfg().hue) hue.connect(cfg().hue); // (the one connected before goes on)
+      return { ok: false, error: gone ? undefined : Hue.words(err) };
+    }
+    return { ok: await hue.connect(cfg().hue) };
+  }
+  // a lamp's wish as the bridge takes it (ms: the lamps fade by themselves)
+  function hueBody(L, want, ms) {
+    const body = { on: { on: !!want.on }, dynamics: { duration: Math.round(ms) } };
+    if (!want.on) return body;
+    body.dimming = { brightness: clamp(Math.round(want.bri), 1, 100) };
+    const rgb = want.rgb || WARM; const [lo, hi] = L.mirek || [153, 500];
+    if (L.ct && (want.white || L.spectrum === 'white')) body.color_temperature = { mirek: Math.round(want.white ? clamp(370, lo, hi) : lo + (hi - lo) * clamp((rgb[0] - rgb[2]) / 510 + 0.5, 0, 1)) }; // (370: 2700 K)
+    else if (L.spectrum === 'rgb') body.color = { xy: Hue.xyOf(rgb) };
+    return body;
+  }
+  // (Glinn, 1 Jan 2027) lightning and explosions on Hue: one bright flash, held until the last lamp has it, then back
+  function oneFlash(keys, n) {
+    const top = keys.filter((x) => x[1]).sort((a, b) => b[2] - a[2])[0];
+    return top ? [[0, top[1], top[2]], [clamp(250 + n * 110, 450, 1500), null, 600]] : keys;
+  }
+
   // ------------------------------------------------------------------ what each lamp should show
   let preview = null; // Test and tune → Moods → Try: a situation shown for a few seconds instead of the game
   let table = null; // the TV right now (main samples the table window): { cells: GX × GY sums, at, seq }
@@ -426,7 +478,7 @@ module.exports = function createRoomLights(o) {
   };
 
   // ------------------------------------------------------------------ sending
-  const MIN_GAP = { lan: 120, cloud: 600, ikea: 350 };
+  const MIN_GAP = { lan: 120, cloud: 600, ikea: 350, hue: 400 };
   function differs(a, b) {
     if (!a) return true;
     if (a.on !== b.on) return true;
@@ -493,6 +545,9 @@ module.exports = function createRoomLights(o) {
         }
         tradfri.operateLight(L.acc, opt).catch((err) => log(`roomlights ikea ${L.name}: ${err.message}`));
         L.shown = { ...want };
+      } else if (L.kind === 'hue' && hue.ok()) {
+        hue.set(L.hid, hueBody(L, want, force ? 0 : Math.max(ms, 400)), force);
+        L.shown = { ...want };
       }
     } catch (err) { log(`roomlights send ${L.id}: ${err.message}`); }
     L.sentAt = now;
@@ -527,7 +582,7 @@ module.exports = function createRoomLights(o) {
       const tr = L.trans;
       const left = Math.max(0, tr.ms - (now - tr.t0));
       const u = tr.ms > 0 ? clamp((now - tr.t0) / tr.ms, 0, 1) : 1;
-      if (L.kind === 'ikea') drive(L, want, { ms: left }); // the bulbs fade by themselves
+      if (L.kind === 'ikea' || L.kind === 'hue') drive(L, want, { ms: left }); // the bulbs fade by themselves
       else if (L.kind === 'cloud') drive(L, want, { calm: follow }); // (too slow for the steps of a fade)
       else drive(L, u >= 1 ? want : lerp(tr.from, tr.to, u), { force: tr.ms === 0 && now - tr.t0 < 50 });
     }
@@ -556,21 +611,22 @@ module.exports = function createRoomLights(o) {
     if (!only && !anyway && fxs < 0.02) return;
     const k = 0.25 + 0.75 * fxs;
     const fast = keys.some((x, i) => i && x[0] - keys[i - 1][0] < 400);
-    const end = keys[keys.length - 1][0];
     if (c.noFlash && !only) { // a soft swell of the effect's brightest colour instead of flashes
       const top = keys.filter((x) => x[1]).sort((a, b) => b[2] - a[2])[0];
       if (!top) return;
       for (const L of lamps.values()) if (L.online && member(L).fx) L.soft = { rgb: top[1], bri: Math.round(Math.min(60, top[2] * k)), t0: Date.now() };
       return;
     }
+    const hues = [...lamps.values()].filter((L) => L.kind === 'hue' && L.online && member(L).fx).length;
     for (const L of lamps.values()) {
       if (!L.online) continue;
       if (only ? L.id !== only : !member(L).fx) continue;
       if (L.kind === 'cloud' && fast) continue; // too slow for flashes
       if (L.kind === 'ikea' && fast && !only) continue;
       cancelFx(L);
-      L.fxUntil = Date.now() + end + 60;
-      for (const [at, rgb, bri] of keys) {
+      const mine = L.kind === 'hue' && fast && !only ? oneFlash(keys, hues) : keys;
+      L.fxUntil = Date.now() + mine[mine.length - 1][0] + 60;
+      for (const [at, rgb, bri] of mine) {
         const t = setTimeout(() => {
           L.fxTimers = L.fxTimers.filter((x) => x !== t);
           if (!rgb) { L.fxUntil = 0; L.wantSig = ''; L.back = bri || 0; tick(); return; } // (bri: how fast back to the mood)
@@ -604,14 +660,20 @@ module.exports = function createRoomLights(o) {
       const opt = { onOff: x.on, transitionTime: 0.5 };
       if (x.on) { opt.dimmer = clamp(Math.round(x.bri), 1, 100); if (x.hex) opt.color = x.hex; else if (x.ct != null) opt.colorTemperature = x.ct; }
       await step('ikea', () => Promise.race([tradfri.operateLight(L.acc, opt), wait(2000)]));
+    } else if (L.kind === 'hue' && hue.ok()) {
+      const body = { on: { on: !!x.on }, dynamics: { duration: 400 } };
+      if (x.on) { body.dimming = { brightness: clamp(x.bri, 1, 100) }; if (x.mirek) body.color_temperature = { mirek: x.mirek }; else if (x.xy) body.color = { xy: x.xy }; }
+      await step('hue', () => Promise.race([hue.set(L.hid, body), wait(2300)]));
     }
     L.shown = null; L.base = null; L.wantSig = '';
     // (4.2.2) read again how it is now: if the GM changes it by hand meanwhile, that is what comes back next time
-    if (!st.halted) setTimeout(() => { if (L.touched || st.halted) return; L.prevOrig = L.orig || L.prevOrig; L.orig = null; L.askedAt = Date.now(); askOrig(L); }, L.kind === 'cloud' ? 1500 : 400);
+    if (!st.halted) setTimeout(() => { if (L.touched || st.halted) return; L.prevOrig = L.orig || L.prevOrig; L.orig = null; L.askedAt = Date.now(); askOrig(L); }, L.kind === 'cloud' || L.kind === 'hue' ? 1500 : 400);
   }
+  let hueAsk = null;
   function askOrig(L) {
     if (L.kind === 'lan') lanSend(L, 'devStatus', {});
     else if (L.kind === 'cloud') cloudState(L);
+    else if (L.kind === 'hue') { clearTimeout(hueAsk); hueAsk = setTimeout(() => hue.refresh(), 50); } // (once for all of them)
     else if (L.kind === 'ikea' && L.acc && L.acc.lightList && L.acc.lightList[0]) setOrig(L, ikeaNow(L.acc.lightList[0]));
   }
   // final: the app is ending, nothing may drive the lamps afterwards
@@ -631,6 +693,7 @@ module.exports = function createRoomLights(o) {
     lanStart();
     cloudList();
     if (cfg().tradfri) ikeaConnect();
+    if (cfg().hue) hue.connect(cfg().hue);
     timer = setInterval(tick, 200);
     scanTimer = setInterval(() => { if (sock) lanScan(); else lanStart(); }, 60000); // (PH4: a connection that was closed by an error is opened again)
     changed();
@@ -644,6 +707,7 @@ module.exports = function createRoomLights(o) {
     sock = null;
     ikeaEnd(tradfri);
     tradfri = null;
+    clearTimeout(hueAsk); hue.cancel(); hue.end();
     st.started = false;
   }
   function event(kind, arg) {
@@ -664,9 +728,9 @@ module.exports = function createRoomLights(o) {
       scenes: (c.scenes || []).map((x) => ({ id: x.id, name: x.name, colors: Object.values(x.lamps || {}).filter((y) => y.on !== false).slice(0, 5).map((y) => hex(y.rgb)) })),
       plan: { rot: (c.plan && c.plan.rot) || 0, dm: (c.plan && c.plan.dm) || { x: 0.5, y: 0.8 } },
       setupDone: !!c.setupDone,
-      lan: st.lan, cloud: { ...st.cloud, key: !!c.goveeKey }, ikea: { ...st.ikea, paired: !!c.tradfri, host: c.tradfri ? c.tradfri.host : '' },
+      lan: st.lan, cloud: { ...st.cloud, key: !!c.goveeKey }, ikea: { ...st.ikea, paired: !!c.tradfri, host: c.tradfri ? c.tradfri.host : '' }, hue: { ...st.hue, paired: !!c.hue },
       lamps: [...lamps.values()].sort((a, b) => a.kind.localeCompare(b.kind) || a.name.localeCompare(b.name)).map((L) => ({
-        id: L.id, name: nameOf(L), sku: L.sku, kind: L.kind, ...member(L), online: L.online, pos: (c.pos || {})[L.id] || null,
+        id: L.id, name: nameOf(L), room: L.room || '', sku: L.sku, kind: L.kind, ...member(L), online: L.online, pos: (c.pos || {})[L.id] || null,
         color: L.shown && L.shown.on ? hex(L.shown.rgb) : null, fast: L.kind === 'lan', ...optsOf(L.id),
         lit: ((L.hold || L.shown || {}).on) !== false, bri: Math.round((L.hold || L.shown || {}).bri ?? 80), // (YE33: the scene maker shows the lamp as it is now)
         hold: L.hold ? { on: L.hold.on !== false, rgb: hex(L.hold.rgb), bri: L.hold.bri ?? 80 } : null, // (YL28: the scene maker shows a lamp as the scene has it)
@@ -693,11 +757,14 @@ module.exports = function createRoomLights(o) {
     const c = cfg();
     switch (a) {
       case 'start': start(); return { ok: true };
-      case 'scan': start(); if (sock) lanScan(); else lanStart(); cloudList(); return { ok: true }; // (4.2.2) after a network error: a new socket
+      case 'scan': start(); if (sock) lanScan(); else lanStart(); cloudList(); hue.refresh(); return { ok: true }; // (4.2.2) after a network error: a new socket
       case 'key': c.goveeKey = String(p.key || '').trim().slice(0, 200); o.save(); for (const [id, L] of [...lamps]) if (L.kind === 'cloud') forget(id); await cloudList(); return { ok: st.cloud.state === 'ok', error: st.cloud.msg };
       case 'ikea.find': return ikeaFind();
       case 'ikea.pair': start(); return ikeaPair(p.host, p.code);
       case 'ikea.forget': c.tradfri = null; o.save(); ikeaEnd(tradfri); tradfri = null; for (const [id, L] of [...lamps]) if (L.kind === 'ikea') forget(id); st.ikea = { state: 'off', msg: '' }; changed(); return { ok: true };
+      case 'hue.connect': start(); return huePair(p.host); // (answers when the button was pressed, or not in time)
+      case 'hue.cancel': hue.cancel(); return { ok: true };
+      case 'hue.forget': hue.cancel(); c.hue = null; o.save(); hue.end(); for (const [id, L] of [...lamps]) if (L.kind === 'hue') forget(id); st.hue = { state: 'off', msg: '' }; changed(); return { ok: true };
       case 'member': { // drag and drop: a lamp into or out of Effects / Ambience
         const L = lamps.get(p.id);
         if (!L) return { ok: false };

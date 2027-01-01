@@ -19,9 +19,9 @@ const Characters = (() => {
 
   // ---------------------------------------------------------------- a picture from the library
   // YD8: the same browser as Tokens → All tokens: folders (one per category first), search, Starred and Recent, a count
-  const CAT_NAME = { party: 'Party', portraits: 'Portraits', tokens: 'Tokens' };
-  async function pickImage(title, cats) {
-    const all = ((await ts.library()) || []).filter((x) => cats.includes(x.cat) && x.kind === 'image')
+  const CAT_NAME = { party: 'Party', portraits: 'Portraits', tokens: 'Tokens', maps: 'Maps', handouts: 'Handouts', assets: 'Assets', tiles: 'Tiles' };
+  async function pickImage(title, cats, o = {}) { // (o.video: moving maps too; o.cls: the window's own look)
+    const all = ((await ts.library()) || []).filter((x) => cats.includes(x.cat) && (x.kind === 'image' || (o.video && x.kind === 'video')))
       .sort((a, b) => (a.cat === b.cat ? a.name.localeCompare(b.name) : cats.indexOf(a.cat) - cats.indexOf(b.cat)));
     return new Promise((resolve) => {
       let done = false;
@@ -44,7 +44,7 @@ const Characters = (() => {
       } }, iconEl('folder'), 'From this PC …');
       const top = list.querySelector('.pl-top'); if (top) top.append(fromPc); // (beside the search, where it was)
       const d = dialog(title, h('div', { class: 'stack ch-pick' }, list), { wide: true, onClose: () => { if (!done) resolve(null); } });
-      d.el.classList.add('ch-pick-dlg');
+      d.el.classList.add('ch-pick-dlg'); if (o.cls) d.el.classList.add(o.cls);
       const q = list.querySelector('input[type="search"]'); if (q) q.focus();
     });
   }

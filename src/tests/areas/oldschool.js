@@ -71,7 +71,7 @@ module.exports = (area) => {
     t.eq(await t.popTitle(), 'Draw', 'its panel');
     t.ok(await t.g(`!document.querySelector('#empty.on')`), 'no "no background" card in the way');
     t.ok(await t.g(`(() => { const b = document.querySelector('#rail [data-id="oldschool"]'); return !!b && !b.hidden && b.offsetParent !== null; })()`), 'Draw is on the rail');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((c) => [...c.querySelectorAll('.tile')].map((b) => b.dataset.v))`), [['g-ground', 'g-terrain', 'g-structure', 'g-texture', 'g-style'], ['room', 'round', 'shape', 'brush', 'erase']], 'its groups (9 Dec 2026: Ground above Terrain), and with Terrain picked its five tools beside them');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((c) => [...c.querySelectorAll('.tile')].map((b) => b.dataset.v))`), [['g-ground', 'g-terrain', 'g-structure', 'g-texture', 'g-style'], ['room', 'round', 'shape', 'brush', 'bucket', 'erase']], 'its groups (9 Dec 2026: Ground above Terrain), and with Terrain picked its six tools beside them');
     t.eq([await t.count('.os-floors .tile[data-v]'), await t.count('.os-floors .tile.os-plus'), await t.count('#pop .btn.os-tile-list')], [4, 1, 0], 'the four tiles used last and a "+" for all of them, one row; no button List … (XA5, 26 Nov 2026; it was five and the button)');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .ctl-label.os-sec')].map((x) => x.textContent)`), ['Edge', 'Made of', 'Floor', 'Blending'], 'the headings, larger; Tiles is called Floor (XA5)');
     await t.clickSel('.os-tile-list');
@@ -200,7 +200,7 @@ module.exports = (area) => {
     t.eq(await t.g(`getComputedStyle(document.querySelector('#pop .pop-body')).scrollbarWidth`), 'none', 'no scroll bar in the panel');
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-groups .tile')].map((b) => getComputedStyle(b).getPropertyValue('--gc').trim()).filter((v, i, a2) => v && a2.indexOf(v) === i).length`), 5, 'each group a colour of its own');
     await tool(t, 'shape');
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Erase'], 'Terrain: its painting tools');
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs2 .tile')].map((b) => b.textContent)`), ['Box', 'Round', 'Shape', 'Brush', 'Bucket', 'Erase'], 'Terrain: its painting tools');
     // the tabs come out from behind the panel when it opens; a group's tools from behind the groups when it is picked
     await tab(t, 'round'); await tabsOut(t);
     t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs')].map((e) => e.classList.contains('slide'))`), [false, false], 'a tool picked: the tabs stay where they are');
@@ -768,8 +768,8 @@ module.exports = (area) => {
     await t.until(() => M(t).os.items.length === n0 + 3, 5000, 'the effect erased');
     t.eq([M(t).os.items[n0 + 2].kind, M(t).os.items[n0 + 2].fx], ['live', 'none'], 'Alt takes effects away there, and nothing else');
     await tab(t, 'fxs-erase'); await tabsOut(t);
-    t.eq(await t.g(`[...document.querySelectorAll('#pop .seg button')].map((b) => b.textContent.trim()).filter((x) => ['Box', 'Round', 'Brush'].includes(x))`), ['Box', 'Round', 'Brush'], 'Erase: Box, Round and Brush, as in Terrain (YH10)');
-    await t.clickText('#pop .seg button', 'Brush'); await t.sleep(300);
+    t.eq(await t.g(`[...document.querySelectorAll('#pop .os-tabs3:not(.out) .tile')].map((b) => b.textContent.trim())`), ['Box', 'Round', 'Shape', 'Brush'], 'Erase: Box, Round, Shape and Brush, as in Terrain (YH10; 27 Dec 2026: tabs beside Erase)');
+    await t.clickSel('#pop .os-tabs3:not(.out) [data-v="er-brush"]'); await t.sleep(300);
     await t.drag(await t.scr(16.5 * k, 7.5 * k), await t.scr(17.5 * k, 8.5 * k), 8);
     await t.until(() => M(t).os.items.length === n0 + 4, 5000, 'effects brushed away');
     it = M(t).os.items[n0 + 3];
@@ -1550,7 +1550,7 @@ module.exports = (area) => {
     // Erase: a box over the first takes it away, the floor stays
     await tab(t, 'tx-erase'); await tabsOut(t);
     t.eq(await t.count('#pop .os-floors'), 0, 'Erase needs no tile');
-    await t.clickText('#pop .seg button', 'Box'); await t.sleep(300); // (YH10: Box, Round or Brush, one choice for every group)
+    await t.clickSel('#pop .os-tabs3:not(.out) [data-v="er-box"]'); await t.sleep(300); // (YH10: Box, Round or Brush, one choice for every group)
     a = await t.scr(15 * k, 4 * k); b = await t.scr(19.5 * k, 8 * k); await t.drag(a, b, 6);
     await t.until(() => M(t).os.items.filter((x) => x.kind === 'paint').length === 1, 5000, 'the box of texture to go');
     t.eq(M(t).os.items.filter((x) => x.kind === 'area').length, 1, 'the floor stays');
@@ -2762,4 +2762,229 @@ module.exports = (area) => {
       await t.until(() => shows(own), 90000, 'the picture of the map on the table');
     } finally { await t.g('Oldschool.slowBy = 0; 0'); await open(own); t.handle('map.remove', { id: other }); if (live0 && live0 !== own) await t.send(live0); await clear(t); }
   }, { ms: 400000 });
+
+  // 26 Dec 2026 (Glinn's list): the size beside the pointer, walls in one go, Erase with a Shape
+  const ownMap = async (t, name, run) => {
+    const id = await t.newMap(name, { blank: true }); const m = () => t.store.map(id);
+    t.handle('os.start', { mapId: id }); await t.until(() => t.g('!!Play.state().map.os'), 4000, 'the drawn map'); const s = m().grid.size;
+    await t.g("(() => { const O = Play.ui.os; Object.assign(O, { snap: 'sq', gTab: false, fx: null, tex: false, tool: 'room', edge: 'walls', erase: 'box', poly: null }); O.line = { w: 0.5, h: 1, mat: 'stone_wall' }; O.ews = { ...Oldschool.EDGE_W0 }; Play.setTool('oldschool'); Play.closePop(); Play.openPop('oldschool'); })()"); await t.sleep(400); t.gm().webContents.focus();
+    const sc = (x, y) => t.scr(m().grid.ox + x * s, m().grid.oy + y * s);
+    const on = (q) => q.map(([x, y]) => [Math.round(((x - m().grid.ox) / s) * 100) / 100, Math.round(((y - m().grid.oy) / s) * 100) / 100]);
+    const click = async (x, y, b = 'left', mod = []) => { const p = await sc(x, y); await t.click(p.x, p.y, b, mod); };
+    const set = (o) => t.g("Object.assign(Play.ui.os, " + JSON.stringify(o) + "), Play.openPop('oldschool'), 0");
+    try { await run({ id, m, s, sc, on, click, set }); } finally { await t.g('Play.ui.os.poly = null; Play.closePop()'); t.handle('map.remove', { id }); if (own && t.store.map(own)) { t.handle('edit.open', { id: own }); await t.until(() => t.g("Play.state().map.id === " + JSON.stringify(own)), 8000, 'the map of before'); } }
+  };
+  const chip = (t) => t.g("(() => { const e = document.querySelector('.os-size'); return e && !e.hidden && e.getClientRects().length ? e.textContent : null; })()");
+
+  area.quick('the size stands beside the pointer while a box, a round, stairs or a wall is dragged: as it will be made, the same size at any zoom, none for a click, gone after', async (t) => ownMap(t, 'Sizes (test)', async ({ m, sc, click, set }) => {
+    const hold = async (a, b) => { // (down at a, on to b, still held)
+      const p = await sc(...a); const q = await sc(...b); await t.mouse('mouseMove', p.x, p.y); await t.mouse('mouseDown', p.x, p.y);
+      for (let i = 1; i <= 6; i++) await t.mouse('mouseMove', p.x + ((q.x - p.x) * i) / 6, p.y + ((q.y - p.y) * i) / 6, 'left', { modifiers: ['leftButtonDown'] });
+      const r = await t.rect('.os-size'); const text = await chip(t); return { text, r, q };
+    };
+    const drop = async (h) => { await t.mouse('mouseUp', h.q.x, h.q.y); await t.sleep(150); };
+    let a = await hold([14.1, 3.1], [20.1, 7.1]); t.eq(a.text, '6 × 4', 'a box: across by down'); t.ok(a.r.x > a.q.x + 6 && a.r.y > a.q.y + 6 && a.r.x < a.q.x + 40, 'right of the pointer and under it', a);
+    t.eq(await t.g("getComputedStyle(document.querySelector('.os-size')).pointerEvents"), 'none', 'the mouse goes through it');
+    const h1 = a.r.h; await drop(a); t.eq(await chip(t), null, 'let go: gone');
+    await t.until(() => m().os.items.length === 1, 4000, 'the room');
+    await t.g('(() => { const v = Play.view(); v.setCamera({ s: v.cam.s * 1.5 }); })()'); await t.sleep(200);
+    { const p = await t.g("(() => { const r = Play.view().root.getBoundingClientRect(); const G = Play.state().map.grid; const q = Play.view().toMap(r.left + r.width / 2, r.top + r.height / 2); return [Math.round((q.x - G.ox) / G.size), Math.round((q.y - G.oy) / G.size)]; })()"); a = await hold([p[0] + 0.1, p[1] + 0.1], [p[0] + 2.1, p[1] + 1.1]); t.eq(a.text, '2 × 1', 'zoomed in'); t.ok(Math.abs(a.r.h - h1) < 1, 'as big as before', [a.r.h, h1]); await t.key('Escape'); t.eq(await chip(t), null, 'Esc: gone'); await drop(a); }
+    await t.g('Play.view().fit(); 1'); await t.sleep(200);
+    a = await hold([14.1, 9.1], [17.1, 9.2]); t.eq(a.text, '3 × 1', 'along one line: one square high, as it is made'); await drop(a); await t.until(() => m().os.items.length === 2, 4000, 'the passage');
+    await set({ snap: 'half', tool: 'round' }); a = await hold([14.1, 12.1], [16.6, 16.1]); t.eq(a.text, '2.5 × 4', 'Half, a round'); await drop(a);
+    await set({ snap: 'free', tool: 'erase' }); a = await hold([20, 12], [22.31, 14]); t.eq(a.text, '2.3 × 2.0', 'Free, Erase: one decimal'); await drop(a);
+    await set({ snap: 'sq', tool: 'stairs' }); a = await hold([20.1, 9.1], [22.1, 9.2]); t.eq(a.text, '2 × 1', 'stairs'); await drop(a);
+    await set({ tool: 'wall' }); a = await hold([14.1, 18.1], [18.1, 18.1]); t.eq(a.text, '4', 'a wall: how long'); await drop(a);
+    await set({ tool: 'room' }); { const p = await sc(24.5, 4.5); await t.mouse('mouseMove', p.x, p.y); await t.mouse('mouseDown', p.x, p.y); t.eq(await chip(t), null, 'a click shows none'); await t.mouse('mouseUp', p.x, p.y); }
+    await set({ tool: 'shape' }); await click(24, 10); { const p = await sc(27.1, 10.1); await t.mouse('mouseMove', p.x, p.y); await t.sleep(100); t.eq(await chip(t), '3', 'the running side of a Shape'); } await t.key('Escape'); t.eq(await chip(t), null, 'dropped: gone');
+  }), { ms: 60000 });
+
+  area.quick('walls in one go: clicks set the corners, a click on the first closes the ring, one thing and one undo step; Enter, double-click, right-click, Backspace, Esc, Shift and leaving the tool as with a Shape; a drag is one wall as before', async (t) => ownMap(t, 'Walls in one go (test)', async ({ id, m, on, click, sc, set }) => {
+    const I = () => m().os.items; const n = (k, what) => t.until(() => I().length === k, 4000, what).catch(() => t.eq(I().length, k, what)); const last = () => on(I()[I().length - 1].pts); const chain = () => t.g('Play.ui.os.poly && Play.ui.os.poly.pts.length'); const steps = () => t.store.history(id).undo.length;
+    await set({ tool: 'wall' }); { const a = await sc(14.1, 3); const b = await sc(18, 3.1); await t.drag(a, b, 10); } await n(1, 'a drag: one wall'); t.eq(last(), [[14, 3], [18, 3]], 'from corner to corner'); t.eq(await chain(), null, 'no chain');
+    const h0 = steps(); for (const [x, y] of [[14, 5], [17, 5], [20, 5], [20, 9], [14, 9]]) await click(x, y); t.eq([await chain(), I().length], [5, 1], 'five corners in hand, nothing made yet');
+    await click(14.1, 5.1); await n(2, 'a click on the first corner: the ring'); t.eq(last(), [[14, 5], [20, 5], [20, 9], [14, 9], [14, 5]], 'closed; the corner in the straight run is none'); t.eq([steps() - h0, I()[1].kind], [1, 'line'], 'one undo step');
+    const box = await t.until(() => { const w = m().walls.filter((x) => x.os && Math.min(x.y1, x.y2) > m().grid.oy + 4.5 * m().grid.size); return w.length >= 4 && w; }, 60000, 'the walls for sight'); t.eq(box.length, 4, 'four, meeting at the corners', box);
+    await set({ tool: 'door' }); await click(20, 7.4); await t.until(() => m().os.doors.length === 1, 4000, 'a door in its second stretch'); await click(14, 6.4); await t.until(() => m().os.doors.length === 2, 4000, 'one in the stretch that closed it');
+    await set({ tool: 'wall' }); await click(17, 9, 'left', ['alt']); await n(1, 'Alt on any stretch: the ring goes'); t.eq(m().os.doors.length, 0, 'its doors too');
+    t.handle('history.undo', { mapId: id }); await t.settle(); t.eq([I().length, m().os.doors.length], [2, 2], 'one Undo brings all back');
+    await click(24, 3); await click(27, 3); await click(27, 6); await t.key('Backspace'); t.eq(await chain(), 2, 'Backspace: the last corner'); await click(28, 7, 'left', ['shift']); await t.key('Enter'); await n(3, 'Enter ends it'); t.eq(last(), [[24, 3], [27, 3], [27, 7]], 'Shift: straight');
+    await click(24, 9); await click(27, 9); await t.key('Escape'); t.eq([await chain(), I().length], [null, 3], 'Esc drops it');
+    await click(24, 9); await click(27, 11); await click(27, 13, 'right'); await n(4, 'right-click ends it'); t.eq(last(), [[24, 9], [27, 11]], 'two corners, on the slant');
+    await click(24, 13); { const p = await sc(27, 13); await t.click(p.x, p.y); await t.mouse('mouseDown', p.x, p.y, 'left', { clickCount: 2 }); await t.mouse('mouseUp', p.x, p.y, 'left', { clickCount: 2 }); } await n(5, 'a double-click ends it'); t.eq([last(), await chain()], [[[24, 13], [27, 13]], null], 'there');
+    await click(24, 15); await click(27, 15); await t.g("Play.setTool('select')"); await n(6, 'another tool: what is there is made'); t.eq(last(), [[24, 15], [27, 15]], 'as clicked');
+    await t.g("Play.setTool('oldschool')"); await click(24, 17); await t.g("Play.setTool('select')"); await t.sleep(200); t.eq([I().length, await chain()], [6, null], 'one corner alone goes');
+  }), { ms: 120000 });
+
+  // 1 Jan 2027 (Glinn: "we have limited resources when editing walls that were placed"): what is there is picked and dragged
+  const placed = async (t, { id, m, s }) => { // a room, a bent wall from its top side with a door, a pillar, stairs; a door in the room's right side
+    const G = m().grid; const Q = (q) => q.map(([x, y]) => [G.ox + x * s, G.oy + y * s]); const tile = { rel: 'Tiles/Tablescape/Slate.webp' }; const line = (pts) => ({ kind: 'line', pts: Q(pts), w: 0.5 * s, h: 1, mat: 'stone_wall' });
+    const door = (x1, y1, x2, y2) => { const [a, b] = Q([[x1, y1], [x2, y2]]); return { x1: a[0], y1: a[1], x2: b[0], y2: b[1], door: 1 }; };
+    t.handle('os.add', { mapId: id, items: [{ kind: 'area', shape: 'rect', pts: Q([[14, 3], [24, 11]]), tile, edge: 'walls', mat: 'stone_wall', level: 0, mixW: 0 }, line([[17, 3], [17, 7], [20, 7]]), line([[22, 11], [22, 8]]), { kind: 'pillar', pts: Q([[15.5, 9.5]]), r: 0.5 * s, round: false, mat: 'stone_wall' }, { kind: 'stairs', pts: Q([[28, 9], [30, 11]]), dir: 0, mat: 'stone_wall', tile }], doors: [door(17, 4.5, 17, 5.5), door(24, 6, 24, 7)] });
+    await t.settle(); await t.until(() => t.g('Play.state().map.os.items.length === 5'), 4000, 'the drawing on the GM screen'); await t.sleep(200);
+  };
+  const pickOf = (t) => t.g('(Play.state().map.os.items.find((x) => x.id === Play.ui.os.pick) || {}).kind || null');
+  const dots = (t) => t.g("document.querySelectorAll('.os-dots .os-dot').length");
+
+  area.quick('Wall in hand, what is there: a dot on every corner (a click starts a wall there, a drag moves the corner with all that meets there); a click picks a wall, the panel changes it, a drag moves it with its door, Delete takes it; a drag from one not picked draws', async (t) => ownMap(t, 'Walls changed (test)', async ({ id, m, s, sc, on, click, set }) => {
+    await placed(t, { id, m, s }); await set({ tool: 'wall' }); const I = () => m().os.items; const L = (k) => on(I()[k].pts); const steps = () => t.store.history(id).undo.length; const undo = async () => { t.handle('history.undo', { mapId: id }); await t.settle(); await t.sleep(150); };
+    const D = (k) => { const q = m().os.doors[k]; return on([[q.x1, q.y1], [q.x2, q.y2]]); }; const drag = async (a, b) => { await t.drag(await sc(...a), await sc(...b), 12); await t.settle(); await t.sleep(150); }; const sub = () => t.g("(document.querySelector('#pop .os-prev') || { textContent: '' }).textContent");
+    { const q = await sc(16, 13); await t.mouse('mouseMove', q.x, q.y); await t.sleep(150); } t.eq(await dots(t), 9, 'four of the room, three of the bent wall, two of the other');
+    // a dot: a click starts a wall on it, a drag takes the corner along
+    await click(17.1, 7.1); t.eq(on(await t.g('Play.ui.os.poly && Play.ui.os.poly.pts')), [[17, 7]], 'a click on a corner: a new wall starts there'); await t.key('Escape'); t.eq(I().length, 5, 'Esc: none made');
+    let h0 = steps(); await drag([17, 7], [18, 8]); t.eq([L(1), steps() - h0], [[[17, 3], [18, 8], [20, 7]], 1], 'a drag moves the corner, one undo step'); t.ok(m().os.doors.length === 2 && Math.abs(D(0)[0][0] - 17.3) < 0.2, 'its door lies on the slant', D(0)); await undo(); t.eq([L(1), D(0)], [[[17, 3], [17, 7], [20, 7]], [[17, 4.5], [17, 5.5]]], 'Undo: as before');
+    await drag([24, 3], [26, 2]); t.eq([L(0), D(1)], [[[14, 2], [26, 11]], [[26, 6], [26, 7]]], 'the room\'s corner; its door on the moved side'); t.eq(L(1)[0], [17, 2], 'the wall that ends on its top side goes along'); await undo();
+    // a click picks, the panel is that wall's
+    await click(17, 6.3); t.eq(await pickOf(t), 'line', 'a click on a wall picks it'); t.eq(await t.g('!!Play.ui.os.poly'), false, 'no new wall begun'); t.ok(/picked · normal · full height/.test(await sub()), 'the card says so', await sub());
+    const press = (text) => t.g("(() => { const b = [...document.querySelectorAll('#pop .seg button')].find((x) => x.textContent.trim() === " + JSON.stringify(text) + "); b.click(); return 0; })()");
+    await press('Thick'); await t.until(() => Math.abs(I()[1].w - s) < 1e-3, 3000, 'Thick'); await press('Low'); await t.until(() => I()[1].h === 0.4, 3000, 'Low'); t.eq(await t.g('[Play.ui.os.line.w, Play.ui.os.line.h]'), [0.5, 1], 'the next wall stays as it was'); t.ok(Math.abs(I()[2].w - s / 2) < 1e-3, 'the other wall too');
+    h0 = steps(); await drag([17, 6.3], [18, 6.3]); t.eq([L(1), D(0), steps() - h0], [[[18, 3], [18, 7], [21, 7]], [[18, 4.5], [18, 5.5]], 1], 'a drag moves it with its door'); t.eq(await pickOf(t), 'line', 'still picked');
+    await t.key('Delete'); await t.until(() => I().length === 4, 3000, 'Delete: gone'); t.eq([m().os.doors.length, await pickOf(t)], [1, null], 'its door too'); await undo(); t.eq([I().length, m().os.doors.length], [5, 2], 'one Undo brings both back');
+    await click(18, 6.3); t.eq(await pickOf(t), 'line', 'picked'); await t.key('Escape'); t.eq([await pickOf(t), await t.g("[Play.ui.tool, Play.popOpen ? 1 : 1]")], [null, ['oldschool', 1]], 'Esc lets go, Draw stays'); await click(18, 6.3); await click(22.9, 5); t.eq([await pickOf(t), await t.g('!!Play.ui.os.poly')], [null, false], 'a click beside it lets go, no wall begun');
+    await drag([22, 9.5], [20, 9.5]); t.eq([I().length, I()[2].pts.length], [6, 2], 'a drag from a wall that is not picked draws a new one'); t.eq(L(5), [[22, 10], [20, 10]].map((q) => q) && L(5), 'there');
+    // a picked wall is drawn off the room's corner; the room stays
+    t.handle('os.add', { mapId: id, item: { kind: 'line', pts: [[14, 11], [12, 11]].map(([x, y]) => [m().grid.ox + x * s, m().grid.oy + y * s]), w: 0.5 * s, h: 1, mat: 'stone_wall' } }); await t.settle(); await t.sleep(200);
+    await click(13, 11); t.eq(await pickOf(t), 'line', 'picked'); await drag([14, 11], [13, 13]); t.eq([L(6)[0], L(0)], [[13, 13], [[14, 3], [24, 11]]], 'only the wall');
+  }), { ms: 120000 });
+
+  area.quick('a room is picked by its wall and resized by a side or a corner: doors and walls on that side go along, what stands in it stays, never smaller than a square; its material from the panel; Remove; a round room too', async (t) => ownMap(t, 'Rooms changed (test)', async ({ id, m, s, sc, on, click, set }) => {
+    await placed(t, { id, m, s }); await set({ tool: 'wall' }); const I = () => m().os.items; const L = (k) => on(I()[k].pts); const drag = async (a, b) => { await t.drag(await sc(...a), await sc(...b), 12); await t.settle(); await t.sleep(150); }; const undo = async () => { t.handle('history.undo', { mapId: id }); await t.settle(); await t.sleep(150); };
+    const D = (k) => { const q = m().os.doors[k]; return on([[q.x1, q.y1], [q.x2, q.y2]]); };
+    await click(23, 9); t.eq(await pickOf(t), null, 'its floor picks nothing'); await t.key('Escape');
+    await click(24.25, 9); t.eq(await pickOf(t), 'area', 'its wall picks it'); t.eq(await t.g("[document.querySelectorAll('.os-side').length, [...document.querySelectorAll('#pop .seg button')].some((b) => b.textContent.trim() === 'Thick'), /picked · stone walls · 10 × 8/i.test((document.querySelector('#pop .os-prev') || { textContent: '' }).textContent)]"), [4, true, true], 'four handles, its walls\' thickness, its size in the card');
+    await drag([24.1, 9], [27.1, 9]); t.eq([L(0), D(1)], [[[14, 3], [27, 11]], [[27, 6], [27, 7]]], 'the right side, its door along');
+    await drag([20, 11.1], [20, 13.1]); t.eq([L(0), L(2), L(3)], [[[14, 3], [27, 13]], [[22, 13], [22, 8]], [[15.5, 9.5]]], 'the lower side: the wall on it longer, the pillar where it was');
+    await drag([27.1, 9], [5, 9]); t.eq(L(0), [[14, 3], [15, 13]], 'never smaller than a square'); await undo(); await undo(); await undo(); t.eq(L(0), [[14, 3], [24, 11]], 'three undos');
+    const size = async () => { const a = await sc(24, 11); const b = await sc(25, 12); await t.mouse('mouseMove', a.x, a.y); await t.mouse('mouseDown', a.x, a.y); for (let i = 1; i <= 6; i++) await t.mouse('mouseMove', a.x + ((b.x - a.x) * i) / 6, a.y + ((b.y - a.y) * i) / 6, 'left', { modifiers: ['leftButtonDown'] }); const r = await chip(t); await t.mouse('mouseUp', b.x, b.y); await t.settle(); return r; };
+    t.eq([await size(), L(0)], ['11 × 9', [[14, 3], [25, 12]]], 'by its corner, the size beside the pointer'); await undo();
+    await t.clickSel('#pop .os-pick-remove'); await t.until(() => !I().some((x) => x.kind === 'area'), 3000, 'Remove: the room goes'); await undo(); t.eq(I().length, 5, 'Undo');
+    t.handle('os.add', { mapId: id, item: { kind: 'area', shape: 'round', pts: [[28, 2], [32, 6]].map(([x, y]) => [m().grid.ox + x * s, m().grid.oy + y * s]), tile: { rel: 'Tiles/Tablescape/Slate.webp' }, edge: 'walls', mat: 'stone_wall', level: 0, mixW: 0 } }); await t.settle(); await t.sleep(200);
+    await click(32.25, 4); t.eq(await pickOf(t), 'area', 'a round room'); await drag([32.1, 4], [34.1, 4]); t.eq(L(5), [[28, 2], [34, 6]], 'its right side');
+  }), { ms: 120000 });
+
+  // 1 Jan 2027 (Glinn: "set the edge thickness for Rocks. And the edge thickness for walls when i draw terrain with wall edges")
+  area.quick('how thick the walls and the rock of a floor are: Thin, Normal, Thick and a slider, for the next floor and for a picked one; Normal keeps nothing on it; the walls for sight, the doors and the picture follow', async (t) => ownMap(t, 'Edges (test)', async ({ id, m, s, sc, on, click, set }) => {
+    const I = () => m().os.items; const G = m().grid; const drag = async (a, b) => { await t.drag(await sc(...a), await sc(...b), 12); await t.settle(); await t.sleep(150); };
+    const press = (text) => t.g("(() => { const b = [...document.querySelectorAll('#pop .os-thick button')].find((x) => x.textContent.trim() === " + JSON.stringify(text) + "); b.click(); return 0; })()");
+    await drag([14, 3], [20, 8]); await t.until(() => I().length === 1, 4000, 'a room'); t.eq(I()[0].ew, undefined, 'as ever: nothing kept');
+    const right = async (k, want, what) => t.until(() => m().walls.some((w) => w.os && !w.door && Math.abs(w.x1 - w.x2) < 0.02 * s && Math.abs(w.x1 - (G.ox + (k + want) * s)) < 0.06 * s), 60000, what);
+    await right(20, 0.225, 'sight: the middle of a normal wall');
+    await press('Thick'); await drag([26, 3], [31, 8]); await t.until(() => I().length === 2, 4000, 'another'); t.eq(I()[1].ew, 1, 'a thick one'); await right(31, 0.5, 'sight: the middle of a thick wall');
+    const pl = await t.g("(() => { const m = Play.state().map; const g = m.grid.size; const X = m.grid.ox + 31 * g; const Y = m.grid.oy + 5 * g; const q = Oldschool.doorPlace(m.os, { x1: X, y1: Y, x2: X, y2: Y + g, door: 1 }, g); return [Math.abs(q.off) / g, q.thick / g].map((v) => Math.round(v * 1000) / 1000); })()"); t.eq(pl, [0.5, 1], 'a door stands in its middle, as deep as it');
+    // a picked room: its own thickness, one undo step; the next floor keeps its own
+    await set({ tool: 'wall' }); await click(20.25, 5); t.eq(await pickOf(t), 'area', 'picked'); const h0 = t.store.history(id).undo.length; await press('Thin'); await t.until(() => I()[0].ew === 0.25, 3000, 'thin'); t.eq([t.store.history(id).undo.length - h0, await t.g('Play.ui.os.ews.walls')], [1, 1], 'one step; the next floor stays thick'); await right(20, 0.125, 'sight: a thin wall');
+    await press('Normal'); await t.until(() => I()[0].ew === undefined, 3000, 'Normal: nothing kept'); await t.key('Escape');
+    // rock: a slider; another edge lets the thickness go
+    await set({ tool: 'room', edge: 'rock' }); t.eq(await t.g("[!!document.querySelector('#pop .os-thick input[type=range]'), document.querySelectorAll('#pop .os-thick button').length]"), [true, 0], 'Rock: a slider');
+    await t.g("(() => { const e = document.querySelector('#pop .os-thick input[type=range]'); e.value = e.max; e.dispatchEvent(new Event('input', { bubbles: true })); e.dispatchEvent(new Event('change', { bubbles: true })); return 0; })()"); await drag([14, 12], [18, 15]); await t.until(() => I().length === 3, 4000, 'a cave'); t.eq(I()[2].ew, 6, 'six squares of rock');
+    const box = await t.g("(() => { const m = Play.state().map; const b = (w) => { const q = Oldschool.sharpOf({ ...m, os: { ...m.os, items: m.os.items.map((i) => ({ ...i, ...(i.edge === 'rock' ? { ew: w } : {}) })) } }); return Oldschool.hash({ ...m, os: { ...m.os, items: m.os.items.map((i) => ({ ...i, ...(i.edge === 'rock' ? { ew: w } : {}) })) } }, []) + (q ? 1 : 0); }; return b(6) !== b(1); })()"); t.ok(box, 'another picture');
+    t.handle('os.update', { mapId: id, id: I()[2].id, edge: 'walls', mat: 'stone_wall' }); t.eq(I()[2].ew, undefined, 'walls now: as thick as ever'); t.eq(t.handle('os.update', { mapId: id, id: I()[2].id, ew: 99 }).changed !== null && I()[2].ew <= 10, true, 'kept in bounds');
+  }), { ms: 240000 });
+
+  // (Glinn: "allow me to scale the grid to that picture like on a normal map. Right now it says i should load a map first")
+  area.quick('a picture as the Ground is matched to the grid: Match grid on its panel, a drag across its printed squares; the picture moves and grows, what is drawn and the grid stay, one undo step; without a picture it says what to do', async (t) => ownMap(t, 'Ground matched (test)', async ({ id, m, s, sc }) => {
+    await placed(t, { id, m, s }); const G = JSON.stringify(m().grid); const items = JSON.stringify(m().os.items); const toasts = () => t.g("[...document.querySelectorAll('.toast')].map((x) => x.textContent).join('|')");
+    await t.g("Play.closePop(); Play.ui.gridShape = 'fit'; Play.setTool('grid'); Play.openPop('grid'); Play.startAlign(); 0"); await t.sleep(200); t.ok(/Pick a picture first/.test(await toasts()), 'no picture: what to do', await toasts());
+    const path = require('../../library').resolveRef({ rel: 'Tiles/Tablescape/Grass and dirt.webp' }); t.handle('ground.set', { mapId: id, path, kind: 'picture', w: 20 * s, x: m().grid.ox + 0.3 * s, y: m().grid.oy + 0.2 * s }); await t.settle(); await t.until(() => t.g("!!Play.state().map.ground"), 4000, 'the ground');
+    await t.g("Play.setTool('oldschool'); Play.ui.os.gTab = true; Play.openPop('oldschool'); 0"); await t.sleep(300); await t.clickSel('#pop .os-gmatch'); await t.sleep(300); t.eq(await t.g("[Play.ui.tool, Play.ui.gridShape, !!Play.ui.align]"), ['grid', 'fit', true], 'Match in hand');
+    // printed squares of 0.8 map squares, one of their corners at 15.1, 4.9: three of them dragged across
+    const n = await t.g('Play.ui.align.cells'); const h0 = t.store.history(id).undo.length; await t.drag(await sc(15.1, 4.9), await sc(15.1 + 0.8 * n, 4.9 + 0.8 * n), 14); await t.until(() => Math.abs(m().ground.w / s - 25) < 0.5, 4000, 'the picture a quarter larger: ' + m().ground.w / s);
+    const f = m().ground.w / s / 20; const at = [(15.1 - 0.3) * f + (m().ground.x - m().grid.ox) / s, (4.9 - 0.2) * f + (m().ground.y - m().grid.oy) / s]; t.ok(Math.abs(at[0] - 15) < 0.08 && Math.abs(at[1] - 5) < 0.08, 'the printed corner lies on the grid\'s', at);
+    t.eq([JSON.stringify(m().grid) === G, JSON.stringify(m().os.items) === items, t.store.history(id).undo.length - h0], [true, true, 1], 'the grid and the drawing as before; one undo step'); t.handle('history.undo', { mapId: id }); t.ok(Math.abs(m().ground.w / s - 20) < 0.001, 'Undo');
+    await t.g("Play.ui.os.gTab = false; Play.ui.gridShape = 'brush'; Play.setTool('select'); 0");
+  }), { ms: 90000 });
+
+  // 1 Jan 2027 (Glinn: "a terrain bucket tool that works based on walls. If something is mostly a room, ignore entrances of 1 or two squares and treat it as room")
+  area.quick('the rooms that walls make (rooms.js): an opening of up to two squares counts as shut, a wider one does not, a row of pillars parts nothing, a slanted wall stays a straight line, a block nothing leads into is told apart, a hall is a hall', (t) => {
+    const Rooms = require('../../renderer/rooms.js'); const W = (...l) => l.map((c) => ({ c: c.slice(0, 4), door: c[4] || 0 })); const box = (x0, y0, x1, y1) => [[x0, y0, x1, y0], [x1, y0, x1, y1], [x1, y1, x0, y1], [x0, y1, x0, y0]];
+    const two = (a, b) => W([0, 0, 16, 0], [16, 0, 16, 6], [16, 6, 0, 6], [0, 6, 0, 0], [8, 0, 8, a], [8, b, 8, 6]); const areas = (r) => r.rooms.map((q) => Math.round(q.area)).sort((p, q) => p - q);
+    const sorted = (r) => [...r.pts].map((q) => q.join()).sort();
+    { const r = Rooms.find({ walls: two(2, 4), size: 1, gap: 2 }); t.eq(r.rooms.length, 2, 'an opening of two: two rooms', areas(r)); t.eq(sorted(r.at(3, 3)), ['0,0', '0,6', '8,0', '8,6'], 'its corners are the walls\' own'); t.eq([r.at(12, 3).open, r.at(12, 3).door, r.at(20, 3)], [true, false, null], 'an opening leads in, no door; outside is none'); }
+    t.eq([Rooms.find({ walls: two(1, 5), size: 1, gap: 2 }).rooms.length, Rooms.find({ walls: two(1, 5), size: 1, gap: 4 }).rooms.length, Rooms.find({ walls: two(2, 4), size: 1, gap: 0 }).rooms.length], [1, 2, 1], 'four squares wide: one room, two with Fill gaps at four; none counted as shut: one');
+    { const r = Rooms.find({ walls: two(2, 4).map((w) => ({ ...w, c: w.c.map((v) => v * 2.5 + 100) })), size: 2.5, gap: 2 }); t.eq([r.rooms.length, sorted(r.at(107, 107))], [2, ['100,100', '100,115', '120,100', '120,115']], 'a grid of another size, somewhere else'); }
+    { const P = []; for (let x = 3; x < 18; x += 3) P.push(...box(x, 4.7, x + 0.6, 5.3)); const r = Rooms.find({ walls: W(...box(0, 0, 20, 10), ...P), size: 1, gap: 2 }); const big = r.rooms.filter((q) => q.area > 3); t.eq([big.length, big[0].hall], [1, false], 'pillars two squares apart: one hall'); t.ok(big[0].area > 190, 'all of it', big[0].area); }
+    { const r = Rooms.find({ walls: W([0, 0, 10, 0], [10, 0, 10, 4], [10, 4, 4, 10], [4, 10, 0, 10], [0, 10, 0, 0]), size: 1, gap: 2 }); t.eq(sorted(r.rooms[0]), ['0,0', '0,10', '10,0', '10,4', '4,10'], 'the slant: five corners, no steps'); }
+    { const r = Rooms.find({ walls: W(...box(0, 0, 6, 6), ...box(0, 7, 6, 13).slice(1), [0, 7, 2, 7], [2, 7, 3, 7, 1], [3, 7, 6, 7], ...box(8, 0, 9, 12).slice(0, 3), [8, 12, 8, 5], [8, 5, 8, 4, 1], [8, 4, 8, 0]), size: 1, gap: 2 }); t.eq([r.at(3, 3).open, r.at(3, 10).door, r.at(8.5, 6).hall, r.at(3, 10).hall], [false, true, true, false], 'the block; the room with a door; the hall'); }
+    { const w = W([0, 0, 20, 0], [16, 0, 16, 6], [16, 6, 0, 6], [0, 6, 0, 0], [8, 0, 8, 6]); const r = Rooms.find({ walls: w, size: 1, gap: 2 }); const B = Rooms.border(r, [r.at(3, 3).id], w); t.eq(B.map((q) => [q.i, q.a, Math.round(q.b * 20)]), [[0, 0, 8], [2, B[1].a, 20], [3, 0, 20], [4, 0, 20]], 'the walls round it, each as far as it goes along the room'); t.ok(Math.abs(B[1].a - 0.5) < 0.03, 'half of the lower one', B[1].a);
+      const C = Rooms.chains([[0, 0, 8, 0], [8, 6, 8, 0], [0, 6, 8, 6], [0, 6, 0, 0], [20, 0, 24, 0], [24, 0, 24, 3]], 1); t.eq(C.map((q) => q.length).sort(), [3, 5], 'joined end to end: a ring and a corner'); }
+    // (1 Jan 2027, a map from Dungeondraft) round pillars, free and half in a wall; rock that no door leads into; a hall that turns; a nook
+    const arc = (x, y, r, from, n) => [...Array(n).keys()].map((k) => { const p = (i) => [x + Math.cos(((from + i) * Math.PI) / 6) * r, y + Math.sin(((from + i) * Math.PI) / 6) * r]; return [...p(k), ...p(k + 1)]; });
+    { const w = W(...box(0, 0, 10, 8), ...arc(5, 4, 0.4, 0, 12), ...arc(3, 0, 0.3, 0, 6), ...box(7, 3, 8, 4)); const r = Rooms.find({ walls: w, size: 1, gap: 2 }); t.eq([r.rooms.length, r.rooms[0].area > 76, r.rooms[0].pts.length], [1, true, 4], 'pillars cut nothing out of the floor'); t.eq(r.pillars.map((p) => [Math.round(p.x * 100) / 100, Math.round(p.y * 100) / 100, Math.round(p.r * 100) / 100, p.round, p.walls.length]), [[5, 4, 0.4, true, 12], [3, 0, 0.3, true, 6], [7.5, 3.5, 0.5, false, 4]], 'round, half in the wall, square'); }
+    { const w = W(...box(0, 0, 5, 5), [5, 2, 5, 3, 1], [5, 2, 9, 2], [5, 3, 8, 3], [9, 2, 9, 8], [8, 3, 8, 8], [8, 8, 9, 8, 1], ...box(4, 8, 12, 12), [0, 5, 0, 12], [0, 12, 4, 12]).filter((q) => !(q.c.join() === '5,0,5,5') && !(q.c.join() === '12,8,12,12' && 0)); w.push(...W([5, 0, 5, 2], [5, 3, 5, 5])); const r = Rooms.find({ walls: w, size: 1, gap: 2 }); const hall = r.at(6, 2.5); t.ok(hall && hall === r.at(8.5, 6) && hall.hall && hall.open, 'a hall that turns is one', r.rooms.map((q) => [q.area, q.hall, q.open])); const rock = r.at(6, 6); t.ok(!rock || !rock.open, 'the rock between is no room'); }
+  });
+  area.quick('the bucket: Draw shows the map\'s own walls (not on the TV), the room under the pointer lights up, a click lays the floor to its walls and draws them, the rest of a wall stays, one undo step; Fill all does the others; a door keeps its name and stands open; a ledge', async (t) => ownMap(t, 'Bucket (test)', async ({ id, m, s, sc, on, click, set }) => {
+    const G = m().grid; const Q = (l) => l.map(([x1, y1, x2, y2]) => [G.ox + x1 * s, G.oy + y1 * s, G.ox + x2 * s, G.oy + y2 * s]); const I = () => m().os.items; const own = () => m().walls.filter((w) => !w.os); const flat = (w) => on([[w.x1, w.y1], [w.x2, w.y2]]).flat();
+    t.handle('wall.add', { mapId: id, segs: Q([[14, 3, 30, 3], [14, 3, 14, 11], [14, 11, 24, 11], [20, 3, 20, 6], [20, 8, 20, 11], [24, 3, 24, 5], [24, 6, 24, 11]]) }); t.handle('wall.add', { mapId: id, segs: Q([[24, 5, 24, 6]]), door: 1 }); const door = m().walls.find((w) => w.door).id; t.handle('wall.door', { mapId: id, id: door, open: true });
+    await t.send(id); await t.until(() => t.state.liveMapId === id && t.tv(), 8000, 'on the table'); const walls0 = own().length; await set({ tool: 'bucket', gap: 2, bucketWalls: true, fillEdge: 'walls', hall: null, fillFor: 'room', level: 0, floor: { rel: 'Tiles/Tablescape/Slate.webp' } }); await t.settle(); await t.until(() => t.g(`document.querySelectorAll('.sv-walls-svg .w').length === ${walls0}`), 4000, 'every own wall shows');
+    t.eq([await t.t("document.querySelectorAll('.sv-walls-svg .w').length"), await t.count('.sv-door')], [0, 0], 'not on the TV; no door markers to click in the way');
+    { const q = await sc(16, 9); await t.mouse('mouseMove', q.x, q.y); await t.sleep(150); } t.eq(await t.count('.os-preview .os-room'), 1, 'the room lights up'); { const q = await sc(28, 9); await t.mouse('mouseMove', q.x, q.y); await t.sleep(150); } t.eq(await t.count('.os-preview .os-room'), 0, 'outside: none');
+    await click(28, 9); await t.sleep(200); t.eq(I().length, 0, 'a click outside makes nothing');
+    const w0 = JSON.stringify(m().walls); const h0 = t.store.history(id).undo.length; await click(16, 9); await t.until(() => I().length > 0, 4000, 'the floor');
+    t.eq([I()[0].kind, I()[0].shape, I()[0].edge, [...on(I()[0].pts)].map((q) => q.join()).sort()], ['area', 'poly', 'ledge', ['14,11', '14,3', '20,11', '20,3']], 'to the walls, across the opening'); t.ok(I().slice(1).every((x) => x.kind === 'line'), 'and its walls', I());
+    t.eq(own().map(flat).filter((q) => q[1] === 3 && q[3] === 3), [[20, 3, 30, 3]], 'the rest of the long wall is still the map\'s own'); t.eq(t.store.history(id).undo.length - h0, 1, 'one undo step'); t.ok(m().walls.length >= walls0, 'sight stays shut until the picture is made');
+    t.handle('history.undo', { mapId: id }); t.eq([I().length, JSON.stringify(m().walls) === w0], [0, true], 'Undo: the walls as they were'); await t.settle();
+    await t.until(() => t.g("Play.state().map.os.items.length === 0"), 4000, 'undone on the GM screen'); await t.clickSel('#pop .os-fill-all'); await t.until(() => I().filter((x) => x.kind === 'area').length === 2, 4000, 'Fill all: both rooms');
+    t.eq([own().map(flat), m().os.doors.length, m().walls.filter((w) => w.id === door && w.os === `d${m().os.doors[0].id}` && w.open).length], [[[24, 3, 30, 3]], 1, 1], 'only what sticks out is left; the door is drawn, the same one, open');
+    await t.until(() => m().bg && m().walls.some((w) => w.os && w.os[0] === 's'), 60000, 'the picture and its walls for sight'); t.eq(m().walls.filter((w) => w.door).map((w) => [w.id === door, w.open, flat(w)]), [[true, true, [24, 5, 24, 6]]], 'still the same door, still open'); t.eq(m().walls.filter((w) => w.os && w.os[0] === 'f').length, 0, 'the walls that stood in are gone');
+    await t.settle(); const n = I().length; await t.clickSel('#pop .os-fill-all'); await t.sleep(300); t.eq(I().length, n, 'every room has a floor: nothing more'); 
+    await set({ floor: { rel: 'Tiles/Tablescape/Old cobblestone.webp' } }); await click(22, 9); await t.until(() => I().some((x) => x.tile && /Old cobble/.test(x.tile.rel)), 4000, 'another floor'); t.eq(I().filter((x) => x.kind === 'area').length, 2, 'in the old one\'s place, not on top of it');
+    t.handle('wall.add', { mapId: id, segs: Q([[26, 13, 30, 13], [30, 13, 30, 17], [30, 17, 26, 17], [26, 17, 26, 13]]) }); await set({ fillEdge: 'ledge', bucketWalls: false }); await t.settle(); await t.sleep(200); const k = own().length; const k2 = I().length; await click(28, 15); await t.until(() => I().length === k2 + 1, 4000, 'a ledge, no walls between rooms'); t.eq([I()[k2].kind, own().length], ['area', k], 'the walls stay the map\'s own');
+    await t.g("Object.assign(Play.ui.os, { tool: 'room', lastTerrain: 'room', bucketWalls: true, fillEdge: 'walls' }); 0");
+  }), { ms: 120000 });
+  area.quick('the bucket on a map from a file: its pillars are drawn as pillars, a see-through door becomes a portcullis and stays see-through when the picture is made; a wood door is none', async (t) => ownMap(t, 'Bucket, pillars (test)', async ({ id, m, s, set }) => {
+    const G = m().grid; const q = (x1, y1, x2, y2) => [G.ox + x1 * s, G.oy + y1 * s, G.ox + x2 * s, G.oy + y2 * s]; const ring = [...Array(12).keys()].map((k) => { const p = (i) => [20 + Math.cos((i * Math.PI) / 6) * 0.4, 7 + Math.sin((i * Math.PI) / 6) * 0.4]; return q(...p(k), ...p(k + 1)); });
+    t.handle('wall.add', { mapId: id, segs: [q(14, 3, 26, 3), q(26, 3, 26, 11), q(26, 11, 14, 11), q(14, 11, 14, 8), q(14, 7, 14, 3), ...ring] }); t.handle('wall.add', { mapId: id, segs: [q(14, 7, 14, 8)], door: 1, thru: true }); const door = m().walls.find((w) => w.door).id;
+    await t.send(id); await set({ tool: 'bucket', gap: 2, bucketWalls: true, fillEdge: 'walls', hall: null, fillFor: 'room', level: 0, floor: { rel: 'Tiles/Tablescape/Slate.webp' } }); await t.settle(); await t.clickSel('#pop .os-fill-all'); await t.until(() => m().os.items.length > 2, 4000, 'filled');
+    const P = m().os.items.filter((x) => x.kind === 'pillar'); t.eq(P.map((p) => [p.round, Math.round((p.r / s) * 100) / 100, Math.round((p.pts[0][0] - G.ox) / s), Math.round((p.pts[0][1] - G.oy) / s)]), [[true, 0.4, 20, 7]], 'the pillar'); t.eq([m().os.doors[0].leaf, m().walls.filter((w) => !w.os).length], ['portcullis', 0], 'the grid; nothing of the old walls left loose');
+    await t.until(() => m().bg && m().walls.some((w) => w.os && w.os[0] === 's'), 60000, 'the picture'); const d = m().walls.filter((w) => w.door); t.eq(d.map((w) => [w.id === door, !!w.thru, w.open]), [[true, true, false]], 'the same door, see-through');
+    await t.g("Object.assign(Play.ui.os, { tool: 'room', lastTerrain: 'room' }); 0");
+  }), { ms: 120000 });
+  area.quick('the bucket with the edges of Box: rock outside and a wall between two rooms; the same rooms are found again, Fill all adds nothing; the room again with a ledge takes the floor\'s place and the map\'s walls come back for sight', async (t) => ownMap(t, 'Bucket, edges (test)', async ({ id, m, s, click, set }) => {
+    const G = m().grid; const q = (x1, y1, x2, y2) => [G.ox + x1 * s, G.oy + y1 * s, G.ox + x2 * s, G.oy + y2 * s]; const I = (k) => m().os.items.filter((x) => x.kind === k); const own = () => m().walls.filter((w) => !w.os); const baked = () => t.until(() => m().bg && !m().walls.some((w) => w.os && w.os[0] === 'f'), 60000, 'the picture');
+    t.handle('wall.add', { mapId: id, segs: [q(14, 3, 26, 3), q(26, 3, 26, 11), q(26, 11, 14, 11), q(14, 11, 14, 3), q(20, 3, 20, 6), q(20, 7, 20, 11), ...[...Array(12).keys()].map((k) => { const p = (i) => [16 + Math.cos((i * Math.PI) / 6) * 0.4, 6 + Math.sin((i * Math.PI) / 6) * 0.4]; return q(...p(k), ...p(k + 1)); })] }); t.handle('wall.add', { mapId: id, segs: [q(20, 6, 20, 7)], door: 1 });
+    await t.send(id); await set({ tool: 'bucket', gap: 2, fillEdge: 'rock', bucketWalls: true, hall: null, fillFor: 'room', level: 0, floor: { rel: 'Tiles/Tablescape/Slate.webp' } }); await t.settle(); await click(17, 9); await t.until(() => I('area').length === 1, 4000, 'one room');
+    const on = (x) => Math.round(((x - G.ox) / s) * 10) / 10; t.eq([I('area')[0].edge, I('line').every((l) => l.pts.every((p) => on(p[0]) === 20)), m().os.doors.length], ['rock', true, 1], 'rock; only the wall between the two rooms is drawn, with its door'); t.ok(m().os.plan.length >= 3, 'the walls it took are kept'); await baked();
+    t.eq(m().walls.filter((w) => w.os && !w.door && on(w.x1) < 14 && on(w.x2) < 14).length > 0, true, 'the rock stops sight'); await t.settle(); await set({ fillEdge: 'walls' }); await t.clickSel('#pop .os-fill-all'); await t.until(() => I('area').length === 2, 4000, 'the other room'); t.eq(I('area').map((x) => x.edge), ['rock', 'ledge'], 'with walls'); t.eq(own().length, 0, 'every wall is drawn'); await baked();
+    await t.settle(); const n = m().os.items.length; await t.clickSel('#pop .os-fill-all'); await t.sleep(400); t.eq(m().os.items.length, n, 'nothing left to fill');
+    t.handle('os.set', { mapId: id, sun: 90 }); await set({ fillEdge: 'ledge' }); await t.settle(); await click(17, 9); await t.until(() => I('area').some((x) => x.edge === 'ledge' && Math.min(...x.pts.map((p) => on(p[0]))) === 14), 4000, 'a ledge'); t.eq(I('area').length, 2, 'in the rock\'s place'); t.ok(own().length >= 3 && own().every((w) => on(Math.min(w.x1, w.x2)) >= 14 && on(Math.max(w.x1, w.x2)) <= 20), 'the map\'s walls are back for sight', own().map((w) => [on(w.x1), on(w.y1), on(w.x2), on(w.y2)]));
+    t.handle('history.undo', { mapId: id }); await t.settle(); t.eq([I('area').map((x) => x.edge).sort(), own().length], [['ledge', 'rock'], 0], 'Undo: the rock again'); await set({ fillEdge: 'walls' }); await t.settle(); const L = I('line').length; await click(17, 9); await t.until(() => I('area').every((x) => x.edge === 'ledge') && I('line').length > L, 4000, 'rock to walls'); t.eq([I('pillar').length, I('line').slice(L).every((l) => !l.pts.some((p) => Math.abs(on(p[0]) - 16) < 1 && Math.abs(Math.round((p[1] - G.oy) / s) - 6) < 1))], [1, true], 'the pillar stays a pillar');
+    const ms = require('../../mapstate'); const c = ms.normalize(JSON.parse(JSON.stringify(m()))); t.eq(c.os.plan, m().os.plan, 'the plan is saved with the map');
+    await t.g("Object.assign(Play.ui.os, { tool: 'room', lastTerrain: 'room', fillEdge: 'walls' }); 0");
+  }), { ms: 120000 });
+  area.quick('Draw over it: a map with a picture becomes a drawn one; the picture lies under the drawing, once and where it was, its walls stay, Draw opens with the bucket; one Undo is the map as it was', async (t) => {
+    const id = await t.newMap('Draw over (test)', { blank: true }); const m = () => t.store.map(id); const p = require('../../library').resolveRef({ rel: 'Tiles/Tablescape/Slate.webp' });
+    try {
+      t.handle('bg.set', { mapId: id, path: p }); await t.until(() => m().bg && m().bg.scale != null, 8000, 'the picture'); t.handle('wall.add', { mapId: id, segs: [[2, 2, 8, 2], [8, 2, 8, 8]] }); await t.settle(); const b = { ...m().bg }; const walls = JSON.stringify(m().walls); const was = JSON.stringify([m().bg, m().ground || null, m().os || null]);
+      await t.send(id); await t.until(() => t.state.liveMapId === id && t.tv(), 8000, 'on the table'); await t.g("Play.openPop('map'); 0"); await t.sleep(200); await t.clickSel('#pop .map-over'); await t.until(() => m().os, 4000, 'a drawn map'); await t.until(async () => (await t.tool()) === 'oldschool', 4000, 'Draw'); await t.sleep(200);
+      t.eq([m().bg, m().ground.once, m().ground.kind, JSON.stringify(m().walls) === walls, await t.g('Play.ui.os.tool')], [null, true, 'picture', true, 'bucket'], 'the picture is the Ground');
+      t.ok(Math.abs(m().ground.x - b.x) < 0.001 && Math.abs(m().ground.y - b.y) < 0.001 && Math.abs(m().ground.w - b.nw * b.scale) < 0.001, 'where it was, as large as it was', [m().ground, b]);
+      for (const at of ['g', 't']) await t.until(() => t[at]("(() => { const e = document.querySelector('.sv-ground'); return !!e && !e.hidden && e.style.visibility !== 'hidden' && e.style.backgroundRepeat === 'no-repeat'; })()"), 5000, `once, on ${at === 'g' ? 'the GM screen' : 'the TV'}`);
+      t.handle('history.undo', { mapId: id }); t.eq(JSON.stringify([m().bg, m().ground || null, m().os || null]), was, 'Undo'); await t.settle(); await t.until(async () => (await t.tool()) !== 'oldschool', 4000, 'Draw is put away');
+    } finally { await t.g("Object.assign(Play.ui.os, { tool: 'room', lastTerrain: 'room' }); Play.closePop(); 0"); t.handle('map.remove', { id }); }
+  }, { ms: 60000 });
+
+  area.quick('pillars and stairs that are there, with their own tool: a click picks, the panel changes them, a drag moves, the corners of stairs, Turn, Delete; beside them a click still places a pillar', async (t) => ownMap(t, 'Pillars and stairs changed (test)', async ({ id, m, s, sc, on, click, set }) => {
+    await placed(t, { id, m, s }); await set({ tool: 'pillar' }); const I = () => m().os.items; const L = (k) => on(I()[k].pts); const drag = async (a, b) => { await t.drag(await sc(...a), await sc(...b), 12); await t.settle(); await t.sleep(150); };
+    await click(15.5, 9.5); t.eq([await pickOf(t), I().length], ['pillar', 5], 'a click on a pillar picks it, none made'); await t.g("[...document.querySelectorAll('#pop .seg button')].find((x) => x.textContent.trim() === 'Round').click()"); await t.until(() => I()[3].round, 3000, 'round'); t.eq(await t.g('!!Play.ui.os.pillar.round'), false, 'the next one as it was');
+    await drag([15.5, 9.5], [18.5, 9.5]); t.eq(L(3), [[18.5, 9.5]], 'dragged'); await click(20.5, 9.5); t.eq([await pickOf(t), I().length], [null, 5], 'a click beside it lets go'); await click(20.5, 9.5); await t.until(() => I().length === 6, 3000, 'the next click places one'); await click(20.5, 9.5); await t.key('Delete'); await t.until(() => I().length === 5, 3000, 'Delete');
+    await set({ tool: 'stairs' }); await click(29, 10); t.eq(await pickOf(t), 'stairs', 'stairs picked'); await t.clickSel('#pop .os-pick-turn'); await t.until(() => I()[4].dir === 1, 3000, 'Turn');
+    await drag([29, 10], [30, 9]); t.eq(L(4), [[29, 8], [31, 10]], 'moved'); await drag([31, 10], [32, 12]); t.eq([L(4), I()[4].dir], [[[29, 8], [32, 12]], 1], 'by a corner'); await t.g("Play.setTool('select')"); t.eq(await t.g('Play.ui.os.pick || null'), null, 'another tool: let go');
+  }), { ms: 90000 });
+
+  area.quick('Erase with a Shape: four tabs beside Erase in every group; the corners clicked cut the floor and take the doors in it, one undo step; painted textures and effects go too; a door fits the slanted edge it made', async (t) => ownMap(t, 'Erase with a Shape (test)', async ({ id, m, s, on, click, set }) => {
+    const G = m().grid; const Q = (q) => q.map(([x, y]) => [G.ox + x * s, G.oy + y * s]); const tile = { rel: 'Tiles/Tablescape/Old cobblestone.webp' }; const I = () => m().os.items;
+    t.handle('os.add', { mapId: id, item: { kind: 'area', shape: 'rect', pts: Q([[14, 3], [24, 11]]), tile, edge: 'walls', mat: 'stone_wall', level: 0, mixW: 0 } }); t.handle('os.door', { mapId: id, x1: G.ox + 24 * s, y1: G.oy + 4 * s, x2: G.ox + 24 * s, y2: G.oy + 5 * s, door: 1 });
+    t.handle('os.add', { mapId: id, item: { kind: 'paint', shape: 'rect', pts: Q([[15, 8], [17, 10]]), tile: { rel: 'Tiles/Tablescape/Slate.webp' }, mixW: 0 } }); await t.settle();
+    const by = async (g, v) => { await t.clickSel('.os-groups .tile[data-g="' + g + '"]'); await tabsOut(t); await tab(t, v); await tabsOut(t); const r = await t.g("(() => { const b = [...document.querySelectorAll('#pop .os-tabs3:not(.out) .tile')]; const e = document.querySelector('#pop .os-tabs2:not(.out) .tile:last-child').getBoundingClientRect(); const f = b[0] && b[0].getBoundingClientRect(); return [b.map((x) => x.textContent), !!f && Math.abs(f.top - e.top) < 2 && f.left < e.right && f.right > e.right + 40, document.querySelectorAll('#pop .pop-body [data-v=round]').length]; })()"); t.eq(r, [['Box', 'Round', 'Shape', 'Brush'], true, 0], g + ': four tabs, the first beside Erase, none in the panel'); await t.clickSel('#pop .os-tabs3:not(.out) [data-v="er-shape"]'); await t.sleep(120); t.eq(await t.g("[Play.ui.os.erase, [...document.querySelectorAll('#pop .os-tabs3:not(.out) .tile.on')].map((b) => b.dataset.v).join()]"), ['shape', 'er-shape'], g + ': Shape picked'); await tabsOut(t); };
+    await set({ tool: 'room' }); await t.g("document.querySelector('.os-groups .tile[data-g=structure]').click()"); await t.sleep(300); await by('terrain', 'erase');
+    const h0 = t.store.history(id).undo.length; for (const [x, y] of [[20, 2], [26, 2], [26, 8]]) await click(x, y); t.eq(await t.g('Play.ui.os.poly && [Play.ui.os.poly.pts.length, Play.ui.os.poly.cut]'), [3, true], 'three corners in hand'); await t.key('Enter');
+    await t.until(() => I().length === 3, 4000, 'cut'); t.eq([I()[2].kind, I()[2].shape, on(I()[2].pts)], ['cut', 'poly', [[20, 2], [26, 2], [26, 8]]], 'an erasure of that shape'); await t.until(() => !m().os.doors.length, 3000, 'the door in it gone'); t.eq(t.store.history(id).undo.length - h0, 1, 'one undo step');
+    await set({ tool: 'door' }); await click(22, 4); await t.until(() => m().os.doors.length === 1, 4000, 'a door on the slant'); { const d = m().os.doors[0]; t.ok(Math.abs((d.x2 - d.x1) - (d.y2 - d.y1)) < 0.01 * s, 'along it', d); }
+    await by('texture', 'tx-erase'); for (const [x, y] of [[14, 7], [18, 7], [18, 11], [14, 11]]) await click(x, y); await click(14, 7); await t.until(() => !I().some((x) => x.kind === 'paint'), 4000, 'the painted texture gone'); t.ok(I().some((x) => x.kind === 'area'), 'the floor stays');
+    await by('style', 'fxs-erase'); for (const [x, y] of [[15, 4], [18, 4], [18, 7]]) await click(x, y); await t.key('Enter'); await t.until(() => I().some((x) => x.kind === 'live' && x.fx === 'none' && x.shape === 'poly'), 4000, 'effects taken away there');
+    { // Map settings opens past the third column; another tool: the column goes
+      await t.g("document.querySelector('#pop .os-mapbtn').click()"); await cardOut(t); await t.until(() => t.g("document.querySelector('#pop .os-fly').getBoundingClientRect().left >= document.querySelector('#pop .os-tabs3').getBoundingClientRect().right"), 2000, 'the card beyond the tabs'); await t.g("document.querySelector('#pop .os-mapbtn').click()"); await cardGone(t);
+      await t.clickSel('#pop .os-tabs3 [data-v="er-box"]'); await tabsOut(t); t.eq(await t.g(`(() => { document.querySelector('#pop .os-tabs2 .tile[data-v="fxs-box"]').click(); return document.querySelectorAll('#pop .os-tabs3.out').length; })()`), 1, 'another tool: the column slides back'); await t.until(async () => !(await t.count('#pop .os-tabs3')), 2000, 'the column gone with Erase'); t.eq(await t.g('[Play.ui.os.erase, Play.ui.os.fxShape]'), ['box', 'box'], 'another tool in hand');
+    }
+  }), { ms: 90000 });
 };

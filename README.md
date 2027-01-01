@@ -42,6 +42,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 - Fog of war with line of sight. Walls and doors.
 - Spell areas for D&amp;D and Pathfinder; grenades, autofire and gas for Cyberpunk RED.
 - Weather, time of day, light sources, neon signs, wet streets, crowds and traffic.
+- Sounds with a place on the map: a campfire or a river gets louder as the heroes come closer, and walls muffle it.
 - Cyberpunk RED: netrunning on the map, security, vehicles.
 - Handouts, on the table and on the players' phones.
 - JRPG inspired Conversation feature: NPC portraits on the TV.
@@ -49,7 +50,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 **For you**
 
-- Draw your own dungeons, on squares or on hexes. 201 floor tiles, 91 of them hexes, 28 wall types, walls for line of sight included.
+- Draw your own dungeons, on squares or on hexes. 201 floor tiles, 91 of them hexes, 28 wall types, walls for line of sight included. Or draw over a map with walls (Universal VTT): a click fills a whole room.
 - Triggers: one click runs a prepared scene, a second click resets it.
 - Initiative, conditions, character cards (with a token for the fight), dice, soundboard, Spotify, snapshots.
 
@@ -57,7 +58,7 @@ Plays by D&amp;D 5e (2014 or 2024), Pathfinder 2e / Starfinder 2e or Cyberpunk R
 
 - Phone or tablet as a remote.
 - Players move their tokens from their phones: in a fight they plan the move with a ghost, aim, and end their own turn.
-- IKEA and Govee room lights follow the map.
+- IKEA and Govee room lights follow the map. Philips Hue (with the square Hue Bridge) is experimental: not everything may work yet.
 - Grid calibrated to real inches, once.
 - 29 table styles.
 

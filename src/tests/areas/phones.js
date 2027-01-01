@@ -1170,6 +1170,31 @@ module.exports = (area) => {
     }
   });
 
+  // (1 Jan 2027) a monster the TV leaves out, because nobody sees it, does not give itself away to a phone
+  area.quick('a monster in the dark that nobody sees does not stop a step; in the light it does', async (t) => {
+    await only(t, A, 'Mira');
+    const home = { x: mira(t).x, y: mira(t).y }; const was = t.store.map(mapId).light.darkness;
+    const lamps = t.store.map(mapId).fx.filter((f) => f.preset !== 'party' && f.lit !== false && (f.kind === 'light' || f.bright > 0)).map((f) => f.id); // (the demo map's torches: put out for this)
+    const ogre = t.handle('layer.add', { mapId, path: t.pic('tokens', /Ogre/i), role: 'token', x: home.x, y: home.y + s, size: 1 }).selected;
+    const step = async (dir) => { await t.sleep(250); return ph.run(A.token, 'move', { dir }); };
+    try {
+      t.handle('fog.base', { mapId, base: 'cover' }); t.handle('fog.op', { mapId, mode: 'reveal', shape: 'rect', x: home.x - 9 * s, y: home.y - 9 * s, w: 18 * s, h: 18 * s });
+      await t.until(() => t.store.map(mapId).fx.some((f) => f.eye && f.attachTo === tMira), 3000, 'Mira\'s eye');
+      t.handle('light.update', { mapId, darkness: 0 });
+      const no = await step('s'); t.ok(!no.ok && /in the way/.test(no.error || ''), 'bright: the monster blocks', no);
+      t.handle('light.update', { mapId, darkness: 0.9 }); t.handle('fx.many', { mapId, cmd: 'fx.update', ids: lamps, patch: { lit: false } }); await t.settle();
+      t.handle('char.set', { name: 'Mira', patch: { darkvision: 0 } });
+      await t.until(() => !t.store.map(mapId).fx.some((f) => f.eye && f.attachTo === tMira && f.darkvision > 0), 3000, 'Mira without darkvision');
+      const V = require('../../renderer/vision'); const M = t.store.map(mapId); const out = V.outOfSight(M, null);
+      t.eq([out.has(ogre), out.has(tMira)], [true, false], 'dark, and Mira has no light: the monster is out of sight, she never is');
+      const yes = await step('s'); t.ok(yes.ok, 'the step gives nothing away', yes);
+    } finally {
+      t.handle('char.set', { name: 'Mira', patch: { darkvision: 60 } }); t.handle('layer.remove', { mapId, id: ogre }); t.handle('light.update', { mapId, darkness: was }); t.handle('fx.many', { mapId, cmd: 'fx.update', ids: lamps, patch: { lit: true } });
+      t.handle('fog.base', { mapId, base: 'clear' }); t.handle('fog.enabled', { mapId, enabled: false });
+      t.handle('layer.update', { mapId, id: tMira, x: home.x, y: home.y, final: true, noHistory: true });
+    }
+  });
+
   area.quick('Cursor under fog: a covered square is no way, and no way crosses one', async (t) => {
     await only(t, A, 'Mira');
     const home = homeSq(t);

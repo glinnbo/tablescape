@@ -141,8 +141,9 @@ module.exports = (area) => {
     const A = await ph.pair(t.settings.remote.playerKey, 'st-a', 'Yvettes iPhone');
     const D = await ph.pair(t.settings.remote.key, 'st-dm', 'DM phone');
     t.settings.roomLights = t.settings.roomLights || {};
-    const old = { goveeKey: t.settings.roomLights.goveeKey, tradfri: t.settings.roomLights.tradfri };
+    const old = { goveeKey: t.settings.roomLights.goveeKey, tradfri: t.settings.roomLights.tradfri, hue: t.settings.roomLights.hue };
     t.settings.roomLights.goveeKey = 'GOVEE-SECRET-123'; t.settings.roomLights.tradfri = { host: '192.168.1.50', identity: 'tradfri-identity-abc', psk: 'tradfri-psk-xyz' };
+    t.settings.roomLights.hue = { host: '192.168.1.51', key: 'hue-key-qrs', certKey: 'AB:CD:hue-cert' };
     const join0 = t.settings.joinMsg; t.settings.joinMsg = 'Wi-Fi: Tavern\nPassword: dragons123'; // (bug hunt MA5: what a GM writes on the join card)
     Object.assign(t.settings, { lastExportDir: 'E:\\Hobbyraum\\Exports', soundPads: { 'Fiends/Grumbold roar': { loop: true } }, portraitFx: { 'C:\\Bilder\\Mirabella.png': { bloodOn: true } }, soundOutLabel: 'Kopfhoerer Ulrich' });
     t.settings.remote.addr = '192.168.1.77';
@@ -169,7 +170,7 @@ module.exports = (area) => {
         i += 30 + nlen + xlen + csize;
       }
       t.ok(Object.keys(files).length >= 3 && (files['settings.json'] || '').length > 100, 'the report has its files, the settings among them', Object.keys(files));
-      const secrets = { 'the DM\'s code': t.settings.remote.key, 'the players\' code': t.settings.remote.playerKey, 'a player phone\'s pass': A.token, 'the DM phone\'s pass': D.token, 'the Govee key': 'GOVEE-SECRET-123', 'the IKEA identity': 'tradfri-identity-abc', 'the IKEA key': 'tradfri-psk-xyz' };
+      const secrets = { 'the DM\'s code': t.settings.remote.key, 'the players\' code': t.settings.remote.playerKey, 'a player phone\'s pass': A.token, 'the DM phone\'s pass': D.token, 'the Govee key': 'GOVEE-SECRET-123', 'the IKEA identity': 'tradfri-identity-abc', 'the IKEA key': 'tradfri-psk-xyz', 'the Hue key': 'hue-key-qrs', 'the Hue bridge': 'hue-cert' };
       secrets['the join card\'s message'] = 'dragons123';
       Object.assign(secrets, { 'the folder of the user': os.homedir(), 'the folder of the user in JSON': os.homedir().replace(/\\/g, '\\\\'), 'the campaign': 'Quillmoor', 'a chapter': 'Wexford', 'a map': 'Zorban', 'a player': 'Brunhildis', 'a phone\'s name': 'Yvette', 'another campaign': 'Vexna',
         'a trigger': 'Ozric', 'a folder': 'Hobbyraum', 'a sound pad': 'Grumbold', 'a portrait': 'Mirabella', 'the headset': 'Ulrich', 'a room': 'Wintergarten', 'a lamp': 'AA:BB:CC', 'an address': '192.168.1.' });
@@ -187,7 +188,7 @@ module.exports = (area) => {
       clipboard.writeText = write;
       meta.name = was.name; meta.chapters[0].name = was.chapter; meta.party = was.party;
       Object.assign(t.settings, { lastExportDir: was.export, soundPads: was.pads, portraitFx: was.fx, soundOutLabel: was.out }); t.settings.remote.addr = was.addr; t.settings.roomLights.roles = was.roles;
-      t.settings.roomLights.goveeKey = old.goveeKey || ''; t.settings.roomLights.tradfri = old.tradfri || null;
+      t.settings.roomLights.goveeKey = old.goveeKey || ''; t.settings.roomLights.tradfri = old.tradfri || null; t.settings.roomLights.hue = old.hue || null;
       if (join0 === undefined) delete t.settings.joinMsg; else t.settings.joinMsg = join0;
       t.settings.remote.devices = [];
     }

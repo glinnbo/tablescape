@@ -13,6 +13,7 @@ const LightsSetup = (() => {
     lan: { icon: 'wifi', brand: 'Govee', speed: 'Fast: colours and flashes' },
     cloud: { icon: 'cloud', brand: 'Govee', speed: 'Slow: colours only' },
     ikea: { icon: 'router', brand: 'IKEA', speed: 'Slow: colours only' },
+    hue: { icon: 'router', brand: 'Philips Hue', speed: 'Colours and single flashes' },
   };
   const TABLE = { x0: 0.3, y0: 0.28, x1: 0.7, y1: 0.72 }; // as in roomlights.js
   const pct = (v) => `${(v * 100).toFixed(2)}%`;
@@ -26,7 +27,7 @@ const LightsSetup = (() => {
     h('div', { class: 'seg', role: 'radiogroup', 'aria-label': label }, ...options.map((x) => h('button', { class: `seg-btn ${x.value === value ? 'on' : ''}`, role: 'radio', 'aria-checked': x.value === value, 'data-tip': x.tip || null, onclick: () => onSet(x.value) }, h('span', {}, x.label)))));
 
   function create(ctx) {
-    const V = () => (ctx.state() && ctx.state().lights) || { lamps: [], lan: {}, cloud: {}, ikea: {}, plan: { rot: 0, dm: { x: 0.5, y: 0.8 } }, scenes: [] };
+    const V = () => (ctx.state() && ctx.state().lights) || { lamps: [], lan: {}, cloud: {}, ikea: {}, hue: {}, plan: { rot: 0, dm: { x: 0.5, y: 0.8 } }, scenes: [] };
     const act = async (a, p) => { const r = await call(a, p); ctx.refresh(); return r; };
 
     // ===================================================================== the groups (drag and drop)
@@ -42,7 +43,7 @@ const LightsSetup = (() => {
       const chip = (x, from) => {
         const k = KIND[x.kind] || { icon: 'bulb', speed: '' };
         const el = h('div', { class: `rl-chip ${x.online ? '' : 'off'}`, draggable: 'true', 'data-tip': `${x.name}: ${k.speed}. Drag it into a group; right-click for more`, oncontextmenu: (e) => menuFor(x, e) },
-          iconEl(k.icon), h('span', { class: 'rl-chip-name ellipsis' }, x.name),
+          iconEl(k.icon), h('span', { class: 'rl-chip-name ellipsis' }, x.name), x.room ? h('small', { class: 'rl-chip-room ellipsis' }, x.room) : null,
           from === 'pool'
             ? h('span', { class: 'rl-badges' }, ...[['fx', 'bolt', 'Effects'], ['amb', 'sun', 'Ambience']].map(([g, ic, gname]) => h('button', { class: `icon-btn rl-tg ${x[g] ? 'on' : ''}`, 'aria-pressed': String(!!x[g]), 'aria-label': `${x.name} in ${gname}`, 'data-tip': x[g] ? `In ${gname}: click to take it out` : `Click to put it in ${gname}`, onclick: () => act('member', { id: x.id, [g]: !x[g] }) }, iconEl(ic))), // (YL12: a click on ⚡ or ☀)
               h('button', { class: 'icon-btn rl-blink', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it twice, to see which lamp it is', onclick: () => act('test', { id: x.id }) }, iconEl('bulb')))
@@ -187,11 +188,11 @@ const LightsSetup = (() => {
         back.hidden = step === STEPS[0][0];
         next.replaceChildren(...(step === 'try' ? [iconEl('check'), 'Done'] : ['Next', iconEl('chevron-right')]));
       }
-      const statusWord = (s) => ({ ok: 'Connected', searching: 'Looking …', none: 'Nothing found yet', error: 'Problem', off: 'Not set up' })[(s && s.state) || 'off'] || 'Not set up';
+      const statusWord = (s) => ({ ok: 'Connected', searching: 'Looking …', none: 'Nothing found yet', error: 'Problem', press: 'Waiting for the button', off: 'Not set up' })[(s && s.state) || 'off'] || 'Not set up';
       // ---- 1 Find
       function findStep(v) {
         const ls = v.lamps || [];
-        const looking = [v.lan, v.cloud, v.ikea].some((x) => x && x.state === 'searching') || !(v.lan && v.lan.state); // (YL12: not "Looking …" forever)
+        const looking = [v.lan, v.cloud, v.ikea, v.hue].some((x) => x && x.state === 'searching') || !(v.lan && v.lan.state); // (YL12: not "Looking …" forever)
         const nf = h('input', { type: 'checkbox', role: 'switch', checked: !!v.noFlash, 'aria-label': 'No flashing' });
         nf.addEventListener('change', () => act('set', { noFlash: nf.checked }));
         return [
@@ -200,7 +201,7 @@ const LightsSetup = (() => {
           h('label', { class: 'ls-card ls-noflash' }, iconEl('eye-off'), h('div', { class: 'grow' }, h('b', {}, 'No flashing'), h('small', {}, 'Lightning, explosions and area effects become soft colour swells. Turn it on if someone at the table is sensitive to flashing light.')), nf, h('span', { class: 'switch' })),
           h('div', { class: 'ls-found' },
             h('div', { class: 'ls-found-head' }, h('b', { class: 'grow' }, ls.length ? `${ls.length} lamp${ls.length === 1 ? '' : 's'} found` : looking ? 'Looking for lamps …' : 'Nothing found yet'), c().btn('Search again', 'refresh', () => act('scan'), { kind: 'small ghost' })),
-            ...ls.map((x) => { const k = KIND[x.kind] || { icon: 'bulb', brand: '', speed: '' }; return h('div', { class: 'ls-lamp' }, iconEl(k.icon), h('b', { class: 'grow ellipsis' }, x.name), h('small', {}, k.brand), h('span', { class: `ls-speed ${x.fast ? 'fast' : ''}` }, k.speed), h('button', { class: 'icon-btn', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it', onclick: () => act('test', { id: x.id }) }, iconEl('bulb'))); })),
+            ...ls.map((x) => { const k = KIND[x.kind] || { icon: 'bulb', brand: '', speed: '' }; return h('div', { class: 'ls-lamp' }, iconEl(k.icon), h('b', { class: 'grow ellipsis' }, x.name), h('small', {}, x.room ? `${k.brand}, ${x.room}` : k.brand), h('span', { class: `ls-speed ${x.fast ? 'fast' : ''}` }, k.speed), h('button', { class: 'icon-btn', 'aria-label': `Blink ${x.name}`, 'data-tip': 'Blink it', onclick: () => act('test', { id: x.id }) }, iconEl('bulb'))); })),
           ls.length || looking || !(v.lan && v.lan.msg) ? null : hint(v.lan.msg),
           ls.length ? null : hint('Nothing yet? Go to Connect: most lamps need one switch or button first.'),
         ];
@@ -229,8 +230,26 @@ const LightsSetup = (() => {
                 h('div', { class: 'ctl-row' }, host, c().btn('Find', 'search', async () => { const r = await window.ts.lights('ikea.find'); if (r && r.ok) host.value = r.host; else toast((r && r.error) || 'No gateway found', { ms: 4000 }); }, { kind: 'small' })),
                 h('div', { class: 'ctl-row' }, code, c().btn('Pair', 'link', async () => { if (!host.value.trim() || !code.value.trim()) { toast('The address and the security code, please'); return; } const r = await act('ikea.pair', { host: host.value, code: code.value }); if (r && r.ok) toast('Gateway paired'); }, { kind: 'small primary' })),
                 v.ikea.msg ? hint(v.ikea.msg) : null])),
-          h('p', { class: 'hint ls-soon-line' }, 'Not yet: Philips Hue, IKEA DIRIGERA, WiZ, LIFX, Nanoleaf.'), // (YL12: one line, not five cards)
+          hueCard(v, card),
+          h('p', { class: 'hint ls-soon-line' }, 'Not yet: IKEA DIRIGERA, WiZ, LIFX, Nanoleaf.'), // (YL12: one line, not five cards)
         ];
+      }
+      // Philips Hue: one button, then the one on the bridge (no address, no code)
+      function hueCard(v, card) {
+        const NAME = 'Philips Hue (experimental)'; // (until real lamps have shown that it works)
+        const hu = v.hue || {}; const n = (v.lamps || []).filter((x) => x.kind === 'hue').length;
+        const busy = hu.state === 'press' || (hu.state === 'searching' && !hu.paired);
+        const join = async (host) => { const r = await act('hue.connect', host ? { host } : {}); if (r && r.ok) toast('Hue Bridge connected'); };
+        const head = [hu.state === 'ok' ? 'Connected' : hu.paired || busy ? statusWord(hu) : null];
+        if (busy) return card('router', NAME, ...head, h('p', { class: hu.state === 'press' ? 'ls-press' : 'hint' }, hu.msg), h('div', { class: 'ctl-row' }, c().btn('Cancel', 'x', () => act('hue.cancel'), { kind: 'small ghost' })));
+        const forget = c().btn('Forget the bridge', 'trash', async () => { if (await UI.confirm('Forget the bridge?', 'To connect it again you press the button on it.', { ok: 'Forget it', icon: 'trash' })) act('hue.forget'); }, { kind: 'small ghost' });
+        if (hu.paired && hu.state !== 'error') return card('router', NAME, ...head, hint(hu.msg || `${n} lamp${n === 1 ? '' : 's'}`), h('div', { class: 'ctl-row' }, forget));
+        const host = h('input', { type: 'text', placeholder: 'Bridge address, e.g. 192.168.1.20', 'aria-label': 'Hue Bridge address', spellcheck: 'false' });
+        return card('router', NAME, ...head,
+          hint(hu.msg || 'For the square Hue Bridge. Not everything may work yet.'),
+          h('div', { class: 'ctl-row' }, c().btn('Connect', 'link', () => join(), { kind: 'small primary' }), hu.paired ? forget : null),
+          h('details', { class: 'ls-more' }, h('summary', {}, 'Type its address'),
+            h('div', { class: 'ctl-row' }, host, c().btn('Connect', 'link', () => { if (host.value.trim()) join(host.value.trim()); }, { kind: 'small' }))));
       }
       // ---- 3 Room
       const editor = h('div', { class: 'ls-lamp-edit' });
@@ -308,7 +327,7 @@ const LightsSetup = (() => {
         for (const [title, open] of opened) { const d = [...body.querySelectorAll('details')].find((y) => y.querySelector('summary') && y.querySelector('summary').textContent === title); if (d) d.open = open; }
       }
       // while the window is open: new lamps, statuses, colours come in
-      const live = (v) => JSON.stringify([step, (v.lamps || []).map((x) => [x.id, x.name, x.fx, x.amb, x.online, x.pos]), v.lan, v.cloud, v.ikea, v.plan, v.ambience, v.tvArea, v.noFlash, v.restore]);
+      const live = (v) => JSON.stringify([step, (v.lamps || []).map((x) => [x.id, x.name, x.fx, x.amb, x.online, x.pos]), v.lan, v.cloud, v.ikea, v.hue, v.plan, v.ambience, v.tvArea, v.noFlash, v.restore]);
       const timer = setInterval(() => {
         if (!wrap.isConnected) { clearInterval(timer); return; }
         const v = V();

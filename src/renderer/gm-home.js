@@ -246,7 +246,7 @@ const Home = (() => {
     el.bg.dataset.key = key;
     for (const old of [...el.bg.children]) { old.classList.add('out'); setTimeout(() => old.remove(), 900); }
     if (!pic) return;
-    const url = fileUrl(pic.path);
+    const url = pic.url || fileUrl(pic.path);
     const node = pic.kind === 'video'
       ? h('video', { class: 'hm-pic', src: url, autoplay: true, muted: true, loop: true, playsinline: true })
       : h('img', { class: 'hm-pic', src: url, alt: '', draggable: 'false' });
@@ -959,7 +959,7 @@ const Home = (() => {
     });
     return h('div', { class: 'stack hm-set-wrap' }, sub, rowsEl);
   }
-  // the cover: any map of the campaign, or the first map (the default)
+  // the cover: any map of the campaign, a picture from the Library (1 Jan 2027, Glinn), or the first map (the default)
   function coverPicker(E) {
     const grid = h('div', { class: 'hm-cover-grid' });
     const back = h('button', { class: 'btn ghost small hm-back', onclick: () => { coverOpen = false; E.refill(); } }, iconEl('arrow-left'), 'Campaign');
@@ -968,9 +968,12 @@ const Home = (() => {
       const chosen = c.coverPick && c.coverPick.path;
       const maps = c.chapters.flatMap((ch) => ch.maps).filter((m) => m.bgPath && !m.missing && m.bgKind !== 'audio');
       if (!sig(grid, [maps.map((m) => m.bgPath), chosen])) return;
-      const tile = (on, label, pic, run) => h('button', { class: `hm-cover ${on ? 'on' : ''}`, onclick: async () => { await run(); coverOpen = false; E.refill(); } }, pic, h('span', { class: 'ellipsis' }, label)); // (audit YA41: a pick goes back to the rows, the cover named there)
+      const own = chosen && !maps.some((m) => m.bgPath === chosen); // (a picture that is no map here: shown on the Library's tile)
+      const fromLib = async () => { const f = await Characters.pickImage('Cover picture', ['maps', 'handouts', 'portraits', 'party', 'assets', 'tiles', 'tokens'], { video: true, cls: 'hm-cover-dlg' }); return f ? cmd('campaign.cover', { path: f }) : false; };
+      const tile = (on, label, pic, run) => h('button', { class: `hm-cover ${on ? 'on' : ''}`, onclick: async () => { if (await run() === false) return; coverOpen = false; E.refill(); } }, pic, h('span', { class: 'ellipsis' }, label)); // (audit YA41: a pick goes back to the rows, the cover named there)
       grid.replaceChildren(
         tile(!chosen, 'The first map', h('div', { class: 'hm-cover-pic hm-nopic' }, iconEl('map-2')), () => cmd('campaign.cover', { path: null })),
+        tile(own, own ? c.coverPick.name || 'From the Library' : 'From the Library', own ? h('div', { class: 'hm-cover-pic' }, Thumbs.img(chosen, c.coverPick.kind || 'image', null, 'cover-img')) : h('div', { class: 'hm-cover-pic hm-nopic' }, iconEl('photo')), fromLib),
         ...maps.map((m) => tile(chosen === m.bgPath, m.name, h('div', { class: 'hm-cover-pic' }, Thumbs.img(m.bgPath, m.bgKind, null, 'cover-img')), () => cmd('campaign.cover', { path: m.bgPath, name: m.name }))));
     });
     return h('div', { class: 'stack' }, back, h('div', { class: 'hm-caps hm-cover-h' }, 'Cover picture'), grid);

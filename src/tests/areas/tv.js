@@ -1704,6 +1704,17 @@ module.exports = (area) => {
     t.ok(w1[0] < w0[0] - 20 && Math.abs(w1[1] - w0[1]) < 1.5, 'the token on the ground falls behind (to the west)', [w0, w1]);
     const gm = await t.g('(Play.view().stats.travel || {}).p'); const tv = await t.t('(Table.liveView().stats.travel || {}).p');
     t.ok(gm && Math.abs(gm[0] - tv[0]) < 1.5, 'the GM screen and the TV agree', [gm, tv]);
+    { // (27 Dec 2026) an aura goes with its token on the ground
+      const sp = t.handle('spell.add', { mapId: id, name: 'Aura', shape: 'aura', size: 10, skin: 'fire', mode: 'stay', x: walker.x, y: walker.y, attachTo: walker.id }); const q = JSON.stringify(walker.id);
+      const a = await t.until(() => t.t(`(() => { const v = Table.liveView(); const s = v.map.spells.find((x) => x.attachTo === ${q}); if (!s) return null; const g = v.tablePass(() => v.spellGeom(s)).tpl; const w = v.travelShown(${q}); return [g.cx - w.x, g.cy - w.y, w.x - v.token(${q}).x]; })()`), 4000, 'the aura on the TV'); t.ok(sp && Math.abs(a[0]) < 0.02 && Math.abs(a[1]) < 0.02 && a[2] < -1, 'its aura goes with the token on the ground', a); t.handle('spell.clear', { mapId: id });
+      // its name goes along; the token taken off, the aura stays where it showed
+      const k3 = t.handle('layer.add', { mapId: id, path: tok, role: 'token', x: mid[0], y: mid[1] + 3 * g0 }).selected; const q3 = JSON.stringify(k3); t.handle('spell.add', { mapId: id, name: 'Aura', shape: 'aura', size: 10, skin: 'fire', mode: 'stay', x: mid[0], y: mid[1], attachTo: k3 });
+      const lab = await t.until(() => t.g(`(() => { const v = Play.view(); const l = v.token(${q3}); const e = v.labelsEl.firstChild; const s = v.map.spells.find((x) => x.attachTo === ${q3}); if (!l || !e || !s) return null; const w = v.travelShown(${q3}); if (l.x - w.x < 2 * ${g0}) return null; const b = v.spellGeom(s).tpl; const p = v.mapToPx(b.cx, b.bbox[1]); return [parseFloat(e.style.left) - p.x, p.x - v.mapToPx(l.x, l.y).x]; })()`), 6000, 'the token two squares behind');
+      t.ok(Math.abs(lab[0]) < 6 && lab[1] < -20, 'the name of its aura goes along', lab);
+      const drag = await t.g(`(() => { const v = Play.view(); const e = v.labelsEl.firstChild; const at = () => e.getBoundingClientRect().left; const w = v.world.getBoundingClientRect().width / v.W; const a = at(); const x0 = v.v.x; const was = v.map.view.x; v.setViewLive({ x: was + 1 }); v.drawFrame(); const r = (at() - a) / ((v.v.x - x0) * v.ppi * w); v.setViewLive({ x: was }); v.drawFrame(); return r; })()`); t.ok(Math.abs(drag - 1) < 0.15, 'the map dragged: the name goes as far as the map, not twice', drag);
+      const boom = await t.t(`(async () => { const v = Table.liveView(); const D = Moments.draw; let got = null; Moments.draw = function (c, w, h, list, now, at, o) { const p = at({ x: 3, y: 4 }); const q = v.tablePass(() => v.mapToTable(3, 4)); got = [p.x - q.x, p.y - q.y, v.trv ? Math.hypot(...v.trv.s) : 0]; return D.apply(this, arguments); }; window.__boom = () => got; return true; })()`); t.handle('moment.play', { id: 'gas', x: 3, y: 4, mapId: id }); const bm = await t.until(() => t.t('window.__boom()'), 5000, 'a screen effect'); t.ok(boom && Math.abs(bm[0]) < 0.01 && Math.abs(bm[1]) < 0.01 && bm[2] > 1, 'a screen effect plays where it was set off on the table', bm);
+      t.handle('layer.remove', { mapId: id, id: k3 }); const left = t.store.map(id).spells[0]; t.ok(left && !left.attachTo && left.x < mid[0] - 2 * g0, 'the token taken off: the aura stays where it showed', [left && left.x, mid[0]]); t.handle('spell.clear', { mapId: id });
+    }
     t.handle('travel.set', { mapId: id, go: false });
     await t.until(async () => !(await t.t('(Table.liveView().stats.travel || {}).moving')), 8000, 'the ground to come to rest');
     const w2 = await tvAt(walker.id);
@@ -1979,6 +1990,11 @@ module.exports = (area) => {
     if (gpu) t.ok(st.gl && st.fields === 1 && st.puffs === 0, 'a wave field on the graphics card, no puffs', st);
     else t.ok(st.puffs > 0, 'this card cannot: the drawn wake', st);
     t.ok(!!st.ride, 'its rider goes with the boat\'s motion', st);
+    { // (27 Dec 2026) and the place an aura leaves free for it
+      const q = await t.t(`(async () => { const v = Table.liveView(); const id = ${JSON.stringify(tok)}; const mid = (e) => { const r = e.getBoundingClientRect(); return [r.left + r.width / 2, r.top + r.height / 2, r.width]; }; let off = 0; let far = 0; for (let i = 0; i < 12; i++) { await new Promise((ok) => setTimeout(ok, 120)); const l = v.token(id); const n = v.nodes.get(id); const w = mid(n.el); const b = mid(n.box); const k = w[2] / v.spanOf(l); const a = v.auraAt(l); const c = v.travelCorr(l); const dx = (b[0] - w[0]) / k; const dy = (b[1] - w[1]) / k; far = Math.max(far, Math.hypot(dx, dy)); off = Math.max(off, Math.hypot(a.x - l.x - c[0] - dx, a.y - l.y - c[1] - dy)); } return [off / ${g}, far / ${g}]; })()`);
+      t.ok(q[1] > 0.01 && q[0] < 0.01, 'the cut in its aura goes with it', q);
+      t.handle('travel.ride', { mapId: id, list: [{ id: tok, ride: false }] }); await t.until(() => t.t(`(() => { const n = Table.liveView().nodes.get(${JSON.stringify(tok)}); return !n.rock && !n.box.style.translate && !n.box.style.rotate; })()`), 3000, 'off the boat it stands straight'); t.handle('travel.ride', { mapId: id, list: [{ id: tok, ride: boat }] }); await t.until(() => t.t(`!!Table.liveView().nodes.get(${JSON.stringify(tok)}).box.style.translate`), 3000, 'back on it');
+    }
     await t.g("window.ts.settings({ quality: 'low' })");
     await t.until(() => t.t('Table.liveView().quality === "low"'), 3000, 'the TV on Low');
     await t.sleep(1500);
@@ -1987,6 +2003,26 @@ module.exports = (area) => {
     else t.ok(lo.puffs > 0, 'on Low: the drawn wake', lo);
     await t.g("window.ts.settings({ quality: 'high' })");
     await t.g(`document.querySelector('.tr-card .tr-go').click()`); // (Halt)
+  });
+
+  // (1 Jan 2027, Glinn: "Effect disappears after token is out of water")
+  area.quick('Token on painted water: out of the water its waves run out where it left; back in, it makes new ones beside them', async (t) => {
+    if (!(await t.g('typeof WakeGL === "object" && WakeGL.supported()'))) return;
+    const id = await t.newMap('Out of the water', { tv: true }); const g = t.L().grid.size;
+    const [cx, cy] = await t.g('(() => { const r = Play.view().tableRectInMap(); return [r.x + r.w / 2, r.y + r.h / 2]; })()');
+    const pts = []; for (let i = -3; i <= 3; i++) pts.push(cx, cy + i * g);
+    t.handle('fx.stroke', { mapId: id, id: 'wet-t', preset: 'water', sid: 's1', r: 1.5 * g, pts });
+    const tok = t.handle('layer.add', { mapId: id, path: t.pic('tokens'), role: 'token', x: cx, y: cy - 2 * g }).selected;
+    const put = (x, y) => t.handle('layer.update', { mapId: id, id: tok, x, y, final: true });
+    const see = () => t.g(`(() => { const v = Play.view(); const f = v.wgl ? [...v.wgl.L.F.keys()] : []; let ink = 0; if (v.wgl && f.length) { v.wgl.L.next = 0; v.drawWake(Date.now()); const c = document.createElement('canvas'); c.width = 160; c.height = 90; const x = c.getContext('2d'); x.drawImage(v.wgl.L.el, 0, 0, 160, 90); const d = x.getImageData(0, 0, 160, 90).data; for (let i = 3; i < d.length; i += 4) ink += d[i]; } return { tok: f.filter((k) => k.startsWith('tok:')).length, off: f.filter((k) => k.startsWith('off:')).length, ink, busy: !!v.wglBusy }; })()`);
+    await t.until(async () => (await see()).tok === 1, 8000, 'a field of waves round the token');
+    put(cx, cy + g); await t.sleep(500);
+    put(cx + 4 * g, cy + g);
+    await t.until(async () => (await see()).off === 1, 4000, 'out of the water: its waves stay');
+    const a = await see(); t.ok(a.tok === 0 && a.ink > 500, 'and are still seen, none round the token on land', a);
+    put(cx, cy); await t.until(async () => { const q = await see(); return q.tok === 1 && q.off === 1; }, 1800, 'back in: new waves beside the old');
+    put(cx + 4 * g, cy); await t.until(async () => { const q = await see(); return !q.tok && !q.off && !q.busy; }, 9000, 'all run out');
+    t.eq(await t.g('[Play.view().wakeOff.length, [...Play.view().wakeV.keys()].filter((k) => k.startsWith("off:")).length]'), [0, 0], 'nothing kept of them');
   });
 
   // (25 Dec 2026, Glinn: "the ripples are jittering") round a slow thing the water takes 48 steps a second: at 60 pictures

@@ -65,6 +65,7 @@ const OldschoolPieces = (() => {
           edge,
           mat: it.mat || (it.edge ? defaultMat(edge) : look.mat),
           level: (it.level || 0) + (look.level || 0),
+          ...(look.ew && edge === look.edge ? { ew: look.ew } : {}), // (1 Jan 2027: as thick as picked)
           // (Beta 3.27) the main floors mix as picked; an accent (a bar, a dais, a bridge) keeps a hard edge
           mixW: it.role === 'accent' ? 0 : look.mixW ?? 1.5, mixU: look.mixU ?? 0.5, mixT: look.mixT ?? 0.5,
         });

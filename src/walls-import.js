@@ -207,9 +207,10 @@ function readFoundry(file, { scene, prefer } = {}) {
   const walls = [];
   for (const w of s.walls) {
     const c = w.c || [];
-    if (c.length < 4 || !blocksSight(w)) continue;
+    const thru = w.door === 1 && !blocksSight(w) && w.move !== 0; // (a grid gate: it stops feet, not sight)
+    if (c.length < 4 || (!blocksSight(w) && !thru)) continue;
     const door = w.door === 2 ? 2 : w.door ? 1 : 0;
-    walls.push([num(c[0]), num(c[1]), num(c[2]), num(c[3]), door, door && w.ds === 1 ? 1 : 0]);
+    walls.push([num(c[0]), num(c[1]), num(c[2]), num(c[3]), door, door && w.ds === 1 ? 1 : 0, ...(thru ? [1] : [])]);
   }
   const ft = (v) => Math.max(0, (num(v) / dist) * 5);
   const lights = (s.lights || []).filter((L) => !L.hidden).map((L) => {
@@ -241,7 +242,7 @@ function place(n, rect) {
   const X = (v) => rect.x + (v - n.origin.x) * k;
   const Y = (v) => rect.y + (v - n.origin.y) * k;
   const r = (v) => Math.round(v * 1000) / 1000;
-  const walls = n.walls.map((s) => [r(X(s[0])), r(Y(s[1])), r(X(s[2])), r(Y(s[3])), s[4] || 0, s[5] || 0]);
+  const walls = n.walls.map((s) => [r(X(s[0])), r(Y(s[1])), r(X(s[2])), r(Y(s[3])), s[4] || 0, s[5] || 0, ...(s[6] ? [1] : [])]);
   const lights = n.lights.map((L) => ({ ...L, x: r(X(L.x)), y: r(Y(L.y)) }))
     .filter((L) => L.x >= rect.x - 1 && L.x <= rect.x + rect.w + 1 && L.y >= rect.y - 1 && L.y <= rect.y + n.h * k + 1);
   const size = n.perSquare * k;

@@ -186,6 +186,29 @@ module.exports = (area) => {
     t.handle('spell.clear', { mapId: m.id });
   });
 
+  // (27 Dec 2026, Glinn: "for auras, make it so the token is not hidden below the effect")
+  area.quick('a token shows above its own aura, with its number; it stays so when it moves; another token\'s aura and a sphere still lie over it', async (t) => {
+    const m = t.L(); const k = m.grid.size; const toks = m.layers.filter((l) => l.role === 'token').slice(0, 2); const was = toks.map((l) => ({ id: l.id, x: l.x, y: l.y })); const [A, B] = toks;
+    const at = (x, y) => t.t(`(window.__table.probeMap('spell', ${x}, ${y}) || [0, 0, 0, 0])[3]`); const put = (l, x, y) => t.handle('layer.update', { mapId: m.id, id: l.id, x, y });
+    const aura = (l) => t.handle('spell.add', { mapId: m.id, name: 'Aura', shape: 'aura', size: 15, skin: 'fire', mode: 'stay', x: l.x, y: l.y, attachTo: l.id });
+    const x0 = 8.5 * k; const y0 = 6.5 * k;
+    try {
+      t.handle('spell.clear', { mapId: m.id }); put(A, x0, y0); put(B, x0 + 2 * k, y0); await t.settle(); aura(t.store.map(m.id).layers.find((l) => l.id === A.id));
+      await t.until(async () => (await at(x0 - 1.3 * k, y0)) > 25, 8000, 'the aura on the TV'); await t.sleep(700);
+      t.ok((await at(x0, y0)) < 6 && (await at(x0 + 0.25 * k, y0 - 0.2 * k)) < 6, 'nothing of it over its own token'); t.ok((await at(x0 + 2 * k, y0)) > 25, 'the token beside it lies in it');
+      const b = await t.t(`(() => { const e = document.querySelector('.sv-token[data-id="${A.id}"]'); const n = e.querySelector('.sv-token-n').getBoundingClientRect(); const r = e.getBoundingClientRect(); return n.width ? [(n.left + n.width / 2 - r.left - r.width / 2) / r.width, (n.top + n.height / 2 - r.top - r.height / 2) / r.width, n.width / r.width] : null; })()`);
+      t.ok(b, 'the token has a number'); if (b) for (const d of [0, 0.35]) t.ok((await at(x0 + (b[0] + d * b[2]) * k, y0 + (b[1] + d * b[2] * 0.7) * k)) < 40, 'nor over its number', [d, b]);
+      aura(t.store.map(m.id).layers.find((l) => l.id === B.id)); await t.until(async () => (await at(x0 + 4 * k, y0)) > 25, 8000, 'a second aura'); await t.sleep(700);
+      t.ok((await at(x0, y0)) > 25 && (await at(x0 + 2 * k, y0)) > 25, "each lies in the other's");
+      { // (what the two paint together is as before, but for the tokens' own places: compared at one moment, with and without the cut)
+        const r = await t.t(`(() => { const v = Table.liveView(); const c = v.cv.spell; const W = c.el.width; const H = c.el.height; const now = Date.now(); const D = Date.now; Date.now = () => now; const shot = () => { v.drawSpells(now); return c.ctx.getImageData(0, 0, W, H).data; }; try { const on = shot(); const at = v.auraAt; v.auraShape = () => {}; v.auraKeep = () => null; const off = shot(); delete v.auraShape; delete v.auraKeep; const m = c.ctx.getTransform(); const k = v.ppi * v.v.zoom * c.res; const spots = ${JSON.stringify([0, 2])}.map((i) => [(v.v.x * v.ppi - (v.R ? v.R.x : 0)) * c.res + (${x0} + i * ${k}) * k, (v.v.y * v.ppi - (v.R ? v.R.y : 0)) * c.res + ${y0} * k]); let far = 0; let near = 0; for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) { const i = (y * W + x) * 4; const d = Math.max(Math.abs(on[i] - off[i]), Math.abs(on[i + 1] - off[i + 1]), Math.abs(on[i + 2] - off[i + 2]), Math.abs(on[i + 3] - off[i + 3])); if (d < 5) continue; if (spots.some(([a, b]) => Math.hypot(x - a, y - b) < 0.95 * ${k} * k)) near++; else far++; } return [near, far]; } finally { Date.now = D; } })()`);
+        t.ok(r[0] > 50 && r[1] === 0, 'two auras that overlap shine as before everywhere but on the tokens', r);
+      }
+      t.handle('spell.remove', { mapId: m.id, id: t.store.map(m.id).spells[1].id }); put(A, x0, y0 + k); await t.settle(); await t.until(async () => (await at(x0, y0)) > 25 && (await at(x0, y0 + k)) < 6, 5000, 'one square on: free there, covered where it stood');
+      t.handle('spell.add', { mapId: m.id, name: 'Ball', shape: 'sphere', size: 10, skin: 'cold', mode: 'stay', x: x0, y: y0 + k }); await t.until(async () => (await at(x0, y0 + k)) > 25, 8000, 'a sphere cast there lies over it');
+    } finally { t.handle('spell.clear', { mapId: m.id }); for (const w of was) t.handle('layer.update', { mapId: m.id, ...w }); await t.settle(); }
+  });
+
   // (YF11) Web and Grease look like the Elements' webs and oil slick
   area.quick('YF11: Web and Grease are drawn as webs and an oil slick', async (t) => {
     const F = require('../../renderer/fx-data');
